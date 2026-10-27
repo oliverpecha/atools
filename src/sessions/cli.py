@@ -14,6 +14,8 @@ from sessions.reader import (
     format_table_utc,
     parse_embedded_timestamp,
     clean_text,
+    load_all_session_names,
+    find_session_name,
 )
 from sessions.renderers import format_inline_md, render_markdown
 
@@ -241,15 +243,18 @@ def list_sessions() -> None:
     if not files:
         print("No Cursor Agent sessions found.")
         return
-    print("\n" + "=" * 116)
-    print(f" {'#':<4} {'SESSION ID':<10} {'DATE / TIME (UTC)':<24} {'MODEL DISPATCHED':<22} {'DURATION':<10} {'QUERY / INTENT'}")
-    print("=" * 116)
+    session_records = load_all_session_names()
+    print("\n" + "=" * 130)
+    print(f" {'#':<4} {'SESSION ID':<10} {'NAME':<18} {'DATE / TIME (UTC)':<22} {'MODEL DISPATCHED':<18} {'DURATION':<10} {'QUERY / INTENT'}")
+    print("=" * 130)
     for idx, p in enumerate(files, 1):
         uid = Path(p).parent.name[:8]
         meta = get_session_meta(uid)
         meta = enrich_meta_from_transcript(meta, p)
         dt_str = format_table_utc(meta["created_ms"]) if meta["created_ms"] else "N/A"
+        time_str = dt_str.replace(" · ", " ").replace(" UTC", "") if dt_str != "N/A" else "N/A"
         query = "N/A"
+        query_full = "N/A"
         try:
             with open(p, "r", encoding="utf-8") as f:
                 for line in f:
@@ -257,12 +262,15 @@ def list_sessions() -> None:
                     if entry.get("role") in ("user", "human"):
                         cleaned = clean_text(entry.get("message", entry.get("content", {})))
                         if cleaned:
+                            query_full = cleaned.replace("\n", " ").strip()
                             query = (cleaned[:38] + "..") if len(cleaned) > 38 else cleaned
                             break
         except Exception:
             pass
-        print(f" {idx:<4} [{uid}]   {dt_str:<24} {meta['model']:<22} {meta['duration']:<10} {query}")
-    print("=" * 116)
+        session_name = find_session_name(meta, query_full, session_records)
+        name_disp = (session_name or uid)[:16]
+        print(f" {idx:<4} [{uid}]   {name_disp:<18} {time_str:<22} {meta['model'][:16]:<18} {meta['duration']:<10} {query}")
+    print("=" * 130)
     print("💡 Run 'asessions <uuid>' to view full execution transcript.")
     print("💡 Run 'asessions <uuid> --summary' for metadata and token economics.")
     print("💡 Run 'asessions rm <uuid...>' to delete test sessions.\n")
@@ -270,13 +278,14 @@ def list_sessions() -> None:
 def get_all_history_records():
     files = get_unique_session_files()
     records = []
+    session_records = load_all_session_names()
     for idx, p in enumerate(files, 1):
         uid = Path(p).parent.name[:8]
         full_id = Path(p).parent.name
         meta = get_session_meta(uid)
         meta = enrich_meta_from_transcript(meta, p)
         dt_str = format_table_utc(meta["created_ms"]) if meta.get("created_ms") else "N/A"
-        date_short = dt_str[:12].strip() if dt_str != "N/A" else "N/A"
+        time_str = dt_str.replace(" · ", " ").replace(" UTC", "") if dt_str != "N/A" else "N/A"
         query = "N/A"
         try:
             with open(p, "r", encoding="utf-8") as f:
@@ -289,11 +298,13 @@ def get_all_history_records():
                             break
         except Exception:
             pass
+        session_name = find_session_name(meta, query, session_records)
         records.append({
             "idx": idx,
             "uuid": uid,
+            "name": session_name or uid,
             "full_id": full_id,
-            "date": date_short,
+            "date": time_str,
             "model": meta.get("model", "-")[:16],
             "duration": meta.get("duration", "-"),
             "query": query,
@@ -450,16 +461,16 @@ def interactive_explorer() -> int:
                         is_sel = (item_idx == selected_idx)
                         prefix = f" {C.CYAN}❯{C.RESET} " if is_sel else "   "
                         color = C.BOLD if is_sel else C.RESET
-                        uid_tag = f"[{r['uuid'][:8]}]"
-                        date_str = r['date'][:11]
+                        name_tag = f"[{r.get('name', r['uuid'])[:18]}]"
+                        time_disp = r['date'][:17]
                         model_str = r.get("model", "-")[:13]
                         dur_str = r.get("duration", "-")[:7]
                         q_text = r.get("query", "")
                         q_disp = (q_text[:38] + "..") if len(q_text) > 38 else q_text
                         line = (
-                            f"{prefix}⚪ {color}{uid_tag:<11}{C.RESET}{C.GRAY}{date_str:<13}{C.RESET}  "
-                            f"{C.CYAN}{model_str:<14}{C.RESET}  "
-                            f"{dur_str:<8}  "
+                            f"{prefix}⚪ {color}{name_tag:<20}{C.RESET}{C.GRAY}{time_disp:<18}{C.RESET} "
+                            f"{C.CYAN}{model_str:<14}{C.RESET} "
+                            f"{dur_str:<8} "
                             f'\"{q_disp}\"'
                         )
                         buf.append(line)
@@ -511,16 +522,16 @@ def interactive_explorer() -> int:
                         is_sel = (real_idx == selected_idx)
                         prefix = f" {C.CYAN}❯{C.RESET} " if is_sel else "   "
                         color = C.BOLD if is_sel else C.RESET
-                        uid_tag = f"[{r['uuid'][:8]}]"
-                        date_str = r['date'][:11]
+                        name_tag = f"[{r.get('name', r['uuid'])[:18]}]"
+                        time_disp = r['date'][:17]
                         model_str = r.get("model", "-")[:13]
                         dur_str = r.get("duration", "-")[:7]
                         q_text = r.get("query", "")
                         q_disp = (q_text[:38] + "..") if len(q_text) > 38 else q_text
                         line = (
-                            f"{prefix}⚪ {color}{uid_tag:<11}{C.RESET}{C.GRAY}{date_str:<13}{C.RESET}  "
-                            f"{C.CYAN}{model_str:<14}{C.RESET}  "
-                            f"{dur_str:<8}  "
+                            f"{prefix}⚪ {color}{name_tag:<20}{C.RESET}{C.GRAY}{time_disp:<18}{C.RESET} "
+                            f"{C.CYAN}{model_str:<14}{C.RESET} "
+                            f"{dur_str:<8} "
                             f'\"{q_disp}\"'
                         )
                         buf.append(line)
