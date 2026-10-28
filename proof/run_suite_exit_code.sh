@@ -50,7 +50,8 @@ t_format()  { run_detached e4-f 20s EXIT7 && wait_gone e4-f && need_exit e4-f ||
   ! ls "$ATOOLS_SESSION_DIR"/*.exit.tmp >/dev/null 2>&1 || { echo "FAIL: leftover .exit.tmp"; return 1; }; }
 t_cleanup() { run_detached e5-c 20s OK && wait_gone e5-c && need_exit e5-c || return 1
   [[ ! -e "$ATOOLS_SESSION_DIR/e5-c.run.sh" ]] || { echo "FAIL: runner script not removed"; return 1; }
-  [[ ! -e "$ATOOLS_SESSION_DIR/e5-c.json" ]] || { echo "FAIL: metadata json not removed"; return 1; }; }
+  [[ ! -e "$ATOOLS_SESSION_DIR/e5-c.boot.sh" ]] || { echo "FAIL: boot script not removed"; return 1; }
+  [[ -e "$ATOOLS_SESSION_DIR/e5-c.json" ]] || { echo "FAIL: metadata json must be kept for historical asessions lookup"; return 1; }; }
 t_stale()   { echo 99 > "$(exit_file e6-s)"; : > "$(exit_file e6-s).tmp"
   run_detached e6-s 20s OK && wait_gone e6-s && expect_val e6-s 0 && [[ ! -e "$(exit_file e6-s).tmp" ]] || { echo "FAIL: stale .exit/.exit.tmp not replaced/removed"; return 1; }; }
 t_running() { run_detached e7-r 30s SLEEP && wait_up e7-r && sleep 1 || { echo "FAIL: session did not start"; return 1; }

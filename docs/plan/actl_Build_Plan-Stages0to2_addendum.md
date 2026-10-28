@@ -146,7 +146,7 @@ The spec MUST include at least six independently computed test vectors.
 
 **S0-R16 Exit-code persistence (workstream 0B).** In `src/router/process.py` only:
 1. The generated runner's `cleanup` function reads `$?` as its **first statement** (`local ec=$?`), writes it to a temp file in the same directory, `mv -f`s that onto `<METADATA_DIR>/<session>.exit`, and only then removes the runner script and the metadata JSON. The file holds the integer and a newline. The runner also defines `trap 'exit 143' TERM`, `trap 'exit 129' HUP` and `trap 'exit 130' INT`, because a bare EXIT trap records `0` after an external SIGTERM (F16). These traps run only after the foreground child has ended.
-2. The runner does not delete `.exit`; neither do `cleanup_session_metadata()` nor the stale-metadata pruning in `get_running_sessions()` (which only globs `*.json`).
+2. The runner does not delete `.exit` or `.json` (kept for historical `asessions` name lookup); `cleanup_session_metadata()` and the stale-artifact pruning in `get_running_sessions()` only remove ephemeral runner files (`.run.sh`, `.boot.sh`, `.exit.tmp`).
 3. `spawn_detached_session()` deletes an existing `<session>.exit` and `<session>.exit.tmp` before starting (next to where it unlinks the old log) and also when the tmux start fails.
 4. `kill_session()`, after it has killed the pane processes, waits (at most 2 s) until they are gone and then **unconditionally overwrites** `<session>.exit` with `143` (atomic temp file plus rename). The overwrite is safe because the killed runner can no longer write.
 5. Helpers `get_exit_path(session_name) -> Path` and `read_exit_code(session_name) -> Optional[int]` (`None` when missing or not a clean integer).
@@ -339,7 +339,7 @@ t_zero()    { run_detached ec-ok 20s OK && wait_gone ec-ok && [[ "$(exit_of ec-o
 t_nonzero() { run_detached ec-7 20s EXIT7 && wait_gone ec-7 && [[ "$(exit_of ec-7)" == "7" ]]; }
 t_timeout() { run_detached ec-to 2s SLEEP && wait_gone ec-to 25 && [[ "$(exit_of ec-to)" == "124" ]]; }
 t_format()  { [[ "$(exit_of ec-7)" =~ ^[0-9]+$ ]] && [[ "$(wc -l < "$ATOOLS_SESSION_DIR/ec-7.exit")" -eq 1 ]] && ! ls "$ATOOLS_SESSION_DIR"/*.exit.tmp >/dev/null 2>&1; }
-t_cleanup() { [[ ! -e "$ATOOLS_SESSION_DIR/ec-ok.run.sh" && ! -e "$ATOOLS_SESSION_DIR/ec-ok.json" && -e "$ATOOLS_SESSION_DIR/ec-ok.exit" ]]; }
+t_cleanup() { [[ ! -e "$ATOOLS_SESSION_DIR/ec-ok.run.sh" && -e "$ATOOLS_SESSION_DIR/ec-ok.json" && -e "$ATOOLS_SESSION_DIR/ec-ok.exit" ]]; }
 t_stale()   { echo 99 > "$ATOOLS_SESSION_DIR/ec-stale.exit"; run_detached ec-stale 20s OK && wait_gone ec-stale && [[ "$(exit_of ec-stale)" == "0" ]]; }
 t_running() { run_detached ec-run 30s SLEEP && sleep 1 && tmux has-session -t ec-run && [[ ! -e "$ATOOLS_SESSION_DIR/ec-run.exit" ]]; }
 t_kill()    { "$REPO_DIR/bin/arouter" kill ec-run && wait_gone ec-run 10 && sleep 0.5 && [[ "$(exit_of ec-run)" =~ ^[0-9]+$ ]] && (( $(exit_of ec-run) >= 128 )); }

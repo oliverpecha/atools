@@ -82,14 +82,14 @@ In `create_runner_script(...)`:
    ```
 2. In the generated bash script:
    * `cleanup()` MUST capture `local ec=$?` as its **very first statement**.
-   * Write `$ec` followed by a newline (`printf '%s\n' "$ec"`) to `exit_tmp` and atomically rename it onto `exit_path` (`mv -f`), **before** removing `runner_path` and `meta_path`.
+   * Write `$ec` followed by a newline (`printf '%s\n' "$ec"`) to `exit_tmp` and atomically rename it onto `exit_path` (`mv -f`), **before** removing ephemeral runner artifacts. Keep `meta_path` (`.json`) and `exit_path` for historical `asessions` lookup.
    * Register `trap cleanup EXIT` and explicit signal traps `trap 'exit 143' TERM`, `trap 'exit 129' HUP`, and `trap 'exit 130' INT` so an externally signalled runner never records `0` (`F16`, `E10`).
 
    ```python
    cleanup() {{
        local ec=$?
        printf '%s\n' "$ec" > {shlex.quote(str(exit_tmp))} && mv -f {shlex.quote(str(exit_tmp))} {shlex.quote(str(exit_path))}
-       rm -f {shlex.quote(str(runner_path))} {shlex.quote(str(meta_path))}
+       rm -f {shlex.quote(str(runner_path))} {shlex.quote(str(boot_path))} {shlex.quote(str(exit_tmp))}
    }}
    trap cleanup EXIT
    trap 'exit 143' TERM
@@ -99,7 +99,7 @@ In `create_runner_script(...)`:
 
 ### 2.3 Metadata Cleanup & Stale Pruning Preservation (`S0-R16.2`, `E5`)
 
-* `cleanup_session_metadata(session_name)` and the stale `.json` loop in `get_running_sessions()` MUST only remove `<session>.json` and MUST NEVER delete `<session>.exit`.
+* `cleanup_session_metadata(session_name)` and the stale-artifact loop in `get_running_sessions()` MUST remove only ephemeral runner files (`<session>.run.sh`, `<session>.boot.sh`, `<session>.exit.tmp`) and MUST NEVER delete `<session>.json` or `<session>.exit` (preserved for historical `asessions` name lookup; explicit deletion is via `asessions rm`).
 
 ### 2.4 Pre-Spawn & Spawn-Failure Scrubbing (`S0-R16.3`, `E6`, `E7`)
 
