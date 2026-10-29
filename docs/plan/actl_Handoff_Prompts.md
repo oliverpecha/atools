@@ -1,4 +1,4 @@
-# actl_Handoff_Prompts — Authoring and challenge prompts for Stages 0–2
+# actl_Handoff_Prompts - Authoring and challenge prompts for Stages 0-2
 
 **Purpose:** ready-to-paste prompts for the spec-and-proof authoring pass and the pre-implementation challenge. **Not part of the lock.** Operational file; replace freely. The locked package is: `actl_Design.md`, `actl_Build_Plan-Stages0to2.md` (core), `actl_Build_Plan-Stages0to2_addendum.md` (addendum) and `actl_Guide.md`.
 
@@ -98,7 +98,7 @@ RULES
 2. Do not write implementation code for src/actl/*.py or src/router/*.py. Allowed: spec documents, INTERFACES text, proofs (bash), pytest tests, fixtures, stubs, expected-results files.
 3. Proof conventions: a proof is a script that exits 0 on pass and 1 on fail and prints a line starting "FAIL:" with the requirement id and the reason. Gating proofs use no network and no LLM; anything needing a live model is named smoke_* and is excluded from the gating suite. Use "mktemp -d" scratch directories; every git repository you create or commit in must use "-c core.hooksPath=/dev/null".
 4. RED ON BASE: every gating suite you write must exit 1 on a checkout that contains none of the implementation, and must fail for the right reason (a missing module, command or file reported with a FAIL: line), not because of a harness error. A missing tool (tmux, git) is a different condition: exit 4 with a message.
-5. VACUITY REVIEW (addendum §10 item 5, first phase): for each proof, state in the traceability table how it behaves against (a) an empty module, (b) an always-succeed stub, (c) an always-fail stub, and make sure it fails against each stand-in it should reject. A proof that would pass against a stand-in it should reject is vacuous: fix it. (Planting mutants in real code is the second phase, after implementation, done by a reviewer.)
+5. VACUITY REVIEW (addendum ?10 item 5, first phase): for each proof, state in the traceability table how it behaves against (a) an empty module, (b) an always-succeed stub, (c) an always-fail stub, and make sure it fails against each stand-in it should reject. A proof that would pass against a stand-in it should reject is vacuous: fix it. (Planting mutants in real code is the second phase, after implementation, done by a reviewer.)
 6. Ambiguities: do not ask questions unless you are blocked. For each ambiguity write a row in an "Ambiguity register" (what is unclear, the readings, the one you chose, why). Answer every OPEN item assigned to you under "Proposed decisions" with a concrete proposal.
 7. Traceability: every requirement ID maps to at least one proof ID; every proof ID maps back to a requirement.
 8. Be concrete: exact commands, exact file paths, exact expected exit codes and substrings. No placeholders such as "TBD" or "etc.".
@@ -124,7 +124,7 @@ SELF-CHECK (end your answer with this list, each item "done" or "not done: why")
 
 ---
 
-## 2. Prompt A1 — Interfaces (small, first)
+## 2. Prompt A1 - Interfaces (small, first)
 
 Attach: see matrix (A1). Paste COMMON BLOCK, then:
 
@@ -134,7 +134,7 @@ TASK A1: write src/actl/INTERFACES.md, the interface freeze of addendum S0-R15 (
 It must contain:
 1. For every public function/class that Stages 0, 1 and 2 share or call across Stage boundaries: Layout (root, repo="target-repo"; records, sprints, profiles, mailboxes), ids, seq (reserve, reconstruct), hashing (file_sha256, manifest_sha256, canonical_json, json_sha256), schemas.validate, scope (parse, validate, match), decide_next and the registry entry points (cmd_*.py register(subparsers); next_rules/*.py rule signature and evaluation order), StepResult and the verification document shape, session helpers that Stage 1 will use (names only, behaviour in S1-R14), the turn-ledger layout of Stage 2, and the CLI synopsis of every command in Stages 0-2 (flags, exit codes per S0-R10, --json output keys).
 2. For each item: Python signature with types, preconditions, return value, errors raised or error codes returned, side effects (files touched), idempotence, and which Stage owns it.
-3. File formats: state.json keys, sprint.toml keys, baseline.json keys, verification/StepResult/session record, prior_attempt.json, turn ledger files, expected.d fragment schema, the envelope sentinel reference (grammar stays in addendum §7.5).
+3. File formats: state.json keys, sprint.toml keys, baseline.json keys, verification/StepResult/session record, prior_attempt.json, turn ledger files, expected.d fragment schema, the envelope sentinel reference (grammar stays in addendum ?7.5).
 4. A fenced ```json block named interfaces.json: a machine-readable list {module, name, kind, params:[{name,type}], returns} for every public name, so that proof P-S0-26 can check conformance.
 5. A "Dependency map": for each Stage 1 and Stage 2 requirement, which Stage 0 names it uses.
 6. "Proposed decisions" for O-1 (jsonschema or vendored validator), O-2 (solution_key name before freeze) and anything that changes an interface.
@@ -143,7 +143,7 @@ No proofs, no code bodies. Maximum about 700 lines. This file becomes immutable 
 
 ---
 
-## 3. Prompt A2 — Stage 0 specification, proofs and golden fixture
+## 3. Prompt A2 - Stage 0 specification, proofs and golden fixture
 
 Attach: see matrix (A2). Paste COMMON BLOCK, then:
 
@@ -153,8 +153,8 @@ TASK A2: author Stage 0 (workstreams 0A and 0B) against the accepted INTERFACES.
 Deliverables
 1. spec-S0.md: every requirement S0-R1..R16 expanded into testable text; traceability table (requirement -> proof ids, with the vacuity-review columns); Ambiguity register; Proposed decisions (O-1, O-2 if not settled, anything you recommend changing).
 2. Proofs and tests for 0A: proof/stage0/*.sh, proof/run_suite_actl_s0.sh (run_check pattern of proof/run_suite_engines.sh; log per check in proof/out/), test/actl/*.py (pytest, stdlib only). Cover P-S0-01..15 and P-S0-26 as written in the addendum (add more if you find gaps). They must be Red on base.
-3. Proofs for 0B: proof/run_suite_exit_code.sh (checks E1..E10 = P-S0-16..25), starting from the reference in addendum §5.9, which already includes the signal traps and the unconditional kill-path overwrite. The suite is normative, the reference code is a starting point. Run the suite against the current repo and paste the output, showing that it fails only because the exit-code file is missing (and, for E10, not because of a harness error).
-4. The golden sprint under fixtures/golden/ exactly as addendum §5.8 lists it: target-repo/ (stdlib-only Python), build_golden.sh (fixed author/date so the commit SHA is stable; uses -c core.hooksPath=/dev/null), sprint/ (spec-001.md, solution_key.patch, oracle/ with proofs, probe.sh, scope.txt, coverage.md, oracle-critique.md, four mutants including avatar_drop.patch which must survive), implementations/ (good.patch and the six bad_*.patch, each failing at exactly the step named), stubs/ (agent, loginctl with the behaviours EXIT7, SLEEP, WRITE_CLOSURE keyed on words in the prompt), closures/ (good, schema-invalid, blocked-too-early, done), artifacts/valid and artifacts/invalid (>= 3 invalid per schema, each with the expected error path), expected.d/base.json, and the expected resolved sprint.toml text for P-S0-09.
+3. Proofs for 0B: proof/run_suite_exit_code.sh (checks E1..E10 = P-S0-16..25), starting from the reference in addendum ?5.9, which already includes the signal traps and the unconditional kill-path overwrite. The suite is normative, the reference code is a starting point. Run the suite against the current repo and paste the output, showing that it fails only because the exit-code file is missing (and, for E10, not because of a harness error).
+4. The golden sprint under fixtures/golden/ exactly as addendum ?5.8 lists it: target-repo/ (stdlib-only Python), build_golden.sh (fixed author/date so the commit SHA is stable; uses -c core.hooksPath=/dev/null), sprint/ (spec-001.md, solution_key.patch, oracle/ with proofs, probe.sh, scope.txt, coverage.md, oracle-critique.md, four mutants including avatar_drop.patch which must survive), implementations/ (good.patch and the six bad_*.patch, each failing at exactly the step named), stubs/ (agent, loginctl with the behaviours EXIT7, SLEEP, WRITE_CLOSURE keyed on words in the prompt), closures/ (good, schema-invalid, blocked-too-early, done), artifacts/valid and artifacts/invalid (>= 3 invalid per schema, each with the expected error path), expected.d/base.json, and the expected resolved sprint.toml text for P-S0-09.
 5. proof/stage0/golden_selfcheck.sh (P-S0-10): a plain-shell script, using no actl code, that proves the fixture is internally true: base fails the proofs; base+key passes proofs three times and the repo tests; each mutant applied to base+key is killed by exactly the mapped proof(s) except avatar_drop.patch which survives; good.patch passes everything; every bad_*.patch applies cleanly and fails at the declared step. Exit 0 only if all of that holds.
 6. The scope.txt / glob table for P-S0-12 (>= 15 cases) as data (fixtures/golden/scope_cases.tsv).
 Do not write src/actl/*.py. Do not write schemas/*.json (the implementer does, and must satisfy your artifacts/ examples).
@@ -162,7 +162,7 @@ Do not write src/actl/*.py. Do not write schemas/*.json (the implementer does, a
 
 ---
 
-## 4. Prompt B — Stage 1 specification and proofs
+## 4. Prompt B - Stage 1 specification and proofs
 
 Attach: see matrix (B). Paste COMMON BLOCK, then:
 
@@ -171,7 +171,7 @@ TASK B: author Stage 1 (verifier and Implementer loop) against the accepted INTE
 
 Deliverables
 1. spec-S1.md: S1-R1..R15 expanded; traceability table with vacuity columns; Ambiguity register; Proposed decisions (O-4 G4 for non-Python, O-5 initial config/forbidden.toml rule list, O-6 initial config/secrets.toml patterns, the relation of verification.exit_code (verification-NNN, 0..255 or null, D-24) to the verifier exit codes 0/1/3 of S1-R2; O-8 is closed, see INTERFACES.md section 6). The argument-size ceiling is already measured (addendum F3: 131071 bytes accepted, 131072 refused); use it. Include the proposed contents of config/forbidden.toml and config/secrets.toml as spec appendices (the implementer will create the files).
-2. Proofs and tests: proof/stage1/*.sh, proof/run_suite_actl_s1.sh, test/actl/test_verify_*.py, test_guards_*.py, test_next_phase3.py, covering P-S1-01..28 of the addendum (add more if you find gaps). Detached proofs use the private-environment recipe of addendum §6.6 (private TMUX_TMPDIR, private ATOOLS_LOG_DIR and ATOOLS_SESSION_DIR, stub agent and loginctl first in PATH, behaviour chosen by words in the prompt); without tmux they exit 4 and say so.
+2. Proofs and tests: proof/stage1/*.sh, proof/run_suite_actl_s1.sh, test/actl/test_verify_*.py, test_guards_*.py, test_next_phase3.py, covering P-S1-01..28 of the addendum (add more if you find gaps). Detached proofs use the private-environment recipe of addendum ?6.6 (private TMUX_TMPDIR, private ATOOLS_LOG_DIR and ATOOLS_SESSION_DIR, stub agent and loginctl first in PATH, behaviour chosen by words in the prompt); without tmux they exit 4 and say so.
 3. Synthetic inputs for the tripwire proofs: fixtures/golden/transcripts/ (Cursor-style JSONL transcripts, one clean, one mentioning proofs/ and probe.sh) and fixtures/golden/logs/ (ANSI-laden console logs, one clean, one with an oracle path).
 4. A proof that skills/actl-implementer/SKILL.md (to be written by the implementer) satisfies S1-R8: required instructions present, forbidden instructions (running proof suites, reading oracle paths) absent; grep-based, with the checklist stated in the spec.
 5. expected.d/s1.json mapping each golden case to the expected step, exit code, failing_step and failing_line substring.
@@ -183,19 +183,27 @@ Pre-submission checklist (obey before you submit):
 - Self-sweep the four defect classes before Gate D.
 - Classify by the last FAIL: line. Keep ASSERT, IMPORT, SETUP, and ENV separate. Record the expected class per stand-in.
 - Never print an unconditional OK. Include raw git diff --stat in the evidence bundle.
+
+Defect classes to hunt (each is a blocker if present):
+(1) spies or counters counting os.replace/os.open or similar without restricting to the target path;
+(2) ordering oracles that check fsync/replace order but do not observe that the file was already written;
+(3) a classifier or wrapper that treats rc 0 as PASS while the log has a FAIL: line, or takes a reason from the first OK:/FAIL: line instead of the last FAIL:;
+(4) path containment by substring or startswith instead of canonical resolve plus is_relative_to or equality.
+
+Before you submit, run the full Stage 0 suite on your branch (ACTL_FORKPOINT unset) and attach the counts; tests over a fixture directory must assert union or subset semantics.
 ```
 
 ---
 
-## 5. Prompt C — Stage 2 specification and proofs
+## 5. Prompt C - Stage 2 specification and proofs
 
 Attach: see matrix (C). Paste COMMON BLOCK, then:
 
 ```text
-TASK C: author Stage 2 (paste bridge and promotion) against the accepted INTERFACES.md and addendum §7.9. The golden sprint exists (fixtures/golden/, final and read-only under PB-2): derive everything that depends on its content programmatically from those files and never copy content by hand. Add only new files, and your expectations only in fixtures/golden/expected.d/s2.json (PB-3). Use spec-S0.md as the structural template (ambiguity register ids S2A-n). Reuse the Stage 0 modules (scope.py, seq with state_lock, schemas.validate, layout) exactly as INTERFACES.md lists them (P-S2-16).
+TASK C: author Stage 2 (paste bridge and promotion) against the accepted INTERFACES.md and addendum ?7.9. The golden sprint exists (fixtures/golden/, final and read-only under PB-2): derive everything that depends on its content programmatically from those files and never copy content by hand. Add only new files, and your expectations only in fixtures/golden/expected.d/s2.json (PB-3). Use spec-S0.md as the structural template (ambiguity register ids S2A-n). Reuse the Stage 0 modules (scope.py, seq with state_lock, schemas.validate, layout) exactly as INTERFACES.md lists them (P-S2-16).
 
 Deliverables
-1. spec-S2.md: S2-R1..R12 expanded, including the envelope grammar (addendum §7.5) as a normative section with at least 10 worked examples (good and bad); traceability table with vacuity columns; Ambiguity register; Proposed decisions (O-3 envelope escape, O-9, the exact normalisation rules of S2-R4 step 3, and the sentinel quoting: addendum 7.5 allows optional quotes around the bundle id while the S2-R4 --paste terminator requires them, so propose one form; O-2 is closed, D-26).
+1. spec-S2.md: S2-R1..R12 expanded, including the envelope grammar (addendum ?7.5) as a normative section with at least 10 worked examples (good and bad); traceability table with vacuity columns; Ambiguity register; Proposed decisions (O-3 envelope escape, O-9, the exact normalisation rules of S2-R4 step 3, and the sentinel quoting: addendum 7.5 allows optional quotes around the bundle id while the S2-R4 --paste terminator requires them, so propose one form; O-2 is closed, D-26).
 2. Proofs and tests: proof/stage2/*.sh, proof/run_suite_actl_s2.sh, test/actl/test_envelope*.py etc., covering P-S2-01..16 (add more if needed). Include the truncation property test with a fixed seed.
 3. fixtures/golden/make_responses.sh: builds the good_* responses from the golden spec/key/oracle files, the bad_* and variant_* ones from the good_* ones, and fixtures/golden/turns/<role>-1/ (bundle.json, bundle.txt) whose hash supplies each sentinel; plus fixtures/golden/expected.d/s2.json with the expected single error code, exit code and output hashes for each response.
 4. A proof that the repair prompt (S2-R7) for each bad_* response contains the error code, the path and the nearest candidate where applicable, and no text that the response did not contain.
@@ -208,11 +216,19 @@ Pre-submission checklist (obey before you submit):
 - Self-sweep the four defect classes before Gate D.
 - Classify by the last FAIL: line. Keep ASSERT, IMPORT, SETUP, and ENV separate. Record the expected class per stand-in.
 - Never print an unconditional OK. Include raw git diff --stat in the evidence bundle.
+
+Defect classes to hunt (each is a blocker if present):
+(1) spies or counters counting os.replace/os.open or similar without restricting to the target path;
+(2) ordering oracles that check fsync/replace order but do not observe that the file was already written;
+(3) a classifier or wrapper that treats rc 0 as PASS while the log has a FAIL: line, or takes a reason from the first OK:/FAIL: line instead of the last FAIL:;
+(4) path containment by substring or startswith instead of canonical resolve plus is_relative_to or equality.
+
+Before you submit, run the full Stage 0 suite on your branch (ACTL_FORKPOINT unset) and attach the counts; tests over a fixture directory must assert union or subset semantics.
 ```
 
 ---
 
-## 6. Prompt D — Cross-family challenge (before implementation)
+## 6. Prompt D - Cross-family challenge (before implementation)
 
 Attach: see matrix (D). Paste this (no common block):
 
@@ -226,7 +242,7 @@ The Design, the core document, the addendum, INTERFACES.md, spec-S0/S1/S2.md, al
 CHECKS (do all; report evidence for each)
 1. Traceability: every requirement ID has >= 1 proof; every proof has a requirement; list orphans and gaps. Check specs preserve all IDs and did not weaken any requirement versus the addendum.
 2. Red on base: run every gating suite on a checkout without implementation. Each must exit 1 with FAIL: lines naming missing features, never harness errors. Report outputs.
-3. Vacuity (addendum §10 item 5, first phase): for each suite, build or simulate (a) an empty package, (b) an always-succeed stub, (c) an always-fail stub of the modules it tests, and run it. List every proof that passes where it should fail. If you can, deliver the stand-ins as a small kit (proof/degenerate/ or scripts) so the check can be repeated.
+3. Vacuity (addendum ?10 item 5, first phase): for each suite, build or simulate (a) an empty package, (b) an always-succeed stub, (c) an always-fail stub of the modules it tests, and run it. List every proof that passes where it should fail. If you can, deliver the stand-ins as a small kit (proof/degenerate/ or scripts) so the check can be repeated.
 4. Fixture truth: run proof/stage0/golden_selfcheck.sh and the 0B suite's stub recipe; confirm base red, key green, mutants as declared (avatar_drop survives), bad_* fail exactly where declared.
 5. Conflicts and ambiguity: contradictions between specs, addendum and Design; requirements with two plausible readings that would let an implementation pass the proofs while violating the intent; list each with a concrete counter-example implementation.
 6. Security and robustness: path handling, command execution from model output, secret leakage, environment allowlists, race conditions in seq allocation and in the exit-code file, signal handling in the runner, hook independence of scratch repos.
@@ -242,5 +258,9 @@ Challenger rules (obey these):
 - Set your diff base to the last commit you reviewed. Re-verify your own blockers. Ignore other reviewers' preflight opinions.
 - Before the round, pre-register: blocker definition; materiality (honest but sloppy implementer; oracle-mimicking variants are ADVISORY); frozen advisories; scope = files changed since your last reviewed commit; evidence = concrete counterexample with quoted lines.
 - Record your model as you self-report. Do not substitute a UI label for a self-report.
+
+For every runtime-behavior blocker give the exact commands the Owner can run to reproduce it, and apply the pre-registered rules in the Owner's header (if absent, say so and stop).
+
+Begin the reply with: MODEL: <model>, FAMILY: <family>. End the reply with exactly two lines: FINAL_VERDICT: ACCEPT or REJECT or NOT READY, and BLOCKERS: <count>.
 ```
 
