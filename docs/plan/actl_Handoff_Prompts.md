@@ -177,6 +177,12 @@ Deliverables
 5. expected.d/s1.json mapping each golden case to the expected step, exit code, failing_step and failing_line substring.
 6. In the Ambiguity register flag anything unclear or contradictory in S1-R1..R15; the 2026-10-18 revisions (S1-R2 session_info, S1-R4 out-of-tree oracle staging, S1-R6 argv allowlist, S1-R9 attempt.json) have had no independent review.
 Do not write src/actl/*.py, skills/*, config/*.toml.
+
+Pre-submission checklist (obey before you submit):
+- Observe I/O ordering (fsync/replace/unlink) with strace, not by patching Python functions.
+- Self-sweep the four defect classes before Gate D.
+- Classify by the last FAIL: line. Keep ASSERT, IMPORT, SETUP, and ENV separate. Record the expected class per stand-in.
+- Never print an unconditional OK. Include raw git diff --stat in the evidence bundle.
 ```
 
 ---
@@ -196,6 +202,12 @@ Deliverables
 5. prompts/*.md requirements as a checklist test (S2-R11): required statements present per persona; the output contract is appended from a single file.
 6. In the Ambiguity register flag anything unclear or contradictory in S2-R1..R12; the 2026-10-18 revisions (S2-R4 atomic outbox swap, S2-R5 hermetic patch synthesis, S2-R9 dedup by (kind, parent, sha256), fence="N") have had no independent review.
 Do not write src/actl/*.py or prompts/*.md themselves.
+
+Pre-submission checklist (obey before you submit):
+- Observe I/O ordering (fsync/replace/unlink) with strace, not by patching Python functions.
+- Self-sweep the four defect classes before Gate D.
+- Classify by the last FAIL: line. Keep ASSERT, IMPORT, SETUP, and ENV separate. Record the expected class per stand-in.
+- Never print an unconditional OK. Include raw git diff --stat in the evidence bundle.
 ```
 
 ---
@@ -224,4 +236,11 @@ CHECKS (do all; report evidence for each)
 
 OUTPUT
 A table of findings: id, severity (blocker/major/minor), location (file and line or requirement id), evidence (command and output, or counter-example), suggested fix. Then one verdict per Stage: ready / ready after fixes / not ready, with the blockers listed. Then a log of every command you ran. Do not edit the authors' files.
+
+Challenger rules (obey these):
+- Reproduce a claimed runtime-behavior blocker on the target runtime before any code change. If Owner reproduction fails, the blocker is refuted; do not fix it.
+- Set your diff base to the last commit you reviewed. Re-verify your own blockers. Ignore other reviewers' preflight opinions.
+- Before the round, pre-register: blocker definition; materiality (honest but sloppy implementer; oracle-mimicking variants are ADVISORY); frozen advisories; scope = files changed since your last reviewed commit; evidence = concrete counterexample with quoted lines.
+- Record your model as you self-report. Do not substitute a UI label for a self-report.
 ```
+
