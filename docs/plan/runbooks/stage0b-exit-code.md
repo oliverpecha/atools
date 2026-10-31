@@ -169,7 +169,7 @@ In `kill_session(session_name: str, manual: bool = False) -> int`:
 | `E2_exit_nonzero` | `t_nonzero` | Detached `EXIT7` run writes `7\n` to `e2-7.exit` |
 | `E3_exit_timeout_124` | `t_timeout` | Detached `SLEEP` with `-t 2s` times out and writes `124\n` to `e3-to.exit` |
 | `E4_exit_file_format` | `t_format` | `.exit` is 1 line, matches `^[0-9]+$`, and no `*.exit.tmp` files exist |
-| `E5_runner_removed_exit_kept` | `t_cleanup` | `.run.sh` and `.json` are deleted on exit while `.exit` remains |
+| `E5_runner_removed_exit_kept` | `t_cleanup` | `.run.sh` and `.boot.sh` are deleted on exit while `.exit` and `.json` remain |
 | `E6_stale_exit_replaced` | `t_stale` | Pre-existing `99` in `.exit` and `.exit.tmp` are scrubbed and replaced by `0` |
 | `E7_no_exit_while_running` | `t_running` | `.exit` does not exist while `SLEEP` is running, and exists after `arouter kill` |
 | `E8_kill_records_signal_exit` | `t_kill` | `arouter kill` records integer $\ge 128$ (`143`) in `.exit` |

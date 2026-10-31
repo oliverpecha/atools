@@ -128,8 +128,8 @@ Date: 2026-10-20. Inputs: Design rev. 2, core plan, addendum (wins over core; De
 - Proof: P-S0-26 (`test_p26_interfaces.py`).
 
 ### S0-R16 Exit-code persistence (workstream 0B)
-- S0-R16.1 The generated runner's `cleanup` reads `$?` first (`local ec=$?`), writes the integer plus newline to `<session>.exit.tmp`, `mv -f` onto `<session>.exit`, then removes the runner script and metadata JSON; `trap 'exit 143' TERM`, `'exit 129' HUP`, `'exit 130' INT` exist.
-- S0-R16.2 `.exit` survives runner cleanup, `cleanup_session_metadata()` and stale pruning.
+- S0-R16.1 The generated runner's `cleanup` reads `$?` first (`local ec=$?`), writes the integer plus newline to `<session>.exit.tmp`, `mv -f` onto `<session>.exit`, then removes the runner script and the boot script (the metadata JSON is kept, S0-R16.2); `trap 'exit 143' TERM`, `'exit 129' HUP`, `'exit 130' INT` exist.
+- S0-R16.2 `.exit` and the metadata `.json` survive runner cleanup, `cleanup_session_metadata()` and stale pruning; the latter two remove only `.run.sh`, `.boot.sh` and `.exit.tmp`.
 - S0-R16.3 `spawn_detached_session()` deletes any old `<session>.exit` and `.exit.tmp` before start and when tmux fails to start.
 - S0-R16.4 `kill_session()` waits up to 2 s for the pane processes and then overwrites `.exit` with `143`; if they are not gone it deletes `.exit`.
 - S0-R16.5 `get_exit_path(name) -> Path` and `read_exit_code(name) -> Optional[int]` (a clean non-negative integer, else `None`) in `router.process`.
@@ -162,7 +162,7 @@ Date: 2026-10-20. Inputs: Design rev. 2, core plan, addendum (wins over core; De
 | P-S0-17 | E2 exit 7 | S0-R16.1 | no `.exit` file |
 | P-S0-18 | E3 timeout -> 124 | S0-R16.1 | no `.exit` file |
 | P-S0-19 | E4 one-line integer, no `.tmp` | S0-R16.1 | no `.exit` file |
-| P-S0-20 | E5 runner+json removed, `.exit` kept | S0-R16.1/.2 | no `.exit` file |
+| P-S0-20 | E5 runner script and boot script removed, `.exit` and `.json` kept | S0-R16.1/.2 | no `.exit` file |
 | P-S0-21 | E6 stale `.exit`/`.tmp` replaced | S0-R16.3 | stale `99` survives |
 | P-S0-22 | E7 absent while running, present after kill | S0-R16.1/.4 | never written |
 | P-S0-23 | E8 `arouter kill` records >= 128 | S0-R16.4 | never written |

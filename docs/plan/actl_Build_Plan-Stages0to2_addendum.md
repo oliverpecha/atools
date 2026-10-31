@@ -145,7 +145,7 @@ The spec MUST include at least six independently computed test vectors.
 **S0-R15 Interface freeze.** `src/actl/INTERFACES.md` lists the signatures of `Layout`, `seq.reserve/reconstruct`, `hashing.*`, `schemas.validate`, `scope.parse/validate/match`, `decide_next`, the registry entry points, and the `StepResult`/`ev` shapes. It contains a fenced, machine-readable block (`interfaces.json`: module, name, kind, parameter names and types, return type for every public name). It is the contract for Stages 1 and 2; later changes need the Owner's approval and a note in the file. Proof `P-S0-26` imports the implemented modules and checks that each listed name exists with a compatible signature (parameter names and order, return annotation present).
 
 **S0-R16 Exit-code persistence (workstream 0B).** In `src/router/process.py` only:
-1. The generated runner's `cleanup` function reads `$?` as its **first statement** (`local ec=$?`), writes it to a temp file in the same directory, `mv -f`s that onto `<METADATA_DIR>/<session>.exit`, and only then removes the runner script and the metadata JSON. The file holds the integer and a newline. The runner also defines `trap 'exit 143' TERM`, `trap 'exit 129' HUP` and `trap 'exit 130' INT`, because a bare EXIT trap records `0` after an external SIGTERM (F16). These traps run only after the foreground child has ended.
+1. The generated runner's `cleanup` function reads `$?` as its **first statement** (`local ec=$?`), writes it to a temp file in the same directory, `mv -f`s that onto `<METADATA_DIR>/<session>.exit`, and only then removes the runner script and the boot script (the metadata JSON is kept, item 2). The file holds the integer and a newline. The runner also defines `trap 'exit 143' TERM`, `trap 'exit 129' HUP` and `trap 'exit 130' INT`, because a bare EXIT trap records `0` after an external SIGTERM (F16). These traps run only after the foreground child has ended.
 2. The runner does not delete `.exit` or `.json` (kept for historical `asessions` name lookup); `cleanup_session_metadata()` and the stale-artifact pruning in `get_running_sessions()` only remove ephemeral runner files (`.run.sh`, `.boot.sh`, `.exit.tmp`).
 3. `spawn_detached_session()` deletes an existing `<session>.exit` and `<session>.exit.tmp` before starting (next to where it unlinks the old log) and also when the tmux start fails.
 4. `kill_session()`, after it has killed the pane processes, waits (at most 2 s) until they are gone and then **unconditionally overwrites** `<session>.exit` with `143` (atomic temp file plus rename). The overwrite is safe because the killed runner can no longer write.
@@ -172,7 +172,7 @@ Meanings: `0` success; `124`/`137` watchdog; `127` missing CLI; `129`/`130`/`143
 | P-S0-13 | `S0-R9`: with the real global hook installed, building the golden repo in a `mktemp -d` directory succeeds | integration |
 | P-S0-14 | `S0-R13`: a dummy `cmd_*.py` and `next_rules/*.py` are discovered without editing core files | unit |
 | P-S0-15 | `S0-R14`: the fragment loader merges `base`, `s1`, `s2` | unit |
-| P-S0-16..25 | `S0-R16`: the ten checks `E1`–`E10` of `proof/run_suite_exit_code.sh` (§5.9): exit `0`, nonzero exit, timeout `124`, file format (one integer line, no `.tmp` left), runner and metadata removed while `.exit` stays, stale file replaced, no `.exit` while running, `arouter kill` records 129, 130 or 143 (exact 143 asserted by the pytest `test_kill_overwrites_129_with_143`), `read_exit_code` helper, runner signalled from outside never records `0` | private tmux server, stub `agent` and `loginctl` |
+| P-S0-16..25 | `S0-R16`: the ten checks `E1`–`E10` of `proof/run_suite_exit_code.sh` (§5.9): exit `0`, nonzero exit, timeout `124`, file format (one integer line, no `.tmp` left), runner script and boot script removed while `.exit` and `.json` stay, stale file replaced, no `.exit` while running, `arouter kill` records 129, 130 or 143 (exact 143 asserted by the pytest `test_kill_overwrites_129_with_143`), `read_exit_code` helper, runner signalled from outside never records `0` | private tmux server, stub `agent` and `loginctl` |
 | P-S0-26 | `S0-R15`: `INTERFACES.md` conformance (signature introspection against the machine-readable block) | unit |
 
 ### 5.6 Exit criteria
@@ -226,6 +226,7 @@ The reference is a starting point; the proof suite is normative. In `src/router/
 ```python
     exit_path = METADATA_DIR / f"{session_name}.exit"
     exit_tmp = METADATA_DIR / f"{session_name}.exit.tmp"
+    boot_path = METADATA_DIR / f"{session_name}.boot.sh"
 ```
 
 and in the generated script (doubled braces because the template is an f-string) replace `cleanup` and add the signal traps:
@@ -234,7 +235,7 @@ and in the generated script (doubled braces because the template is an f-string)
 cleanup() {{
     local ec=$?
     printf '%s\n' "$ec" > {shlex.quote(str(exit_tmp))} && mv -f {shlex.quote(str(exit_tmp))} {shlex.quote(str(exit_path))}
-    rm -f {shlex.quote(str(runner_path))} {shlex.quote(str(meta_path))}
+    rm -f {shlex.quote(str(runner_path))} {shlex.quote(str(boot_path))}
 }}
 trap cleanup EXIT
 trap 'exit 143' TERM

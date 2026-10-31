@@ -83,7 +83,7 @@ Manual patch application through web chats is error-prone, hallucination-heavy a
 | Working directory | Caller's cwd (`tmux -c`) | same | Caller's cwd |
 | Log | `<LOGS>/<s>.log` | same | Terminal / caller's redirect |
 
-Interactive Cursor runs are tmux-backed too, and `asessions` does show running sessions (§4D). A detached run's runner removes itself (`trap cleanup EXIT`) and its metadata; the tmux session self-destructs (`remain-on-exit off`). The console log stays.
+Interactive Cursor runs are tmux-backed too, and `asessions` does show running sessions (§4D). A detached run's runner removes itself (`trap cleanup EXIT`) and its boot script (the metadata JSON is kept); the tmux session self-destructs (`remain-on-exit off`). The console log stays.
 
 "Async" works as shorthand; the precise term is **detached** (background) execution, since "async" also means asynchronous I/O.
 
@@ -245,7 +245,7 @@ cat "${ATOOLS_SESSION_DIR:-$HOME/.cursor/sessions}/$S.exit"   # missing file = s
 
 ### G. Cleanup scope
 
-- The runner script and metadata JSON remove themselves.
+- The runner script and the boot script remove themselves; the metadata JSON is kept for historical `asessions` lookup.
 - `asessions rm` removes transcripts (`~/.cursor/projects/*/agent-transcripts/*`) and chat/SQLite records (`~/.cursor/chats/*/*`) only. It cannot map a UUID to a session name, so it does **not** remove `<LOGS>/<session>.log` (or `.exit`).
 - Prune console logs yourself, for example `find ~/.cursor/logs -name '*.log' -mtime +14 -delete`; `actl` will own this for sessions it dispatches.
 
