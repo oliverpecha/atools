@@ -12,8 +12,12 @@ from sessions.reader import (
     enrich_meta_from_transcript,
     format_pretty_utc,
     format_table_utc,
+    format_table_clock,
+    display_model,
     parse_embedded_timestamp,
     clean_text,
+    load_all_session_names,
+    find_session_name,
 )
 from sessions.renderers import format_inline_md, render_markdown
 
@@ -82,10 +86,11 @@ def format_tool(name: str, args) -> str:
         return f"{C.CYAN}⚙️ {name}{C.RESET}: {', '.join(items)}"
     return f"{C.CYAN}⚙️ {name}{C.RESET}: {str(args)[:70]}"
 
-def show_session(target_uuid: str, summary_only: bool = False) -> None:
-    fpath, full_id = resolve_session_path(target_uuid)
+def show_session(target_uuid: str, summary_only: bool = False, name_only: bool = False) -> None:
+    fpath, full_id = resolve_session_path(target_uuid, name_only=name_only)
     if not fpath:
-        print(f"Error: Session '{target_uuid}' not found.")
+        kind = "name" if name_only else "id/name"
+        print(f"Error: Session {kind} '{target_uuid}' not found.")
         sys.exit(1)
 
     meta = get_session_meta(full_id)
@@ -241,15 +246,19 @@ def list_sessions() -> None:
     if not files:
         print("No Cursor Agent sessions found.")
         return
-    print("\n" + "=" * 116)
-    print(f" {'#':<4} {'SESSION ID':<10} {'DATE / TIME (UTC)':<24} {'MODEL DISPATCHED':<22} {'DURATION':<10} {'QUERY / INTENT'}")
-    print("=" * 116)
+    session_records = load_all_session_names()
+    print("\n" + "=" * 130)
+    print(f" {'#':<4} {'SESSION ID':<10} {'NAME':<18} {'DURATION':<8} {'TIME':<6} {'DATE':<11} {'MODEL':<16} {'QUERY / INTENT'}")
+    print("=" * 130)
     for idx, p in enumerate(files, 1):
         uid = Path(p).parent.name[:8]
         meta = get_session_meta(uid)
         meta = enrich_meta_from_transcript(meta, p)
-        dt_str = format_table_utc(meta["created_ms"]) if meta["created_ms"] else "N/A"
+        created = meta.get("created_ms")
+        clock_str = format_table_clock(created) if created else "N/A"
+        date_str = format_table_utc(created) if created else "N/A"
         query = "N/A"
+        query_full = "N/A"
         try:
             with open(p, "r", encoding="utf-8") as f:
                 for line in f:
@@ -257,12 +266,19 @@ def list_sessions() -> None:
                     if entry.get("role") in ("user", "human"):
                         cleaned = clean_text(entry.get("message", entry.get("content", {})))
                         if cleaned:
+                            query_full = cleaned.replace("\n", " ").strip()
                             query = (cleaned[:38] + "..") if len(cleaned) > 38 else cleaned
                             break
         except Exception:
             pass
-        print(f" {idx:<4} [{uid}]   {dt_str:<24} {meta['model']:<22} {meta['duration']:<10} {query}")
-    print("=" * 116)
+        session_name = find_session_name(meta, query_full, session_records)
+        name_disp = (session_name or uid)[:16]
+        model_disp = display_model(meta.get("model", "-"))[:14]
+        print(
+            f" {idx:<4} [{uid}]   {name_disp:<18} {meta['duration']:<8} {clock_str:<6} "
+            f"{date_str:<11} {model_disp:<16} {query}"
+        )
+    print("=" * 130)
     print("💡 Run 'asessions <uuid>' to view full execution transcript.")
     print("💡 Run 'asessions <uuid> --summary' for metadata and token economics.")
     print("💡 Run 'asessions rm <uuid...>' to delete test sessions.\n")
@@ -270,13 +286,15 @@ def list_sessions() -> None:
 def get_all_history_records():
     files = get_unique_session_files()
     records = []
+    session_records = load_all_session_names()
     for idx, p in enumerate(files, 1):
         uid = Path(p).parent.name[:8]
         full_id = Path(p).parent.name
         meta = get_session_meta(uid)
         meta = enrich_meta_from_transcript(meta, p)
-        dt_str = format_table_utc(meta["created_ms"]) if meta.get("created_ms") else "N/A"
-        date_short = dt_str[:12].strip() if dt_str != "N/A" else "N/A"
+        created = meta.get("created_ms")
+        clock_str = format_table_clock(created) if created else "N/A"
+        date_str = format_table_utc(created) if created else "N/A"
         query = "N/A"
         try:
             with open(p, "r", encoding="utf-8") as f:
@@ -289,12 +307,15 @@ def get_all_history_records():
                             break
         except Exception:
             pass
+        session_name = find_session_name(meta, query, session_records)
         records.append({
             "idx": idx,
             "uuid": uid,
+            "name": session_name or uid,
             "full_id": full_id,
-            "date": date_short,
-            "model": meta.get("model", "-")[:16],
+            "clock": clock_str,
+            "date": date_str,
+            "model": display_model(meta.get("model", "-"))[:16],
             "duration": meta.get("duration", "-"),
             "query": query,
         })
@@ -427,13 +448,13 @@ def interactive_explorer() -> int:
                         is_sel = (idx == selected_idx)
                         prefix = f" {C.CYAN}❯{C.RESET} " if is_sel else "   "
                         color = C.GREEN if is_sel else C.RESET
-                        name_tag = f"[{a['session'][:22]}]"
+                        name_tag = a["session"][:22]
                         tier_str = a.get("tier", "-")[:13]
                         elapsed_str = a.get("elapsed", "-")[:7]
                         p_text = a.get("prompt", "")
                         p_disp = (p_text[:38] + "..") if len(p_text) > 38 else (p_text if p_text else "(running)")
                         line = (
-                            f"{prefix}🟢 {color}{name_tag:<24}{C.RESET}  "
+                            f"{prefix}🟢 {color}{name_tag:<22}{C.RESET}  "
                             f"{C.YELLOW}{tier_str:<14}{C.RESET}  "
                             f"{elapsed_str:<8}  "
                             f'\"{p_disp}\"'
@@ -450,16 +471,17 @@ def interactive_explorer() -> int:
                         is_sel = (item_idx == selected_idx)
                         prefix = f" {C.CYAN}❯{C.RESET} " if is_sel else "   "
                         color = C.BOLD if is_sel else C.RESET
-                        uid_tag = f"[{r['uuid'][:8]}]"
-                        date_str = r['date'][:11]
-                        model_str = r.get("model", "-")[:13]
+                        name_tag = r.get("name", r["uuid"])[:16]
                         dur_str = r.get("duration", "-")[:7]
+                        clock_str = r.get("clock", "N/A")[:5]
+                        date_str = r.get("date", "N/A")[:10]
+                        model_str = display_model(r.get("model", "-"))[:13]
                         q_text = r.get("query", "")
-                        q_disp = (q_text[:38] + "..") if len(q_text) > 38 else q_text
+                        q_disp = (q_text[:36] + "..") if len(q_text) > 36 else q_text
                         line = (
-                            f"{prefix}⚪ {color}{uid_tag:<11}{C.RESET}{C.GRAY}{date_str:<13}{C.RESET}  "
-                            f"{C.CYAN}{model_str:<14}{C.RESET}  "
-                            f"{dur_str:<8}  "
+                            f"{prefix}⚪ {color}{name_tag:<16}{C.RESET} {dur_str:<7} "
+                            f"{C.GRAY}{clock_str:<5}{C.RESET} {C.GRAY}{date_str:<10}{C.RESET} "
+                            f"{C.CYAN}{model_str:<6}{C.RESET} "
                             f'\"{q_disp}\"'
                         )
                         buf.append(line)
@@ -511,16 +533,17 @@ def interactive_explorer() -> int:
                         is_sel = (real_idx == selected_idx)
                         prefix = f" {C.CYAN}❯{C.RESET} " if is_sel else "   "
                         color = C.BOLD if is_sel else C.RESET
-                        uid_tag = f"[{r['uuid'][:8]}]"
-                        date_str = r['date'][:11]
-                        model_str = r.get("model", "-")[:13]
+                        name_tag = r.get("name", r["uuid"])[:16]
                         dur_str = r.get("duration", "-")[:7]
+                        clock_str = r.get("clock", "N/A")[:5]
+                        date_str = r.get("date", "N/A")[:10]
+                        model_str = display_model(r.get("model", "-"))[:13]
                         q_text = r.get("query", "")
-                        q_disp = (q_text[:38] + "..") if len(q_text) > 38 else q_text
+                        q_disp = (q_text[:36] + "..") if len(q_text) > 36 else q_text
                         line = (
-                            f"{prefix}⚪ {color}{uid_tag:<11}{C.RESET}{C.GRAY}{date_str:<13}{C.RESET}  "
-                            f"{C.CYAN}{model_str:<14}{C.RESET}  "
-                            f"{dur_str:<8}  "
+                            f"{prefix}⚪ {color}{name_tag:<16}{C.RESET} {dur_str:<7} "
+                            f"{C.GRAY}{clock_str:<5}{C.RESET} {C.GRAY}{date_str:<10}{C.RESET} "
+                            f"{C.CYAN}{model_str:<6}{C.RESET} "
                             f'\"{q_disp}\"'
                         )
                         buf.append(line)
@@ -640,13 +663,15 @@ def print_sessions_help() -> None:
 CURSOR AGENT SESSIONS (asessions) - Help & Telemetry Reference
 ======================================================================
 Usage: asessions [options]
-       asessions <session_id | row_#> [--summary]
-       asessions rm [-f] [-n] <session_id | row_#> [session_id...]
+       asessions <session_id | name | row_#> [--summary]
+       asessions -n|--name <session_name> [--summary]
+       asessions rm [-f] [--dry-run] <session_id | row_#> [session_id...]
 
 Commands & Modes:
   asessions                     Launch interactive workspace explorer
   asessions --list, -l          Display static session history table
-  asessions <id | #>            View full formatted dialogue & tool calls
+  asessions <id | name | #>     View full formatted dialogue & tool calls
+  asessions -n <name>           View transcript for an arouter session name
   asessions <id | #> --summary  View metadata, duration, and token economics
   asessions rm <id | #...>      Delete session transcripts and sqlite records
   asessions --help, -h          Show this help overview
@@ -658,8 +683,9 @@ Interactive Explorer Controls:
   [q] / [Ctrl+C]                Quit explorer and return to shell prompt
 
 Options:
+  -n, --name <tag>              Resolve by arouter session name (skip UUID match)
   -f, --force                   Bypass confirmation prompt on delete
-  -n, --dry-run                 Preview files to be deleted without removing
+  --dry-run                     Preview files to be deleted without removing (rm only)
 ======================================================================
 """
     print(help_text.strip())
@@ -691,22 +717,55 @@ def main() -> None:
                 if a in ("-f", "--force"):
                     force = True
                 elif a in ("-n", "--dry-run"):
+                    # Keep -n as dry-run under rm for backward compatibility.
                     dry_run = True
                 else:
                     targets.append(a)
             if not targets:
-                print("Usage: asessions rm [-f] [-n] <session_id|#_index> [session_id...]")
+                print("Usage: asessions rm [-f] [--dry-run|-n] <session_id|#_index> [session_id...]")
                 sys.exit(1)
             delete_sessions(targets, dry_run=dry_run, force=force)
             sys.exit(0)
 
-        summary_flag = any(a in ("--summary", "-s", "summary") for a in args)
-        target = next((a for a in args if not a.startswith("-") and a != "summary"), None)
+        summary_flag = False
+        name_only = False
+        name_target = None
+        positionals = []
+        i = 0
+        while i < len(args):
+            a = args[i]
+            if a in ("--summary", "-s", "summary"):
+                summary_flag = True
+                i += 1
+                continue
+            if a in ("-n", "--name"):
+                if i + 1 >= len(args) or args[i + 1].startswith("-"):
+                    print("Usage: asessions -n|--name <session_name> [--summary]")
+                    sys.exit(1)
+                name_only = True
+                name_target = args[i + 1]
+                i += 2
+                continue
+            if a.startswith("--name="):
+                name_only = True
+                name_target = a.split("=", 1)[1]
+                if not name_target:
+                    print("Usage: asessions --name=<session_name> [--summary]")
+                    sys.exit(1)
+                i += 1
+                continue
+            if a.startswith("-"):
+                print(f"Error: Unknown option '{a}'.")
+                sys.exit(1)
+            positionals.append(a)
+            i += 1
+
+        target = name_target if name_only else (positionals[0] if positionals else None)
         if not target:
             list_sessions()
             sys.exit(0)
 
-        show_session(target, summary_only=summary_flag)
+        show_session(target, summary_only=summary_flag, name_only=name_only)
     except KeyboardInterrupt:
         sys.exit(0)
 

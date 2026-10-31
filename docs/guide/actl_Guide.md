@@ -303,7 +303,7 @@ Allowlist, denylist, and the `--auto-review` classifier for the rest. Re-run `./
 | Router | `bin/arouter` → `~/.local/bin`, `/usr/local/bin` | Tiers, engines, watchdog, three execution paths, process commands |
 | Session runtime | `src/router/process.py` | Runner generation, tmux spawn, ps/attach/logs/kill, metadata, linger |
 | Runner scripts | `<SESSIONS>/<s>.run.sh`, `<SESSIONS>/<s>.boot.sh` | Ephemeral; remove themselves (`boot.sh` execs `run.sh`) |
-| Session metadata | `<SESSIONS>/<s>.json` | Tier, model, engine, start time, prompt, watchdog; removed on exit |
+| Session metadata | `<SESSIONS>/<s>.json` | Tier, model, engine, start time, prompt, watchdog; kept after exit for `asessions` history (removed by `asessions rm`) |
 | Exit status | `<SESSIONS>/<s>.exit` | Integer exit status (Stage 0B, S0-R16); survives cleanup; not removed by `asessions rm` |
 | Console logs | `<LOGS>/<s>.log` | Raw PTY capture; not removed by `asessions rm` |
 | Tier entrypoints | `/usr/local/bin/{acheap,abalanced,asmart}` | Wrappers with `--help`, delegating to `arouter <tier>` |

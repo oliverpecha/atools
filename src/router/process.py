@@ -146,18 +146,15 @@ def load_session_metadata(session_name: str) -> Optional[Dict[str, Any]]:
 
 
 def cleanup_session_metadata(session_name: str) -> None:
-    meta_path = get_metadata_path(session_name)
-    try:
-        if meta_path.exists():
-            meta_path.unlink()
-    except Exception:
-        pass
-    boot_path = _resolve_metadata_dir() / f"{session_name}.boot.sh"
-    try:
-        if boot_path.exists():
-            boot_path.unlink()
-    except Exception:
-        pass
+    """Remove ephemeral runner artifacts. Keep <.json> and <.exit> for history."""
+    meta_dir = _resolve_metadata_dir()
+    for suffix in (".run.sh", ".boot.sh", ".exit.tmp"):
+        path = meta_dir / f"{session_name}{suffix}"
+        try:
+            if path.exists():
+                path.unlink()
+        except Exception:
+            pass
 
 
 def list_active_tmux_sessions() -> Dict[str, float]:
@@ -205,19 +202,23 @@ def get_running_sessions() -> List[Dict[str, Any]]:
     now = time.time()
     results = []
 
-    # Clean up stale metadata files (never delete .exit)
+    # Clean stale runner artifacts only — keep <.json> / <.exit> for asessions history.
     meta_dir = _resolve_metadata_dir()
     if meta_dir.exists():
-        for meta_file in meta_dir.glob("*.json"):
-            sess_name = meta_file.stem
-            if sess_name not in active_tmux:
-                try:
-                    meta_file.unlink()
-                    boot_file = meta_file.with_name(f"{sess_name}.boot.sh")
-                    if boot_file.exists():
-                        boot_file.unlink()
-                except Exception:
-                    pass
+        for pattern in ("*.run.sh", "*.boot.sh", "*.exit.tmp"):
+            for artifact in meta_dir.glob(pattern):
+                name = artifact.name
+                if pattern == "*.run.sh":
+                    sess_name = name[: -len(".run.sh")]
+                elif pattern == "*.boot.sh":
+                    sess_name = name[: -len(".boot.sh")]
+                else:
+                    sess_name = name[: -len(".exit.tmp")]
+                if sess_name not in active_tmux:
+                    try:
+                        artifact.unlink()
+                    except Exception:
+                        pass
 
     for sess_name, created_ts in active_tmux.items():
         meta = load_session_metadata(sess_name)
@@ -272,6 +273,80 @@ ANSI_SANITIZE_RE = re.compile(
     r'|\x1b\](?:10|11|12);\?[^\x07\x1b]*(?:\x07|\x1b\\)'
     r'|\x1b\[\?1004[hl]'
 )
+
+
+def handle_post_session_flow(session_name: str) -> None:
+    """
+    Renders completion banner: 'Session <name> / <sha> finished.'
+    Dumps final assistant message, and presents the log prompt.
+    """
+    import termios
+    import tty
+
+    from core.terminal import C
+
+    sha = None
+    final_msg = None
+    try:
+        from sessions.reader import get_session_completion_and_sha
+        sha, final_msg = get_session_completion_and_sha(session_name)
+    except Exception:
+        pass
+
+    # Prioritize sha over session_name for asessions command
+    target_cmd_id = sha if sha else session_name
+
+    # Header banner without quotes; format: Session <name> / <sha> finished.
+    print("\n" + "=" * 77)
+    if session_name and sha and session_name != sha:
+        print(f"✅ [arouter] Session {session_name} / {sha} finished.")
+    elif sha:
+        print(f"✅ [arouter] Session {sha} finished.")
+    else:
+        print(f"✅ [arouter] Session {session_name} finished.")
+    print("─" * 77)
+
+    if final_msg:
+        print(f"{C.BOLD}{C.CYAN}🤖 [FINAL RESULT]{C.RESET}")
+        for line in final_msg.splitlines():
+            print(f"  {line}")
+        print("─" * 77)
+
+    # Non-interactive / pipe guard
+    if not (sys.stdin.isatty() and sys.stdout.isatty()):
+        print(f"If you change your mind, you may run asessions {target_cmd_id}\n")
+        return
+
+    sys.stdout.write(f"{C.BOLD}Do you want to see complete session log? Enter or escape{C.RESET} ")
+    sys.stdout.flush()
+
+    selected_action = "escape"
+    fd = sys.stdin.fileno()
+    old_attr = termios.tcgetattr(fd)
+    try:
+        tty.setcbreak(fd)
+        ch = sys.stdin.read(1)
+        if ch in ("\r", "\n", "y", "Y"):
+            selected_action = "enter"
+        elif ch == "\x1b":
+            # Drain trailing escape sequence if arrow/meta key was sent
+            if select.select([sys.stdin], [], [], 0.05)[0]:
+                sys.stdin.read(2)
+            selected_action = "escape"
+    except (KeyboardInterrupt, Exception):
+        selected_action = "escape"
+    finally:
+        termios.tcsetattr(fd, termios.TCSADRAIN, old_attr)
+
+    sys.stdout.write("\n")
+
+    if selected_action == "enter":
+        try:
+            subprocess.run(["asessions", target_cmd_id])
+        except Exception:
+            subprocess.run([sys.executable, "-m", "sessions.cli", target_cmd_id])
+    else:
+        print(f"\nIf you change your mind, you may run asessions {target_cmd_id}\n")
 
 
 def stream_session(session_name: str, watchdog_timeout: str = "", kill_grace: str = "3s") -> int:
@@ -363,16 +438,22 @@ def stream_session(session_name: str, watchdog_timeout: str = "", kill_grace: st
                                         sys.stdout.write(cleaned)
                                         sys.stdout.flush()
                                 set_title("")
-                                print("\n" + "─" * 77)
+                                # Restore cooked tty before interactive post-flow / asessions.
+                                if old_stdin_attr is not None and fd is not None:
+                                    try:
+                                        termios.tcsetattr(fd, termios.TCSADRAIN, old_stdin_attr)
+                                        old_stdin_attr = None
+                                    except Exception:
+                                        pass
                                 try:
                                     content = log_path.read_text(errors="replace")
                                     if "[TIMEOUT]" in content:
-                                        print(f"🚨 [TIMEOUT] Execution exceeded watchdog limit of {watchdog} and was terminated.")
-                                    else:
-                                        print(f"✅ [arouter] Session \"{session_name}\" finished.")
+                                        print(f"\n🚨 [TIMEOUT] Execution exceeded watchdog limit of {watchdog} and was terminated.")
                                 except Exception:
-                                    print(f"✅ [arouter] Session \"{session_name}\" finished.")
-                                return 0
+                                    pass
+                                handle_post_session_flow(session_name)
+                                exit_code = read_exit_code(session_name)
+                                return exit_code if exit_code is not None else 0
                             if fd is not None:
                                 try:
                                     r_wait, _, _ = select.select([fd], [], [], 0.03)
@@ -473,7 +554,10 @@ def attach_session(session_name: str, force_tmux: bool = False) -> int:
         sys.stderr.write(f"🚨 [ERROR] No active tmux session found named '{session_name}'.\n")
         return 1
     if force_tmux:
-        os.execvp("tmux", ["tmux", "attach-session", "-t", session_name])
+        res = subprocess.run(["tmux", "attach-session", "-t", session_name])
+        if session_name not in list_active_tmux_sessions():
+            handle_post_session_flow(session_name)
+        return res.returncode
     return stream_session(session_name)
 
 
@@ -622,7 +706,8 @@ set -uo pipefail
 cleanup() {{
     local ec=$?
     printf '%s\\n' "$ec" > {shlex.quote(str(exit_tmp))} && mv -f {shlex.quote(str(exit_tmp))} {shlex.quote(str(exit_path))}
-    rm -f {shlex.quote(str(runner_path))} {shlex.quote(str(meta_path))} {shlex.quote(str(boot_path))}
+    # Keep {shlex.quote(str(meta_path))} and {shlex.quote(str(exit_path))} for historical asessions lookup.
+    rm -f {shlex.quote(str(runner_path))} {shlex.quote(str(boot_path))} {shlex.quote(str(exit_tmp))}
 }}
 trap cleanup EXIT
 trap 'exit 143' TERM

@@ -1,8 +1,10 @@
 import os
+import re
 import glob
+import json
 import shutil
 from pathlib import Path
-from typing import List, Tuple, Optional
+from typing import List, Tuple, Optional, Dict, Any
 from core.config import TRANSCRIPTS_GLOB
 
 def get_unique_session_files() -> List[str]:
@@ -14,12 +16,124 @@ def get_unique_session_files() -> List[str]:
             seen[uid] = f
     return list(seen.values())
 
-def resolve_session_path(target: str) -> Tuple[Optional[str], Optional[str]]:
+def _session_meta_dir() -> str:
+    return os.environ.get("ATOOLS_SESSION_DIR") or os.path.expanduser("~/.cursor/sessions")
+
+def _first_user_query(fpath: str) -> str:
+    from sessions.reader import clean_text
+    try:
+        with open(fpath, "r", encoding="utf-8") as f:
+            for line in f:
+                try:
+                    entry = json.loads(line)
+                except Exception:
+                    continue
+                if entry.get("role") in ("user", "human"):
+                    cleaned = clean_text(entry.get("message", entry.get("content", {})))
+                    if cleaned:
+                        return cleaned.replace("\n", " ").strip()
+    except Exception:
+        pass
+    return ""
+
+def _prompt_from_run_script(session_name: str) -> str:
+    run_path = Path(_session_meta_dir()) / f"{session_name}.run.sh"
+    if not run_path.is_file():
+        return ""
+    try:
+        text = run_path.read_text(encoding="utf-8", errors="ignore")
+    except Exception:
+        return ""
+    patterns = (
+        r"cursor-agent\.sh\s+\S+\s+'((?:\\'|[^'])*)'",
+        r"cursor-agent\.sh\s+\S+\s+\"((?:\\\"|[^\"])*)\"",
+        r"agent(?:\.sh)?\s+\S+\s+'((?:\\'|[^'])*)'",
+    )
+    for pat in patterns:
+        m = re.search(pat, text)
+        if m:
+            return m.group(1).replace("\\'", "'").replace('\\"', '"').strip()
+    return ""
+
+def _match_transcript_for_record(rec: Dict[str, Any], files: List[str]) -> Tuple[Optional[str], Optional[str]]:
+    from sessions.reader import get_session_meta, enrich_meta_from_transcript
+
+    prompt = (rec.get("prompt") or "").strip()
+    start_time = rec.get("start_time")
+
+    if prompt:
+        for p in files:
+            query = _first_user_query(p)
+            if query and (prompt.startswith(query[:30]) or query.startswith(prompt[:30])):
+                return p, Path(p).parent.name
+
+    if start_time:
+        best = None
+        best_delta = 30.0
+        for p in files:
+            uid = Path(p).parent.name[:8]
+            meta = enrich_meta_from_transcript(get_session_meta(uid), p)
+            created_ms = meta.get("created_ms")
+            if not created_ms:
+                continue
+            delta = abs((created_ms / 1000.0) - float(start_time))
+            if delta < best_delta:
+                best_delta = delta
+                best = p
+        if best:
+            return best, Path(best).parent.name
+
+    return None, None
+
+def resolve_session_by_name(name: str, files: Optional[List[str]] = None) -> Tuple[Optional[str], Optional[str]]:
+    """Resolve an arouter -n session name to a Cursor transcript path."""
+    from sessions.reader import load_all_session_names
+
+    clean = (name or "").strip()
+    if not clean:
+        return None, None
+
+    files = files if files is not None else get_unique_session_files()
+    if not files:
+        return None, None
+
+    records = load_all_session_names()
+    exact = [r for r in records if (r.get("session") or "") == clean]
+    if exact:
+        return _match_transcript_for_record(exact[0], files)
+
+    prefix = [r for r in records if (r.get("session") or "").startswith(clean)]
+    if len(prefix) == 1:
+        return _match_transcript_for_record(prefix[0], files)
+
+    # Leftover runner script after JSON cleanup still carries the prompt.
+    run_prompt = _prompt_from_run_script(clean)
+    if run_prompt:
+        return _match_transcript_for_record(
+            {"session": clean, "prompt": run_prompt, "start_time": None},
+            files,
+        )
+
+    # Direct metadata file named after the session even if 'session' field differs.
+    meta_path = Path(_session_meta_dir()) / f"{clean}.json"
+    if meta_path.is_file():
+        try:
+            rec = json.loads(meta_path.read_text(encoding="utf-8"))
+            return _match_transcript_for_record(rec, files)
+        except Exception:
+            pass
+
+    return None, None
+
+def resolve_session_path(target: str, name_only: bool = False) -> Tuple[Optional[str], Optional[str]]:
     files = get_unique_session_files()
     if not files:
         return None, None
 
     clean = target.strip()
+    if name_only:
+        return resolve_session_by_name(clean, files=files)
+
     if clean.isdigit():
         idx = int(clean)
         if 1 <= idx <= len(files):
@@ -35,7 +149,8 @@ def resolve_session_path(target: str) -> Tuple[Optional[str], Optional[str]]:
     if matches:
         return matches[0], Path(matches[0]).parent.name
 
-    return None, None
+    # No UUID collision — try arouter session name.
+    return resolve_session_by_name(clean, files=files)
 
 def delete_sessions(targets: List[str], dry_run: bool = False, force: bool = False) -> int:
     """
@@ -94,6 +209,9 @@ def delete_sessions(targets: List[str], dry_run: bool = False, force: bool = Fal
             print("Aborted.")
             return 0
 
+    # Resolve arouter names before transcripts disappear so preserved <.json> can be removed.
+    names_to_drop = _arouter_names_for_uuids(resolved_ids)
+
     deleted = 0
     for short, d, _ in all_target_dirs:
         try:
@@ -104,5 +222,58 @@ def delete_sessions(targets: List[str], dry_run: bool = False, force: bool = Fal
         except Exception as e:
             print(f"⚠️ Error deleting {d}: {e}")
 
+    meta_deleted = _delete_arouter_metadata_names(names_to_drop)
+    if meta_deleted:
+        print(f"🗑️  Removed {meta_deleted} arouter metadata artifact(s).")
+
     print(f"\n✅ Cleaned {deleted} directories ({total_bytes / (1024 * 1024):.2f} MB freed).")
     return deleted
+
+
+def _arouter_names_for_uuids(resolved_ids: set) -> set:
+    from sessions.reader import (
+        load_all_session_names,
+        find_session_name,
+        get_session_meta,
+        enrich_meta_from_transcript,
+    )
+
+    wanted = {uid.lower() for uid in resolved_ids}
+    wanted_shorts = {uid[:8].lower() for uid in resolved_ids}
+    names_to_drop = set()
+
+    records = load_all_session_names()
+    for p in get_unique_session_files():
+        full_id = Path(p).parent.name
+        short = full_id[:8].lower()
+        if short not in wanted_shorts and full_id.lower() not in wanted:
+            continue
+        meta = enrich_meta_from_transcript(get_session_meta(short), p)
+        query = _first_user_query(p)
+        name = find_session_name(meta, query, records)
+        if name:
+            names_to_drop.add(name)
+
+    # Direct name targets (asessions rm <arouter-name>).
+    for uid in resolved_ids:
+        clean = uid.strip()
+        if (Path(_session_meta_dir()) / f"{clean}.json").is_file():
+            names_to_drop.add(clean)
+
+    return names_to_drop
+
+
+def _delete_arouter_metadata_names(names_to_drop: set) -> int:
+    removed = 0
+    meta_dir = Path(_session_meta_dir())
+    for name in sorted(names_to_drop):
+        for suffix in (".json", ".exit", ".exit.tmp", ".run.sh", ".boot.sh"):
+            path = meta_dir / f"{name}{suffix}"
+            try:
+                if path.exists():
+                    path.unlink()
+                    removed += 1
+                    print(f"🗑️  Deleted: {path}")
+            except Exception as e:
+                print(f"⚠️ Error deleting {path}: {e}")
+    return removed
