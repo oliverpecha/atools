@@ -2,6 +2,7 @@
 # Authored-by: Claude Sonnet 5.5 (Anthropic; accessed via the Perplexity web UI; Owner-attested 2026-10-20), model family: Claude
 # P-S0-02 (S0-R2): additive-change rule. Env: ACTL_FORK_POINT (default: pin commit or git merge-base HEAD main),
 # ACTL_WORKSTREAM=0A|0B|integration, ACTL_REPO (repo under test). Exit 0 pass, 1 red, 4 environment.
+# D-52 maintenance lane: existing atools tooling paths (see is_maintenance_lane_path) may be modified, deleted or renamed away in integration mode; the Owner-run PB-5 list is the control.
 set -uo pipefail
 THIS_SCRIPT="$(realpath "${BASH_SOURCE[0]}")"
 REPO="${ACTL_REPO:-$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)}"; cd "$REPO" || exit 4
@@ -48,6 +49,7 @@ fi
 # LT-A5 pin refresh applied
 # D-28-R2 pin refresh applied
 # D-28-R3 pin refresh applied
+# D-52 pin refresh applied (proof/run_suite_exit_code.sh keeps the session json after exit)
 is_authorized_pb2_modification() {
   local f="$1"
   [[ -f "$REPO/$f" ]] || return 1
@@ -186,6 +188,7 @@ is_authorized_pb2_modification() {
     "test/actl/test_s0_gap_scope_globs.py:1bc0cb99ba9e1c4c8190d05952dc2d438e470c8e") return 0 ;;
     "test/actl/test_s0_gap_seq_reconstruct_order.py:37147844e9c104250953474166c98541f6f10342") return 0 ;;
     "test/actl/test_s0_gap_sprint_initial_state.py:7260c0b97b589e45c0389e7e2619bccef18431d7") return 0 ;;
+    "proof/run_suite_exit_code.sh:8fd8b34de533a6640ee5ce99242a331cd551b3ed") return 0 ;;
   esac
   return 1
 }
@@ -208,6 +211,17 @@ is_allowed_addition() {
   esac
 }
 
+# D-52 maintenance lane: atools tooling outside the actl build.
+# bin/arouter and bin/asessions are exact file paths. Each /* entry matches that subtree including nested paths (a case star also matches slashes).
+# Not in the lane: audit/, hooks/, rules/, skills, install.sh, proof/, test/actl, fixtures, tools/, src/actl.
+# Call sites: is_allowed_modification is called only in the integration branch. is_allowed_deletion is also called in the frozen-path loop, which only sees frozen paths that no lane entry matches; in the 0A and 0B branches any deletion fails outright.
+is_maintenance_lane_path() {
+  case "$1" in
+    bin/arouter|bin/asessions|src/router/*|src/sessions/*|src/core/*|engines/*) return 0 ;;
+    *) return 1 ;;
+  esac
+}
+
 is_allowed_modification() {
   local f="$1"
   if [[ "$f" == "src/actl/INTERFACES.md" ]]; then
@@ -222,13 +236,15 @@ is_allowed_modification() {
   fi
   case "$f" in
     src/router/process.py|proof/run_suite_exit_code.sh|install.sh|README.md|VERSION|hooks/commit-msg|proof/run_suite_commit_msg.sh) return 0 ;;
-    *) return 1 ;;
+    *) is_maintenance_lane_path "$f"; return $? ;;
   esac
 }
 
 is_allowed_deletion() {
   local f="$1"
   [[ "$f" == "docs/plan/spec-S0-rulings.md" ]] && return 0
+  # D-52 maintenance lane: deleting a lane file, or renaming it away, is part of tooling work
+  is_maintenance_lane_path "$f" && return 0
   # Layout transition (L-5): golden artifact renames ev->verification, qual->qualification
   case "$f" in
     fixtures/golden/artifacts/invalid/ev/*|fixtures/golden/artifacts/valid/ev/*) return 0 ;;
@@ -304,21 +320,22 @@ if [[ -z "${ACTL_P02_SELFTEST:-}" ]]; then
   trap cleanup_selftest EXIT INT TERM
   if git worktree add --detach "$ST_DIR" HEAD >/dev/null 2>&1; then
     # 1. Negative self-check: unauthorized file outside whitelist
-    # WI-S0-PROOF: selftest 1 probe (modify tracked bin/arouter; the exact diagnostic is required)
-    printf '# TAMPERED\n' >> "$ST_DIR/bin/arouter" || bad "S0-R2.1: selftest 1 probe write failed"
-    [[ -n "$(git -C "$ST_DIR" status --porcelain -- bin/arouter)" ]] || bad "S0-R2.1: selftest 1 probe did not modify bin/arouter"
+    # WI-S0-PROOF: selftest 1 probe (modify tracked proof/run_suite_engines.sh, which is neither in the maintenance lane nor pinned for modification; the exact diagnostic is required)
+    git -C "$ST_DIR" ls-files --error-unmatch -- proof/run_suite_engines.sh >/dev/null 2>&1 || bad "S0-R2.1: selftest 1 target proof/run_suite_engines.sh is not tracked"
+    printf '# TAMPERED\n' >> "$ST_DIR/proof/run_suite_engines.sh" || bad "S0-R2.1: selftest 1 probe write failed"
+    [[ -n "$(git -C "$ST_DIR" status --porcelain -- proof/run_suite_engines.sh)" ]] || bad "S0-R2.1: selftest 1 probe did not modify proof/run_suite_engines.sh"
     ST1_OUT=$(ACTL_REPO="$ST_DIR" ACTL_FORK_POINT="$FORK" ACTL_WORKSTREAM="integration" ACTL_P02_SELFTEST=1 bash "$THIS_SCRIPT" 2>&1 </dev/null) && bad "S0-R2.1: selftest failed: unauthorized modification was not rejected"
     case "$ST1_OUT" in
-      *"S0-R2.1: unauthorized file change: bin/arouter"*) ;;
+      *"S0-R2.1: unauthorized file change: proof/run_suite_engines.sh"*) ;;
       *) bad "S0-R2.1: selftest 1 rejected for the wrong reason" ;;
     esac
     # WI-S0-PROOF: selftest 1 restore is fail-closed
-    git -C "$ST_DIR" checkout -- bin/arouter >/dev/null 2>&1 \
+    git -C "$ST_DIR" checkout -- proof/run_suite_engines.sh >/dev/null 2>&1 \
       || bad "S0-R2.1: selftest 1 checkout failed"
-    ST1_STATUS=$(git -C "$ST_DIR" status --porcelain -- bin/arouter) \
+    ST1_STATUS=$(git -C "$ST_DIR" status --porcelain -- proof/run_suite_engines.sh) \
       || bad "S0-R2.1: selftest 1 restore verification failed"
     [[ -z "$ST1_STATUS" ]] \
-      || bad "S0-R2.1: selftest 1 could not restore bin/arouter"
+      || bad "S0-R2.1: selftest 1 could not restore proof/run_suite_engines.sh"
 
     # 4. Negative self-check: tampering with fixtures/golden/sprint/spec-001.md
     echo "# TAMPERED" > "$ST_DIR/fixtures/golden/sprint/spec-001.md"
