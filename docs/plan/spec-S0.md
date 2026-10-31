@@ -30,6 +30,7 @@ Date: 2026-10-20. Inputs: Design rev. 2, core plan, addendum (wins over core; De
 - S0-R2.3 PB-2: `git diff --name-only <fork>..HEAD -- proof fixtures test/actl src/actl/INTERFACES.md tools` is empty for both workstreams (for authoring-side edits after the pin, `P-S0-02` uses an allowlist of attested blobs for authoring-side edits, D-28).
 - S0-R2.4 The engines suite, the session-persistence suite (when `agent` exists) and the audit keep their baseline results (`audit ... --cursor` exit 0, `--self-test` pass).
 - S0-R2.5 Red on base: P-S0-02 also requires that workstream work exists (0A: at least `src/actl/cli.py` and `bin/actl` added; 0B: `process.py` modified), so an empty branch is red.
+- S0-R2.6 Maintenance lane (D-52): in integration mode, existing files at bin/arouter and bin/asessions (exact files) and the subtrees src/router/*, src/sessions/*, src/core/*, engines/* (nested paths included) may be modified, deleted or renamed away without the S0-R2.1 modification and deletion rules. All other paths keep the S0-R2.1 and S0-R2.3 rules unchanged. The control for the lane is the Owner-run PB-5 verification list.
 - Proof: P-S0-02 (`proof/stage0/P-S0-02.sh`, Part 2).
 
 ### S0-R3 Layout
