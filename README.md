@@ -9,7 +9,9 @@ atools/
 ├── install.sh                  # Non-destructive system installer & hook setup
 ├── VERSION                     # Release version indicator
 ├── bin/
-│   └── arouter                 # Universal tier router & compliance dispatcher
+│   ├── abash                   # Canonical queue execution daemon (formerly gcode)
+│   ├── arouter                 # Universal tier router & compliance dispatcher
+│   └── gcode                   # Backward-compatible wrapper forwarding to abash
 ├── engines/
 │   ├── cursor-agent.sh         # Hardened headless Cursor Agent runtime
 │   ├── openai-codex.sh         # OpenAI Codex adapter

@@ -7,7 +7,9 @@ echo "=== Installing atools Framework ==="
 # 1. Symlink local binaries
 mkdir -p "$HOME/.local/bin"
 ln -sf "$ROOT_DIR/bin/arouter" "$HOME/.local/bin/arouter"
-chmod +x "$ROOT_DIR/bin/arouter" "$ROOT_DIR"/engines/*.sh "$ROOT_DIR"/proof/*.sh "$ROOT_DIR"/audit/*.sh
+ln -sf "$ROOT_DIR/bin/abash" "$HOME/.local/bin/abash"
+ln -sf "$ROOT_DIR/bin/gcode" "$HOME/.local/bin/gcode"
+chmod +x "$ROOT_DIR/bin/arouter" "$ROOT_DIR/bin/abash" "$ROOT_DIR/bin/gcode" "$ROOT_DIR"/engines/*.sh "$ROOT_DIR"/proof/*.sh "$ROOT_DIR"/audit/*.sh "$ROOT_DIR"/tests/bash/*.sh
 
 # 2. System Dispatchers in /usr/local/bin
 SUDO=""
@@ -17,6 +19,8 @@ fi
 
 echo "Deploying system dispatchers to /usr/local/bin..."
 $SUDO ln -sf "$ROOT_DIR/bin/arouter" /usr/local/bin/arouter
+$SUDO ln -sf "$ROOT_DIR/bin/abash" /usr/local/bin/abash
+$SUDO ln -sf "$ROOT_DIR/bin/gcode" /usr/local/bin/gcode
 for tier in acheap abalanced asmart; do
     $SUDO tee "/usr/local/bin/$tier" >/dev/null <<EOF
 #!/usr/bin/env bash
