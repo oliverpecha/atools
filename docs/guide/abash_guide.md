@@ -1,0 +1,49 @@
+# ABASH (formerly GCODE) Bridge Specification & Prompting Guide for AI Models
+
+This guide documents the automated transport and execution loop connecting user chat sessions to remote VPS instances via `abash` (and its compatibility alias `gcode`).
+
+---
+
+## 1. System Architecture & Lifecycle
+
+1. **User Interaction:**
+   The user downloads a Markdown bash code block provided by the AI in the chat interface.
+
+2. **Client-Side Generation & Transfer:**
+   - Files arrive as `gemini-code-<epoch_ms>.sh` or UTC ISO-timestamped scripts matching `[YYYYMMDD]T[HHMM]Z_*.sh` (e.g., `20261031T2230Z_check.sh`). Always use valid UTC timestamps (`0000Z`–`2359Z`).
+   - Syncthing replicates `~/Sync` into `/home/syncer/Sync/` on the remote Linux VPS (`MochiClaw`).
+
+3. **Remote Orchestration (`abash` / `gcode`):**
+   - `abash` manages daemon polling, serialized execution (`exec.lock`), output logging, and history.
+   - Daemon state is managed via `abash start`, `abash stop`, and `abash restart`.
+   - Incoming scripts are moved to `/home/syncer/Sync/gcode/run/` upon execution (if a file with the same name already exists in `run/`, it is archived as `<stem>.<run-id>.sh` without overwriting prior runs).
+   - Combined stdout/stderr is saved to `/var/log/gcode/outputs/<id>.log` (where `<id>` is a 7-character run identifier generated from filename and timestamp) and streamed to `/var/log/gcode/live.stream`.
+   - Single-line run summaries append to `/var/log/gcode/history.log`.
+
+---
+
+## 2. Code Block Guidelines for AI Agents
+
+- **Complete and Self-Contained:**
+  Scripts execute non-interactively with `stdin` redirected from `/dev/null` and `DEBIAN_FRONTEND=noninteractive`.
+- **Strict Exit Codes:**
+  Return `0` on success and non-zero on failure. `abash` propagates failure exit statuses in `abash run` and `abash retry`.
+- **Never Write Exploratory `.sh` Files Into `/home/syncer/Sync/`:**
+  Any `.sh` file matching the watched patterns in `/home/syncer/Sync/` will be auto-executed when the daemon is `LIVE`. Output reports that the user must send back should be saved as `.txt` files in `/home/syncer/Sync/` and printed with `cat`.
+
+---
+
+## 3. Dynamic Follow-Up Instructions for Agents
+
+1. **Inspect Execution Output:**
+   - For 1 snippet: advise running `abash` (or `gcode`).
+   - For $N > 1$ snippets: advise running `abash -N`.
+2. **Stream Live Execution:**
+   Advise running `abash live` (or `abash status -a`).
+3. **Queue & Job Management:**
+   - Check status and pending queue: `abash status`.
+   - Run held/queued scripts: `abash run <id|range>` (e.g. `abash run 3-9, 15`).
+   - Flush unwanted queue items: `abash flush <id|range>`.
+   - Inspect pending snippet before running: `abash cat <id>`.
+   - Re-run an archived script: `abash retry [id]`.
+   - Abort a hung or runaway script (and its descendants): `abash kill`.
