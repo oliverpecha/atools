@@ -388,6 +388,11 @@ def stream_session(session_name: str, watchdog_timeout: str = "", kill_grace: st
         try:
             old_stdin_attr = termios.tcgetattr(fd)
             tty.setcbreak(fd)
+            # setcbreak keeps ICRNL, so Enter arrives as LF. Cursor Agent's TUI
+            # submits on CR (0x0d); LF is treated as a newline and does not send.
+            iflag_raw = termios.tcgetattr(fd)
+            iflag_raw[0] &= ~(termios.ICRNL | termios.INLCR | termios.IGNCR)
+            termios.tcsetattr(fd, termios.TCSADRAIN, iflag_raw)
         except Exception:
             old_stdin_attr = None
 
@@ -399,6 +404,9 @@ def stream_session(session_name: str, watchdog_timeout: str = "", kill_grace: st
             if r_in:
                 key_bytes = os.read(fd, 1024)
                 if key_bytes:
+                    # Host ICRNL (or paste) can still deliver NL; map to CR so
+                    # Enter submits instead of inserting a silent newline.
+                    key_bytes = key_bytes.replace(b"\n", b"\r")
                     hex_args = [f"{b:02x}" for b in key_bytes]
                     res = subprocess.run(
                         ["tmux", "send-keys", "-t", session_name, "-H", *hex_args],
