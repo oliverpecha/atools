@@ -41,6 +41,12 @@ COMMAND USAGE:
   arouter --show <tier>   Display single tier (e.g. 'arouter --show cheap')
   arouter --help          Display this help overview
 
+DEVICE NOTIFICATIONS:
+  When a run writes ~/.cursor/sessions/<name>.exit, arouter can POST the
+  title plus the final agent excerpt to a phone/desktop topic:
+    export ATOOLS_NOTIFY_URL=https://ntfy.sh/<your-secret-topic>
+    # or set "notify": {"url": "https://ntfy.sh/<topic>"} in arouter-config.json
+
 SHELL WRAPPERS & STDIN PIPING:
   All tier commands accept direct arguments or piped content via stdin:
     cat file.py | acheap "Explain this module"

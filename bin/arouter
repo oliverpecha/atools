@@ -48,6 +48,10 @@ Configuration Commands:
   --get [tier]          Print model mapped to tier
   --set <tier> <model>  Map tier to model
   -h, --help            Show this help message
+
+Device notifications (optional):
+  Set ATOOLS_NOTIFY_URL or notify.url in ~/.cursor/arouter-config.json
+  (ntfy topic URL). The runner posts title + final result when .exit is written.
 ======================================================================
 EOF
 }
