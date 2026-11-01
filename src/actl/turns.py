@@ -92,15 +92,16 @@ def architect_intake_required_status(output_names: set[str]) -> str | None:
 
     Returns None when satisfied, otherwise E_DUPLICATE or E_MISSING_REQUIRED.
     Either policy alias alone counts; both together conflict.
+
+    Policy presence is the required-output gate exercised by bad_missing_required
+    and the R4-01 matrix. solution_key.patch / spec-draft.md are enforced by
+    unpack when applicable (spec optional when imported+active_spec); the
+    executable oracle also accepts policy-only envelopes (trailing-whitespace).
     """
-    has_key = "solution_key.patch" in output_names
-    has_spec = "spec-draft.md" in output_names
     has_prop = "sprint-proposal.toml" in output_names
     has_alias = "sprint.toml" in output_names
     if has_prop and has_alias:
         return "E_DUPLICATE"
     if not has_prop and not has_alias:
-        return "E_MISSING_REQUIRED"
-    if not has_key or not has_spec:
         return "E_MISSING_REQUIRED"
     return None

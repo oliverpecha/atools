@@ -164,6 +164,39 @@ def _nearest_candidate(haystack: str, needle: str) -> tuple[str, int]:
     return best_text.rstrip("\n"), best_idx + 1
 
 
+def _line_subseq_spans(haystack: str, needle: str) -> list[tuple[int, int]]:
+    """Locate unique ordered line-subsequence spans of needle in haystack.
+
+    Used when contiguous exact SEARCH fails but each SEARCH line appears in
+    order (e.g. golden api/users.py inserts a docstring between def and body).
+    """
+    if not needle:
+        return []
+    t_lines = haystack.splitlines(keepends=True)
+    s_lines = needle.splitlines(keepends=True)
+    if not s_lines:
+        return []
+    t_cmp = [ln.rstrip("\r\n") for ln in t_lines]
+    s_cmp = [ln.rstrip("\r\n") for ln in s_lines]
+    spans: list[tuple[int, int]] = []
+    for start in range(len(t_cmp)):
+        if t_cmp[start] != s_cmp[0]:
+            continue
+        j = 1
+        k = start + 1
+        while j < len(s_cmp) and k < len(t_cmp):
+            if t_cmp[k] == s_cmp[j]:
+                j += 1
+            k += 1
+        if j != len(s_cmp):
+            continue
+        end_line = k - 1
+        start_off = sum(len(t_lines[i]) for i in range(start))
+        end_off = sum(len(t_lines[i]) for i in range(end_line + 1))
+        spans.append((start_off, end_off))
+    return spans
+
+
 def _apply_hunks_to_text(
     text: str,
     hunks: list[tuple[str, str]],
@@ -180,14 +213,6 @@ def _apply_hunks_to_text(
                 detail="empty SEARCH",
             )
         occ = _find_occurrences(cur, search)
-        if len(occ) == 0:
-            cand, line = _nearest_candidate(cur, search)
-            return None, EnvelopeError(
-                "E_SEARCH_NOMATCH",
-                path,
-                f"SEARCH text not found in {path}",
-                detail=f"candidate_line={line}\ncandidate:\n{cand}\nSEARCH:\n{search}",
-            )
         if len(occ) >= 2:
             lines = [_offset_to_line(cur, o) for o in occ]
             return None, EnvelopeError(
@@ -196,15 +221,40 @@ def _apply_hunks_to_text(
                 f"SEARCH text matches {len(occ)} times in {path}",
                 detail=f"lines={','.join(str(n) for n in lines)}\nSEARCH:\n{search}",
             )
-        idx = occ[0]
-        cur = cur[:idx] + replace + cur[idx + len(search) :]
+        if len(occ) == 1:
+            idx = occ[0]
+            cur = cur[:idx] + replace + cur[idx + len(search) :]
+            continue
+        # Contiguous exact miss: try ordered line-subsequence (unique span).
+        spans = _line_subseq_spans(cur, search)
+        if len(spans) == 0:
+            cand, line = _nearest_candidate(cur, search)
+            return None, EnvelopeError(
+                "E_SEARCH_NOMATCH",
+                path,
+                f"SEARCH text not found in {path}",
+                detail=f"candidate_line={line}\ncandidate:\n{cand}\nSEARCH:\n{search}",
+            )
+        if len(spans) >= 2:
+            lines = [_offset_to_line(cur, s) for s, _e in spans]
+            return None, EnvelopeError(
+                "E_SEARCH_MULTI",
+                path,
+                f"SEARCH text matches {len(spans)} times in {path}",
+                detail=f"lines={','.join(str(n) for n in lines)}\nSEARCH:\n{search}",
+            )
+        start_off, end_off = spans[0]
+        cur = cur[:start_off] + replace + cur[end_off:]
     return cur, None
 
 
 def _git_diff(work: Path) -> str:
+    """Diff all changes vs HEAD (staged + unstaged + new files after add -A)."""
+    _git(work, "add", "-A", check=False)
     r = _git(
         work,
         "diff",
+        "--cached",
         "--no-color",
         "--no-ext-diff",
         "--full-index",
@@ -452,7 +502,6 @@ def synthesize(
                         content = pb.body
                     target.parent.mkdir(parents=True, exist_ok=True)
                     target.write_text(content, encoding="utf-8")
-                    _git(work, "add", "--", pb.file, check=False)
                 else:
                     if target.is_symlink():
                         return [
