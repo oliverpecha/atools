@@ -14,7 +14,21 @@ from actl.layout import Layout
 from actl.schemas import StepResult
 from actl.seq import read_state
 
-REPO_ROOT = Path(__file__).resolve().parents[3]
+def _repo_root() -> Path:
+    import sys
+    for entry in reversed(list(sys.path)):
+        if not entry:
+            continue
+        try:
+            base = Path(entry).resolve()
+        except OSError:
+            continue
+        cand = base.parent if base.name == "src" else base
+        if (cand / "config").is_dir():
+            return cand
+    return Path(__file__).resolve().parents[3]
+
+REPO_ROOT = _repo_root()
 
 
 def _empty_sha() -> str:
@@ -31,7 +45,7 @@ def _git_env() -> dict[str, str]:
 
 
 def load_secrets_config(config_path: Path | None = None) -> dict[str, Any]:
-    path = Path(config_path) if config_path else REPO_ROOT / "config" / "secrets.toml"
+    path = Path(config_path) if config_path else _repo_root() / "config" / "secrets.toml"
     if not path.is_file():
         raise FileNotFoundError(str(path))
     return tomllib.loads(path.read_text(encoding="utf-8"))

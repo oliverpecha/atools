@@ -5,7 +5,7 @@ import argparse
 import json
 from pathlib import Path
 
-from actl.errors import EnvError, UsageError
+from actl.errors import UsageError
 from actl.layout import Layout
 from actl.verify import verify_impl
 
@@ -21,11 +21,47 @@ def register(subparsers: argparse._SubParsersAction) -> None:
     p.set_defaults(func=handler)
 
 
+def _session_info_from_state(layout: Layout, tag: str) -> dict | None:
+    try:
+        from actl.seq import read_state
+        from router.process import list_active_tmux_sessions, read_exit_code
+
+        st = read_state(layout, tag)
+        sessions = list(st.get("tmux_sessions") or [])
+        if not sessions:
+            return None
+        s = sessions[-1]
+        active = list_active_tmux_sessions()
+        if s in active:
+            return None
+        ec = read_exit_code(s)
+        if ec is None:
+            return {
+                "name": s,
+                "exit_code": None,
+                "hard_cap": False,
+                "lost": True,
+                "log_sha256": None,
+            }
+        if ec in (124, 137):
+            return {
+                "name": s,
+                "exit_code": ec,
+                "hard_cap": True,
+                "lost": False,
+                "log_sha256": None,
+            }
+    except Exception:
+        return None
+    return None
+
+
 def handler(args: argparse.Namespace, layout: Layout) -> int:
     closure = Path(args.closure) if args.closure else None
     if closure is not None and not closure.is_file():
         raise UsageError(f"closure path does not exist or is not a file: {closure}")
     worktree = Path(args.worktree) if args.worktree else None
+    session_info = _session_info_from_state(layout, args.sprint)
     try:
         ver = verify_impl(
             layout,
@@ -33,6 +69,7 @@ def handler(args: argparse.Namespace, layout: Layout) -> int:
             closure_path=closure,
             worktree=worktree,
             fail_fast=not bool(args.no_fail_fast),
+            session_info=session_info,
             strict_tripwire=bool(args.strict_tripwire),
         )
     except FileNotFoundError as exc:

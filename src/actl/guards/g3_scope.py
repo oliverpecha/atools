@@ -9,7 +9,7 @@ from pathlib import Path
 
 from actl.layout import Layout
 from actl.schemas import StepResult
-from actl.scope import match as scope_match
+import actl.scope as scope_mod
 from actl.scope import parse as scope_parse
 from actl.seq import read_state
 
@@ -96,7 +96,7 @@ def run_g3(layout: Layout, tag: str, worktree: Path) -> StepResult:
                 failing_line=f"Scope violation (denied): disallowed mode {new_mode} for {path}",
             )
         try:
-            verdict = scope_match(rules, path)
+            verdict = scope_mod.match(rules, path)
         except ValueError as exc:
             return StepResult(
                 id="G3",

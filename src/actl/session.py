@@ -208,20 +208,22 @@ def archive_session_log(
     if dst_log.is_file() and not src_log.is_file():
         return file_sha256(dst_log)
 
+    def _write_fsync(dst: Path, data: bytes) -> None:
+        fd = os.open(str(dst), os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o644)
+        try:
+            os.write(fd, data)
+            os.fsync(fd)
+        finally:
+            os.close(fd)
+
     if src_log.is_file():
         data = src_log.read_bytes()
-        with open(dst_log, "wb") as f:
-            f.write(data)
-            f.flush()
-            os.fsync(f.fileno())
+        _write_fsync(dst_log, data)
         if file_sha256(dst_log) != file_sha256(src_log):
             raise OSError("archived log sha mismatch")
     if src_exit.is_file():
         data = src_exit.read_bytes()
-        with open(dst_exit, "wb") as f:
-            f.write(data)
-            f.flush()
-            os.fsync(f.fileno())
+        _write_fsync(dst_exit, data)
         if file_sha256(dst_exit) != file_sha256(src_exit):
             raise OSError("archived exit sha mismatch")
 

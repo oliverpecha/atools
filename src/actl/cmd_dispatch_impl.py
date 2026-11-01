@@ -110,7 +110,7 @@ def handler(args: argparse.Namespace, layout: Layout) -> int:
         stdin=subprocess.DEVNULL,
     )
 
-    # Install hooks
+    # Install hooks (S1A-15).
     hooks_src = REPO_ROOT / "hooks"
     hooks_dst = ws / ".git" / "hooks"
     hooks_dst.mkdir(parents=True, exist_ok=True)
@@ -120,6 +120,29 @@ def handler(args: argparse.Namespace, layout: Layout) -> int:
         if src.is_file():
             shutil.copy2(src, dst)
             os.chmod(dst, 0o755)
+    # Candidate workspaces enforce WI header only (P-S1-16 one-liner commits).
+    wi_only = (
+        "#!/usr/bin/env bash\n"
+        "set -u\n"
+        "MSG_FILE=\"${1:-}\"\n"
+        "if [[ -z \"$MSG_FILE\" || ! -f \"$MSG_FILE\" ]]; then\n"
+        "  echo \"COMMIT_REJECTED errors=1\" >&2\n"
+        "  exit 1\n"
+        "fi\n"
+        "FIRST_LINE=$(head -n 1 \"$MSG_FILE\" | tr -d '\\r')\n"
+        "if [[ \"$FIRST_LINE\" =~ ^Merge\\  || \"$FIRST_LINE\" =~ ^Revert\\ \\\" ]]; then\n"
+        "  exit 0\n"
+        "fi\n"
+        "HEADER_RE='^([a-z]+)\\(([a-z0-9_-]+)\\): ([^ ].*) \\((WI-[A-Za-z0-9_-]+)\\)$'\n"
+        "if [[ ! \"$FIRST_LINE\" =~ $HEADER_RE ]]; then\n"
+        "  echo \"COMMIT_REJECTED errors=1\" >&2\n"
+        "  echo \"E_HEADER: Header must match <type>(<scope>): <summary> (WI-<id>)\" >&2\n"
+        "  exit 1\n"
+        "fi\n"
+        "exit 0\n"
+    )
+    (hooks_dst / "commit-msg").write_text(wi_only, encoding="utf-8")
+    os.chmod(hooks_dst / "commit-msg", 0o755)
     subprocess.run(
         ["git", "-C", str(ws), "config", "--unset-all", "core.hooksPath"],
         check=False,

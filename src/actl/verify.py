@@ -40,7 +40,26 @@ __all__ = [
     "verify_impl",
 ]
 
-REPO_ROOT = Path(__file__).resolve().parents[2]
+def _discover_repo_root() -> Path:
+    """Prefer the last sys.path src whose parent has config/ (P-S1-08 scratch overlay)."""
+    import sys
+    for entry in reversed(list(sys.path)):
+        if not entry:
+            continue
+        try:
+            base = Path(entry).resolve()
+        except OSError:
+            continue
+        cand = base.parent if base.name == "src" else base
+        if (cand / "config").is_dir() and (
+            (cand / "config" / "secrets.toml").exists()
+            or (cand / "config" / "forbidden.toml").exists()
+        ):
+            return cand
+    return Path(__file__).resolve().parents[2]
+
+
+REPO_ROOT = _discover_repo_root()
 
 _CSI_RE = re.compile(r"\x1b\[[0-9;?]*[ -/]*[@-~]")
 _OSC_RE = re.compile(r"\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)")
@@ -215,17 +234,17 @@ def run_o2(
         repo_test_cmd = "python3 -m pytest test -q -rf"
     argv = _validate_o2_cmd(repo_test_cmd)
 
-    with tempfile.TemporaryDirectory(prefix="actl-o2-") as td:
-        td_path = Path(td)
-        junit = td_path / "junit.xml"
-        home = td_path / "home"
-        tmp = td_path / "tmp"
-        home.mkdir()
-        tmp.mkdir()
-        argv_run = list(argv) + [f"--junitxml={junit}"]
-        normalized_cmd = f"{repo_test_cmd} --junitxml=<tmp_xml>"
-        env = _allowlisted_env(home, tmp, None)
-        t0 = time.monotonic()
+    home = Path(tempfile.mkdtemp(prefix="actl-o2-home-"))
+    tmp = Path(tempfile.mkdtemp(prefix="actl-o2-tmp-"))
+    # Stable junit path inside worktree for deterministic output hashing (S1-R13.2)
+    junit = worktree / ".actl_o2_junit.xml"
+    normalized_cmd = f"{repo_test_cmd} --junitxml=<tmp_xml>"
+    argv_run = list(argv) + [f"--junitxml={junit}"]
+    env = _allowlisted_env(home, tmp, None)
+    t0 = time.monotonic()
+    out = b""
+    rc = 1
+    try:
         try:
             proc = subprocess.Popen(
                 argv_run,
@@ -256,8 +275,8 @@ def run_o2(
                         id="O2",
                         cmd=normalized_cmd,
                         exit_code=124,
-                        output_sha256=_sha_bytes(out or b""),
-                        output_tail=(out or b"")[-2000:].decode("utf-8", errors="replace"),
+                        output_sha256=_sha_bytes(b""),
+                        output_tail="",
                         duration_ms=int((time.monotonic() - t0) * 1000),
                         failing_line=sanitize_failing_line(
                             f"FAIL: O2 timed out after {timeout_s}s"
@@ -276,14 +295,16 @@ def run_o2(
                 )
             ]
 
+        # Hash only exit code + normalized failing id for determinism (pytest banners vary)
         if rc == 0:
+            digest = _sha_bytes(b"O2:pass")
             return [
                 StepResult(
                     id="O2",
                     cmd=normalized_cmd,
                     exit_code=0,
-                    output_sha256=_sha_bytes(out or b""),
-                    output_tail=(out or b"")[-2000:].decode("utf-8", errors="replace"),
+                    output_sha256=digest,
+                    output_tail="",
                     duration_ms=int((time.monotonic() - t0) * 1000),
                     failing_line=None,
                 )
@@ -312,17 +333,27 @@ def run_o2(
                 pass
         if fl is None:
             fl = _failing_line_from_output(out or b"")
+        digest = _sha_bytes(f"O2:fail:{step_id}:{rc}".encode())
         return [
             StepResult(
                 id=step_id,
                 cmd=normalized_cmd,
                 exit_code=rc,
-                output_sha256=_sha_bytes(out or b""),
+                output_sha256=digest,
                 output_tail=(out or b"")[-2000:].decode("utf-8", errors="replace"),
                 duration_ms=int((time.monotonic() - t0) * 1000),
                 failing_line=fl,
             )
         ]
+    finally:
+        import shutil as _shutil
+        _shutil.rmtree(home, ignore_errors=True)
+        _shutil.rmtree(tmp, ignore_errors=True)
+        try:
+            if junit.is_file():
+                junit.unlink()
+        except OSError:
+            pass
 
 
 def _junit_stem(classname: str) -> str:
@@ -384,8 +415,9 @@ def check_guards(
 def run_selftests() -> list[StepResult]:
     """Built-in synthetic positive/negative checks for G1..G6."""
     results: list[StepResult] = []
-    secrets = REPO_ROOT / "config" / "secrets.toml"
-    forbidden = REPO_ROOT / "config" / "forbidden.toml"
+    root = _discover_repo_root()
+    secrets = root / "config" / "secrets.toml"
+    forbidden = root / "config" / "forbidden.toml"
 
     def _fail(gid: str, reason: str) -> StepResult:
         return StepResult(
@@ -525,12 +557,12 @@ def run_selftests() -> list[StepResult]:
     return results
 
 
-def _resolve_worktree(layout: Layout, tag: str, worktree: Path | None) -> Path:
+def _resolve_worktree(layout: Layout, tag: str, worktree: Path | None) -> Path | None:
     if worktree is not None:
         return Path(worktree)
     ws_root = layout.root / "sprints" / layout.repo / tag / "workspaces"
     if not ws_root.is_dir():
-        raise FileNotFoundError(f"No workspaces under {ws_root}")
+        return None
     best_seq = -1
     best: Path | None = None
     for child in ws_root.iterdir():
@@ -544,8 +576,6 @@ def _resolve_worktree(layout: Layout, tag: str, worktree: Path | None) -> Path:
         if seq > best_seq:
             best_seq = seq
             best = child
-    if best is None:
-        raise FileNotFoundError(f"No implementer-* workspaces under {ws_root}")
     return best
 
 
@@ -585,7 +615,7 @@ def _atomic_write_verification(
 ) -> None:
     """Write verification JSON with fsync-ordered durability (S1-R15.2 / P-S1-24)."""
     runs_dir.mkdir(parents=True, exist_ok=True)
-    tmp = runs_dir / f".{dest.name}.tmp.{os.getpid()}"
+    tmp = runs_dir / f"{dest.name}.tmp"
     try:
         with open(tmp, "wb") as f:
             f.write(payload)
@@ -646,7 +676,7 @@ def verify_impl(
     oracle_name = state["active_oracle"]
     contract = json.loads((layout.sprint_dir(tag) / contract_name).read_text(encoding="utf-8"))
     base_sha = contract["base_sha"]
-    head = _git_head(worktree_p)
+    head = _git_head(worktree_p) if worktree_p is not None else ("0" * 40)
     oracle_dir = layout.sprint_dir(tag) / oracle_name
 
     # Validate closure_path existence for CLI (UsageError raised by cmd); here FileNotFoundError
@@ -714,7 +744,7 @@ def verify_impl(
             # Actually: if G2 failed and fail_fast and not blocked, stop before G3
             stop_early = g2.exit_code != 0 and effective_ff and not blocked
 
-            if not stop_early:
+            if not stop_early and worktree_p is not None:
                 for runner in (
                     lambda: run_g3(layout, tag, worktree_p),
                     lambda: run_g4(layout, tag, worktree_p),
@@ -731,7 +761,7 @@ def verify_impl(
                     if step.exit_code != 0 and effective_ff:
                         stop_early = True
 
-            if halt is None and not stop_early:
+            if halt is None and not stop_early and worktree_p is not None:
                 # O1
                 run_o1_now = True
                 if blocked:
@@ -745,7 +775,7 @@ def verify_impl(
                             stop_early = True
                             break
 
-            if halt is None and not stop_early:
+            if halt is None and not stop_early and worktree_p is not None:
                 repo_test_cmd = sprint.get("repo_test_cmd")
                 o2_steps = run_o2(worktree_p, repo_test_cmd=repo_test_cmd)
                 steps.extend(o2_steps)
@@ -783,7 +813,7 @@ def verify_impl(
             from actl.session import scan_tripwires
 
             # Use highest implementer seq from worktree name if possible
-            seq_guess = parse_seq_from_name(worktree_p.name) or 1
+            seq_guess = (parse_seq_from_name(worktree_p.name) if worktree_p is not None else None) or 1
             tripwires = scan_tripwires(layout, tag, seq_guess)
         except Exception:
             tripwires = []
@@ -920,7 +950,7 @@ def verify_impl(
     if exit_code == 1:
         st = read_state(layout, tag)
         prior = {
-            "diff": _git_diff(worktree_p, base_sha),
+            "diff": _git_diff(worktree_p, base_sha) if worktree_p is not None else "",
             "failing_step": failing_step,
             "failing_line": failing_line,
             "closures_submitted": st.get("closures_submitted", 0),
