@@ -188,7 +188,12 @@ is_authorized_pb2_modification() {
     "test/actl/test_s0_gap_scope_globs.py:1bc0cb99ba9e1c4c8190d05952dc2d438e470c8e") return 0 ;;
     "test/actl/test_s0_gap_seq_reconstruct_order.py:37147844e9c104250953474166c98541f6f10342") return 0 ;;
     "test/actl/test_s0_gap_sprint_initial_state.py:7260c0b97b589e45c0389e7e2619bccef18431d7") return 0 ;;
-    "proof/run_suite_exit_code.sh:8fd8b34de533a6640ee5ce99242a331cd551b3ed") return 0 ;;
+    "proof/run_suite_exit_code.sh:8fd8b34de533a6640ee5ce99242a331cd551b3ed") return 0 ;;    # WI-S1-PROOF pin refresh applied (D2/D3). Blob pins only. No git tag created.
+    proof/stage1/P-S1-12.sh:42c7efba1e1196f988cedf0485369be0caf71957)
+      return 0 ;;
+    proof/stage1/P-S1-17.sh:b9fba186face46730957fdc999d07aeaed3807cb)
+      return 0 ;;
+
   esac
   return 1
 }
