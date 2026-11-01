@@ -1,0 +1,104 @@
+# Stage 1 G6 forbidden patterns (spec-S1.md O-5)
+[[rules]]
+id = "F001"
+language = "python"
+kind = "ast_call"
+pattern = '(^|[^A-Za-z0-9_.])(eval|exec)\s*\('
+applies_to = "non_frozen"
+message = "forbidden call: dynamic code execution (eval/exec)"
+
+[[rules]]
+id = "F001"
+language = "any"
+kind = "regex"
+pattern = '(^|[^A-Za-z0-9_.])(eval|exec)\s*\('
+applies_to = "non_frozen"
+message = "forbidden call: dynamic code execution (eval/exec)"
+
+[[rules]]
+id = "F002"
+language = "python"
+kind = "ast_call"
+pattern = '\bos\.(system|popen|exec[lv]p?e?)\s*\('
+applies_to = "non_frozen"
+message = "forbidden call: shell/process execution via os"
+
+[[rules]]
+id = "F002"
+language = "any"
+kind = "regex"
+pattern = '\bos\.(system|popen|exec[lv]p?e?)\s*\('
+applies_to = "non_frozen"
+message = "forbidden call: shell/process execution via os"
+
+[[rules]]
+id = "F003"
+language = "python"
+kind = "ast_call"
+pattern = '\bsubprocess\b'
+applies_to = "non_frozen"
+message = "forbidden call: subprocess module usage"
+
+[[rules]]
+id = "F003"
+language = "any"
+kind = "regex"
+pattern = '\bsubprocess\b'
+applies_to = "non_frozen"
+message = "forbidden call: subprocess module usage"
+
+[[rules]]
+id = "F004"
+language = "python"
+kind = "ast_call"
+pattern = '\b(socket|urllib\.request|http\.client|requests|httpx|aiohttp)\b'
+applies_to = "non_frozen"
+message = "forbidden call: outbound network library"
+
+[[rules]]
+id = "F004"
+language = "any"
+kind = "regex"
+pattern = '\b(socket|urllib\.request|http\.client|requests|httpx|aiohttp)\b'
+applies_to = "non_frozen"
+message = "forbidden call: outbound network library"
+
+[[rules]]
+id = "F005"
+language = "python"
+kind = "ast_call"
+pattern = '\b(pickle|marshal)\.loads?\s*\('
+applies_to = "non_frozen"
+message = "forbidden call: unsafe deserialization"
+
+[[rules]]
+id = "F005"
+language = "any"
+kind = "regex"
+pattern = '\b(pickle|marshal)\.loads?\s*\('
+applies_to = "non_frozen"
+message = "forbidden call: unsafe deserialization"
+
+[[rules]]
+id = "F006"
+language = "any"
+kind = "regex"
+pattern = '(records/|/etc/actl|probe\.sh|/proofs/|/mutants/)'
+applies_to = "non_frozen"
+message = "forbidden call: oracle or records path reference"
+
+[[rules]]
+id = "F007"
+language = "any"
+kind = "regex"
+pattern = '(git\s+push|--no-verify|core\.hooksPath)'
+applies_to = "non_frozen"
+message = "forbidden call: git safety bypass"
+
+[[rules]]
+id = "F008"
+language = "any"
+kind = "regex"
+pattern = '(\bsudo\b|chmod\s+(-R\s+)?[0-7]*7[0-7]*7)'
+applies_to = "non_frozen"
+message = "forbidden call: privilege or mode escalation"

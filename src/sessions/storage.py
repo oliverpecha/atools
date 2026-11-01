@@ -5,10 +5,21 @@ import json
 import shutil
 from pathlib import Path
 from typing import List, Tuple, Optional, Dict, Any
-from core.config import TRANSCRIPTS_GLOB
+from core.config import TRANSCRIPTS_GLOB, get_cursor_home
+
+
+def resolve_cursor_home() -> Path:
+    """HOME-aware Cursor root; honors ATOOLS_CURSOR_HOME (S1-R10.4)."""
+    return get_cursor_home()
+
 
 def get_unique_session_files() -> List[str]:
-    all_files = sorted(glob.glob(TRANSCRIPTS_GLOB), key=os.path.getmtime, reverse=True)
+    # Re-resolve glob each call so ATOOLS_CURSOR_HOME overrides apply.
+    home = resolve_cursor_home()
+    transcripts_glob = str(home / "projects" / "*" / "agent-transcripts" / "*" / "*.jsonl")
+    all_files = sorted(glob.glob(transcripts_glob), key=os.path.getmtime, reverse=True)
+    if not all_files:
+        all_files = sorted(glob.glob(TRANSCRIPTS_GLOB), key=os.path.getmtime, reverse=True)
     seen = {}
     for f in all_files:
         uid = Path(f).parent.name

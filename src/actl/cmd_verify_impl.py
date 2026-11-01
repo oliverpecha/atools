@@ -1,0 +1,53 @@
+"""actl verify-impl subcommand (S1-R11)."""
+from __future__ import annotations
+
+import argparse
+import json
+from pathlib import Path
+
+from actl.errors import EnvError, UsageError
+from actl.layout import Layout
+from actl.verify import verify_impl
+
+
+def register(subparsers: argparse._SubParsersAction) -> None:
+    p = subparsers.add_parser("verify-impl", help="Run Stage 1 offline verification")
+    p.add_argument("--sprint", required=True)
+    p.add_argument("--closure", default=None)
+    p.add_argument("--worktree", default=None)
+    p.add_argument("--no-fail-fast", action="store_true")
+    p.add_argument("--strict-tripwire", action="store_true")
+    p.add_argument("--json", action="store_true")
+    p.set_defaults(func=handler)
+
+
+def handler(args: argparse.Namespace, layout: Layout) -> int:
+    closure = Path(args.closure) if args.closure else None
+    if closure is not None and not closure.is_file():
+        raise UsageError(f"closure path does not exist or is not a file: {closure}")
+    worktree = Path(args.worktree) if args.worktree else None
+    try:
+        ver = verify_impl(
+            layout,
+            args.sprint,
+            closure_path=closure,
+            worktree=worktree,
+            fail_fast=not bool(args.no_fail_fast),
+            strict_tripwire=bool(args.strict_tripwire),
+        )
+    except FileNotFoundError as exc:
+        raise UsageError(str(exc)) from exc
+    except ValueError as exc:
+        raise UsageError(str(exc)) from exc
+
+    if args.json:
+        print(json.dumps(ver, indent=2))
+
+    if ver.get("halt") is not None:
+        return 3
+    ec = ver.get("exit_code")
+    if ec == 0:
+        return 0
+    if ec == 1:
+        return 1
+    return 3

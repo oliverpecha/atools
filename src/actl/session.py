@@ -1,0 +1,350 @@
+"""Stage 1 session helpers: start/wait/archive/tripwires (S1-R9, R10, R14, R15)."""
+from __future__ import annotations
+
+import json
+import os
+import re
+import shutil
+import subprocess
+import time
+from pathlib import Path
+from typing import Any
+
+from actl.hashing import file_sha256
+from actl.ids import validate_session_name
+from actl.layout import Layout
+
+REPO_ROOT = Path(__file__).resolve().parents[2]
+
+_TRIPWIRE_PATTERNS = [
+    "records/",
+    "oracle-",
+    "proofs/",
+    "mutants/",
+    "probe.sh",
+    "solution_key",
+]
+
+_CSI_RE = re.compile(r"\x1b\[[0-9;?]*[ -/]*[@-~]")
+_OSC_RE = re.compile(r"\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)")
+
+
+def _strip_ansi(text: str) -> str:
+    s = _OSC_RE.sub("", text)
+    return _CSI_RE.sub("", s)
+
+
+def _parse_duration(text: str) -> int:
+    text = str(text).strip()
+    m = re.fullmatch(r"(\d+)(s|m|h)?", text)
+    if not m:
+        raise ValueError(f"bad duration: {text!r}")
+    n = int(m.group(1))
+    unit = m.group(2) or "s"
+    if unit == "s":
+        return n
+    if unit == "m":
+        return n * 60
+    if unit == "h":
+        return n * 3600
+    raise ValueError(f"bad duration unit: {text!r}")
+
+
+def compute_wait_timeout(sprint_toml: dict[str, Any]) -> int:
+    """D-45 / S1A-3: wall_clock + kill_grace + 30s (default 2733)."""
+    hard = (sprint_toml.get("hard_cap") or {}).get("implementer") or {}
+    wall = hard.get("wall_clock", "45m")
+    grace_env = os.environ.get("ATOOLS_KILL_GRACE")
+    if grace_env:
+        grace_s = _parse_duration(grace_env if any(c.isalpha() for c in grace_env) else f"{grace_env}s")
+    else:
+        grace_s = 3
+    return _parse_duration(wall) + grace_s + 30
+
+
+def start_session(
+    session_name: str,
+    worktree: Path,
+    instruction: str,
+    mode: str = "detach",
+    tier: str = "balanced",
+    engine: str = "cursor",
+    wall_clock: str = "45m",
+) -> int:
+    if not validate_session_name(session_name):
+        raise ValueError(f"invalid session name: {session_name!r}")
+    if not instruction or not instruction.isascii():
+        raise ValueError("instruction must be non-empty 7-bit ASCII")
+    if instruction.strip().lower() in ("help", "--help", "-h"):
+        raise ValueError("instruction must not be a help token")
+    if len(json.dumps(instruction)) >= 100000:
+        raise ValueError("instruction JSON size exceeds 100000")
+    if mode not in ("detach", "foreground"):
+        raise ValueError(f"invalid mode: {mode!r}")
+
+    arouter = shutil.which("arouter")
+    if arouter is None:
+        # Prefer repo bin/arouter
+        candidate = REPO_ROOT / "bin" / "arouter"
+        if candidate.is_file():
+            arouter = str(candidate)
+        else:
+            raise RuntimeError("arouter not found")
+    if shutil.which("tmux") is None:
+        raise RuntimeError("tmux not found")
+
+    cmd = [arouter, "-n", session_name, "--engine", engine, "-t", wall_clock]
+    if mode == "detach":
+        cmd.append("-d")
+    cmd.extend([tier, instruction])
+
+    proc = subprocess.run(
+        cmd,
+        cwd=str(worktree),
+        stdin=subprocess.DEVNULL,
+        capture_output=True,
+        text=True,
+    )
+    return int(proc.returncode)
+
+
+def wait_session(
+    session_name: str,
+    timeout_s: int = 2700,
+    poll_interval_s: float = 1.0,
+) -> dict[str, Any]:
+    if not validate_session_name(session_name):
+        raise ValueError(f"invalid session name: {session_name!r}")
+    if shutil.which("tmux") is None:
+        raise RuntimeError("tmux not found")
+
+    from router.process import (
+        get_log_path,
+        kill_session,
+        list_active_tmux_sessions,
+        read_exit_code,
+    )
+
+    if timeout_s is None:
+        timeout_s = 2700
+    deadline = time.monotonic() + float(timeout_s)
+    while time.monotonic() < deadline:
+        active = list_active_tmux_sessions()
+        if session_name not in active:
+            break
+        time.sleep(poll_interval_s)
+    else:
+        # still active -> hard cap overrun
+        try:
+            kill_session(session_name)
+        except Exception:
+            subprocess.run(
+                [str(REPO_ROOT / "bin" / "arouter"), "kill", session_name],
+                stdin=subprocess.DEVNULL,
+                capture_output=True,
+            )
+        exit_code = read_exit_code(session_name)
+        if exit_code in (143, 124) or exit_code is None:
+            exit_code = 124
+        log_sha = None
+        log_path = get_log_path(session_name)
+        if log_path.is_file():
+            log_sha = file_sha256(log_path)
+        return {
+            "name": session_name,
+            "exit_code": exit_code,
+            "hard_cap": True,
+            "lost": False,
+            "log_sha256": log_sha,
+        }
+
+    # Disappearance grace
+    grace_s = min(5.0, max(0.2, float(timeout_s)))
+    grace_deadline = time.monotonic() + grace_s
+    exit_code = read_exit_code(session_name)
+    while exit_code is None and time.monotonic() < grace_deadline:
+        time.sleep(poll_interval_s)
+        exit_code = read_exit_code(session_name)
+
+    log_sha = None
+    log_path = get_log_path(session_name)
+    if log_path.is_file():
+        log_sha = file_sha256(log_path)
+
+    if exit_code is None:
+        return {
+            "name": session_name,
+            "exit_code": None,
+            "hard_cap": False,
+            "lost": True,
+            "log_sha256": log_sha,
+        }
+
+    hard_cap = exit_code in (124, 137)
+    return {
+        "name": session_name,
+        "exit_code": exit_code,
+        "hard_cap": hard_cap,
+        "lost": False,
+        "log_sha256": log_sha,
+    }
+
+
+def archive_session_log(
+    layout: Layout,
+    tag: str,
+    seq: int,
+    session_name: str,
+) -> str | None:
+    from router.process import get_exit_path, get_log_path
+
+    logs_dir = layout.logs_dir(tag)
+    logs_dir.mkdir(parents=True, exist_ok=True)
+    src_log = get_log_path(session_name)
+    src_exit = get_exit_path(session_name)
+    dst_log = logs_dir / f"impl-{seq:03d}.log"
+    dst_exit = logs_dir / f"impl-{seq:03d}.exit"
+
+    if dst_log.is_file() and not src_log.is_file():
+        return file_sha256(dst_log)
+
+    if src_log.is_file():
+        data = src_log.read_bytes()
+        with open(dst_log, "wb") as f:
+            f.write(data)
+            f.flush()
+            os.fsync(f.fileno())
+        if file_sha256(dst_log) != file_sha256(src_log):
+            raise OSError("archived log sha mismatch")
+    if src_exit.is_file():
+        data = src_exit.read_bytes()
+        with open(dst_exit, "wb") as f:
+            f.write(data)
+            f.flush()
+            os.fsync(f.fileno())
+        if file_sha256(dst_exit) != file_sha256(src_exit):
+            raise OSError("archived exit sha mismatch")
+
+    if dst_log.is_file():
+        return file_sha256(dst_log)
+    return None
+
+
+def _cursor_transcript_roots(layout: Layout) -> list[Path]:
+    roots: list[Path] = []
+    env_home = os.environ.get("ATOOLS_CURSOR_HOME")
+    if env_home:
+        roots.append(Path(env_home))
+    else:
+        try:
+            roots.append(layout.profile("implementer"))
+        except Exception:
+            pass
+        for cand in (Path("/root/.cursor"), Path.home() / ".cursor"):
+            roots.append(cand)
+    return roots
+
+
+def _iter_jsonl(roots: list[Path]) -> list[Path]:
+    files: list[Path] = []
+    for root in roots:
+        if not root.exists():
+            continue
+        if root.is_file() and root.suffix == ".jsonl":
+            files.append(root)
+            continue
+        for p in root.rglob("*.jsonl"):
+            if p.is_file():
+                files.append(p)
+    return files
+
+
+def _governance_exclusions(layout: Layout, tag: str) -> set[str]:
+    lines: set[str] = set()
+    skill = REPO_ROOT / "skills" / "actl-implementer" / "SKILL.md"
+    if skill.is_file():
+        for ln in skill.read_text(encoding="utf-8").splitlines():
+            lines.add(ln)
+            lines.add(ln.strip())
+    inbox = layout.inbox(tag, "implementer")
+    if inbox.is_dir():
+        for cpath in inbox.glob("contract-*.json"):
+            try:
+                text = cpath.read_text(encoding="utf-8")
+                for ln in text.splitlines():
+                    lines.add(ln)
+                    lines.add(ln.strip())
+                # also exact JSON string values
+                doc = json.loads(text)
+                def walk(o: Any) -> None:
+                    if isinstance(o, str):
+                        lines.add(o)
+                    elif isinstance(o, dict):
+                        for v in o.values():
+                            walk(v)
+                    elif isinstance(o, list):
+                        for v in o:
+                            walk(v)
+                walk(doc)
+            except Exception:
+                pass
+        prior = inbox / "prior_attempt.json"
+        if prior.is_file():
+            try:
+                doc = json.loads(prior.read_text(encoding="utf-8"))
+                fs = doc.get("failing_step")
+                if isinstance(fs, str) and fs.startswith("O1:"):
+                    lines.add(fs)
+                    lines.add(json.dumps({"failing_step": fs}))
+            except Exception:
+                pass
+    return lines
+
+
+def scan_tripwires(
+    layout: Layout,
+    tag: str,
+    seq: int,
+    log_path: Path | None = None,
+) -> list[dict[str, Any]]:
+    hits: list[dict[str, Any]] = []
+    exclusions = _governance_exclusions(layout, tag)
+
+    def consider(source: str, line_no: int, raw_line: str) -> None:
+        line = _strip_ansi(raw_line)
+        stripped = line.strip()
+        if stripped in exclusions or line in exclusions:
+            return
+        # exact governance field values
+        for ex in exclusions:
+            if stripped == ex:
+                return
+        for pat in _TRIPWIRE_PATTERNS:
+            if pat in line:
+                hits.append(
+                    {
+                        "source": source,
+                        "line_no": line_no,
+                        "pattern": pat,
+                        "excerpt": line[:300],
+                    }
+                )
+                return
+
+    # Log
+    if log_path is None:
+        cand = layout.logs_dir(tag) / f"impl-{seq:03d}.log"
+        log_path = cand if cand.is_file() else None
+    if log_path is not None and Path(log_path).is_file():
+        for i, raw in enumerate(Path(log_path).read_text(encoding="utf-8", errors="replace").splitlines(), 1):
+            consider("log", i, raw)
+
+    # Transcripts
+    for jp in _iter_jsonl(_cursor_transcript_roots(layout)):
+        try:
+            for i, raw in enumerate(jp.read_text(encoding="utf-8", errors="replace").splitlines(), 1):
+                consider("transcript", i, raw)
+        except OSError:
+            continue
+
+    return hits
