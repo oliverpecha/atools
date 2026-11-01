@@ -390,9 +390,6 @@ def check_guards(
     worktree: Path,
     closure_path: Path | None = None,
     fail_fast: bool = True,
-    session_info: dict[str, Any] | None = None,
-    *,
-    require_closure: bool = False,
 ) -> list[StepResult]:
     worktree = Path(worktree)
     steps: list[StepResult] = []
@@ -406,8 +403,7 @@ def check_guards(
         layout,
         tag,
         closure_path=closure_path,
-        session_info=session_info,
-        require_closure=require_closure,
+        require_closure=False,
     )
     steps.append(g2)
     if g2.exit_code != 0 and (fail_fast or g2.exit_code == 3):
