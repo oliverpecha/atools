@@ -740,9 +740,7 @@ def verify_impl(
                 tag,
                 closure_path=Path(closure_path) if closure_path else None,
                 session_info=session_info,
-                # Defer "Missing implementer closure" until after G3-G6 so secret/forbidden
-                # diffs still surface as G5/G6 (P-S1-12) while null-base still ends G2 (pytest).
-                require_closure=False,
+                require_closure=True,
             )
             steps.append(g2)
 
@@ -792,30 +790,6 @@ def verify_impl(
                         halt = {"reason": "integrity_mismatch"}
                         break
                     if step.exit_code != 0 and effective_ff:
-                        stop_early = True
-
-            # Deferred missing-closure G2 after G3-G6 (no session lost/hard_cap).
-            if (
-                halt is None
-                and closure_path is None
-                and not (session_info and (session_info.get("lost") or session_info.get("hard_cap")))
-            ):
-                guard_failed = any(
-                    s.exit_code != 0 for s in steps if s.id in ("G3", "G4", "G5", "G6")
-                )
-                session_g2_failed = any(
-                    s.id == "G2" and s.exit_code != 0 for s in steps
-                )
-                if not guard_failed and not session_g2_failed:
-                    from actl.guards.g2_closure import _step as _g2_step
-                    red = _g2_step(1, "Missing implementer closure", cmd="closure_check")
-                    for i, s in enumerate(steps):
-                        if s.id == "G2":
-                            steps[i] = red
-                            break
-                    else:
-                        steps.append(red)
-                    if effective_ff:
                         stop_early = True
 
             if halt is None and not stop_early and worktree_p is not None and closure_path is not None:
