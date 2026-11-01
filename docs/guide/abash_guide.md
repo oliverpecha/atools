@@ -1,6 +1,6 @@
-# ABASH (formerly GCODE) Bridge Specification & Prompting Guide for AI Models
+# ABASH Bridge Specification & Prompting Guide for AI Models
 
-This guide documents the automated transport and execution loop connecting user chat sessions to remote VPS instances via `abash` (and its compatibility alias `gcode`).
+This guide documents the automated transport and execution loop connecting user chat sessions to remote VPS instances via `abash`.
 
 ---
 
@@ -13,12 +13,12 @@ This guide documents the automated transport and execution loop connecting user 
    - Files arrive as `gemini-code-<epoch_ms>.sh` or UTC ISO-timestamped scripts matching `[YYYYMMDD]T[HHMM]Z_*.sh` (e.g., `20261031T2230Z_check.sh`). Always use valid UTC timestamps (`0000Z`–`2359Z`).
    - Syncthing replicates `~/Sync` into `/home/syncer/Sync/` on the remote Linux VPS (`MochiClaw`).
 
-3. **Remote Orchestration (`abash` / `gcode`):**
+3. **Remote Orchestration (`abash`):**
    - `abash` manages daemon polling, serialized execution (`exec.lock`), output logging, and history.
    - Daemon state is managed via `abash start`, `abash stop`, and `abash restart`.
-   - Incoming scripts are moved to `/home/syncer/Sync/gcode/run/` upon execution (if a file with the same name already exists in `run/`, it is archived as `<stem>.<run-id>.sh` without overwriting prior runs).
-   - Combined stdout/stderr is saved to `/var/log/gcode/outputs/<id>.log` (where `<id>` is a 7-character run identifier generated from filename and timestamp) and streamed to `/var/log/gcode/live.stream`.
-   - Single-line run summaries append to `/var/log/gcode/history.log`.
+   - Incoming scripts are moved to `/home/syncer/Sync/abash/run/` upon execution (if a file with the same name already exists in `run/`, it is archived as `<stem>.<run-id>.sh` without overwriting prior runs).
+   - Combined stdout/stderr is saved to `/var/log/abash/outputs/<id>.log` (where `<id>` is a 7-character run identifier generated from filename and timestamp) and streamed to `/var/log/abash/live.stream`.
+   - Single-line run summaries append to `/var/log/abash/history.log`.
 
 ---
 
@@ -36,8 +36,8 @@ This guide documents the automated transport and execution loop connecting user 
 ## 3. Dynamic Follow-Up Instructions for Agents
 
 1. **Inspect Execution Output:**
-   - For 1 snippet: advise running `abash` (or `gcode`).
-   - For $N > 1$ snippets: advise running `abash -N`.
+   - For 1 snippet: advise running `abash`.
+   - For N > 1 snippets: advise running `abash -N`.
 2. **Stream Live Execution:**
    Advise running `abash live` (or `abash status -a`).
 3. **Queue & Job Management:**
@@ -47,3 +47,14 @@ This guide documents the automated transport and execution loop connecting user 
    - Inspect pending snippet before running: `abash cat <id>`.
    - Re-run an archived script: `abash retry [id]`.
    - Abort a hung or runaway script (and its descendants): `abash kill`.
+
+---
+
+## 4. UI Rendering Protection & Formatting Fallbacks
+
+Web chat interfaces frequently mangle nested Markdown fences and truncate heredocs. If you must generate code that writes a Markdown document or another shell script, observe these rules:
+
+1. **Use `printf '%s\n'` for Nested Markdown:**
+   NEVER use heredocs if the body contains markdown fences. Always feed individual single-quoted strings to `printf '%s\n'` to avoid tripping browser UI tokenizers.
+2. **Mandatory Trailing Newlines:**
+   Ensure snippets terminate with a clean newline after the final command.

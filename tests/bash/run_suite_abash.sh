@@ -3,7 +3,6 @@ set -uo pipefail
 
 REPO_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 ABASH_BIN="$REPO_DIR/bin/abash"
-GCODE_BIN="$REPO_DIR/bin/gcode"
 
 PASS=0
 FAIL=0
@@ -38,22 +37,22 @@ t_readonly_no_side_effects() {
   [[ ! -e "$rt" && ! -e "$sy" ]]
 }
 
-# T2: gcode compatibility wrapper parity and 7-char ID lookup
-t_gcode_compat_and_lookup() {
+# T2: direct execution and 7-char ID lookup
+t_direct_run_and_lookup() {
   local rt="$T/t2_rt"
   local sy="$T/t2_sync"
   mkdir -p "$sy"
   cat << 'EOF' > "$sy/20261031T2100Z_hello.sh"
 #!/usr/bin/env bash
-echo "HELLO_FROM_COMPAT"
+echo "HELLO_FROM_ABASH"
 EOF
-  ABASH_RUNTIME_DIR="$rt" ABASH_SYNC_DIR="$sy" ABASH_NONINTERACTIVE=1 "$GCODE_BIN" run 1 || return 1
+  ABASH_RUNTIME_DIR="$rt" ABASH_SYNC_DIR="$sy" ABASH_NONINTERACTIVE=1 "$ABASH_BIN" run 1 || return 1
   local run_id
   run_id=$(cut -f1 "$rt/history.log")
   [[ "$run_id" =~ ^[0-9a-f]{7}$ ]] || return 1
   local out
-  out=$(ABASH_RUNTIME_DIR="$rt" ABASH_SYNC_DIR="$sy" ABASH_NONINTERACTIVE=1 "$GCODE_BIN" "$run_id") || return 1
-  [[ "$out" == *"HELLO_FROM_COMPAT"* ]]
+  out=$(ABASH_RUNTIME_DIR="$rt" ABASH_SYNC_DIR="$sy" ABASH_NONINTERACTIVE=1 "$ABASH_BIN" "$run_id") || return 1
+  [[ "$out" == *"HELLO_FROM_ABASH"* ]]
 }
 
 # T3: Hold-list removal including removing the final held entry
@@ -87,9 +86,9 @@ t_archive_no_overwrite() {
   ABASH_RUNTIME_DIR="$rt" ABASH_SYNC_DIR="$sy" ABASH_NONINTERACTIVE=1 "$ABASH_BIN" run 1 || return 1
 
   local count
-  count=$(find "$sy/gcode/run" -maxdepth 1 -type f -name "20261031T2105Z_dup*.sh" | wc -l)
+  count=$(find "$sy/abash/run" -maxdepth 1 -type f -name "20261031T2105Z_dup*.sh" | wc -l)
   [[ "$count" -eq 2 ]] || return 1
-  grep -q "FIRST_VERSION" "$sy/gcode/run/20261031T2105Z_dup.sh" || return 1
+  grep -q "FIRST_VERSION" "$sy/abash/run/20261031T2105Z_dup.sh" || return 1
 
   # Retrying the first SHA runs FIRST_VERSION, retrying the second SHA runs SECOND_VERSION
   local sha1 sha2 out1 out2
@@ -213,11 +212,11 @@ t_selectors_cat_and_flush() {
   [[ "$cat_out" == *"S1"* && "$cat_out" != *"S2"* && "$cat_out" == *"S3"* ]] || return 1
 
   ABASH_RUNTIME_DIR="$rt" ABASH_SYNC_DIR="$sy" ABASH_NONINTERACTIVE=1 "$ABASH_BIN" flush "1-2" || return 1
-  [[ -f "$sy/gcode/flushed/20261031T2101Z_s1.sh" && -f "$sy/gcode/flushed/20261031T2102Z_s2.sh" && -f "$sy/20261031T2103Z_s3.sh" ]]
+  [[ -f "$sy/abash/flushed/20261031T2101Z_s1.sh" && -f "$sy/abash/flushed/20261031T2102Z_s2.sh" && -f "$sy/20261031T2103Z_s3.sh" ]]
 }
 
 check T1_readonly_no_side_effects t_readonly_no_side_effects
-check T2_gcode_compat_and_lookup t_gcode_compat_and_lookup
+check T2_direct_run_and_lookup t_direct_run_and_lookup
 check T3_hold_list_final_entry_removal t_hold_list_final_entry_removal
 check T4_archive_no_overwrite t_archive_no_overwrite
 check T5_error_propagation t_error_propagation

@@ -1,34 +1,33 @@
 #!/usr/bin/env bash
 # ==============================================================================
-# ABASH (formerly gcode) - Execution daemon and queue manager for code snippets
+# ABASH - Execution daemon and queue manager for code snippets
 # ==============================================================================
 
-# Directory configuration (supports hermetic test overrides while defaulting to
-# existing gcode storage paths for 100% history/queue/hold preservation).
+# Directory configuration (supports hermetic test overrides).
 if [ -n "${ABASH_RUNTIME_DIR:-}" ]; then
-  GCODE_DIR="$ABASH_RUNTIME_DIR"
+  ABASH_DIR="$ABASH_RUNTIME_DIR"
 elif [ "${EUID:-$(id -u)}" -eq 0 ]; then
-  GCODE_DIR="/var/log/gcode"
+  ABASH_DIR="/var/log/abash"
 else
-  GCODE_DIR="$HOME/.gcode"
+  ABASH_DIR="$HOME/.abash"
 fi
 
 SYNC_DIR="${ABASH_SYNC_DIR:-/home/syncer/Sync}"
-RUN_DIR="${ABASH_RUN_DIR:-$SYNC_DIR/gcode/run}"
-FLUSH_DIR="${ABASH_FLUSH_DIR:-$SYNC_DIR/gcode/flushed}"
+RUN_DIR="${ABASH_RUN_DIR:-$SYNC_DIR/abash/run}"
+FLUSH_DIR="${ABASH_FLUSH_DIR:-$SYNC_DIR/abash/flushed}"
 
-LOG_INDEX="$GCODE_DIR/history.log"
-OUTPUT_DIR="$GCODE_DIR/outputs"
-STATE_FILE="$GCODE_DIR/state"
-PID_FILE="$GCODE_DIR/daemon.pid"
-HOLD_FILE="$GCODE_DIR/hold.list"
-LIVE_STREAM="$GCODE_DIR/live.stream"
-ACTIVE_FILE="$GCODE_DIR/active.job"
-ACTIVE_PID_FILE="$GCODE_DIR/active.pid"
-EXEC_LOCK_FILE="$GCODE_DIR/exec.lock"
+LOG_INDEX="$ABASH_DIR/history.log"
+OUTPUT_DIR="$ABASH_DIR/outputs"
+STATE_FILE="$ABASH_DIR/state"
+PID_FILE="$ABASH_DIR/daemon.pid"
+HOLD_FILE="$ABASH_DIR/hold.list"
+LIVE_STREAM="$ABASH_DIR/live.stream"
+ACTIVE_FILE="$ABASH_DIR/active.job"
+ACTIVE_PID_FILE="$ABASH_DIR/active.pid"
+EXEC_LOCK_FILE="$ABASH_DIR/exec.lock"
 
-GUIDE_FILE="$GCODE_DIR/guide.md"
-README_FILE="$GCODE_DIR/readme.md"
+GUIDE_FILE="$ABASH_DIR/guide.md"
+README_FILE="$ABASH_DIR/readme.md"
 
 REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 REPO_GUIDE_FILE="$REPO_ROOT/docs/guide/abash_guide.md"
@@ -56,7 +55,7 @@ fi
 # Ensure runtime directories and files exist ONLY for mutating commands.
 # Read-only commands never create directories or touch files.
 ensure_runtime_dirs() {
-  mkdir -p "$GCODE_DIR" "$OUTPUT_DIR" "$SYNC_DIR" "$RUN_DIR" "$FLUSH_DIR"
+  mkdir -p "$ABASH_DIR" "$OUTPUT_DIR" "$SYNC_DIR" "$RUN_DIR" "$FLUSH_DIR"
   [ ! -f "$STATE_FILE" ] && echo "STOPPED" > "$STATE_FILE"
   [ ! -f "$LOG_INDEX" ] && touch "$LOG_INDEX"
   [ ! -f "$HOLD_FILE" ] && touch "$HOLD_FILE"
@@ -80,7 +79,7 @@ get_state() {
   fi
 }
 
-# Verify that a PID is alive AND belongs to an abash/gcode worker process
+# Verify that a PID is alive AND belongs to an abash worker process
 is_worker_pid() {
   local pid="$1"
   [[ -n "$pid" && "$pid" =~ ^[0-9]+$ ]] || return 1
@@ -88,7 +87,7 @@ is_worker_pid() {
   if [ -r "/proc/$pid/cmdline" ]; then
     local cmdline
     cmdline=$(tr '\0' ' ' < "/proc/$pid/cmdline" 2>/dev/null || true)
-    if [[ "$cmdline" == *"__worker"* ]] && [[ "$cmdline" == *"abash"* || "$cmdline" == *"gcode"* ]]; then
+    if [[ "$cmdline" == *"__worker"* ]] && [[ "$cmdline" == *"abash"* ]]; then
       return 0
     fi
     return 1
@@ -119,12 +118,6 @@ kill_all_daemons() {
     fi
     rm -f "$PID_FILE"
   fi
-  local p
-  for p in $(pgrep -f "(abash|gcode).*__worker" 2>/dev/null || true); do
-    if [ "$p" != "$$" ] && [ "$p" != "${PPID:-0}" ] && is_worker_pid "$p"; then
-      kill "$p" 2>/dev/null || true
-    fi
-  done
 }
 
 # Remove an exact entry from hold.list safely, including when removing the final entry.
@@ -366,7 +359,7 @@ execute_file() {
   # Use a dedicated FIFO rather than anonymous process substitution > >(tee ...)
   # so the logger process never leaks as an orphan if the script spawns background
   # children or gets killed via `abash kill`.
-  local fifo="$GCODE_DIR/.stream.$sha.$$.fifo"
+  local fifo="$ABASH_DIR/.stream.$sha.$$.fifo"
   rm -f "$fifo"
   mkfifo "$fifo"
 
@@ -501,14 +494,14 @@ render_status() {
   fi
   active_job=$(cat "$ACTIVE_FILE" 2>/dev/null || true)
 
-  echo -e "= 🛠️  ${BOLD}ABASH STATUS (gcode compatible)${RESET} =============================================================="
+  echo -e "= 🛠️  ${BOLD}ABASH STATUS${RESET} =============================================================="
   echo -e " State:           $([ "$state" = "LIVE" ] && echo -e "${GREEN}🟢 LIVE${RESET}" || echo -e "${YELLOW}⏸️  STOPPED${RESET}")"
   echo -e " Background:      $daemon_stat"
   [ -n "$active_job" ] && echo -e " Active Job:      ${YELLOW}⚙️  Running $active_job${RESET}"
   echo -e " Sync Directory:  ${CYAN}$SYNC_DIR${RESET}"
   echo -e " Completed (run): ${CYAN}$RUN_DIR${RESET}"
   echo -e " Flushed:         ${CYAN}$FLUSH_DIR${RESET}"
-  echo -e " Runtime Dir:     ${CYAN}$GCODE_DIR${RESET}"
+  echo -e " Runtime Dir:     ${CYAN}$ABASH_DIR${RESET}"
   echo -e " Logged Runs:     $total_runs"
   echo -e " Queue Pending:   ${#pending_oldest_first[@]}"
   echo ""
@@ -1145,10 +1138,10 @@ cmd_guide() {
     cat "$REPO_GUIDE_FILE"
   elif [ -f "$GUIDE_FILE" ]; then
     cat "$GUIDE_FILE"
-  elif [ -f "$SYNC_DIR/gcode/guide.md" ]; then
-    cat "$SYNC_DIR/gcode/guide.md"
+  elif [ -f "$SYNC_DIR/abash/guide.md" ]; then
+    cat "$SYNC_DIR/abash/guide.md"
   else
-    echo -e "${YELLOW}guide.md not found in $REPO_GUIDE_FILE or $GCODE_DIR/${RESET}"
+    echo -e "${YELLOW}guide.md not found in $REPO_GUIDE_FILE or $ABASH_DIR/${RESET}"
     return 1
   fi
 }
@@ -1158,17 +1151,17 @@ cmd_readme() {
     cat "$REPO_README_FILE"
   elif [ -f "$README_FILE" ]; then
     cat "$README_FILE"
-  elif [ -f "$SYNC_DIR/gcode/readme.md" ]; then
-    cat "$SYNC_DIR/gcode/readme.md"
+  elif [ -f "$SYNC_DIR/abash/readme.md" ]; then
+    cat "$SYNC_DIR/abash/readme.md"
   else
-    echo -e "${YELLOW}readme.md not found in $REPO_README_FILE or $GCODE_DIR/${RESET}"
+    echo -e "${YELLOW}readme.md not found in $REPO_README_FILE or $ABASH_DIR/${RESET}"
     return 1
   fi
 }
 
 cmd_help() {
   cat << 'HELP'
-Usage: abash [command|flags] [arguments]   (alias: gcode)
+Usage: abash [command|flags] [arguments]
 
 Default & Interactive Log Stepping:
   <no args>            Print latest run, then press [Enter] to step through older logs
