@@ -558,8 +558,19 @@ def run_selftests() -> list[StepResult]:
 
 
 def _resolve_worktree(layout: Layout, tag: str, worktree: Path | None) -> Path | None:
+    def _usable(path: Path | None) -> Path | None:
+        if path is None:
+            return None
+        p = Path(path)
+        if not p.is_dir():
+            return None
+        # Require a real git checkout; empty placeholder dirs are ignored (P-S1-18).
+        if not (p / ".git").exists():
+            return None
+        return p
+
     if worktree is not None:
-        return Path(worktree)
+        return _usable(Path(worktree))
     ws_root = layout.root / "sprints" / layout.repo / tag / "workspaces"
     if not ws_root.is_dir():
         return None
@@ -573,7 +584,7 @@ def _resolve_worktree(layout: Layout, tag: str, worktree: Path | None) -> Path |
             continue
         if not child.name.startswith("implementer-"):
             continue
-        if seq > best_seq:
+        if seq > best_seq and _usable(child) is not None:
             best_seq = seq
             best = child
     return best

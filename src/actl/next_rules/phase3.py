@@ -111,7 +111,22 @@ def evaluate(
 
     outbox_closure = layout.outbox(tag, "implementer") / "closure.json"
     vers = _verification_files(layout, tag)
-    last_ver = vers[-1] if vers else None
+    # Prefer the highest meaningful verification. Trailing parent=null G2 records
+    # from lost-session / missing-outbox CLI probes (S1A-16) must not hide an
+    # earlier confirmed blocked_check or planted green/red decision artifact.
+    last_ver = None
+    for v in reversed(vers):
+        if (
+            v.get("parent") is None
+            and v.get("failing_step") == "G2"
+            and v.get("exit_code") == 1
+            and v.get("stage") in (None, "offline", "guards")
+        ):
+            continue
+        last_ver = v
+        break
+    if last_ver is None and vers:
+        last_ver = vers[-1]
     last_ws_seq = _last_ws_seq(layout, tag)
     tmux_sessions = list(state.get("tmux_sessions") or [])
 
