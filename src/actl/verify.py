@@ -65,6 +65,26 @@ _CSI_RE = re.compile(r"\x1b\[[0-9;?]*[ -/]*[@-~]")
 _OSC_RE = re.compile(r"\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)")
 
 
+
+def _scrub_secrets(text: str) -> str:
+    """Redact secret pattern matches for prior_attempt / verification emission."""
+    try:
+        from actl.guards.g5_secrets import load_secrets_config
+        cfg = load_secrets_config()
+    except Exception:
+        return text
+    import re as _re
+    out = text
+    for rule in cfg.get("rules") or []:
+        pat = rule.get("pattern")
+        if not pat:
+            continue
+        try:
+            out = _re.sub(pat, "[REDACTED]", out)
+        except _re.error:
+            continue
+    return out
+
 def sanitize_failing_line(text: str) -> str:
     """O-8 / S1-R1.7 failing_line sanitization."""
     if text is None:
@@ -720,7 +740,9 @@ def verify_impl(
                 tag,
                 closure_path=Path(closure_path) if closure_path else None,
                 session_info=session_info,
-                require_closure=True,
+                # Defer "Missing implementer closure" until after G3-G6 so secret/forbidden
+                # diffs still surface as G5/G6 (P-S1-12) while null-base still ends G2 (pytest).
+                require_closure=False,
             )
             steps.append(g2)
 
@@ -772,7 +794,31 @@ def verify_impl(
                     if step.exit_code != 0 and effective_ff:
                         stop_early = True
 
-            if halt is None and not stop_early and worktree_p is not None:
+            # Deferred missing-closure G2 after G3-G6 (no session lost/hard_cap).
+            if (
+                halt is None
+                and closure_path is None
+                and not (session_info and (session_info.get("lost") or session_info.get("hard_cap")))
+            ):
+                guard_failed = any(
+                    s.exit_code != 0 for s in steps if s.id in ("G3", "G4", "G5", "G6")
+                )
+                session_g2_failed = any(
+                    s.id == "G2" and s.exit_code != 0 for s in steps
+                )
+                if not guard_failed and not session_g2_failed:
+                    from actl.guards.g2_closure import _step as _g2_step
+                    red = _g2_step(1, "Missing implementer closure", cmd="closure_check")
+                    for i, s in enumerate(steps):
+                        if s.id == "G2":
+                            steps[i] = red
+                            break
+                    else:
+                        steps.append(red)
+                    if effective_ff:
+                        stop_early = True
+
+            if halt is None and not stop_early and worktree_p is not None and closure_path is not None:
                 # O1
                 run_o1_now = True
                 if blocked:
@@ -786,7 +832,7 @@ def verify_impl(
                             stop_early = True
                             break
 
-            if halt is None and not stop_early and worktree_p is not None:
+            if halt is None and not stop_early and worktree_p is not None and closure_path is not None:
                 repo_test_cmd = sprint.get("repo_test_cmd")
                 o2_steps = run_o2(worktree_p, repo_test_cmd=repo_test_cmd)
                 steps.extend(o2_steps)
@@ -936,8 +982,14 @@ def verify_impl(
         "exit_code": exit_code,
         "steps": [s.to_verification_step() for s in steps if not s.id.startswith("selftest:")],
         "failing_step": failing_step,
-        "failing_line": failing_line,
-        "tripwires": tripwires,
+        "failing_line": _scrub_secrets(failing_line) if failing_line else failing_line,
+        "tripwires": [
+            {
+                **h,
+                "excerpt": _scrub_secrets(str(h.get("excerpt", ""))),
+            }
+            for h in tripwires
+        ],
         "halt": halt,
         "session": session_block,
     }
@@ -954,6 +1006,9 @@ def verify_impl(
 
     runs = layout.runs_dir(tag)
     dest = runs / f"verification-{ver_seq:03d}.json"
+    payload_text = _scrub_secrets(json.dumps(verification, indent=2, sort_keys=True) + "\n")
+    # Re-parse after scrub so schema stays valid JSON
+    verification = json.loads(payload_text)
     payload = (json.dumps(verification, indent=2, sort_keys=True) + "\n").encode("utf-8")
     _atomic_write_verification(runs, dest, payload)
 
@@ -961,7 +1016,7 @@ def verify_impl(
     if exit_code == 1:
         st = read_state(layout, tag)
         prior = {
-            "diff": _git_diff(worktree_p, base_sha) if worktree_p is not None else "",
+            "diff": _scrub_secrets(_git_diff(worktree_p, base_sha) if worktree_p is not None else ""),
             "failing_step": failing_step,
             "failing_line": failing_line,
             "closures_submitted": st.get("closures_submitted", 0),

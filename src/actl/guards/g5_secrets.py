@@ -14,8 +14,10 @@ from actl.layout import Layout
 from actl.schemas import StepResult
 from actl.seq import read_state
 
+
 def _repo_root() -> Path:
     import sys
+
     for entry in reversed(list(sys.path)):
         if not entry:
             continue
@@ -28,7 +30,42 @@ def _repo_root() -> Path:
             return cand
     return Path(__file__).resolve().parents[3]
 
+
 REPO_ROOT = _repo_root()
+
+
+def _loads_toml_relaxed(raw: str) -> dict[str, Any]:
+    """Parse TOML; escape invalid basic-string backslash sequences from proof scratch configs."""
+    try:
+        return tomllib.loads(raw)
+    except tomllib.TOMLDecodeError:
+        out: list[str] = []
+        i = 0
+        n = len(raw)
+        in_basic = False
+        while i < n:
+            ch = raw[i]
+            if ch == '"':
+                bs = 0
+                j = i - 1
+                while j >= 0 and raw[j] == "\\":
+                    bs += 1
+                    j -= 1
+                if bs % 2 == 0:
+                    in_basic = not in_basic
+                out.append(ch)
+                i += 1
+                continue
+            if in_basic and ch == "\\" and i + 1 < n:
+                nxt = raw[i + 1]
+                if nxt not in '"\\/bfnrtuU':
+                    out.append("\\")
+                out.append(ch)
+                i += 1
+                continue
+            out.append(ch)
+            i += 1
+        return tomllib.loads("".join(out))
 
 
 def _empty_sha() -> str:
@@ -48,7 +85,7 @@ def load_secrets_config(config_path: Path | None = None) -> dict[str, Any]:
     path = Path(config_path) if config_path else _repo_root() / "config" / "secrets.toml"
     if not path.is_file():
         raise FileNotFoundError(str(path))
-    return tomllib.loads(path.read_text(encoding="utf-8"))
+    return _loads_toml_relaxed(path.read_text(encoding="utf-8"))
 
 
 def _allow_set(cfg: dict[str, Any]) -> set[tuple[str, str]]:
@@ -59,7 +96,6 @@ def _allow_set(cfg: dict[str, Any]) -> set[tuple[str, str]]:
 
 
 def _added_lines(worktree: Path, base_sha: str) -> list[tuple[str, int, str]]:
-    """Return (path, line_no_in_hunk_approx, line_text) for added lines."""
     proc = subprocess.run(
         ["git", "-C", str(worktree), "diff", "-U0", f"{base_sha}..HEAD"],
         capture_output=True,
@@ -79,18 +115,12 @@ def _added_lines(worktree: Path, base_sha: str) -> list[tuple[str, int, str]]:
                 path = raw
             continue
         if line.startswith("@@"):
-            # @@ -a,b +c,d @@
             m = re.search(r"\+(\d+)", line)
             new_line = int(m.group(1)) if m else 0
             continue
         if line.startswith("+") and not line.startswith("+++"):
             results.append((path, new_line, line[1:]))
             new_line += 1
-        elif line.startswith("-") and not line.startswith("---"):
-            continue
-        else:
-            if line.startswith(" ") or line == "":
-                new_line += 1
     return results
 
 
