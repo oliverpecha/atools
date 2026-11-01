@@ -414,3 +414,35 @@ def test_context_aware_buttons_and_clean_headers(isolate_env):
     labels_dirty = [b["text"] for b in kb_dirty[0]]
     assert "📊 Diff (3)" in labels_dirty
     assert "🛠 Tools (2)" in labels_dirty
+
+
+def test_s12_regression_bottom_up_strips_tool_diffs_and_keeps_conclusion(isolate_env):
+    tg = need("router.tg_daemon")
+    s12_pane = """
+    ▎+ 3. src/actl/cmd_doctor.py:21  2 -> 3  (json.dumps(report, indent=2))
+    ▎+ 4. src/actl/cmd_doctor.py:27  or -> and
+    ▎ … truncated (7 more lines) · ctrl+r to review
+
+    Edited prompt.txt +13
+    $ set -u
+    … 34 input + 24 output lines hidden · ctrl+o to expand
+    Monitored background tasks
+    Read atools-wt-d29-r6a/test/actl/_cluster_a_draft.py
+    Edited test_s0_gap6_seed20261101.py +315
+    ▎+ # Draft D-29 killing tests for seed 20261101180400 (Cursor-S12 R6).
+
+  R6 — 15 dispositions done. STOP. No wip commits, no push, no tag, no merge.
+  Decision needed
+  Accept 12 REAL GAP + 3 EQUIVALENT (plus the 3 prior).
+  Undecided: none of the 15.
+
+  → Add a follow-up                                             ctrl+c to stop
+"""
+    ans = tg.extract_pane_answer(s12_pane)
+    assert "R6 — 15 dispositions done." in ans
+    assert "Accept 12 REAL GAP + 3 EQUIVALENT" in ans
+    assert "Undecided: none of the 15." in ans
+    # Must NOT include the old tool diff noise above the final answer
+    assert "Edited prompt.txt" not in ans
+    assert "ctrl+o to expand" not in ans
+    assert "▎+" not in ans

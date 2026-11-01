@@ -1,8 +1,9 @@
 """Push a finished or turn-ready arouter session to phones/desktops (Bark, Telegram, ntfy/webhook).
 
 Supports:
-- Clean header formatting (no '[... | -]' clutter on system messages)
-- Content-aware Telegram inline keyboards (Diff only when git dirty, Tools only when used, Screen peek, Kill only when live)
+- Tail-preserving excerpts so final conclusions/tables are never chopped off
+- Distinct timeout / error exit notifications that are never suppressed by .turn_stamp
+- Clean header formatting and content-aware Telegram inline keyboards
 - Dynamic Telegram Forum Topics (createForumTopic per session when forum topics are enabled)
 """
 
@@ -137,13 +138,21 @@ def _turn_fingerprint(telemetry: Dict[str, Any]) -> str:
     return hashlib.sha256(blob.encode("utf-8")).hexdigest()
 
 
-def _excerpt(text: str, limit: int = 1800) -> str:
+def _excerpt(text: str, limit: int = 3200) -> str:
+    """Preserve the END (conclusion/summary) of long outputs rather than the top scrollback."""
     raw = (text or "").strip()
     if not raw:
         return ""
     if len(raw) <= limit:
         return raw
-    return raw[: limit - 1].rstrip() + "…"
+    # Keep the first 400 chars (opening headline) + the final (limit - 450) chars (conclusion/verdict)
+    if limit >= 1000:
+        head_len = 450
+        tail_len = limit - head_len - 40
+        head = raw[:head_len].rstrip()
+        tail = raw[-tail_len:].lstrip()
+        return f"{head}\n\n… [middle truncated] …\n\n{tail}"
+    return "…" + raw[-(limit - 1) :].lstrip()
 
 
 def _post(url: str, body: bytes, headers: Dict[str, str], timeout: float = 8.0) -> bytes:
@@ -175,7 +184,6 @@ def _git_dirty_count(cwd: Optional[str] = None) -> int:
 
 
 def get_or_create_forum_topic(session_name: str, cfg: Optional[Dict[str, Any]] = None) -> Optional[int]:
-    """Return message_thread_id for session_name if forum topics are enabled; create on first use."""
     if not session_name or session_name in ("arouter-fleet", "notify-test", "fleet"):
         return None
     tpath = _topic_path(session_name)
@@ -193,7 +201,6 @@ def get_or_create_forum_topic(session_name: str, cfg: Optional[Dict[str, Any]] =
     if not isinstance(tg, dict):
         return None
 
-    # Allow static topic_id or dynamic auto_topics
     static_topic = tg.get("topic_id") or tg.get("message_thread_id")
     if static_topic is not None and not tg.get("auto_topics"):
         try:
@@ -205,7 +212,6 @@ def get_or_create_forum_topic(session_name: str, cfg: Optional[Dict[str, Any]] =
     if not token or not chat_id:
         return None
 
-    # Auto-create topic when auto_topics is truthy OR when chat_id is a supergroup (-100...)
     auto_topics = tg.get("auto_topics")
     if auto_topics is False:
         return None
@@ -216,7 +222,7 @@ def get_or_create_forum_topic(session_name: str, cfg: Optional[Dict[str, Any]] =
     payload = {
         "chat_id": chat_id,
         "name": f"🤖 {session_name}"[:120],
-        "icon_color": 9367192,  # green 0x8EEE98
+        "icon_color": 9367192,
     }
     try:
         raw = _post(url, json.dumps(payload).encode("utf-8"), {"Content-Type": "application/json; charset=utf-8"})
@@ -232,7 +238,6 @@ def get_or_create_forum_topic(session_name: str, cfg: Optional[Dict[str, Any]] =
 
 
 def close_forum_topic(session_name: str, cfg: Optional[Dict[str, Any]] = None) -> bool:
-    """Close a session's forum topic when the session exits or is killed."""
     tpath = _topic_path(session_name)
     if not tpath.is_file():
         return False
@@ -255,7 +260,6 @@ def close_forum_topic(session_name: str, cfg: Optional[Dict[str, Any]] = None) -
 
 
 def resolve_session_by_topic(thread_id: int) -> Optional[str]:
-    """Map a Telegram forum message_thread_id back to its arouter session name."""
     if not thread_id or thread_id <= 0:
         return None
     meta_dir = _session_meta_dir()
@@ -277,15 +281,12 @@ def build_context_keyboard(
     mode: str = "turn",
     telemetry: Optional[Dict[str, Any]] = None,
 ) -> List[List[Dict[str, str]]]:
-    """Build content-aware inline keyboard buttons based on session state and telemetry."""
     if mode in ("system", "none") or session_name == "arouter-fleet":
         if mode == "ps":
             return [[{"text": "🔄 Refresh /ps", "callback_data": "ps:refresh"}]]
         return []
 
     sha_s = str(sha or "-")
-    # Legacy/test compatibility: when telemetry is not supplied (e.g. direct send_telegram unit test),
-    # include the canonical diff/tools/kill row.
     if telemetry is None and mode == "turn":
         return [
             [
@@ -317,14 +318,12 @@ def build_context_keyboard(
         row.append({"text": "📜 Log", "callback_data": f"screen:{session_name}:{sha_s}"})
         return [row] if row else []
 
-    # Active turn waiting for follow-up
     row.append({"text": "📺 Screen", "callback_data": f"screen:{session_name}:{sha_s}"})
     row.append({"text": "🛑 Kill", "callback_data": f"kill:{session_name}"})
     return [row]
 
 
 def format_telegram_header(session_name: str, sha: str, mode: str = "turn") -> str:
-    """Format clean session header, avoiding '[... | -]' noise on system messages."""
     if mode in ("system", "ps", "none") or session_name == "arouter-fleet":
         return ""
     sha_clean = (sha or "").strip()
@@ -365,7 +364,6 @@ def send_push(title: str, message: str, extra: Optional[Dict[str, str]] = None) 
 
 
 def send_bark(title: str, message: str, extra: Optional[Dict[str, Any]] = None) -> bool:
-    """POST JSON to a Bark-compatible push URL. Fast no-op if unconfigured."""
     cfg = _load_notify_cfg()
     url = _bark_url(cfg.get("bark"))
     if not url:
@@ -373,7 +371,7 @@ def send_bark(title: str, message: str, extra: Optional[Dict[str, Any]] = None) 
     extra = extra or {}
     payload: Dict[str, Any] = {
         "title": title,
-        "body": message,
+        "body": _excerpt(message, limit=600),
         "group": extra.get("group", "arouter"),
         "isArchive": extra.get("isArchive", 1),
     }
@@ -400,7 +398,6 @@ def send_telegram(
     text: str,
     extra: Optional[Dict[str, Any]] = None,
 ) -> bool:
-    """Send a Telegram message with context-aware header, keyboard, and optional forum topic."""
     cfg = _load_notify_cfg()
     token, chat_id = _telegram_creds(cfg)
     if not token or not chat_id:
@@ -410,7 +407,6 @@ def send_telegram(
     mode = str(extra.get("mode") or "turn")
     telemetry = extra.get("telemetry")
 
-    # Preserve exact '[session | sha]' header when called directly without mode override
     if "mode" not in extra and telemetry is None:
         header = f"[{session_name} | {sha or ''}]"
     else:
@@ -469,7 +465,7 @@ def notify_turn_ready(session_name: str, telemetry: Dict[str, Any]) -> bool:
         pass
 
     sha = str(telemetry.get("sha") or "")
-    excerpt = _excerpt(str(telemetry.get("last_msg") or "")) or "(Turn complete — waiting at follow-up prompt)"
+    excerpt = _excerpt(str(telemetry.get("last_msg") or ""), limit=3200) or "(Turn complete — waiting at follow-up prompt)"
     ok = False
 
     if send_telegram(
@@ -520,6 +516,20 @@ def notify_session_finished(session_name: str, exit_code: Optional[int] = None) 
     except Exception:
         pass
 
+    # If transcript final_msg is missing, scrape the clean conclusion from the session log file
+    if not final_msg:
+        try:
+            from router.process import get_log_path
+            from router.tg_daemon import extract_pane_answer
+            from core.terminal import _ANSI_ALL_RE
+
+            log_p = get_log_path(session_name)
+            if log_p.is_file():
+                raw_log = _ANSI_ALL_RE.sub("", log_p.read_text(encoding="utf-8", errors="replace"))
+                final_msg = extract_pane_answer(raw_log)
+        except Exception:
+            pass
+
     if exit_code is None:
         try:
             from router.process import read_exit_code
@@ -529,14 +539,17 @@ def notify_session_finished(session_name: str, exit_code: Optional[int] = None) 
             exit_code = None
 
     target = sha or session_name
-    status = "finished"
     if exit_code in (124, 137):
-        status = "timed out"
+        status = "TIMED OUT"
+        badge = f"🚨 Session `{session_name}` TIMED OUT (exit {exit_code}) — swipe-reply to resume:"
     elif exit_code not in (None, 0):
         status = f"exited {exit_code}"
+        badge = f"⚠️ Session `{session_name}` exited ({exit_code}) — swipe-reply to resume:"
+    else:
+        status = "finished"
+        badge = f"🏁 Session `{session_name}` finished — swipe-reply to resume:"
 
-    # If notify_turn_ready already pushed this exact turn and exit_code == 0,
-    # close any forum topic and skip sending a duplicate wall of text.
+    # Only skip duplicate body if exit was clean (0) AND .turn_stamp already sent the exact same final message
     turn_stamp = _turn_stamp_path(session_name)
     if exit_code in (None, 0) and turn_stamp.exists() and telemetry.get("last_msg"):
         try:
@@ -547,12 +560,10 @@ def notify_session_finished(session_name: str, exit_code: Optional[int] = None) 
             pass
 
     title = f"arouter {status}: {session_name}"
-    lines = [f"🏁 Session {session_name} {status}."]
-    if sha:
-        lines.append(f"asessions {sha}")
+    lines = [badge]
     if final_msg:
         lines.append("")
-        lines.append(_excerpt(final_msg))
+        lines.append(_excerpt(final_msg, limit=3200))
     else:
         lines.append(f"Open with: asessions {target}")
 
@@ -567,7 +578,7 @@ def notify_session_finished(session_name: str, exit_code: Optional[int] = None) 
         ok = True
     if send_bark(
         title,
-        _excerpt(final_msg) if final_msg else body_text,
+        _excerpt(final_msg, limit=500) if final_msg else body_text,
         extra={"session": session_name, "copy": f"asessions {target}"},
     ):
         ok = True

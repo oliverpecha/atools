@@ -1,12 +1,12 @@
 """arouter fleet daemon: 2s turn watcher + Telegram control plane.
 
-Polls active tmux agent sessions every ~2s. Detects turn completion whenever:
-1. The tmux pane is idle at Cursor's '-> Add a follow-up' prompt for >= idle_grace seconds, OR
-2. The transcript's last role is assistant and pane is idle.
-
-Extracts the assistant's response from the JSONL transcript, or falls back directly
-to scraping the clean rendered text from the tmux pane above '-> Add a follow-up'
-(so ASCII tables and fast one-liner turns always notify even when JSONL lags).
+Key accuracy guarantees (WI-TOOLS-17):
+1. Bottom-Up Latest-Turn Extraction: When scraping a tmux pane, scans upward from
+   '-> Add a follow-up' and stops at the last tool-execution / diff block or user
+   prompt banner, stripping all '▎+' diff lines, 'Edited/Read/Grepped' tool headers,
+   and '... lines hidden · ctrl+o' noise so only the assistant's final answer is sent.
+2. Post-Reply Snapshot Guard: When a swipe-reply is injected into a live session,
+   records the current fingerprint so the watcher never re-sends the old screen.
 """
 
 from __future__ import annotations
@@ -39,11 +39,27 @@ _IDLE_HINTS = (
     "auto-review",
 )
 
-# Matches both '[session | sha]' and '[session]'
 _HEADER_RE = re.compile(r"\[\s*([^|\]]+?)(?:\s*\|\s*([^\]]+?))?\s*\]")
 
+# Matches TUI chrome, tool diffs ('▎+'), tool headers ('Edited', 'Read', '$'), and folding hints
 _CHROME_DROP_RE = re.compile(
-    r"^\s*(?:Cursor Agent|v\d{4}\.\d+|Tip:|→\s*Add a follow-up|Auto-review|~/|\d+\s+task|Auto\s*·|[⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏◐◓◑◒⠠⠛⠰]+)",
+    r"^\s*(?:"
+    r"Cursor Agent|v\d{4}\.\d+|Tip:|→\s*Add a follow-up|Auto-review|~/|"
+    r"\d+\s+task|Auto\s*·|[⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏◐◓◑◒⠠⠛⠰]+|"
+    r"▎[+\-\s].*|…\s*truncated.*ctrl\+r.*|…\s*\d+.*hidden.*ctrl\+o.*|"
+    r"(?:Edited|Read|Grepped|Globbed|Searched|Monitored)\s+\S+.*|"
+    r"\$\s+.*"
+    r")$",
+    re.I,
+)
+
+# Boundary markers indicating tool execution blocks above the final assistant conclusion
+_TOOL_BOUNDARY_RE = re.compile(
+    r"^\s*(?:"
+    r"▎[+\-\s]|…\s*truncated.*ctrl\+r|…\s*\d+.*hidden.*ctrl\+o|"
+    r"(?:Edited|Read|Grepped|Globbed)\s+\S+|Monitored background tasks|"
+    r"\$\s+\S+"
+    r")",
     re.I,
 )
 
@@ -72,7 +88,6 @@ def pane_looks_idle_at_followup(pane_text: str) -> bool:
     ):
         return True
 
-    # Check if 'add a follow-up' is visible near the bottom without active spinner on the prompt line
     end = nonempty[-3:]
     end_joined = "\n".join(end)
     end_lower = end_joined.lower()
@@ -96,11 +111,17 @@ def pane_looks_idle_at_followup(pane_text: str) -> bool:
 
 
 def extract_pane_answer(pane_text: str, prompt: str = "") -> str:
-    """Extract clean assistant output from captured tmux pane above 'Add a follow-up'."""
+    """Extract ONLY the latest assistant response at the bottom of the tmux pane.
+
+    Scans upward from '-> Add a follow-up' so old tool diffs ('▎+'), 'Edited file +N',
+    and shell output blocks higher up in scrollback never pollute or crowd out the
+    final assistant answer.
+    """
     if not pane_text:
         return ""
     raw_lines = [ln.rstrip() for ln in pane_text.splitlines()]
-    # Cut everything from '→ Add a follow-up' downward
+
+    # 1. Cut everything from '→ Add a follow-up' (or footer HUD) downward
     cut_idx = len(raw_lines)
     for idx in range(len(raw_lines) - 1, -1, -1):
         low = raw_lines[idx].lower()
@@ -109,23 +130,45 @@ def extract_pane_answer(pane_text: str, prompt: str = "") -> str:
             break
     body_lines = raw_lines[:cut_idx]
 
-    # Strip header banner and prompt echo if present
-    cleaned: List[str] = []
+    # 2. Scan upward from the bottom to find the last tool/diff block or prompt echo.
+    #    Once we have collected non-empty assistant answer lines at the bottom, hitting
+    #    a tool boundary ('▎+', 'Edited ...', 'Read ...', 'ctrl+o to expand') means
+    #    everything above that point is pre-conclusion tool noise!
     prompt_norm = (prompt or "").strip().lower()
-    for ln in body_lines:
+    collected_rev: List[str] = []
+    seen_prose = False
+
+    for idx in range(len(body_lines) - 1, -1, -1):
+        ln = body_lines[idx]
         s = ln.strip()
         if not s:
-            if cleaned and cleaned[-1] != "":
-                cleaned.append("")
+            if collected_rev and collected_rev[-1] != "":
+                collected_rev.append("")
             continue
+
+        if s.startswith("🚀 [") or s.startswith("ℹ️  [arouter]") or set(s) <= {"─", "═", "-"}:
+            if seen_prose:
+                break
+            continue
+
+        if prompt_norm and s.lower() == prompt_norm:
+            if seen_prose:
+                break
+            continue
+
+        # If we already have substantial prose/table at the bottom and hit a tool/diff line, stop scanning upward!
+        if _TOOL_BOUNDARY_RE.match(s):
+            if seen_prose and len(collected_rev) >= 2:
+                break
+            continue
+
         if _CHROME_DROP_RE.match(s):
             continue
-        if prompt_norm and s.lower() == prompt_norm:
-            continue
-        if s.startswith("🚀 [") or s.startswith("ℹ️  [arouter]") or set(s) <= {"─", "═", "-"}:
-            continue
-        cleaned.append(ln)
 
+        seen_prose = True
+        collected_rev.append(ln)
+
+    cleaned = list(reversed(collected_rev))
     while cleaned and cleaned[0] == "":
         cleaned.pop(0)
     while cleaned and cleaned[-1] == "":
@@ -139,7 +182,7 @@ def capture_pane(session_name: str) -> str:
         return ""
     try:
         res = subprocess.run(
-            ["tmux", "capture-pane", "-p", "-J", "-S", "-120", "-t", session_name],
+            ["tmux", "capture-pane", "-p", "-J", "-S", "-200", "-t", session_name],
             capture_output=True,
             text=True,
             check=False,
@@ -157,6 +200,7 @@ def fingerprint_turn(telemetry: Optional[Dict[str, Any]]) -> str:
     last_msg = tel.get("last_msg") or ""
     if not isinstance(last_msg, str):
         last_msg = str(last_msg)
+    # Hash the FULL message (plus its tail) so a new short reply ('ok') at the bottom always produces a new fingerprint
     msg_hash = hashlib.sha256(last_msg.encode("utf-8")).hexdigest()[:16] if last_msg else ""
     return "|".join(
         [
@@ -217,13 +261,16 @@ def watch_turns_once(
         telemetry = dict(_get_telemetry(session) or {})
         last_role = (telemetry.get("last_role") or "").strip()
 
-        # Fallback: if the pane is clearly waiting at 'Add a follow-up', scrape the pane
-        # answer whenever JSONL hasn't flushed the assistant turn yet!
-        if pane_idle and (last_role != "assistant" or not telemetry.get("last_msg")):
+        # Always extract the clean bottom-up pane answer when the pane is idle at 'Add a follow-up'.
+        # If the transcript is missing, stale, or shorter than the rendered pane answer, prefer the clean pane answer!
+        if pane_idle:
             scraped = extract_pane_answer(pane_txt, prompt=str(entry.get("prompt") or ""))
             if scraped:
+                transcript_msg = str(telemetry.get("last_msg") or "").strip()
+                # Prefer scraped pane answer when transcript didn't resolve or doesn't match the bottom of the screen
+                if not transcript_msg or (scraped[-80:] not in transcript_msg):
+                    telemetry["last_msg"] = scraped
                 telemetry["last_role"] = "assistant"
-                telemetry["last_msg"] = scraped
                 if not telemetry.get("assistant_turns"):
                     telemetry["assistant_turns"] = 1
                 last_role = "assistant"
@@ -236,6 +283,12 @@ def watch_turns_once(
             continue
 
         fp = fingerprint_turn(telemetry)
+        # If the user just sent a swipe-reply, wait until the fingerprint changes from pre_reply_fp!
+        if sess_state.get("await_change_from") == fp:
+            continue
+        else:
+            sess_state.pop("await_change_from", None)
+
         if sess_state.get("fp") != fp:
             sess_state["fp"] = fp
             sess_state["idle_since"] = ts
@@ -261,7 +314,6 @@ def watch_turns_once(
 
 
 def parse_session_sha_header(text: str) -> tuple[str | None, str | None]:
-    """Parse first '[session | sha]' or '[session]' header."""
     if not text:
         return None, None
     m = _HEADER_RE.search(text)
@@ -275,7 +327,6 @@ def parse_session_sha_header(text: str) -> tuple[str | None, str | None]:
 
 
 def inject_live_reply(session_name: str, text: str) -> bool:
-    """Type text into a live tmux session and press Enter (0x0d)."""
     if not session_name or not shutil.which("tmux"):
         return False
     try:
@@ -299,7 +350,6 @@ def inject_live_reply(session_name: str, text: str) -> bool:
 
 
 def spawn_resume_reply(sha: str, text: str, full_id: str | None = None) -> bool:
-    """Spawn detached 'agent --resume' for an exited session."""
     if not text:
         return False
     resolved = full_id
@@ -383,6 +433,11 @@ def handle_swipe_reply(session_name: str, sha: str, text: str) -> str:
     """Swipe-to-Reply (or Forum Thread Reply): live inject or resume spawn."""
     active = list_active_tmux_sessions()
     if session_name in active:
+        # Record current fingerprint before injecting keys so watcher waits for a new response
+        sess_state = _WATCH_STATE.setdefault(session_name, {})
+        if sess_state.get("fp"):
+            sess_state["await_change_from"] = sess_state["fp"]
+            sess_state.pop("idle_since", None)
         if inject_live_reply(session_name, text):
             _send_telegram(
                 session_name,
@@ -450,7 +505,6 @@ def _git_diff_excerpt(session: str, sha: str, cap: int = 3500) -> str:
 
 
 def handle_callback(data: str) -> str:
-    """Handle inline keyboard callback_data; return action name."""
     raw = (data or "").strip()
     if not raw:
         return "unknown"
@@ -466,7 +520,7 @@ def handle_callback(data: str) -> str:
         sha = parts[1] if len(parts) > 1 else "-"
         pane = capture_pane(session)
         ans = extract_pane_answer(pane) or (pane.strip()[-1800:] if pane else "(session pane no longer active)")
-        _send_telegram(session or "fleet", sha, f"📺 Live Screen ({session}):\n\n{ans}", extra={"mode": "turn"})
+        _send_telegram(session or "fleet", sha, f"📺 Latest Screen ({session}):\n\n{ans}", extra={"mode": "turn"})
         return "screen"
 
     if raw.startswith("diff:"):
@@ -517,7 +571,6 @@ def _resolve_tier_cmd(tier: str, name: str, prompt: str) -> List[str]:
 
 
 def handle_slash(command: str, args: str) -> str:
-    """Handle Telegram slash commands; return a short status string."""
     cmd = (command or "").strip().lstrip("/").split("@", 1)[0].lower()
     arg = (args or "").strip()
 
@@ -630,7 +683,6 @@ def _answer_callback_query(callback_query_id: str) -> None:
 
 
 def route_telegram_update(update: dict) -> str:
-    """Route one Telegram update; supports slash commands, swipe-replies, and forum thread replies."""
     if not isinstance(update, dict):
         return "ignored"
 
@@ -664,7 +716,6 @@ def route_telegram_update(update: dict) -> str:
         args = parts[1] if len(parts) > 1 else ""
         return handle_slash(command, args)
 
-    # 1. Explicit Swipe-to-Reply
     reply_to = message.get("reply_to_message")
     if isinstance(reply_to, dict):
         header_src = reply_to.get("text") or reply_to.get("caption") or ""
@@ -672,7 +723,6 @@ def route_telegram_update(update: dict) -> str:
         if session and isinstance(text, str) and text.strip():
             return handle_swipe_reply(session, sha or "-", text)
 
-    # 2. Forum Topic Thread Routing (no swipe needed inside a session's dedicated topic!)
     thread_id = message.get("message_thread_id")
     if isinstance(thread_id, int) and thread_id > 0 and isinstance(text, str) and text.strip():
         from router.notify import resolve_session_by_topic
@@ -686,7 +736,6 @@ def route_telegram_update(update: dict) -> str:
 
 
 def poll_telegram_once(offset: int, timeout: int = 2) -> int:
-    """Long-poll getUpdates; return new offset. No network if unconfigured."""
     token = _tg_token()
     if not token:
         return offset
@@ -725,7 +774,6 @@ def poll_telegram_once(offset: int, timeout: int = 2) -> int:
 
 
 def run_fleet(loop_sleep: float = 2.0) -> None:
-    """Combined turn watcher + Telegram poller loop."""
     offset = 0
     sleep_for = float(loop_sleep)
     while True:

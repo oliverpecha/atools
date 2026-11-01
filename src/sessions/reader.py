@@ -330,6 +330,35 @@ def _normalize_turn_role(role: Any) -> str:
     return raw
 
 
+def _extract_assistant_prose(entry: Dict[str, Any]) -> str:
+    """Extract non-thought text blocks from an assistant JSONL entry."""
+    msg = entry.get("message", entry.get("content", ""))
+    blocks = msg.get("content", msg) if isinstance(msg, dict) else msg
+    if isinstance(blocks, str):
+        return clean_text(blocks)
+    if not isinstance(blocks, list):
+        return clean_text(blocks)
+    parts: List[str] = []
+    for b in blocks:
+        if isinstance(b, dict):
+            if b.get("type") in ("tool_use", "tool_call") or "name" in b:
+                continue
+            txt = clean_text(b.get("text", b.get("content", "")))
+            if not txt:
+                continue
+            # Skip internal reasoning/thought blocks ('**Title**\n...')
+            if txt.startswith("**") and "\n" in txt and not txt.startswith("###"):
+                continue
+            parts.append(txt)
+        elif isinstance(b, str):
+            cleaned = clean_text(b)
+            if cleaned:
+                parts.append(cleaned)
+    if parts:
+        return "\n\n".join(parts).strip()
+    return clean_text(msg)
+
+
 def _collect_tool_names(entry: Dict[str, Any]) -> List[str]:
     """Extract tool names from a transcript entry (blocks + tool-like roles)."""
     names: List[str] = []
@@ -377,12 +406,19 @@ def get_session_completion_and_sha(session_name: str) -> tuple[Optional[str], Op
     if target_file:
         try:
             with open(target_file, "r", encoding="utf-8") as fp:
+                turn_parts: List[str] = []
                 for line in fp:
                     entry = json.loads(line)
-                    if entry.get("role") in ("assistant", "model", "agent"):
-                        txt = clean_text(entry.get("message", entry.get("content", "")))
+                    role = str(entry.get("role") or "").lower()
+                    if role in ("user", "human"):
+                        q = clean_text(entry.get("message", entry.get("content", "")))
+                        if q:
+                            turn_parts = []
+                    elif role in ("assistant", "model", "agent"):
+                        txt = _extract_assistant_prose(entry)
                         if txt:
-                            last_assistant_msg = txt
+                            turn_parts.append(txt)
+                            last_assistant_msg = "\n\n".join(turn_parts[-2:])
         except Exception:
             pass
 
@@ -422,6 +458,7 @@ def get_session_turn_telemetry(session_name: str) -> Dict[str, Any]:
     assistant_turns = 0
     last_msg = None
     tool_names: List[str] = []
+    current_turn_msgs: List[str] = []
 
     try:
         with open(target_file, "r", encoding="utf-8") as fp:
@@ -434,11 +471,16 @@ def get_session_turn_telemetry(session_name: str) -> Dict[str, Any]:
                     continue
                 role = entry.get("role")
                 last_role = _normalize_turn_role(role)
-                if str(role or "").lower() in ("assistant", "model", "agent"):
+                if str(role or "").lower() in ("user", "human"):
+                    u_txt = clean_text(entry.get("message", entry.get("content", "")))
+                    if u_txt:
+                        current_turn_msgs = []
+                elif str(role or "").lower() in ("assistant", "model", "agent"):
                     assistant_turns += 1
-                    txt = clean_text(entry.get("message", entry.get("content", "")))
+                    txt = _extract_assistant_prose(entry)
                     if txt:
-                        last_msg = txt
+                        current_turn_msgs.append(txt)
+                        last_msg = "\n\n".join(current_turn_msgs[-2:])
                 tool_names.extend(_collect_tool_names(entry))
     except Exception:
         pass
