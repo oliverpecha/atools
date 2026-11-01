@@ -224,11 +224,15 @@ def find_session_name(meta: Dict[str, Any], query: str, session_records: list) -
     return ""
 
 
-def get_session_completion_and_sha(session_name: str) -> tuple[Optional[str], Optional[str]]:
+def _resolve_session_transcript(session_name: str) -> tuple[Optional[str], Optional[str]]:
     """
-    Given a session name (or uuid prefix), resolves:
-      1. sha: 8-character transcript UUID prefix (e.g. 'd54548b5')
-      2. final_msg: Uncollapsed final agent message from the transcript
+    Resolve session_name to (transcript_path, parent_dir_uuid).
+
+    Matching order matches get_session_completion_and_sha:
+      1. Direct UUID / UUID-prefix match on transcript parent dir
+      2. ~/.cursor/sessions/<name>.json prompt / start_time proximity
+      3. Latest transcript fallback
+    Returns (None, None) when no transcript files exist.
     """
     from sessions.storage import get_unique_session_files
     files = get_unique_session_files()
@@ -237,14 +241,15 @@ def get_session_completion_and_sha(session_name: str) -> tuple[Optional[str], Op
 
     clean_target = session_name.strip()
     target_file = None
-    resolved_sha = None
+    resolved_full_id = None
 
     # 1. Direct match: session_name is already a UUID or UUID prefix
     for f in files:
-        uid = Path(f).parent.name[:8]
+        parent = Path(f).parent.name
+        uid = parent[:8]
         if uid.lower() == clean_target.lower():
             target_file = f
-            resolved_sha = uid
+            resolved_full_id = parent
             break
 
     # 2. Match via arouter session metadata (.cursor/sessions/<session_name>.json)
@@ -273,7 +278,7 @@ def get_session_completion_and_sha(session_name: str) -> tuple[Optional[str], Op
                                 q = clean_text(entry.get("message", entry.get("content", "")))
                                 if q and (q.startswith(prompt_needle[:30]) or prompt_needle.startswith(q[:30])):
                                     target_file = f
-                                    resolved_sha = Path(f).parent.name[:8]
+                                    resolved_full_id = Path(f).parent.name
                                     break
                             if target_file:
                                 break
@@ -285,34 +290,66 @@ def get_session_completion_and_sha(session_name: str) -> tuple[Optional[str], Op
         # 3. Fallback: match by timestamp proximity (within ±45s)
         if not target_file and start_time_sec:
             for f in files:
-                uid = Path(f).parent.name[:8]
+                parent = Path(f).parent.name
+                uid = parent[:8]
                 meta = get_session_meta(uid)
                 c_ms = meta.get("created_ms")
                 if c_ms and abs((c_ms / 1000.0) - start_time_sec) <= 45.0:
                     target_file = f
-                    resolved_sha = uid
+                    resolved_full_id = parent
                     break
 
     # 4. Fallback: latest transcript if resolution yielded nothing
     if not target_file and files:
         target_file = files[0]
-        resolved_sha = Path(target_file).parent.name[:8]
+        resolved_full_id = Path(target_file).parent.name
 
-    # Extract the last assistant response without UI folding
-    last_assistant_msg = ""
-    if target_file:
-        try:
-            with open(target_file, "r", encoding="utf-8") as fp:
-                for line in fp:
-                    entry = json.loads(line)
-                    if entry.get("role") in ("assistant", "model", "agent"):
-                        txt = clean_text(entry.get("message", entry.get("content", "")))
-                        if txt:
-                            last_assistant_msg = txt
-        except Exception:
-            pass
+    return target_file, resolved_full_id
 
-    return resolved_sha, (last_assistant_msg.strip() if last_assistant_msg else None)
+
+def _normalize_turn_role(role: Any) -> str:
+    raw = str(role or "").strip()
+    if not raw:
+        return ""
+    low = raw.lower()
+    if low in ("user", "human"):
+        return "user"
+    if low in ("assistant", "model", "agent"):
+        return "assistant"
+    return raw
+
+
+def _collect_tool_names(entry: Dict[str, Any]) -> List[str]:
+    """Extract tool names from a transcript entry (blocks + tool-like roles)."""
+    names: List[str] = []
+    role = str(entry.get("role") or "")
+    if "tool" in role.lower():
+        name = entry.get("name")
+        if isinstance(name, str) and name:
+            names.append(name)
+
+    payload = entry.get("message", entry.get("content", None))
+    blocks: List[Any] = []
+    if isinstance(payload, list):
+        blocks = payload
+    elif isinstance(payload, dict):
+        content = payload.get("content")
+        if isinstance(content, list):
+            blocks = content
+        elif payload.get("type") in ("tool_use", "tool_call") or "name" in payload:
+            blocks = [payload]
+
+    for block in blocks:
+        if not isinstance(block, dict):
+            continue
+        btype = str(block.get("type") or "")
+        name = block.get("name")
+        if not isinstance(name, str) or not name:
+            continue
+        # tool_use/tool_call blocks, or any dict block carrying a name
+        if btype in ("tool_use", "tool_call") or "name" in block:
+            names.append(name)
+    return names
 
 
 def get_session_completion_and_sha(session_name: str) -> tuple[Optional[str], Optional[str]]:
@@ -321,73 +358,8 @@ def get_session_completion_and_sha(session_name: str) -> tuple[Optional[str], Op
       1. sha: 8-character transcript UUID prefix (e.g. 'd54548b5')
       2. final_msg: Uncollapsed final agent message from the transcript
     """
-    from sessions.storage import get_unique_session_files
-    files = get_unique_session_files()
-    if not files:
-        return None, None
-
-    clean_target = session_name.strip()
-    target_file = None
-    resolved_sha = None
-
-    # 1. Direct match: session_name is already a UUID or UUID prefix
-    for f in files:
-        uid = Path(f).parent.name[:8]
-        if uid.lower() == clean_target.lower():
-            target_file = f
-            resolved_sha = uid
-            break
-
-    # 2. Match via arouter session metadata (.cursor/sessions/<session_name>.json)
-    if not target_file:
-        meta_dir = os.environ.get("ATOOLS_SESSION_DIR") or os.path.expanduser("~/.cursor/sessions")
-        meta_file = os.path.join(meta_dir, f"{clean_target}.json")
-        prompt_needle = ""
-        start_time_sec = None
-
-        if os.path.exists(meta_file):
-            try:
-                with open(meta_file, "r", encoding="utf-8") as fp:
-                    m_data = json.load(fp)
-                    prompt_needle = m_data.get("prompt", "").strip()
-                    start_time_sec = m_data.get("start_time")
-            except Exception:
-                pass
-
-        if prompt_needle:
-            for f in files:
-                try:
-                    with open(f, "r", encoding="utf-8") as fp:
-                        for line in fp:
-                            entry = json.loads(line)
-                            if entry.get("role") in ("user", "human"):
-                                q = clean_text(entry.get("message", entry.get("content", "")))
-                                if q and (q.startswith(prompt_needle[:30]) or prompt_needle.startswith(q[:30])):
-                                    target_file = f
-                                    resolved_sha = Path(f).parent.name[:8]
-                                    break
-                            if target_file:
-                                break
-                except Exception:
-                    pass
-                if target_file:
-                    break
-
-        # 3. Fallback: match by timestamp proximity (within ±45s)
-        if not target_file and start_time_sec:
-            for f in files:
-                uid = Path(f).parent.name[:8]
-                meta = get_session_meta(uid)
-                c_ms = meta.get("created_ms")
-                if c_ms and abs((c_ms / 1000.0) - start_time_sec) <= 45.0:
-                    target_file = f
-                    resolved_sha = uid
-                    break
-
-    # 4. Fallback: latest transcript if resolution yielded nothing
-    if not target_file and files:
-        target_file = files[0]
-        resolved_sha = Path(target_file).parent.name[:8]
+    target_file, full_id = _resolve_session_transcript(session_name)
+    resolved_sha = full_id[:8] if full_id else None
 
     # Extract the last assistant response without UI folding
     last_assistant_msg = ""
@@ -404,3 +376,77 @@ def get_session_completion_and_sha(session_name: str) -> tuple[Optional[str], Op
             pass
 
     return resolved_sha, (last_assistant_msg.strip() if last_assistant_msg else None)
+
+
+def get_session_turn_telemetry(session_name: str) -> Dict[str, Any]:
+    """
+    Resolve a session transcript and return turn-watcher telemetry:
+      sha, full_id, model, duration, cwd, last_role, assistant_turns,
+      last_msg, recent_tools, mtime
+    Never raises for missing sessions.
+    """
+    empty: Dict[str, Any] = {
+        "sha": None,
+        "full_id": None,
+        "model": "",
+        "duration": "",
+        "cwd": "",
+        "last_role": "",
+        "assistant_turns": 0,
+        "last_msg": None,
+        "recent_tools": [],
+        "mtime": 0.0,
+    }
+    try:
+        target_file, full_id = _resolve_session_transcript(session_name)
+    except Exception:
+        return empty
+
+    if not target_file or not full_id:
+        return empty
+
+    sha = full_id[:8]
+    meta = get_session_meta(sha)
+    last_role = ""
+    assistant_turns = 0
+    last_msg = None
+    tool_names: List[str] = []
+
+    try:
+        with open(target_file, "r", encoding="utf-8") as fp:
+            for line in fp:
+                try:
+                    entry = json.loads(line)
+                except Exception:
+                    continue
+                if not isinstance(entry, dict):
+                    continue
+                role = entry.get("role")
+                last_role = _normalize_turn_role(role)
+                if str(role or "").lower() in ("assistant", "model", "agent"):
+                    assistant_turns += 1
+                    txt = clean_text(entry.get("message", entry.get("content", "")))
+                    if txt:
+                        last_msg = txt
+                tool_names.extend(_collect_tool_names(entry))
+    except Exception:
+        pass
+
+    try:
+        mtime = float(os.path.getmtime(target_file)) if os.path.exists(target_file) else 0.0
+    except Exception:
+        mtime = 0.0
+
+    return {
+        "sha": sha,
+        "full_id": full_id,
+        "model": meta.get("model") or "",
+        "duration": meta.get("duration") or "",
+        "cwd": meta.get("cwd") or "",
+        "last_role": last_role,
+        "assistant_turns": assistant_turns,
+        "last_msg": last_msg,
+        "recent_tools": tool_names[-8:],
+        "mtime": mtime,
+    }
+

@@ -29,6 +29,11 @@ PROCESS MANAGEMENT & PERSISTENCE:
   arouter attach <sess>   Attach interactively to running session (PTY)
   arouter logs <sess> [-f] View or follow session log output
   arouter kill <sess>     Terminate an active session and clean process tree
+  arouter fleet [start|stop|status|run]
+                          Manage the turn-watcher + Telegram control fleet
+                          (default: status; run = foreground loop)
+  arouter notify test [msg]
+                          Probe Bark / Telegram / ntfy push channels
 
 EXECUTION OPTIONS:
   -d, --detach            Launch run inside headless tmux session
@@ -46,6 +51,13 @@ DEVICE NOTIFICATIONS:
   title plus the final agent excerpt to a phone/desktop topic:
     export ATOOLS_NOTIFY_URL=https://ntfy.sh/<your-secret-topic>
     # or set "notify": {"url": "https://ntfy.sh/<topic>"} in arouter-config.json
+  Per-turn Bark + Telegram (fleet watcher / swipe-reply):
+    export ATOOLS_BARK_URL=https://api.day.app/<device_key>
+    export ATOOLS_TG_BOT_TOKEN=<bot-token>
+    export ATOOLS_TG_CHAT_ID=<chat-id>
+    # or notify.bark / notify.telegram in arouter-config.json
+  Probe channels:  arouter notify test [msg]
+  Fleet daemon:    arouter fleet start|stop|status|run
 
 SHELL WRAPPERS & STDIN PIPING:
   All tier commands accept direct arguments or piped content via stdin:
@@ -109,6 +121,10 @@ def main() -> None:
                 print("Usage: arouter kill <session>", file=sys.stderr)
                 sys.exit(1)
             sys.exit(kill_session(session))
+        elif arg == 'notify':
+            sys.exit(_cmd_notify(sys.argv[2:]))
+        elif arg == 'fleet':
+            sys.exit(_cmd_fleet(sys.argv[2:]))
         elif arg in ('--show', '-s', 'show'):
             tier_target = None
             is_raw = '--raw' in sys.argv
@@ -123,6 +139,68 @@ def main() -> None:
             sys.exit(0)
 
     display_interactive_menu()
+
+
+def _cmd_notify(args: list) -> int:
+    """arouter notify test [msg] — probe configured push channels."""
+    if not args or args[0].lower() != 'test':
+        print("Usage: arouter notify test [msg]", file=sys.stderr)
+        return 1
+
+    from router.notify import (
+        _configured,
+        send_bark,
+        send_push,
+        send_telegram,
+    )
+
+    msg = " ".join(args[1:]).strip() if len(args) > 1 else "notify test"
+    title = "arouter notify test"
+
+    bark_ok = send_bark(title, msg)
+    tg_ok = send_telegram("notify-test", "-", msg)
+    push_ok = send_push(title, msg)
+
+    print(f"bark: {'ok' if bark_ok else 'fail'}")
+    print(f"telegram: {'ok' if tg_ok else 'fail'}")
+    print(f"push: {'ok' if push_ok else 'fail'}")
+
+    if bark_ok or tg_ok or push_ok:
+        return 0
+    if not _configured():
+        print("unconfigured")
+        return 0
+    return 1
+
+
+def _cmd_fleet(args: list) -> int:
+    """arouter fleet [start|stop|status|run] — manage tg_daemon fleet."""
+    from router.tg_daemon import (
+        fleet_status,
+        run_fleet,
+        start_fleet,
+        stop_fleet,
+    )
+
+    action = (args[0].lower() if args else "status")
+    if action == "start":
+        ok = start_fleet()
+        print("started" if ok else "start failed")
+        return 0 if ok else 1
+    if action == "stop":
+        ok = stop_fleet()
+        print("stopped" if ok else "stop failed")
+        return 0 if ok else 1
+    if action == "status":
+        running = fleet_status()
+        print("running" if running else "stopped")
+        return 0 if running else 1
+    if action == "run":
+        run_fleet()
+        return 0
+
+    print("Usage: arouter fleet [start|stop|status|run]", file=sys.stderr)
+    return 1
 
 if __name__ == "__main__":
     main()
