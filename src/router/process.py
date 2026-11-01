@@ -348,6 +348,12 @@ def handle_post_session_flow(session_name: str) -> None:
     else:
         print(f"\nIf you change your mind, you may run asessions {target_cmd_id}\n")
 
+    try:
+        from router.notify import notify_session_finished
+        notify_session_finished(session_name)
+    except Exception:
+        pass
+
 
 def stream_session(session_name: str, watchdog_timeout: str = "", kill_grace: str = "3s") -> int:
     """Stream session output directly to the active terminal preserving scrollback with tab title HUD and Ctrl+C intercept."""
@@ -359,15 +365,37 @@ def stream_session(session_name: str, watchdog_timeout: str = "", kill_grace: st
     grace = meta.get("kill_grace", kill_grace) if meta else kill_grace
     log_path = get_log_path(session_name)
 
+    from core.terminal import SimpleStreamFilter, is_simple_tty
+
+    simple_tty = is_simple_tty()
+    stream_filter = SimpleStreamFilter() if simple_tty else None
+
     def set_title(title: str) -> None:
-        if sys.stdout.isatty():
+        if sys.stdout.isatty() and not simple_tty:
             sys.stdout.write(f"\033]0;{title}\007")
+            sys.stdout.flush()
+
+    def emit_stream(chunk: str) -> None:
+        if not chunk:
+            return
+        if stream_filter is None:
+            cleaned = ANSI_SANITIZE_RE.sub("", chunk)
+        else:
+            cleaned = stream_filter.feed(chunk)
+        if cleaned:
+            sys.stdout.write(cleaned)
             sys.stdout.flush()
 
     set_title(f"🤖 [{session_name}] Live | Ctrl+C to manage")
 
     print(f"\n🚀 [{session_name}] tier: {tier} | model: {model} | watchdog: {watchdog} (Ctrl+C to manage)")
-    print("─" * 77)
+    rule_w = 77
+    if simple_tty:
+        try:
+            rule_w = max(10, min(77, shutil.get_terminal_size((40, 24)).columns - 1))
+        except Exception:
+            rule_w = 40
+    print("─" * rule_w)
 
     for _ in range(25):
         if log_path.exists():
@@ -432,18 +460,22 @@ def stream_session(session_name: str, watchdog_timeout: str = "", kill_grace: st
                         forward_keys()
                         chunk = f.read(4096)
                         if chunk:
-                            cleaned = ANSI_SANITIZE_RE.sub("", chunk)
-                            if cleaned:
-                                sys.stdout.write(cleaned)
-                                sys.stdout.flush()
+                            emit_stream(chunk)
                         else:
+                            if stream_filter is not None:
+                                tail = stream_filter.flush_partial()
+                                if tail:
+                                    sys.stdout.write(tail)
+                                    sys.stdout.flush()
                             active = list_active_tmux_sessions()
                             if session_name not in active:
                                 rest = f.read()
                                 if rest:
-                                    cleaned = ANSI_SANITIZE_RE.sub("", rest)
-                                    if cleaned:
-                                        sys.stdout.write(cleaned)
+                                    emit_stream(rest)
+                                if stream_filter is not None:
+                                    tail = stream_filter.flush_partial()
+                                    if tail:
+                                        sys.stdout.write(tail)
                                         sys.stdout.flush()
                                 set_title("")
                                 # Restore cooked tty before interactive post-flow / asessions.
@@ -555,6 +587,122 @@ def stream_session(session_name: str, watchdog_timeout: str = "", kill_grace: st
         if sys.stdout.isatty():
             sys.stdout.write("\033[?1004l")
             sys.stdout.flush()
+def run_argv_filtered(argv: List[str]) -> int:
+    """Run a TUI (Cursor Agent) on a PTY and print a linear log for iSH-class terminals."""
+    import fcntl
+    import pty
+    import signal
+    import struct
+    import termios
+    import tty
+
+    from core.terminal import SimpleStreamFilter
+
+    pid, master = pty.fork()
+    if pid == 0:
+        try:
+            os.execvp(argv[0], argv)
+        except Exception:
+            os._exit(127)
+        os._exit(127)
+
+    filt = SimpleStreamFilter()
+    try:
+        cols, rows = shutil.get_terminal_size((40, 24))
+        fcntl.ioctl(master, termios.TIOCSWINSZ, struct.pack("HHHH", rows, cols, 0, 0))
+    except Exception:
+        pass
+
+    stdin_fd = sys.stdin.fileno() if sys.stdin.isatty() else None
+    old = None
+    if stdin_fd is not None:
+        try:
+            old = termios.tcgetattr(stdin_fd)
+            tty.setcbreak(stdin_fd)
+            raw = termios.tcgetattr(stdin_fd)
+            raw[0] &= ~(termios.ICRNL | termios.INLCR | termios.IGNCR)
+            termios.tcsetattr(stdin_fd, termios.TCSADRAIN, raw)
+        except Exception:
+            old = None
+
+    def _emit(text: str) -> None:
+        if text:
+            sys.stdout.write(text)
+            sys.stdout.flush()
+
+    try:
+        while True:
+            rlist = [master]
+            if stdin_fd is not None:
+                rlist.append(stdin_fd)
+            try:
+                ready, _, _ = select.select(rlist, [], [], 0.1)
+            except (InterruptedError, KeyboardInterrupt):
+                try:
+                    os.kill(pid, signal.SIGINT)
+                except OSError:
+                    pass
+                continue
+            if stdin_fd is not None and stdin_fd in ready:
+                try:
+                    data = os.read(stdin_fd, 1024)
+                except OSError:
+                    data = b""
+                if data:
+                    try:
+                        os.write(master, data.replace(b"\n", b"\r"))
+                    except OSError:
+                        break
+            if master in ready:
+                try:
+                    data = os.read(master, 4096)
+                except OSError:
+                    data = b""
+                if not data:
+                    break
+                _emit(filt.feed(data.decode("utf-8", errors="replace")))
+            else:
+                _emit(filt.flush_partial())
+            try:
+                wpid, status = os.waitpid(pid, os.WNOHANG)
+            except ChildProcessError:
+                return 0
+            if wpid == pid:
+                try:
+                    while True:
+                        rdy, _, _ = select.select([master], [], [], 0)
+                        if not rdy:
+                            break
+                        data = os.read(master, 4096)
+                        if not data:
+                            break
+                        _emit(filt.feed(data.decode("utf-8", errors="replace")))
+                except OSError:
+                    pass
+                _emit(filt.flush_partial())
+                if hasattr(os, "waitstatus_to_exitcode"):
+                    return os.waitstatus_to_exitcode(status)
+                return status >> 8
+        _emit(filt.flush_partial())
+        try:
+            _, status = os.waitpid(pid, 0)
+            if hasattr(os, "waitstatus_to_exitcode"):
+                return os.waitstatus_to_exitcode(status)
+            return status >> 8
+        except ChildProcessError:
+            return 0
+    finally:
+        if old is not None and stdin_fd is not None:
+            try:
+                termios.tcsetattr(stdin_fd, termios.TCSADRAIN, old)
+            except Exception:
+                pass
+        try:
+            os.close(master)
+        except Exception:
+            pass
+
+
 def attach_session(session_name: str, force_tmux: bool = False) -> int:
     """Attach to session: defaults to stream proxy for unlimited scrollback, or raw tmux PTY if forced."""
     active = list_active_tmux_sessions()
@@ -716,6 +864,7 @@ cleanup() {{
     printf '%s\\n' "$ec" > {shlex.quote(str(exit_tmp))} && mv -f {shlex.quote(str(exit_tmp))} {shlex.quote(str(exit_path))}
     # Keep {shlex.quote(str(meta_path))} and {shlex.quote(str(exit_path))} for historical asessions lookup.
     rm -f {shlex.quote(str(runner_path))} {shlex.quote(str(boot_path))} {shlex.quote(str(exit_tmp))}
+    python3 -m router.notify {shlex.quote(session_name)} "$ec" >/dev/null 2>&1 || true
 }}
 trap cleanup EXIT
 trap 'exit 143' TERM

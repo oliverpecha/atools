@@ -3,6 +3,7 @@ import os
 import re
 import json
 import datetime
+import shutil
 from pathlib import Path
 from typing import Optional, List, Dict, Any
 
@@ -86,6 +87,23 @@ def format_tool(name: str, args) -> str:
         items = [f"{k}={repr(v)[:30]}" for k, v in args.items() if k not in ("contents", "new_string", "old_string", "content")]
         return f"{C.CYAN}⚙️ {name}{C.RESET}: {', '.join(items)}"
     return f"{C.CYAN}⚙️ {name}{C.RESET}: {str(args)[:70]}"
+
+def resume_cursor_session(full_uuid: str) -> None:
+    """Replace this process with Cursor Agent resumed on the transcript UUID."""
+    chat_id = (full_uuid or "").strip()
+    if not chat_id:
+        print("🚨 [ERROR] Cannot resume: missing session UUID.")
+        return
+    agent = shutil.which("agent")
+    if not agent:
+        print("🚨 [ERROR] Cursor Agent CLI ('agent') not found in PATH.")
+        return
+    argv = [agent, "--auto-review", "--trust", "--resume", chat_id]
+    from core.terminal import is_simple_tty
+    if is_simple_tty():
+        from router.process import run_argv_filtered
+        sys.exit(run_argv_filtered(argv))
+    os.execvp(agent, argv)
 
 def show_session(target_uuid: str, summary_only: bool = False, name_only: bool = False) -> None:
     fpath, full_id = resolve_session_path(target_uuid, name_only=name_only)
@@ -374,13 +392,24 @@ def interactive_explorer() -> int:
 
     def read_key() -> str:
         try:
-            ch = sys.stdin.read(1)
-            if ch == "\x1b":
-                seq = ""
-                if select.select([sys.stdin], [], [], 0.05)[0]:
-                    seq = sys.stdin.read(2)
-                return ch + seq
-            return ch
+            # Read the tty fd directly. Mixing sys.stdin.read with select()
+            # drops arrow keys: Python's stdin buffer eats "[A" so select
+            # times out and we return bare ESC (handled as Back).
+            first = os.read(fd, 1)
+            if not first:
+                return ""
+            if first != b"\x1b":
+                return first.decode("utf-8", errors="replace")
+            seq = bytearray(first)
+            deadline = time.monotonic() + 0.08
+            while time.monotonic() < deadline:
+                remain = deadline - time.monotonic()
+                if not select.select([fd], [], [], max(0.0, remain))[0]:
+                    break
+                seq.extend(os.read(fd, 32))
+                if len(seq) >= 3 and seq[-1] in b"ABCDabcdefghABCDEFGH~":
+                    break
+            return seq.decode("utf-8", errors="replace")
         except KeyboardInterrupt:
             return "\x03"
 
@@ -411,7 +440,12 @@ def interactive_explorer() -> int:
 
     def wait_for_return(prompt_msg: str = "") -> str:
         sys.stdout.write(f"\n{C.GRAY}{'─' * 80}{C.RESET}\n")
-        msg = prompt_msg or f"{C.BOLD}[Enter/Space]{C.RESET} Return to explorer   {C.BOLD}[d]{C.RESET} Delete   {C.BOLD}[q/Ctrl+C]{C.RESET} Exit"
+        msg = prompt_msg or (
+            f"{C.BOLD}[Enter/Space]{C.RESET} Return to explorer   "
+            f"{C.BOLD}[d]{C.RESET} Delete   "
+            f"{C.BOLD}[q/Ctrl+C]{C.RESET} Exit   "
+            f"{C.BOLD}[r]{C.RESET}esume"
+        )
         sys.stdout.write(f" {msg}: ")
         sys.stdout.flush()
         old_attr = termios.tcgetattr(fd)
@@ -431,6 +465,10 @@ def interactive_explorer() -> int:
                     sys.stdout.write("\n")
                     sys.stdout.flush()
                     return "delete"
+                elif ch in ("r", "R"):
+                    sys.stdout.write("\n")
+                    sys.stdout.flush()
+                    return "resume"
         except KeyboardInterrupt:
             sys.stdout.write("\n")
             sys.stdout.flush()
@@ -618,7 +656,12 @@ def interactive_explorer() -> int:
                         sys.stdout.flush()
                         prev_lines = 0
                     show_session(sel_item["id"])
-                    prompt = f"{C.BOLD}[Enter/Space]{C.RESET} Return to explorer   {C.BOLD}[d]{C.RESET} Delete session   {C.BOLD}[q/Ctrl+C]{C.RESET} Quit"
+                    prompt = (
+                        f"{C.BOLD}[Enter/Space]{C.RESET} Return to explorer   "
+                        f"{C.BOLD}[d]{C.RESET} Delete session   "
+                        f"{C.BOLD}[q/Ctrl+C]{C.RESET} Quit   "
+                        f"{C.BOLD}[r]{C.RESET}esume"
+                    )
                     action = wait_for_return(prompt)
                     if action == "delete":
                         full_id = sel_item["data"].get("full_id", sel_item["id"])
@@ -631,6 +674,17 @@ def interactive_explorer() -> int:
                         sys.stdout.write("\n")
                         sys.stdout.flush()
                         sys.exit(0)
+                    elif action == "resume":
+                        full_id = sel_item["data"].get("full_id") or sel_item["id"]
+                        if explorer_tty is not None:
+                            try:
+                                termios.tcsetattr(fd, termios.TCSADRAIN, explorer_tty)
+                            except Exception:
+                                pass
+                        sys.stdout.write(f"▶️  Resuming {full_id}\n")
+                        sys.stdout.flush()
+                        resume_cursor_session(full_id)
+                        sys.exit(1)
                     continue
                 elif sel_item["type"] == "switch_full":
                     view_mode = "full"
@@ -719,6 +773,7 @@ Interactive Explorer Controls:
   [s]                           Toggle between compact (5 runs) & full view
   [d]                           Delete highlighted session (with confirmation)
   [q] / [Ctrl+C]                Quit explorer and return to shell prompt
+  [r]                           After opening a session, resume it with agent --resume <uuid>
 
 Options:
   -n, --name <tag>              Resolve by arouter session name (skip UUID match)
