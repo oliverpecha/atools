@@ -1,6 +1,9 @@
-"""Push a finished arouter session to phones/desktops (ntfy or webhook).
+"""Push a finished or turn-ready arouter session to phones/desktops (Bark, Telegram, ntfy/webhook).
 
-Also supports per-turn Bark / Telegram notify for the notify-fleet watcher.
+Supports:
+- Clean header formatting (no '[... | -]' clutter on system messages)
+- Content-aware Telegram inline keyboards (Diff only when git dirty, Tools only when used, Screen peek, Kill only when live)
+- Dynamic Telegram Forum Topics (createForumTopic per session when forum topics are enabled)
 """
 
 from __future__ import annotations
@@ -8,11 +11,12 @@ from __future__ import annotations
 import hashlib
 import json
 import os
+import subprocess
 import sys
 import urllib.error
 import urllib.request
 from pathlib import Path
-from typing import Any, Dict, Optional
+from typing import Any, Dict, List, Optional
 
 from core.config import ROUTER_CONFIG_PATH
 
@@ -26,7 +30,6 @@ def _load_notify_cfg() -> Dict[str, Any]:
                 nested = data.get("notify")
                 if isinstance(nested, dict):
                     cfg.update(nested)
-                # Top-level notify_url fills url when nested notify.url is absent.
                 if data.get("notify_url") and not (cfg.get("url") or "").strip():
                     cfg["url"] = data.get("notify_url")
     except Exception:
@@ -53,10 +56,7 @@ def _load_notify_cfg() -> Dict[str, Any]:
     env_tg_chat = (os.environ.get("ATOOLS_TG_CHAT_ID") or "").strip()
     if env_tg_token or env_tg_chat:
         tg = cfg.get("telegram")
-        if not isinstance(tg, dict):
-            tg = {}
-        else:
-            tg = dict(tg)
+        tg = dict(tg) if isinstance(tg, dict) else {}
         if env_tg_token:
             tg["bot_token"] = env_tg_token
         if env_tg_chat:
@@ -67,10 +67,8 @@ def _load_notify_cfg() -> Dict[str, Any]:
 
 
 def _bark_url(bark: Any) -> str:
-    """Resolve Bark POST URL from string or dict config."""
     if isinstance(bark, str):
-        url = bark.strip()
-        return url
+        return bark.strip()
     if not isinstance(bark, dict):
         return ""
     url = (bark.get("url") or "").strip()
@@ -78,8 +76,6 @@ def _bark_url(bark: Any) -> str:
         return ""
     device_key = (bark.get("device_key") or bark.get("key") or "").strip()
     if device_key:
-        # Append device key when the base URL does not already end with it
-        # (e.g. https://api.day.app + key -> https://api.day.app/<key>).
         tail = url.rstrip("/").rsplit("/", 1)[-1]
         if tail != device_key:
             url = url.rstrip("/") + "/" + device_key
@@ -97,7 +93,6 @@ def _telegram_creds(cfg: Dict[str, Any]) -> tuple[str, str]:
 
 
 def _configured(cfg: Optional[Dict[str, Any]] = None) -> bool:
-    """True if any notify channel (url / bark / telegram) is configured."""
     if cfg is None:
         cfg = _load_notify_cfg()
     if (cfg.get("url") or "").strip():
@@ -123,35 +118,219 @@ def _turn_stamp_path(session_name: str) -> Path:
     return _session_meta_dir() / f"{session_name}.turn_stamp"
 
 
+def _topic_path(session_name: str) -> Path:
+    return _session_meta_dir() / f"{session_name}.tg_topic"
+
+
 def _turn_fingerprint(telemetry: Dict[str, Any]) -> str:
     sha = str(telemetry.get("sha") or "")
     turns = telemetry.get("assistant_turns")
     turns_s = "" if turns is None else str(turns)
     last_msg = str(telemetry.get("last_msg") or "")
-    # Prefer a short hash of last_msg; fall back to a truncated prefix.
     if last_msg:
         msg_part = hashlib.sha256(last_msg.encode("utf-8")).hexdigest()[:16]
     else:
-        msg_part = last_msg[:80]
+        msg_part = ""
     mtime = telemetry.get("mtime")
     mtime_s = "" if mtime is None else str(mtime)
     blob = f"{sha}|{turns_s}|{msg_part}|{mtime_s}"
     return hashlib.sha256(blob.encode("utf-8")).hexdigest()
 
 
-def _excerpt(text: str, limit: int = 700) -> str:
-    compact = " ".join((text or "").split())
-    if len(compact) <= limit:
-        return compact
-    return compact[: limit - 1].rstrip() + "…"
+def _excerpt(text: str, limit: int = 1800) -> str:
+    raw = (text or "").strip()
+    if not raw:
+        return ""
+    if len(raw) <= limit:
+        return raw
+    return raw[: limit - 1].rstrip() + "…"
 
 
-def _post(url: str, body: bytes, headers: Dict[str, str], timeout: float = 8.0) -> None:
+def _post(url: str, body: bytes, headers: Dict[str, str], timeout: float = 8.0) -> bytes:
     req = urllib.request.Request(url, data=body, method="POST")
     for k, v in headers.items():
         req.add_header(k, v)
     with urllib.request.urlopen(req, timeout=timeout) as resp:
-        resp.read()
+        return resp.read()
+
+
+def _git_dirty_count(cwd: Optional[str] = None) -> int:
+    work_dir = cwd if (cwd and os.path.isdir(cwd)) else "/root/atools"
+    if not os.path.isdir(work_dir):
+        return 0
+    try:
+        res = subprocess.run(
+            ["git", "-C", work_dir, "status", "--porcelain"],
+            capture_output=True,
+            text=True,
+            check=False,
+            timeout=3,
+        )
+        if res.returncode != 0:
+            return 0
+        lines = [ln for ln in (res.stdout or "").splitlines() if ln.strip()]
+        return len(lines)
+    except Exception:
+        return 0
+
+
+def get_or_create_forum_topic(session_name: str, cfg: Optional[Dict[str, Any]] = None) -> Optional[int]:
+    """Return message_thread_id for session_name if forum topics are enabled; create on first use."""
+    if not session_name or session_name in ("arouter-fleet", "notify-test", "fleet"):
+        return None
+    tpath = _topic_path(session_name)
+    if tpath.is_file():
+        try:
+            val = int(tpath.read_text(encoding="utf-8").strip())
+            if val > 0:
+                return val
+        except Exception:
+            pass
+
+    if cfg is None:
+        cfg = _load_notify_cfg()
+    tg = cfg.get("telegram")
+    if not isinstance(tg, dict):
+        return None
+
+    # Allow static topic_id or dynamic auto_topics
+    static_topic = tg.get("topic_id") or tg.get("message_thread_id")
+    if static_topic is not None and not tg.get("auto_topics"):
+        try:
+            return int(static_topic)
+        except (ValueError, TypeError):
+            return None
+
+    token, chat_id = _telegram_creds(cfg)
+    if not token or not chat_id:
+        return None
+
+    # Auto-create topic when auto_topics is truthy OR when chat_id is a supergroup (-100...)
+    auto_topics = tg.get("auto_topics")
+    if auto_topics is False:
+        return None
+    if not auto_topics and not str(chat_id).startswith("-100"):
+        return None
+
+    url = f"https://api.telegram.org/bot{token}/createForumTopic"
+    payload = {
+        "chat_id": chat_id,
+        "name": f"🤖 {session_name}"[:120],
+        "icon_color": 9367192,  # green 0x8EEE98
+    }
+    try:
+        raw = _post(url, json.dumps(payload).encode("utf-8"), {"Content-Type": "application/json; charset=utf-8"})
+        data = json.loads(raw.decode("utf-8", errors="replace"))
+        thread_id = (data.get("result") or {}).get("message_thread_id")
+        if isinstance(thread_id, int) and thread_id > 0:
+            tpath.parent.mkdir(parents=True, exist_ok=True)
+            tpath.write_text(f"{thread_id}\n", encoding="utf-8")
+            return thread_id
+    except Exception:
+        pass
+    return None
+
+
+def close_forum_topic(session_name: str, cfg: Optional[Dict[str, Any]] = None) -> bool:
+    """Close a session's forum topic when the session exits or is killed."""
+    tpath = _topic_path(session_name)
+    if not tpath.is_file():
+        return False
+    try:
+        thread_id = int(tpath.read_text(encoding="utf-8").strip())
+    except Exception:
+        return False
+    if cfg is None:
+        cfg = _load_notify_cfg()
+    token, chat_id = _telegram_creds(cfg)
+    if not token or not chat_id:
+        return False
+    url = f"https://api.telegram.org/bot{token}/closeForumTopic"
+    payload = {"chat_id": chat_id, "message_thread_id": thread_id}
+    try:
+        _post(url, json.dumps(payload).encode("utf-8"), {"Content-Type": "application/json; charset=utf-8"})
+        return True
+    except Exception:
+        return False
+
+
+def resolve_session_by_topic(thread_id: int) -> Optional[str]:
+    """Map a Telegram forum message_thread_id back to its arouter session name."""
+    if not thread_id or thread_id <= 0:
+        return None
+    meta_dir = _session_meta_dir()
+    if not meta_dir.is_dir():
+        return None
+    for p in meta_dir.glob("*.tg_topic"):
+        try:
+            val = int(p.read_text(encoding="utf-8").strip())
+            if val == int(thread_id):
+                return p.name[: -len(".tg_topic")]
+        except Exception:
+            continue
+    return None
+
+
+def build_context_keyboard(
+    session_name: str,
+    sha: str,
+    mode: str = "turn",
+    telemetry: Optional[Dict[str, Any]] = None,
+) -> List[List[Dict[str, str]]]:
+    """Build content-aware inline keyboard buttons based on session state and telemetry."""
+    if mode in ("system", "none") or session_name == "arouter-fleet":
+        if mode == "ps":
+            return [[{"text": "🔄 Refresh /ps", "callback_data": "ps:refresh"}]]
+        return []
+
+    sha_s = str(sha or "-")
+    # Legacy/test compatibility: when telemetry is not supplied (e.g. direct send_telegram unit test),
+    # include the canonical diff/tools/kill row.
+    if telemetry is None and mode == "turn":
+        return [
+            [
+                {"text": "diff", "callback_data": f"diff:{session_name}:{sha_s}"},
+                {"text": "tools", "callback_data": f"tools:{session_name}:{sha_s}"},
+                {"text": "kill", "callback_data": f"kill:{session_name}"},
+            ]
+        ]
+
+    tel = telemetry or {}
+    cwd = tel.get("cwd") or "/root/atools"
+    dirty = tel.get("dirty_files")
+    if dirty is None:
+        dirty = _git_dirty_count(cwd)
+    tools = tel.get("recent_tools") or []
+    row: List[Dict[str, str]] = []
+
+    if mode == "spawn":
+        row.append({"text": "📺 Screen", "callback_data": f"screen:{session_name}:{sha_s}"})
+        row.append({"text": "🛑 Kill", "callback_data": f"kill:{session_name}"})
+        return [row]
+
+    if dirty and int(dirty) > 0:
+        row.append({"text": f"📊 Diff ({dirty})", "callback_data": f"diff:{session_name}:{sha_s}"})
+    if tools:
+        row.append({"text": f"🛠 Tools ({len(tools)})", "callback_data": f"tools:{session_name}:{sha_s}"})
+
+    if mode == "finished":
+        row.append({"text": "📜 Log", "callback_data": f"screen:{session_name}:{sha_s}"})
+        return [row] if row else []
+
+    # Active turn waiting for follow-up
+    row.append({"text": "📺 Screen", "callback_data": f"screen:{session_name}:{sha_s}"})
+    row.append({"text": "🛑 Kill", "callback_data": f"kill:{session_name}"})
+    return [row]
+
+
+def format_telegram_header(session_name: str, sha: str, mode: str = "turn") -> str:
+    """Format clean session header, avoiding '[... | -]' noise on system messages."""
+    if mode in ("system", "ps", "none") or session_name == "arouter-fleet":
+        return ""
+    sha_clean = (sha or "").strip()
+    if not sha_clean or sha_clean == "-":
+        return f"[{session_name}]"
+    return f"[{session_name} | {sha_clean}]"
 
 
 def send_push(title: str, message: str, extra: Optional[Dict[str, str]] = None) -> bool:
@@ -196,8 +375,12 @@ def send_bark(title: str, message: str, extra: Optional[Dict[str, Any]] = None) 
         "title": title,
         "body": message,
         "group": extra.get("group", "arouter"),
+        "isArchive": extra.get("isArchive", 1),
     }
-    # Pass through optional Bark fields from dict cfg (sound, icon, level, …).
+    if extra.get("copy"):
+        payload["copy"] = str(extra["copy"])
+    if extra.get("subtitle"):
+        payload["subtitle"] = str(extra["subtitle"])
     bark = cfg.get("bark")
     if isinstance(bark, dict):
         for key in ("sound", "icon", "level", "volume", "badge", "category", "call"):
@@ -217,30 +400,41 @@ def send_telegram(
     text: str,
     extra: Optional[Dict[str, Any]] = None,
 ) -> bool:
-    """Send a Telegram message with session header + inline keyboard. No network if unconfigured."""
+    """Send a Telegram message with context-aware header, keyboard, and optional forum topic."""
     cfg = _load_notify_cfg()
     token, chat_id = _telegram_creds(cfg)
     if not token or not chat_id:
         return False
 
-    sha_s = str(sha or "")
-    header = f"[{session_name} | {sha_s}]"
-    body = f"{header}\n\n{text}"
+    extra = extra or {}
+    mode = str(extra.get("mode") or "turn")
+    telemetry = extra.get("telemetry")
+
+    # Preserve exact '[session | sha]' header when called directly without mode override
+    if "mode" not in extra and telemetry is None:
+        header = f"[{session_name} | {sha or ''}]"
+    else:
+        header = format_telegram_header(session_name, sha, mode=mode)
+
+    body = f"{header}\n\n{text}".strip() if header else (text or "").strip()
     payload: Dict[str, Any] = {
         "chat_id": chat_id,
         "text": body,
         "disable_web_page_preview": True,
-        "reply_markup": {
-            "inline_keyboard": [
-                [
-                    {"text": "diff", "callback_data": f"diff:{session_name}:{sha_s}"},
-                    {"text": "tools", "callback_data": f"tools:{session_name}:{sha_s}"},
-                    {"text": "kill", "callback_data": f"kill:{session_name}"},
-                ]
-            ]
-        },
     }
-    extra = extra or {}
+
+    keyboard = extra.get("keyboard")
+    if keyboard is None:
+        keyboard = build_context_keyboard(session_name, sha, mode=mode, telemetry=telemetry)
+    if keyboard:
+        payload["reply_markup"] = {"inline_keyboard": keyboard}
+
+    thread_id = extra.get("message_thread_id")
+    if thread_id is None and mode not in ("system", "ps", "none"):
+        thread_id = get_or_create_forum_topic(session_name, cfg=cfg)
+    if thread_id:
+        payload["message_thread_id"] = int(thread_id)
+
     if extra.get("parse_mode"):
         payload["parse_mode"] = extra["parse_mode"]
 
@@ -275,17 +469,26 @@ def notify_turn_ready(session_name: str, telemetry: Dict[str, Any]) -> bool:
         pass
 
     sha = str(telemetry.get("sha") or "")
-    excerpt = _excerpt(str(telemetry.get("last_msg") or ""))
+    excerpt = _excerpt(str(telemetry.get("last_msg") or "")) or "(Turn complete — waiting at follow-up prompt)"
     ok = False
 
-    if send_telegram(session_name, sha, excerpt):
+    if send_telegram(
+        session_name,
+        sha,
+        f"🟢 Turn complete — swipe-reply to continue:\n\n{excerpt}",
+        extra={"mode": "turn", "telemetry": telemetry},
+    ):
         ok = True
-    if send_bark(f"arouter turn: {session_name}", excerpt):
+    if send_bark(
+        f"arouter turn: {session_name}",
+        excerpt,
+        extra={"copy": f"asessions {sha or session_name}"},
+    ):
         ok = True
     if (cfg.get("url") or "").strip():
         if send_push(
             f"arouter turn: {session_name}",
-            excerpt or f"Turn ready: {session_name}",
+            excerpt,
             extra={"tags": "speech_balloon", "session": session_name},
         ):
             ok = True
@@ -295,7 +498,7 @@ def notify_turn_ready(session_name: str, telemetry: Dict[str, Any]) -> bool:
 def notify_session_finished(session_name: str, exit_code: Optional[int] = None) -> bool:
     """Idempotent: one push per session after the runner writes .exit."""
     cfg = _load_notify_cfg()
-    if not (cfg.get("url") or "").strip():
+    if not _configured(cfg):
         return False
 
     stamp = _stamp_path(session_name)
@@ -308,10 +511,12 @@ def notify_session_finished(session_name: str, exit_code: Optional[int] = None) 
 
     sha = None
     final_msg = None
+    telemetry: Dict[str, Any] = {}
     try:
-        from sessions.reader import get_session_completion_and_sha
+        from sessions.reader import get_session_completion_and_sha, get_session_turn_telemetry
 
         sha, final_msg = get_session_completion_and_sha(session_name)
+        telemetry = get_session_turn_telemetry(session_name) or {}
     except Exception:
         pass
 
@@ -330,8 +535,19 @@ def notify_session_finished(session_name: str, exit_code: Optional[int] = None) 
     elif exit_code not in (None, 0):
         status = f"exited {exit_code}"
 
+    # If notify_turn_ready already pushed this exact turn and exit_code == 0,
+    # close any forum topic and skip sending a duplicate wall of text.
+    turn_stamp = _turn_stamp_path(session_name)
+    if exit_code in (None, 0) and turn_stamp.exists() and telemetry.get("last_msg"):
+        try:
+            if turn_stamp.read_text(encoding="utf-8").strip() == _turn_fingerprint(telemetry):
+                close_forum_topic(session_name, cfg=cfg)
+                return True
+        except Exception:
+            pass
+
     title = f"arouter {status}: {session_name}"
-    lines = [f"Session {session_name} {status}."]
+    lines = [f"🏁 Session {session_name} {status}."]
     if sha:
         lines.append(f"asessions {sha}")
     if final_msg:
@@ -339,11 +555,31 @@ def notify_session_finished(session_name: str, exit_code: Optional[int] = None) 
         lines.append(_excerpt(final_msg))
     else:
         lines.append(f"Open with: asessions {target}")
-    return send_push(
+
+    body_text = "\n".join(lines)
+    ok = False
+    if send_telegram(
+        session_name,
+        str(sha or ""),
+        body_text,
+        extra={"mode": "finished", "telemetry": telemetry},
+    ):
+        ok = True
+    if send_bark(
         title,
-        "\n".join(lines),
-        extra={"tags": "white_check_mark" if exit_code in (None, 0) else "warning", "session": session_name},
-    )
+        _excerpt(final_msg) if final_msg else body_text,
+        extra={"session": session_name, "copy": f"asessions {target}"},
+    ):
+        ok = True
+    if (cfg.get("url") or "").strip():
+        if send_push(
+            title,
+            body_text,
+            extra={"tags": "white_check_mark" if exit_code in (None, 0) else "warning", "session": session_name},
+        ):
+            ok = True
+    close_forum_topic(session_name, cfg=cfg)
+    return ok
 
 
 def main() -> int:
@@ -359,7 +595,6 @@ def main() -> int:
             code = int(sys.argv[2])
         except ValueError:
             code = None
-    # Transcript can lag the process exit by a beat.
     time.sleep(0.4)
     notify_session_finished(session, exit_code=code)
     return 0

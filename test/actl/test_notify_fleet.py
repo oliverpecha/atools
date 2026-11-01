@@ -342,3 +342,75 @@ def test_cli_help_mentions_notify_and_fleet(isolate_env, monkeypatch, capsys):
     assert "fleet" in out
     assert "ATOOLS_BARK_URL" in out
     assert "ATOOLS_TG_BOT_TOKEN" in out
+
+
+# ---------------------------------------------------------------------------
+# 7. Pane-scrape turn fallback + context-aware buttons + forum topic routing
+# ---------------------------------------------------------------------------
+
+
+def test_extract_pane_answer_and_watcher_fallback(isolate_env, monkeypatch):
+    tg = need("router.tg_daemon")
+    sample_pane = """
+🚀 [tg-cheap-123] tier: cheap | model: auto | watchdog: 12m
+─────────────────────────────────────────────────────────────────────────────
+  Cursor Agent
+  v2026.10.22
+  list the contents of /root/atools
+
+  Contents of /root/atools:
+  ┌─────────┬───────────┐
+  │ Name    │ Type      │
+  ├─────────┼───────────┤
+  │ bin/    │ directory │
+  └─────────┴───────────┘
+
+  → Add a follow-up                                             ctrl+c to stop
+  Auto · 4%                                                        Auto-review
+"""
+    assert tg.pane_looks_idle_at_followup(sample_pane) is True
+    extracted = tg.extract_pane_answer(sample_pane, prompt="list the contents of /root/atools")
+    assert "Contents of /root/atools:" in extracted
+    assert "bin/" in extracted
+    assert "Add a follow-up" not in extracted
+
+    # Verify watch_turns_once triggers notify even if reader telemetry has empty last_msg
+    notified_calls = []
+    monkeypatch.setattr(tg, "get_running_sessions", lambda: [{"session": "tg-cheap-123", "prompt": "list the contents of /root/atools"}])
+    monkeypatch.setattr(tg, "capture_pane", lambda s: sample_pane)
+    monkeypatch.setattr(tg, "_get_telemetry", lambda s: {"sha": None, "last_role": "", "last_msg": None, "assistant_turns": 0})
+    monkeypatch.setattr(tg, "_notify_turn", lambda s, tel: notified_calls.append((s, tel)) or True)
+
+    state = {}
+    assert tg.watch_turns_once(now=100.0, idle_grace=2.5, state=state) == []
+    assert tg.watch_turns_once(now=103.0, idle_grace=2.5, state=state) == ["tg-cheap-123"]
+    assert len(notified_calls) == 1
+    assert "Contents of /root/atools:" in notified_calls[0][1]["last_msg"]
+
+
+def test_context_aware_buttons_and_clean_headers(isolate_env):
+    notify = need("router.notify")
+    # System/ps messages have no header and no diff/tools/kill buttons
+    assert notify.format_telegram_header("arouter-fleet", "-", mode="ps") == ""
+    kb_ps = notify.build_context_keyboard("arouter-fleet", "-", mode="ps")
+    assert kb_ps == [[{"text": "🔄 Refresh /ps", "callback_data": "ps:refresh"}]]
+
+    # Read-only turn (0 dirty files, 0 tools) only shows Screen + Kill
+    kb_clean = notify.build_context_keyboard(
+        "tg-cheap-1", "abcd1234", mode="turn",
+        telemetry={"dirty_files": 0, "recent_tools": []},
+    )
+    labels = [b["text"] for b in kb_clean[0]]
+    assert "📊 Diff" not in " ".join(labels)
+    assert "🛠 Tools" not in " ".join(labels)
+    assert any("Screen" in l for l in labels)
+    assert any("Kill" in l for l in labels)
+
+    # Dirty repo with tools shows Diff (3) and Tools (2)
+    kb_dirty = notify.build_context_keyboard(
+        "tg-cheap-1", "abcd1234", mode="turn",
+        telemetry={"dirty_files": 3, "recent_tools": ["Read", "Write"]},
+    )
+    labels_dirty = [b["text"] for b in kb_dirty[0]]
+    assert "📊 Diff (3)" in labels_dirty
+    assert "🛠 Tools (2)" in labels_dirty

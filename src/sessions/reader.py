@@ -299,10 +299,21 @@ def _resolve_session_transcript(session_name: str) -> tuple[Optional[str], Optio
                     resolved_full_id = parent
                     break
 
-    # 4. Fallback: latest transcript if resolution yielded nothing
+    # 4. Fallback: only use latest transcript if no session metadata exists, or if
+    #    files[0] was modified after this session started (prevents hijacking an old session).
     if not target_file and files:
-        target_file = files[0]
-        resolved_full_id = Path(target_file).parent.name
+        latest_mtime = os.path.getmtime(files[0]) if os.path.exists(files[0]) else 0.0
+        meta_dir = os.environ.get("ATOOLS_SESSION_DIR") or os.path.expanduser("~/.cursor/sessions")
+        meta_file = os.path.join(meta_dir, f"{clean_target}.json")
+        start_ts = None
+        if os.path.exists(meta_file):
+            try:
+                start_ts = json.loads(Path(meta_file).read_text(encoding="utf-8")).get("start_time")
+            except Exception:
+                start_ts = None
+        if start_ts is None or latest_mtime >= (float(start_ts) - 5.0):
+            target_file = files[0]
+            resolved_full_id = Path(target_file).parent.name
 
     return target_file, resolved_full_id
 
