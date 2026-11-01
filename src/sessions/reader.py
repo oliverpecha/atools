@@ -68,6 +68,31 @@ def clean_text(raw) -> str:
         raw = raw.split("Context / Input:")[0]
     return raw.strip()
 
+_CHAT_DIR_LIST: Optional[List[str]] = None
+
+
+def _chat_dir_list() -> List[str]:
+    """One filesystem walk of ~/.cursor/chats/*/* instead of a glob per session."""
+    global _CHAT_DIR_LIST
+    if _CHAT_DIR_LIST is None:
+        _CHAT_DIR_LIST = glob.glob("/root/.cursor/chats/*/*")
+    return _CHAT_DIR_LIST
+
+
+def invalidate_chat_dir_cache() -> None:
+    global _CHAT_DIR_LIST
+    _CHAT_DIR_LIST = None
+
+
+def _find_chat_dir(uuid_str: str) -> Optional[str]:
+    if not uuid_str:
+        return None
+    for path in _chat_dir_list():
+        if uuid_str in os.path.basename(path):
+            return path
+    return None
+
+
 def get_session_meta(uuid_str: str) -> Dict[str, Any]:
     meta = {
         "model": "gemini-3.8-flash",
@@ -80,10 +105,9 @@ def get_session_meta(uuid_str: str) -> Dict[str, Any]:
         "cwd": "unknown",
         "approval_mode": "default"
     }
-    chats = glob.glob(f"/root/.cursor/chats/*/*{uuid_str}*")
-    if not chats:
+    cdir = _find_chat_dir(uuid_str)
+    if not cdir:
         return meta
-    cdir = chats[0]
 
     meta_json = os.path.join(cdir, "meta.json")
     if os.path.exists(meta_json):

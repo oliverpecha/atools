@@ -4,6 +4,7 @@ import re
 import json
 import datetime
 from pathlib import Path
+from typing import Optional, List, Dict, Any
 
 from core.terminal import C, get_wrap_width, wrap_indent
 from sessions.storage import get_unique_session_files, resolve_session_path, delete_sessions
@@ -283,8 +284,10 @@ def list_sessions() -> None:
     print("💡 Run 'asessions <uuid> --summary' for metadata and token economics.")
     print("💡 Run 'asessions rm <uuid...>' to delete test sessions.\n")
 
-def get_all_history_records():
+def get_all_history_records(limit: Optional[int] = None):
     files = get_unique_session_files()
+    if limit is not None:
+        files = files[: max(0, int(limit))]
     records = []
     session_records = load_all_session_names()
     for idx, p in enumerate(files, 1):
@@ -323,12 +326,13 @@ def get_all_history_records():
 
 
 def get_recent_history(limit: int = 5):
-    return get_all_history_records()[:limit]
+    return get_all_history_records(limit=limit)
 
 
 def interactive_explorer() -> int:
     import contextlib
     import io
+    import select
     import termios
     import tty
     import time
@@ -345,20 +349,40 @@ def interactive_explorer() -> int:
     selected_idx = 0
     scroll_offset = 0
     prev_lines = 0
+    history_cache: Optional[List[Dict[str, Any]]] = None
+    history_cache_full = False
+    explorer_tty = None
+
+    def invalidate_history() -> None:
+        nonlocal history_cache, history_cache_full
+        history_cache = None
+        history_cache_full = False
+
+    def history(limit: Optional[int] = None) -> List[Dict[str, Any]]:
+        nonlocal history_cache, history_cache_full
+        if history_cache is not None:
+            if limit is None:
+                if not history_cache_full:
+                    history_cache = get_all_history_records()
+                    history_cache_full = True
+                return history_cache
+            return history_cache[:limit]
+        records = get_all_history_records(limit=limit)
+        history_cache = records
+        history_cache_full = limit is None
+        return records
 
     def read_key() -> str:
-        old_attr = termios.tcgetattr(fd)
         try:
-            tty.setcbreak(fd)
             ch = sys.stdin.read(1)
             if ch == "\x1b":
-                seq = sys.stdin.read(2)
+                seq = ""
+                if select.select([sys.stdin], [], [], 0.05)[0]:
+                    seq = sys.stdin.read(2)
                 return ch + seq
             return ch
         except KeyboardInterrupt:
             return "\x03"
-        finally:
-            termios.tcsetattr(fd, termios.TCSADRAIN, old_attr)
 
     def confirm_delete_prompt(session_id: str, query: str = "") -> bool:
         q_disp = f' (\"{query[:28]}...\")' if query else ""
@@ -415,6 +439,12 @@ def interactive_explorer() -> int:
             termios.tcsetattr(fd, termios.TCSADRAIN, old_attr)
 
     try:
+        explorer_tty = termios.tcgetattr(fd)
+        tty.setcbreak(fd)
+        iflag = termios.tcgetattr(fd)
+        iflag[0] &= ~(termios.ICRNL | termios.INLCR | termios.IGNCR)
+        termios.tcsetattr(fd, termios.TCSADRAIN, iflag)
+
         while True:
             _, term_rows = shutil.get_terminal_size((80, 24))
             term_rows = max(14, term_rows)
@@ -424,7 +454,7 @@ def interactive_explorer() -> int:
 
             if view_mode == "main":
                 active = get_running_sessions()
-                recent = get_recent_history(limit=5)
+                recent = history(limit=5)
 
                 for a in active:
                     items.append({"type": "active", "id": a["session"], "data": a})
@@ -500,7 +530,7 @@ def interactive_explorer() -> int:
                 buf.append(f"{C.BOLD}{'=' * 92}{C.RESET}")
 
             else:  # view_mode == "full"
-                all_records = get_all_history_records()
+                all_records = history()
                 for r in all_records:
                     items.append({"type": "full_history", "id": r["uuid"], "data": r})
                 items.append({"type": "switch_main", "id": "main", "label": "[b] Back to main explorer"})
@@ -596,6 +626,7 @@ def interactive_explorer() -> int:
                         if confirm_delete_prompt(sel_item["id"], q_t):
                             with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
                                 delete_sessions([full_id], force=True)
+                            invalidate_history()
                     elif action == "quit":
                         sys.stdout.write("\n")
                         sys.stdout.flush()
@@ -623,6 +654,7 @@ def interactive_explorer() -> int:
                     if confirm_delete_prompt(sel_item["id"], q_t):
                         with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
                             delete_sessions([full_id], force=True)
+                        invalidate_history()
                     continue
                 elif sel_item["type"] == "active":
                     sys.stdout.write(f"\r\033[2K⚠️  Cannot delete active session. Press [k] to kill first.")
@@ -656,6 +688,12 @@ def interactive_explorer() -> int:
         sys.stdout.write("\n")
         sys.stdout.flush()
         return 0
+    finally:
+        if explorer_tty is not None:
+            try:
+                termios.tcsetattr(fd, termios.TCSADRAIN, explorer_tty)
+            except Exception:
+                pass
 
 
 def print_sessions_help() -> None:
