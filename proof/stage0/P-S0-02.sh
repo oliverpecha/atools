@@ -193,6 +193,8 @@ is_authorized_pb2_modification() {
       return 0 ;;
     proof/stage1/P-S1-17.sh:b9fba186face46730957fdc999d07aeaed3807cb)
       return 0 ;;
+    proof/stage1/P-S1-02.sh:b41f4c5698198b575c041e43c032f794e0895952)
+      return 0 ;;
 
   esac
   return 1
