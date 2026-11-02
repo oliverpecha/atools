@@ -1,0 +1,53 @@
+# ASESSIONS Developer Readme & Agent Extension Contract
+
+Internal rules for `asessions` (`bin/asessions`, `src/sessions/`).
+
+> **MANDATORY DIRECTIVE FOR ALL AI AGENTS:**
+> If you change explorer columns, resume, delete-active, or identity (Cursor title vs arouter **label**), update `docs/guide/asessions_guide.md`, `docs/guide/asessions_readme.md`, and keep arouter docs (`docs/guide/arouter_*.md`) consistent.
+
+---
+
+## 1. Layout
+
+| Component | Path |
+|---|---|
+| CLI | `atools/bin/asessions` → `src/sessions/cli.py` |
+| Transcript resolve/delete | `src/sessions/storage.py` |
+| Titles, clocks, display names | `src/sessions/reader.py` |
+| Tracked resume | `src/router/process.py` `resume_tracked_session` |
+| Docs | `docs/guide/asessions_{guide,readme}.md` |
+
+Identity resolution order for display: Cursor `title` → non-generated arouter **label** → uuid prefix. Generated prefixes (`resume-`, `agent-resumed-`, `none-`) are not friendly names.
+
+---
+
+## 2. Flags
+
+| Flag | Meaning |
+|---|---|
+| `--list`, `-l`, `list` | Static table (`-l` is list, **not** label) |
+| `--label`, `--name`, `-n` | Resolve by arouter label (`-n` is **not** dry-run except under `rm`) |
+| `--resume` | Tracked resume |
+| `-t` / `--timeout`, `-d` / `--detach` | Resume watchdog / detach |
+| `--guide` / `guide`, `--readme` / `readme` | Print docs (read-only) |
+| `--help` / `-h` | Short help |
+
+---
+
+## 3. Delete active
+
+Explorer `[d]` on an ACTIVE row confirms (“still running. Kill it and delete it?”), SIGTERM/tmux-kills, then `delete_sessions` on `chat_id` + label. `[k]` kills only.
+
+---
+
+## 4. Time fields
+
+History TIME/DATE use `updated_ms` (end / last activity), fallback `created_ms`. Duration is created→updated compact two-unit clock.
+
+---
+
+## 5. Help / guide / readme purity
+
+`--help`, `--guide`, `--readme` must not open the explorer or spawn resume.
+
+When short help changes, update `print_sessions_help()` and both asessions guide files.

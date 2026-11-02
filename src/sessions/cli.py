@@ -7,7 +7,8 @@ import shutil
 from pathlib import Path
 from typing import Optional, List, Dict, Any
 
-from core.terminal import C, get_wrap_width, wrap_indent
+from core.duration import DURATION_CELL_W, duration_shows_seconds, duration_to_seconds, format_duration_cell
+from core.terminal import C, clip_visible, get_wrap_width, pad_visible, physical_rows, visible_width, wrap_indent
 from sessions.storage import get_unique_session_files, resolve_session_path, delete_sessions
 from sessions.reader import (
     get_session_meta,
@@ -20,6 +21,7 @@ from sessions.reader import (
     clean_text,
     load_all_session_names,
     find_session_name,
+    pick_display_name,
 )
 from sessions.renderers import format_inline_md, render_markdown
 
@@ -28,6 +30,71 @@ CONTEXT_PLATEAU_FLOOR = 62000
 COMPACTION_START_TURN = 32
 ESTIMATED_TOOL_RETURN_TOKENS = 3200
 ESTIMATED_REASONING_PER_TURN = 580
+
+
+def next_explorer_tick_wait(now: Optional[float] = None, seconds_visible: bool = True) -> float:
+    """Wait until the next visible tick. 1s when seconds are on screen, else next minute."""
+    import time
+    current = time.time() if now is None else float(now)
+    step = 1.0 if seconds_visible else 60.0
+    wait = step - (current % step)
+    if wait < 0.05:
+        wait += step
+    return wait
+
+
+def active_seconds_visible(sessions: Optional[List[Dict[str, Any]]], now: Optional[float] = None) -> bool:
+    """True if any live ELAPSED/LEFT shows seconds as a unit."""
+    import time
+    current = time.time() if now is None else float(now)
+    for rec in sessions or []:
+        start = rec.get("started")
+        if start is None:
+            for raw in (rec.get("elapsed"), rec.get("until")):
+                text = str(raw or "").strip()
+                if text.endswith("s"):
+                    return True
+            continue
+        try:
+            start_ts = float(start)
+        except (TypeError, ValueError):
+            continue
+        if duration_shows_seconds(current - start_ts):
+            return True
+        cap = duration_to_seconds(str(rec.get("watchdog") or ""))
+        if cap:
+            left = start_ts + cap - current
+            if left > 0 and duration_shows_seconds(left):
+                return True
+    return False
+
+
+def read_explorer_key(fd: int, timeout: Optional[float] = None) -> str:
+    """Read one key. Empty string if `timeout` elapsed with no input."""
+    import select
+    import time
+    try:
+        if timeout is not None:
+            ready, _, _ = select.select([fd], [], [], max(0.0, float(timeout)))
+            if not ready:
+                return ""
+        first = os.read(fd, 1)
+        if not first:
+            return ""
+        if first != b"\x1b":
+            return first.decode("utf-8", errors="replace")
+        seq = bytearray(first)
+        deadline = time.monotonic() + 0.08
+        while time.monotonic() < deadline:
+            remain = deadline - time.monotonic()
+            if not select.select([fd], [], [], max(0.0, remain))[0]:
+                break
+            seq.extend(os.read(fd, 32))
+            if len(seq) >= 3 and seq[-1] in b"ABCDabcdefghABCDEFGH~":
+                break
+        return seq.decode("utf-8", errors="replace")
+    except KeyboardInterrupt:
+        return "\x03"
 
 def is_harness_prompt(txt: str) -> bool:
     t = txt.strip().lower()
@@ -88,22 +155,21 @@ def format_tool(name: str, args) -> str:
         return f"{C.CYAN}⚙️ {name}{C.RESET}: {', '.join(items)}"
     return f"{C.CYAN}⚙️ {name}{C.RESET}: {str(args)[:70]}"
 
-def resume_cursor_session(full_uuid: str) -> None:
-    """Replace this process with Cursor Agent resumed on the transcript UUID."""
-    chat_id = (full_uuid or "").strip()
-    if not chat_id:
-        print("🚨 [ERROR] Cannot resume: missing session UUID.")
-        return
-    agent = shutil.which("agent")
-    if not agent:
-        print("🚨 [ERROR] Cursor Agent CLI ('agent') not found in PATH.")
-        return
-    argv = [agent, "--auto-review", "--trust", "--resume", chat_id]
-    from core.terminal import is_simple_tty
-    if is_simple_tty():
-        from router.process import run_argv_filtered
-        sys.exit(run_argv_filtered(argv))
-    os.execvp(agent, argv)
+def resume_cursor_session(
+    full_uuid: str,
+    detach: bool = False,
+    watchdog: str = "8h",
+    name_only: bool = False,
+) -> int:
+    """Resume a finished session as a tracked arouter tmux job (default 8h watchdog)."""
+    from router.process import resume_tracked_session
+
+    return resume_tracked_session(
+        full_uuid,
+        watchdog=watchdog,
+        detach=detach,
+        name_only=name_only,
+    )
 
 def show_session(target_uuid: str, summary_only: bool = False, name_only: bool = False) -> None:
     fpath, full_id = resolve_session_path(target_uuid, name_only=name_only)
@@ -267,15 +333,15 @@ def list_sessions() -> None:
         return
     session_records = load_all_session_names()
     print("\n" + "=" * 130)
-    print(f" {'#':<4} {'SESSION ID':<10} {'NAME':<18} {'DURATION':<8} {'TIME':<6} {'DATE':<11} {'MODEL':<16} {'QUERY / INTENT'}")
+    print(f" {'#':<4} {'ID':<10} {'NAME':<16} {'LABEL':<14} {'ELAPSED':<8} {'FINISHED':<16} {'TIER':<10} {'MODEL':<14} QUERY")
     print("=" * 130)
     for idx, p in enumerate(files, 1):
         uid = Path(p).parent.name[:8]
         meta = get_session_meta(uid)
         meta = enrich_meta_from_transcript(meta, p)
-        created = meta.get("created_ms")
-        clock_str = format_table_clock(created) if created else "N/A"
-        date_str = format_table_utc(created) if created else "N/A"
+        ended = meta.get("updated_ms") or meta.get("created_ms")
+        clock_str = format_table_clock(ended) if ended else "N/A"
+        date_str = format_table_utc(ended) if ended else "N/A"
         query = "N/A"
         query_full = "N/A"
         try:
@@ -291,11 +357,13 @@ def list_sessions() -> None:
         except Exception:
             pass
         session_name = find_session_name(meta, query_full, session_records)
-        name_disp = (session_name or uid)[:16]
-        model_disp = display_model(meta.get("model", "-"))[:14]
+        name_disp = pick_display_name(session_name, meta, uid)
+        label_disp, tier_disp = _label_and_tier(session_name, session_records)
+        model_disp = display_model(meta.get("model", "-"))
+        finished = " ".join(x for x in (clock_str, date_str) if x and x != "N/A") or "—"
         print(
-            f" {idx:<4} [{uid}]   {name_disp:<18} {meta['duration']:<8} {clock_str:<6} "
-            f"{date_str:<11} {model_disp:<16} {query}"
+            f" {idx:<4} [{uid}]  {name_disp:<16} {label_disp:<14} {meta['duration']:<8} "
+            f"{finished:<16} {tier_disp:<10} {model_disp:<14} {query}"
         )
     print("=" * 130)
     print("💡 Run 'asessions <uuid>' to view full execution transcript.")
@@ -313,9 +381,9 @@ def get_all_history_records(limit: Optional[int] = None):
         full_id = Path(p).parent.name
         meta = get_session_meta(uid)
         meta = enrich_meta_from_transcript(meta, p)
-        created = meta.get("created_ms")
-        clock_str = format_table_clock(created) if created else "N/A"
-        date_str = format_table_utc(created) if created else "N/A"
+        ended = meta.get("updated_ms") or meta.get("created_ms")
+        clock_str = format_table_clock(ended) if ended else "N/A"
+        date_str = format_table_utc(ended) if ended else "N/A"
         query = "N/A"
         try:
             with open(p, "r", encoding="utf-8") as f:
@@ -329,15 +397,21 @@ def get_all_history_records(limit: Optional[int] = None):
         except Exception:
             pass
         session_name = find_session_name(meta, query, session_records)
+        label_disp, tier_disp = _label_and_tier(session_name, session_records)
         records.append({
             "idx": idx,
             "uuid": uid,
-            "name": session_name or uid,
+            "name": pick_display_name(session_name, meta, full_id),
+            "label": label_disp,
             "full_id": full_id,
             "clock": clock_str,
             "date": date_str,
-            "model": display_model(meta.get("model", "-"))[:16],
+            "model": display_model(meta.get("model", "-")),
+            "tier": tier_disp,
             "duration": meta.get("duration", "-"),
+            "elapsed": meta.get("duration", "-"),
+            "until": "",
+            "finished": " ".join(x for x in (clock_str, date_str) if x and x != "N/A") or "—",
             "query": query,
         })
     return records
@@ -347,20 +421,198 @@ def get_recent_history(limit: int = 5):
     return get_all_history_records(limit=limit)
 
 
+def _label_and_tier(session_name: str, records: list) -> tuple:
+    label = (session_name or "").strip()
+    tier = ""
+    for rec in records or []:
+        sess = str(rec.get("session") or "")
+        lab = str(rec.get("label") or "")
+        if session_name and session_name in (sess, lab):
+            label = lab or sess or label
+            tier = str(rec.get("tier") or "")
+            break
+    try:
+        from router.process import format_active_tier
+        shown = format_active_tier(tier, source="tmux") if tier else "—"
+    except Exception:
+        shown = tier or "—"
+    return (label or "—"), shown
+
+
+def _row_gutter(selected: bool) -> str:
+    return f" {C.CYAN}❯{C.RESET} " if selected else "   "
+
+
+def _glyph_cell(emoji: str) -> str:
+    return pad_visible(emoji, 2)
+
+
+def _table_indent(selected: bool, emoji: str) -> str:
+    return f"{_row_gutter(selected)}{_glyph_cell(emoji)} "
+
+
+def _header_indent() -> str:
+    return f"{_row_gutter(False)}{_glyph_cell('')} "
+
+
+_EXPLORER_GAP = "  "
+_ELAPSED_W = DURATION_CELL_W
+_FOURTH_W = 16
+
+
+def _explorer_header(fourth: str) -> str:
+    return (
+        f"{_header_indent()}{C.GRAY}"
+        f"{pad_visible('NAME', 16)}{_EXPLORER_GAP}{pad_visible('LABEL', 14)}{_EXPLORER_GAP}"
+        f"{pad_visible('ELAPSED', _ELAPSED_W)}{_EXPLORER_GAP}{pad_visible(fourth, _FOURTH_W)}{_EXPLORER_GAP}"
+        f"{pad_visible('TIER', 10)}{_EXPLORER_GAP}{pad_visible('MODEL', 14)}{C.RESET}"
+    )
+
+
+def _query_follow_lines(text: str, width: int) -> List[str]:
+    indent = _header_indent()
+    prefix = f"{indent}{C.GRAY}QUERY: {C.RESET}\""
+    q = (text or "").replace("\n", " ").strip()
+    close = '"'
+    avail = max(4, int(width) - visible_width(prefix) - visible_width(close))
+    if visible_width(q) > avail:
+        q = clip_visible(q, max(1, avail - 3)) + "..."
+    line = f"{prefix}{q}{close}"
+    rule_cols = max(1, int(width) - visible_width(indent))
+    sep = f"{indent}{C.GRAY}{'─' * rule_cols}{C.RESET}"
+    return [line, sep]
+
+
+def _fourth_cell(rec: Dict[str, Any], left_hot: bool, selected: bool = False) -> str:
+    finished = (rec.get("finished") or "").strip()
+    until_raw = (rec.get("until") or rec.get("left") or "").strip()
+    gray = C.BOLD_GRAY if selected else C.GRAY
+    if finished and not left_hot:
+        body = pad_visible(finished, _FOURTH_W)
+        return f"{gray}{body}{C.RESET}"
+    body = pad_visible(format_duration_cell(until_raw), _FOURTH_W)
+    if left_hot and until_raw:
+        return f"{C.BOLD_RED}{body}{C.RESET}"
+    return f"{gray}{body}{C.RESET}"
+
+
+def _explorer_row(
+    rec: Dict[str, Any],
+    selected: bool,
+    *,
+    glyph: str,
+    name_color: str,
+    left_hot: bool,
+) -> str:
+    name_tag = pad_visible(rec.get("name") or rec.get("session") or rec.get("uuid") or "-", 16)
+    label_tag = pad_visible(rec.get("label") or rec.get("session") or "—", 14)
+    elapsed_str = format_duration_cell(rec.get("elapsed") or rec.get("duration") or "")
+    tier_str = pad_visible(rec.get("tier") or "-", 10)
+    model_str = pad_visible(display_model(str(rec.get("model") or "-")), 14)
+    yellow = C.BOLD_YELLOW if selected else C.YELLOW
+    blue = C.BOLD_BLUE if selected else C.BLUE
+    return (
+        f"{_table_indent(selected, glyph)}"
+        f"{name_color}{name_tag}{_EXPLORER_GAP}{label_tag}{_EXPLORER_GAP}{elapsed_str}{C.RESET}{_EXPLORER_GAP}"
+        f"{_fourth_cell(rec, left_hot, selected)}{_EXPLORER_GAP}"
+        f"{yellow}{tier_str}{C.RESET}{_EXPLORER_GAP}"
+        f"{blue}{model_str}{C.RESET}"
+    )
+
+
+def _active_header() -> str:
+    return _explorer_header("LEFT")
+
+
+def _active_query_text(a: Dict[str, Any]) -> str:
+    p_text = (a.get("prompt") or "").strip()
+    if a.get("source") == "agent" and not p_text:
+        return (a.get("tty") or f"pid {a.get('pid')}") or "(running)"
+    return p_text
+
+
+def _active_row(a: Dict[str, Any], selected: bool) -> str:
+    return _explorer_row(
+        a,
+        selected,
+        glyph="🟢",
+        name_color=C.BOLD_GREEN if selected else C.RESET,
+        left_hot=True,
+    )
+
+
+def _history_header() -> str:
+    return _explorer_header("FINISHED")
+
+
+def _history_row(r: Dict[str, Any], selected: bool) -> str:
+    return _explorer_row(
+        r,
+        selected,
+        glyph="⚪",
+        name_color=C.BOLD if selected else C.RESET,
+        left_hot=False,
+    )
+
+
+def _delete_confirm_message(session_id: str, query: str = "", active: bool = False) -> str:
+    label = (session_id or "")[:8] or "session"
+    q_disp = f' ("{query[:28]}...")' if query else ""
+    if active:
+        return (
+            f"\r\033[2K\033[1;33m⚠️  Session '{label}' is still running. "
+            f"Kill it and delete it{q_disp}? [y/N]: \033[0m"
+        )
+    return (
+        f"\r\033[2K\033[1;33m⚠️  Are you sure you want to delete session '{label}'{q_disp}? [y/N]: \033[0m"
+    )
+
+
+def _delete_targets_for_item(item: Dict[str, Any]) -> List[str]:
+    data = item.get("data") or {}
+    targets: List[str] = []
+    for key in ("chat_id", "full_id", "uuid"):
+        val = str(data.get(key) or "").strip()
+        if val and val not in targets:
+            targets.append(val)
+    sid = str(item.get("id") or data.get("session") or "").strip()
+    if sid and sid not in targets:
+        targets.append(sid)
+    return targets
+
+
+def kill_active_session_record(data: Dict[str, Any], kill_tmux=None) -> None:
+    data = data or {}
+    if data.get("source") == "agent" and data.get("pid"):
+        try:
+            os.kill(int(data["pid"]), 15)
+        except ProcessLookupError:
+            pass
+        except Exception:
+            pass
+        return
+    name = data.get("session")
+    if not name:
+        return
+    if kill_tmux is None:
+        from router.process import kill_session as kill_tmux
+    kill_tmux(name)
+
+
 def interactive_explorer() -> int:
     import contextlib
     import io
-    import select
     import termios
     import tty
     import time
     import shutil
     try:
-        from router.process import get_running_sessions, kill_session, stream_session
+        from router.process import get_running_sessions, kill_session, stream_session, tick_session_clocks
     except ImportError:
         get_running_sessions = lambda: []
         kill_session = lambda s: 0
         stream_session = lambda s: 0
+        tick_session_clocks = lambda sessions, now=None: sessions or []
 
     fd = sys.stdin.fileno()
     view_mode = "main"
@@ -390,32 +642,8 @@ def interactive_explorer() -> int:
         history_cache_full = limit is None
         return records
 
-    def read_key() -> str:
-        try:
-            # Read the tty fd directly. Mixing sys.stdin.read with select()
-            # drops arrow keys: Python's stdin buffer eats "[A" so select
-            # times out and we return bare ESC (handled as Back).
-            first = os.read(fd, 1)
-            if not first:
-                return ""
-            if first != b"\x1b":
-                return first.decode("utf-8", errors="replace")
-            seq = bytearray(first)
-            deadline = time.monotonic() + 0.08
-            while time.monotonic() < deadline:
-                remain = deadline - time.monotonic()
-                if not select.select([fd], [], [], max(0.0, remain))[0]:
-                    break
-                seq.extend(os.read(fd, 32))
-                if len(seq) >= 3 and seq[-1] in b"ABCDabcdefghABCDEFGH~":
-                    break
-            return seq.decode("utf-8", errors="replace")
-        except KeyboardInterrupt:
-            return "\x03"
-
-    def confirm_delete_prompt(session_id: str, query: str = "") -> bool:
-        q_disp = f' (\"{query[:28]}...\")' if query else ""
-        sys.stdout.write(f"\r\033[2K\033[1;33m⚠️  Are you sure you want to delete session '{session_id[:8]}'{q_disp}? [y/N]: \033[0m")
+    def confirm_delete_prompt(session_id: str, query: str = "", active: bool = False) -> bool:
+        sys.stdout.write(_delete_confirm_message(session_id, query, active=active))
         sys.stdout.flush()
         old_attr = termios.tcgetattr(fd)
         try:
@@ -484,75 +712,69 @@ def interactive_explorer() -> int:
         termios.tcsetattr(fd, termios.TCSADRAIN, iflag)
 
         while True:
-            _, term_rows = shutil.get_terminal_size((80, 24))
+            term_cols, term_rows = shutil.get_terminal_size((80, 24))
+            term_cols = max(40, term_cols)
             term_rows = max(14, term_rows)
+            rule_w = max(20, term_cols - 1)
 
             buf = []
             items = []
+            active: List[Dict[str, Any]] = []
 
             if view_mode == "main":
-                active = get_running_sessions()
-                recent = history(limit=5)
+                active = tick_session_clocks(get_running_sessions())
+                recent_raw = history(limit=8)
+                active_keys = set()
+                for a in active:
+                    active_keys.add(str(a.get("session") or "")[:8].lower())
+                    cid = str(a.get("chat_id") or "")
+                    if cid:
+                        active_keys.add(cid[:8].lower())
+                recent = []
+                for r in recent_raw:
+                    uid8 = str(r.get("uuid") or r.get("full_id") or "")[:8].lower()
+                    if uid8 and uid8 in active_keys:
+                        continue
+                    recent.append(r)
+                    if len(recent) >= 5:
+                        break
 
                 for a in active:
                     items.append({"type": "active", "id": a["session"], "data": a})
                 for r in recent:
                     items.append({"type": "history", "id": r["uuid"], "data": r})
                 items.append({"type": "switch_full", "id": "full", "label": "[h] View all past sessions (full table)"})
-                items.append({"type": "quit", "id": "quit", "label": "[q] Quit to shell"})
 
                 if selected_idx >= len(items):
                     selected_idx = max(0, len(items) - 1)
 
-                buf.append(f"{C.BOLD}{'=' * 92}{C.RESET}")
+                buf.append(f"{C.BOLD}{'=' * rule_w}{C.RESET}")
                 buf.append(f" {C.BOLD}⚡ AROUTER & ASESSIONS WORKSPACE EXPLORER{C.RESET}")
-                buf.append(f"{C.BOLD}{'=' * 92}{C.RESET}")
+                buf.append(f"{C.BOLD}{'=' * rule_w}{C.RESET}")
 
                 buf.append(f" {C.BOLD}[● ACTIVE SESSIONS]{C.RESET}")
+                buf.append(_active_header())
                 if not active:
                     buf.append(f"   {C.GRAY}(No active background sessions running){C.RESET}")
                 else:
                     for idx, a in enumerate(active):
-                        is_sel = (idx == selected_idx)
-                        prefix = f" {C.CYAN}❯{C.RESET} " if is_sel else "   "
-                        color = C.GREEN if is_sel else C.RESET
-                        name_tag = a["session"][:22]
-                        tier_str = a.get("tier", "-")[:13]
-                        elapsed_str = a.get("elapsed", "-")[:7]
-                        p_text = a.get("prompt", "")
-                        p_disp = (p_text[:38] + "..") if len(p_text) > 38 else (p_text if p_text else "(running)")
-                        line = (
-                            f"{prefix}🟢 {color}{name_tag:<22}{C.RESET}  "
-                            f"{C.YELLOW}{tier_str:<14}{C.RESET}  "
-                            f"{elapsed_str:<8}  "
-                            f'\"{p_disp}\"'
-                        )
-                        buf.append(line)
+                        selected = idx == selected_idx
+                        buf.append(_active_row(a, selected))
+                        if selected:
+                            buf.extend(_query_follow_lines(_active_query_text(a), rule_w))
 
                 buf.append("")
                 buf.append(f" {C.BOLD}[○ RECENT HISTORY (Last 5)]{C.RESET}")
+                buf.append(_history_header())
                 if not recent:
                     buf.append(f"   {C.GRAY}(No recent session history){C.RESET}")
                 else:
                     for idx, r in enumerate(recent):
                         item_idx = len(active) + idx
-                        is_sel = (item_idx == selected_idx)
-                        prefix = f" {C.CYAN}❯{C.RESET} " if is_sel else "   "
-                        color = C.BOLD if is_sel else C.RESET
-                        name_tag = r.get("name", r["uuid"])[:16]
-                        dur_str = r.get("duration", "-")[:7]
-                        clock_str = r.get("clock", "N/A")[:5]
-                        date_str = r.get("date", "N/A")[:10]
-                        model_str = display_model(r.get("model", "-"))[:13]
-                        q_text = r.get("query", "")
-                        q_disp = (q_text[:36] + "..") if len(q_text) > 36 else q_text
-                        line = (
-                            f"{prefix}⚪ {color}{name_tag:<16}{C.RESET} {dur_str:<7} "
-                            f"{C.GRAY}{clock_str:<5}{C.RESET} {C.GRAY}{date_str:<10}{C.RESET} "
-                            f"{C.CYAN}{model_str:<6}{C.RESET} "
-                            f'\"{q_disp}\"'
-                        )
-                        buf.append(line)
+                        selected = item_idx == selected_idx
+                        buf.append(_history_row(r, selected))
+                        if selected:
+                            buf.extend(_query_follow_lines(r.get("query", ""), rule_w))
 
                 buf.append("")
                 buf.append(f" {C.BOLD}[OPTIONS & BUTTONS]{C.RESET}")
@@ -560,24 +782,23 @@ def interactive_explorer() -> int:
                 for idx in range(btn_start, len(items)):
                     is_sel = (idx == selected_idx)
                     prefix = f" {C.CYAN}❯{C.RESET} " if is_sel else "   "
-                    color = C.CYAN if is_sel else C.RESET
+                    color = C.BOLD_CYAN if is_sel else C.RESET
                     buf.append(f"{prefix}{color}{items[idx]['label']}{C.RESET}")
 
-                buf.append(f"{C.GRAY}{'─' * 92}{C.RESET}")
-                buf.append(f" {C.BOLD}Keys:{C.RESET} [↑/↓] Navigate  |  [Enter] Open  |  [d] Delete  |  [k] Kill active  |  [q] Quit")
-                buf.append(f"{C.BOLD}{'=' * 92}{C.RESET}")
+                buf.append(f"{C.GRAY}{'─' * rule_w}{C.RESET}")
+                buf.append(f" {C.BOLD}Keys:{C.RESET} [↑/↓] Nav  [Enter/r] Resume  [o] Log  [d] Del  [k] Kill  [q] Quit")
+                buf.append(f"{C.BOLD}{'=' * rule_w}{C.RESET}")
 
             else:  # view_mode == "full"
                 all_records = history()
                 for r in all_records:
                     items.append({"type": "full_history", "id": r["uuid"], "data": r})
                 items.append({"type": "switch_main", "id": "main", "label": "[b] Back to main explorer"})
-                items.append({"type": "quit", "id": "quit", "label": "[q] Quit to shell"})
 
                 if selected_idx >= len(items):
                     selected_idx = max(0, len(items) - 1)
 
-                max_visible = max(6, min(14, term_rows - 8))
+                max_visible = 20
                 rec_count = len(all_records)
 
                 if selected_idx < rec_count:
@@ -588,9 +809,10 @@ def interactive_explorer() -> int:
                 else:
                     scroll_offset = max(0, rec_count - max_visible)
 
-                buf.append(f"{C.BOLD}{'=' * 92}{C.RESET}")
+                buf.append(f"{C.BOLD}{'=' * rule_w}{C.RESET}")
                 buf.append(f" {C.BOLD}⚡ AROUTER & ASESSIONS — ALL PAST SESSIONS ({rec_count} total){C.RESET}")
-                buf.append(f"{C.BOLD}{'=' * 92}{C.RESET}")
+                buf.append(f"{C.BOLD}{'=' * rule_w}{C.RESET}")
+                buf.append(_history_header())
 
                 if not all_records:
                     buf.append(f"   {C.GRAY}(No historical sessions found){C.RESET}")
@@ -598,23 +820,10 @@ def interactive_explorer() -> int:
                     visible_slice = all_records[scroll_offset : scroll_offset + max_visible]
                     for idx_rel, r in enumerate(visible_slice):
                         real_idx = scroll_offset + idx_rel
-                        is_sel = (real_idx == selected_idx)
-                        prefix = f" {C.CYAN}❯{C.RESET} " if is_sel else "   "
-                        color = C.BOLD if is_sel else C.RESET
-                        name_tag = r.get("name", r["uuid"])[:16]
-                        dur_str = r.get("duration", "-")[:7]
-                        clock_str = r.get("clock", "N/A")[:5]
-                        date_str = r.get("date", "N/A")[:10]
-                        model_str = display_model(r.get("model", "-"))[:13]
-                        q_text = r.get("query", "")
-                        q_disp = (q_text[:36] + "..") if len(q_text) > 36 else q_text
-                        line = (
-                            f"{prefix}⚪ {color}{name_tag:<16}{C.RESET} {dur_str:<7} "
-                            f"{C.GRAY}{clock_str:<5}{C.RESET} {C.GRAY}{date_str:<10}{C.RESET} "
-                            f"{C.CYAN}{model_str:<6}{C.RESET} "
-                            f'\"{q_disp}\"'
-                        )
-                        buf.append(line)
+                        selected = real_idx == selected_idx
+                        buf.append(_history_row(r, selected))
+                        if selected:
+                            buf.extend(_query_follow_lines(r.get("query", ""), rule_w))
 
                 buf.append("")
                 buf.append(f" {C.BOLD}[OPTIONS & BUTTONS]{C.RESET}")
@@ -622,22 +831,91 @@ def interactive_explorer() -> int:
                 for idx in range(btn_start, len(items)):
                     is_sel = (idx == selected_idx)
                     prefix = f" {C.CYAN}❯{C.RESET} " if is_sel else "   "
-                    color = C.CYAN if is_sel else C.RESET
+                    color = C.BOLD_CYAN if is_sel else C.RESET
                     buf.append(f"{prefix}{color}{items[idx]['label']}{C.RESET}")
 
-                buf.append(f"{C.GRAY}{'─' * 92}{C.RESET}")
-                buf.append(f" {C.BOLD}Keys:{C.RESET} [↑/↓] Navigate  |  [Enter] Open  |  [d] Delete  |  [b] Back  |  [q] Quit")
-                buf.append(f"{C.BOLD}{'=' * 92}{C.RESET}")
+                buf.append(f"{C.GRAY}{'─' * rule_w}{C.RESET}")
+                buf.append(f" {C.BOLD}Keys:{C.RESET} [↑/↓] Nav  [Enter/r] Resume  [o] Log  [d] Del  [b] Back  [q] Quit")
+                buf.append(f"{C.BOLD}{'=' * rule_w}{C.RESET}")
 
+            # Clip to terminal width so wrapped rows cannot desync the CUP rewind.
+            buf = [clip_visible(line, rule_w) for line in buf]
             # Rewind and erase previous frame in place, then draw clean buffer
             content = "\n".join(f"\r\033[2K{line}" for line in buf)
             if prev_lines > 0:
                 sys.stdout.write(f"\r\033[{prev_lines}A\033[J")
             sys.stdout.write(content + "\n")
             sys.stdout.flush()
-            prev_lines = len(buf)
+            prev_lines = physical_rows(buf, term_cols)
 
-            k = read_key()
+            def _clear_frame() -> None:
+                nonlocal prev_lines
+                if prev_lines > 0:
+                    sys.stdout.write(f"\r\033[{prev_lines}A\033[J")
+                    sys.stdout.flush()
+                    prev_lines = 0
+
+            def _restore_explorer_tty() -> None:
+                if explorer_tty is not None:
+                    try:
+                        termios.tcsetattr(fd, termios.TCSADRAIN, explorer_tty)
+                    except Exception:
+                        pass
+
+            def _tracked_resume_from_item(sel: Dict[str, Any]) -> None:
+                full_id = sel["data"].get("full_id") or sel["id"]
+                _clear_frame()
+                _restore_explorer_tty()
+                sys.exit(resume_cursor_session(full_id))
+
+            def _attach_or_explain_active(sel: Dict[str, Any]) -> str:
+                data = sel.get("data") or {}
+                if data.get("source") == "agent":
+                    _clear_frame()
+                    tty = data.get("tty") or f"pid {data.get('pid')}"
+                    print(
+                        f"ℹ️  Session '{data.get('session')}' is already live on {tty}.\n"
+                        f"   It is a foreground `agent` process (not arouter tmux).\n"
+                        f"   Open it from asessions resume next time for tmux + 8h watchdog."
+                    )
+                    return wait_for_return(
+                        f"{C.BOLD}[Enter/Space]{C.RESET} Return to explorer   "
+                        f"{C.BOLD}[q]{C.RESET} Quit"
+                    )
+                _clear_frame()
+                sys.exit(stream_session(sel["id"]))
+                return "quit"
+
+            def _open_transcript(sel: Dict[str, Any]) -> None:
+                _clear_frame()
+                show_session(sel["id"])
+                prompt = (
+                    f"{C.BOLD}[Enter/Space]{C.RESET} Return to explorer   "
+                    f"{C.BOLD}[d]{C.RESET} Delete session   "
+                    f"{C.BOLD}[q/Ctrl+C]{C.RESET} Quit   "
+                    f"{C.BOLD}[r]{C.RESET}esume"
+                )
+                action = wait_for_return(prompt)
+                if action == "delete":
+                    full_id = sel["data"].get("full_id", sel["id"])
+                    q_t = sel["data"].get("query", "")
+                    if confirm_delete_prompt(sel["id"], q_t):
+                        with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
+                            delete_sessions([full_id], force=True)
+                        invalidate_history()
+                elif action == "quit":
+                    sys.stdout.write("\n")
+                    sys.stdout.flush()
+                    sys.exit(0)
+                elif action == "resume":
+                    _tracked_resume_from_item(sel)
+
+            k = read_explorer_key(
+                fd,
+                timeout=next_explorer_tick_wait(seconds_visible=active_seconds_visible(active)),
+            )
+            if not k:
+                continue
             if k in ("\x1b[A", "w"):
                 selected_idx = max(0, selected_idx - 1)
             elif k in ("\x1b[B", "s"):
@@ -645,46 +923,11 @@ def interactive_explorer() -> int:
             elif k in ("\r", "\n"):
                 sel_item = items[selected_idx]
                 if sel_item["type"] == "active":
-                    if prev_lines > 0:
-                        sys.stdout.write(f"\r\033[{prev_lines}A\033[J")
-                        sys.stdout.flush()
-                        prev_lines = 0
-                    sys.exit(stream_session(sel_item["id"]))
-                elif sel_item["type"] in ("history", "full_history"):
-                    if prev_lines > 0:
-                        sys.stdout.write(f"\r\033[{prev_lines}A\033[J")
-                        sys.stdout.flush()
-                        prev_lines = 0
-                    show_session(sel_item["id"])
-                    prompt = (
-                        f"{C.BOLD}[Enter/Space]{C.RESET} Return to explorer   "
-                        f"{C.BOLD}[d]{C.RESET} Delete session   "
-                        f"{C.BOLD}[q/Ctrl+C]{C.RESET} Quit   "
-                        f"{C.BOLD}[r]{C.RESET}esume"
-                    )
-                    action = wait_for_return(prompt)
-                    if action == "delete":
-                        full_id = sel_item["data"].get("full_id", sel_item["id"])
-                        q_t = sel_item["data"].get("query", "")
-                        if confirm_delete_prompt(sel_item["id"], q_t):
-                            with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
-                                delete_sessions([full_id], force=True)
-                            invalidate_history()
-                    elif action == "quit":
-                        sys.stdout.write("\n")
-                        sys.stdout.flush()
+                    if _attach_or_explain_active(sel_item) == "quit":
                         sys.exit(0)
-                    elif action == "resume":
-                        full_id = sel_item["data"].get("full_id") or sel_item["id"]
-                        if explorer_tty is not None:
-                            try:
-                                termios.tcsetattr(fd, termios.TCSADRAIN, explorer_tty)
-                            except Exception:
-                                pass
-                        sys.stdout.write(f"▶️  Resuming {full_id}\n")
-                        sys.stdout.flush()
-                        resume_cursor_session(full_id)
-                        sys.exit(1)
+                    continue
+                elif sel_item["type"] in ("history", "full_history"):
+                    _tracked_resume_from_item(sel_item)
                     continue
                 elif sel_item["type"] == "switch_full":
                     view_mode = "full"
@@ -700,26 +943,41 @@ def interactive_explorer() -> int:
                     sys.stdout.write("\n")
                     sys.stdout.flush()
                     sys.exit(0)
-            elif k in ("d", "D"):
+            elif k in ("r", "R"):
+                sel_item = items[selected_idx]
+                if sel_item["type"] == "active":
+                    if _attach_or_explain_active(sel_item) == "quit":
+                        sys.exit(0)
+                elif sel_item["type"] in ("history", "full_history"):
+                    _tracked_resume_from_item(sel_item)
+            elif k in ("o", "O"):
                 sel_item = items[selected_idx]
                 if sel_item["type"] in ("history", "full_history"):
-                    full_id = sel_item["data"].get("full_id", sel_item["id"])
-                    q_t = sel_item["data"].get("query", "")
-                    if confirm_delete_prompt(sel_item["id"], q_t):
+                    _open_transcript(sel_item)
+                elif sel_item["type"] == "active":
+                    if _attach_or_explain_active(sel_item) == "quit":
+                        sys.exit(0)
+            elif k in ("d", "D"):
+                sel_item = items[selected_idx]
+                if sel_item["type"] in ("history", "full_history", "active"):
+                    data = sel_item.get("data") or {}
+                    q_t = data.get("query") or data.get("prompt") or ""
+                    active = sel_item["type"] == "active"
+                    if confirm_delete_prompt(sel_item["id"], q_t, active=active):
                         with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
-                            delete_sessions([full_id], force=True)
+                            if active:
+                                kill_active_session_record(data, kill_tmux=kill_session)
+                            targets = _delete_targets_for_item(sel_item)
+                            if targets:
+                                delete_sessions(targets, force=True)
                         invalidate_history()
                     continue
-                elif sel_item["type"] == "active":
-                    sys.stdout.write(f"\r\033[2K⚠️  Cannot delete active session. Press [k] to kill first.")
-                    sys.stdout.flush()
-                    time.sleep(0.9)
-                    sys.stdout.write("\r\033[2K")
-                    sys.stdout.flush()
             elif k in ("k", "K"):
                 sel_item = items[selected_idx]
                 if sel_item["type"] == "active":
-                    kill_session(sel_item["id"])
+                    data = sel_item.get("data") or {}
+                    with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
+                        kill_active_session_record(data, kill_tmux=kill_session)
                     time.sleep(0.3)
                     continue
             elif k in ("h", "H"):
@@ -755,33 +1013,117 @@ def print_sessions_help() -> None:
 CURSOR AGENT SESSIONS (asessions) - Help & Telemetry Reference
 ======================================================================
 Usage: asessions [options]
-       asessions <session_id | name | row_#> [--summary]
-       asessions -n|--name <session_name> [--summary]
+       asessions <session_id | label | row_#> [--summary]
+       asessions --label <label> [--summary]
+       asessions --resume <session_id | label> [-d] [-t dur]
        asessions rm [-f] [--dry-run] <session_id | row_#> [session_id...]
 
 Commands & Modes:
   asessions                     Launch interactive workspace explorer
   asessions --list, -l          Display static session history table
-  asessions <id | name | #>     View full formatted dialogue & tool calls
-  asessions -n <name>           View transcript for an arouter session name
+  asessions <id | label | #>    View full formatted dialogue & tool calls
+  asessions --label <label>     View transcript by arouter label (not Cursor title)
   asessions <id | #> --summary  View metadata, duration, and token economics
+  asessions --resume <id|label> Tracked resume (tmux + ACTIVE, default watchdog 8h)
   asessions rm <id | #...>      Delete session transcripts and sqlite records
   asessions --help, -h          Show this help overview
+  asessions --guide             Operator / LLM usage guide
+  asessions --readme            Maintainer extension contract
+
+Identity:
+  NAME    Cursor chat title (explorer NAME column)
+  LABEL   arouter tmux/metadata tag (--label; aliases -n / --name)
+  TIER    cheap|balanced|smart|auto, agent (live), or none (resumed agent)
 
 Interactive Explorer Controls:
-  [Enter] / [o]                 Open full session transcript
-  [s]                           Toggle between compact (5 runs) & full view
+  [Enter] / [r]                 Resume highlighted finished session (8h watchdog)
+  [o]                           Open full session transcript without resuming
+  [h]                           Toggle full past-session table
   [d]                           Delete highlighted session (with confirmation)
+  [k]                           Kill highlighted active session
   [q] / [Ctrl+C]                Quit explorer and return to shell prompt
-  [r]                           After opening a session, resume it with agent --resume <uuid>
+
+Resume options:
+  -t, --timeout <dur>           Watchdog (same as arouter: 30, 45m, 2h, 1d, off)
+  -d, --detach                  Spawn in tmux without attaching
+  --label <tag>                 Resolve by arouter label (aliases -n / --name)
 
 Options:
-  -n, --name <tag>              Resolve by arouter session name (skip UUID match)
+  --label <tag>                 Resolve by arouter label (skip UUID match)
   -f, --force                   Bypass confirmation prompt on delete
   --dry-run                     Preview files to be deleted without removing (rm only)
+                                (asessions rm -n is dry-run, not label)
 ======================================================================
 """
     print(help_text.strip())
+
+
+def _is_resume_invocation(args: List[str]) -> bool:
+    if not args:
+        return False
+    if args[0].lower() in ("resume", "--resume"):
+        return True
+    return any(a == "--resume" or a.startswith("--resume=") for a in args)
+
+
+def _run_resume_command(args: List[str]) -> int:
+    from core.duration import parse_duration
+
+    detach = False
+    watchdog = "8h"
+    name_only = False
+    name_target = None
+    positionals: List[str] = []
+    i = 0
+    while i < len(args):
+        a = args[i]
+        al = a.lower()
+        if al in ("resume", "--resume"):
+            i += 1
+            continue
+        if a.startswith("--resume="):
+            positionals.append(a.split("=", 1)[1])
+            i += 1
+            continue
+        if al in ("-d", "--detach"):
+            detach = True
+            i += 1
+            continue
+        if al in ("-t", "--timeout"):
+            if i + 1 >= len(args):
+                print("Usage: asessions --resume <id|label> [-d] [-t dur]", file=sys.stderr)
+                return 1
+            watchdog = parse_duration(args[i + 1])
+            i += 2
+            continue
+        if a.startswith("--timeout="):
+            watchdog = parse_duration(a.split("=", 1)[1])
+            i += 1
+            continue
+        if al in ("--label", "-n", "--name"):
+            if i + 1 >= len(args) or args[i + 1].startswith("-"):
+                print("Usage: asessions --resume --label <label> [-d] [-t dur]", file=sys.stderr)
+                return 1
+            name_only = True
+            name_target = args[i + 1]
+            i += 2
+            continue
+        if a.startswith("--label=") or a.startswith("--name="):
+            name_only = True
+            name_target = a.split("=", 1)[1]
+            i += 1
+            continue
+        if a.startswith("-"):
+            print(f"Error: Unknown option '{a}'.", file=sys.stderr)
+            return 1
+        positionals.append(a)
+        i += 1
+
+    target = name_target if name_only else (positionals[0] if positionals else None)
+    if not target:
+        print("Usage: asessions --resume <id|label> [-d] [-t dur]", file=sys.stderr)
+        return 1
+    return resume_cursor_session(target, detach=detach, watchdog=watchdog, name_only=name_only)
 
 
 def main() -> None:
@@ -790,10 +1132,19 @@ def main() -> None:
         if any(a.lower() in ("--help", "-h", "help") for a in args):
             print_sessions_help()
             sys.exit(0)
+        if any(a.lower() == "--guide" for a in args) or (args and args[0].lower() == "guide"):
+            from core.docs import print_tool_doc
+            sys.exit(print_tool_doc("asessions", "guide"))
+        if any(a.lower() == "--readme" for a in args) or (args and args[0].lower() == "readme"):
+            from core.docs import print_tool_doc
+            sys.exit(print_tool_doc("asessions", "readme"))
 
         if any(a.lower() in ("--list", "-l", "list") for a in args):
             list_sessions()
             sys.exit(0)
+
+        if _is_resume_invocation(args):
+            sys.exit(_run_resume_command(args))
 
         if not args:
             if sys.stdin.isatty() and sys.stdout.isatty():
@@ -831,19 +1182,19 @@ def main() -> None:
                 summary_flag = True
                 i += 1
                 continue
-            if a in ("-n", "--name"):
+            if a in ("--label", "-n", "--name"):
                 if i + 1 >= len(args) or args[i + 1].startswith("-"):
-                    print("Usage: asessions -n|--name <session_name> [--summary]")
+                    print("Usage: asessions --label <label> [--summary]")
                     sys.exit(1)
                 name_only = True
                 name_target = args[i + 1]
                 i += 2
                 continue
-            if a.startswith("--name="):
+            if a.startswith("--label=") or a.startswith("--name="):
                 name_only = True
                 name_target = a.split("=", 1)[1]
                 if not name_target:
-                    print("Usage: asessions --name=<session_name> [--summary]")
+                    print("Usage: asessions --label=<label> [--summary]")
                     sys.exit(1)
                 i += 1
                 continue

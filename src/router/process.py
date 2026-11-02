@@ -121,6 +121,7 @@ def save_session_metadata(
     ensure_environment()
     data: Dict[str, Any] = {
         "session": session_name,
+        "label": session_name,
         "tier": tier,
         "model": model,
         "engine": engine,
@@ -129,6 +130,8 @@ def save_session_metadata(
     }
     if extra:
         data.update(extra)
+        if not str(data.get("label") or "").strip():
+            data["label"] = session_name
     try:
         get_metadata_path(session_name).write_text(json.dumps(data, indent=2))
     except Exception:
@@ -177,7 +180,10 @@ def list_active_tmux_sessions() -> Dict[str, float]:
                 continue
             parts = line.split("|", 1)
             name = parts[0]
-            created = float(parts[1]) if len(parts) > 1 and parts[1].isdigit() else time.time()
+            try:
+                created = float(parts[1]) if len(parts) > 1 else time.time()
+            except (TypeError, ValueError):
+                created = time.time()
             sessions[name] = created
         return sessions
     except Exception:
@@ -185,15 +191,206 @@ def list_active_tmux_sessions() -> Dict[str, float]:
 
 
 def format_duration(seconds: float) -> str:
-    secs = int(max(0, seconds))
-    hours, remainder = divmod(secs, 3600)
-    minutes, s = divmod(remainder, 60)
-    if hours > 0:
-        return f"{hours}h {minutes:02d}m {s:02d}s"
-    elif minutes > 0:
-        return f"{minutes}m {s:02d}s"
-    else:
-        return f"{s}s"
+    from core.duration import format_two_col_duration
+    return format_two_col_duration(seconds)
+
+
+_UUID_RE = re.compile(
+    r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}",
+    re.I,
+)
+
+
+def _proc_cmdline(pid: int) -> List[str]:
+    try:
+        raw = Path(f"/proc/{pid}/cmdline").read_bytes()
+    except Exception:
+        return []
+    return [p.decode("utf-8", "replace") for p in raw.split(b"\0") if p]
+
+
+def is_cursor_agent_argv(argv: List[str]) -> bool:
+    if not argv:
+        return False
+    joined = " ".join(argv)
+    if "cursor-agent" in joined and "index.js" in joined:
+        return True
+    base = os.path.basename(argv[0])
+    return base == "agent" and any("index.js" in a or a.endswith("/agent") for a in argv)
+
+
+def chat_id_from_agent_argv(argv: List[str]) -> Optional[str]:
+    for i, arg in enumerate(argv):
+        if arg == "--resume" and i + 1 < len(argv):
+            m = _UUID_RE.search(argv[i + 1])
+            if m:
+                return m.group(0)
+    return None
+
+
+def chat_id_from_fd_path(path: str) -> Optional[str]:
+    if not path:
+        return None
+    if "agent-transcripts" not in path and "/chats/" not in path:
+        return None
+    m = _UUID_RE.search(path)
+    return m.group(0) if m else None
+
+
+def _proc_ppid(pid: int) -> Optional[int]:
+    try:
+        text = Path(f"/proc/{pid}/stat").read_text()
+        rest = text[text.rfind(")") + 2 :].split()
+        return int(rest[1])
+    except Exception:
+        return None
+
+
+def _tmux_pane_pids() -> set:
+    if not shutil.which("tmux"):
+        return set()
+    try:
+        res = subprocess.run(
+            ["tmux", "list-panes", "-a", "-F", "#{pane_pid}"],
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        if res.returncode != 0:
+            return set()
+        return {int(x) for x in res.stdout.split() if x.isdigit()}
+    except Exception:
+        return set()
+
+
+def _pid_under_tmux(pid: int, pane_pids: set) -> bool:
+    cur: Optional[int] = pid
+    seen = set()
+    for _ in range(40):
+        if cur is None or cur in seen or cur <= 1:
+            return False
+        if cur in pane_pids:
+            return True
+        seen.add(cur)
+        cur = _proc_ppid(cur)
+    return False
+
+
+def _agent_fd_chat_id(pid: int) -> Optional[str]:
+    fd_dir = Path(f"/proc/{pid}/fd")
+    try:
+        names = os.listdir(fd_dir)
+    except Exception:
+        return None
+    for name in names:
+        try:
+            target = os.readlink(str(fd_dir / name))
+        except Exception:
+            continue
+        found = chat_id_from_fd_path(target)
+        if found:
+            return found
+    return None
+
+
+def _agent_tty(pid: int) -> str:
+    try:
+        target = os.readlink(f"/proc/{pid}/fd/0")
+    except Exception:
+        return ""
+    return target if target.startswith("/dev/") else ""
+
+
+def _float_ts(value: Any, fallback: float) -> float:
+    try:
+        if value is None or value == "":
+            return float(fallback)
+        return float(value)
+    except (TypeError, ValueError):
+        return float(fallback)
+
+
+def tick_session_clocks(sessions: List[Dict[str, Any]], now: Optional[float] = None) -> List[Dict[str, Any]]:
+    """Refresh elapsed/LEFT from `started` so every row uses the same clock."""
+    current = time.time() if now is None else float(now)
+    from core.duration import format_until_clock
+    for rec in sessions or []:
+        start = rec.get("started")
+        if start is None:
+            continue
+        start_ts = _float_ts(start, current)
+        rec["elapsed"] = format_duration(current - start_ts)
+        watchdog = str(rec.get("watchdog") or "")
+        if watchdog:
+            rec["until"] = format_until_clock(start_ts, watchdog, current)
+        elif rec.get("source") == "agent":
+            rec["until"] = ""
+    return sessions
+
+
+def list_live_agent_sessions(exclude_tmux: bool = True, now: Optional[float] = None) -> List[Dict[str, Any]]:
+    """Foreground/background Cursor `agent` processes, including those not in arouter tmux."""
+    pane_pids = _tmux_pane_pids() if exclude_tmux else set()
+    now = time.time() if now is None else float(now)
+    results: List[Dict[str, Any]] = []
+    try:
+        pids = [int(p) for p in os.listdir("/proc") if p.isdigit()]
+    except Exception:
+        return []
+    for pid in pids:
+        argv = _proc_cmdline(pid)
+        if not is_cursor_agent_argv(argv):
+            continue
+        if exclude_tmux and _pid_under_tmux(pid, pane_pids):
+            continue
+        chat_id = chat_id_from_agent_argv(argv) or _agent_fd_chat_id(pid)
+        if not chat_id:
+            continue
+        try:
+            start_ts = _float_ts(Path(f"/proc/{pid}").stat().st_ctime, now)
+        except Exception:
+            start_ts = now
+        try:
+            session_name = resolve_resume_session_name(chat_id)
+        except Exception:
+            session_name = chat_id[:8]
+        if session_name.startswith(("resume-", "agent-resumed-", "none-")):
+            session_name = chat_id[:8]
+        arouter_meta = load_session_metadata(session_name) or {}
+        prompt = str(arouter_meta.get("prompt") or "")
+        if not prompt:
+            try:
+                from sessions.storage import _first_user_query, resolve_session_path
+                fpath, _ = resolve_session_path(chat_id)
+                if fpath:
+                    prompt = _first_user_query(fpath)
+            except Exception:
+                prompt = prompt
+        try:
+            from sessions.reader import get_session_meta, pick_display_name
+            chat_meta = get_session_meta(chat_id)
+        except Exception:
+            chat_meta = {}
+        display = pick_display_name(session_name, chat_meta, chat_id) if chat_meta is not None else session_name
+        results.append({
+            "session": session_name,
+            "label": str(arouter_meta.get("label") or session_name),
+            "name": display,
+            "tier": format_active_tier(arouter_meta.get("tier") or "agent", source="agent"),
+            "model": str(arouter_meta.get("model") or chat_meta.get("model") or "-"),
+            "engine": str(arouter_meta.get("engine") or "cursor"),
+            "elapsed": format_duration(now - start_ts),
+            "log_file": str(get_log_path(session_name)),
+            "prompt": prompt,
+            "chat_id": chat_id,
+            "source": "agent",
+            "pid": pid,
+            "tty": _agent_tty(pid),
+            "started": start_ts,
+            "watchdog": "",
+            "until": "",
+        })
+    return results
 
 
 def get_running_sessions() -> List[Dict[str, Any]]:
@@ -232,24 +429,55 @@ def get_running_sessions() -> List[Dict[str, Any]]:
             tier = meta.get("tier", "-")
             model = meta.get("model", "-")
             engine = meta.get("engine", "-")
-            start_ts = meta.get("start_time", created_ts)
+            start_ts = _float_ts(meta.get("start_time"), created_ts)
         else:
             tier = "-"
             model = "-"
             engine = "-"
-            start_ts = created_ts
+            start_ts = _float_ts(created_ts, now)
 
         elapsed_sec = now - start_ts
         prompt = meta.get("prompt", "") if meta else ""
+        chat_id = str(meta.get("chat_id") or meta.get("resumed_from") or "") if meta else ""
+        display = sess_name
+        if chat_id:
+            try:
+                from sessions.reader import get_session_meta, pick_display_name
+                display = pick_display_name(sess_name, get_session_meta(chat_id), chat_id)
+            except Exception:
+                display = sess_name
+        watchdog = str((meta or {}).get("watchdog") or "")
+        until = ""
+        if watchdog:
+            from core.duration import format_until_clock
+            until = format_until_clock(start_ts, watchdog, now)
         results.append({
             "session": sess_name,
-            "tier": tier,
+            "label": str((meta or {}).get("label") or sess_name),
+            "name": display,
+            "tier": format_active_tier(tier, source="tmux"),
             "model": model,
             "engine": engine,
             "elapsed": format_duration(elapsed_sec),
             "log_file": log_file,
             "prompt": prompt,
+            "source": "tmux",
+            "chat_id": chat_id,
+            "started": start_ts,
+            "watchdog": watchdog,
+            "until": until,
         })
+
+    seen = {(r.get("chat_id") or "").lower() for r in results if r.get("chat_id")}
+    seen |= {r["session"][:8].lower() for r in results}
+    for live in list_live_agent_sessions(exclude_tmux=True, now=now):
+        cid = (live.get("chat_id") or "").lower()
+        key = live["session"][:8].lower()
+        if cid in seen or key in seen:
+            continue
+        seen.add(cid)
+        seen.add(key)
+        results.append(live)
     return results
 
 
@@ -260,11 +488,12 @@ def print_sessions() -> int:
         print("No active arouter sessions.")
         return 0
 
-    header = f"{'SESSION':<28} {'TIER':<10} {'MODEL':<20} {'ELAPSED':<12} {'LOG'}"
+    header = f"{'LABEL':<28} {'TIER':<10} {'MODEL':<20} {'ELAPSED':<12} {'LOG'}"
     print(header)
     print("-" * len(header))
     for s in sessions:
-        print(f"{s['session']:<28} {s['tier']:<10} {s['model']:<20} {s['elapsed']:<12} {s['log_file']}")
+        label = s.get("label") or s.get("session") or ""
+        print(f"{label:<28} {s['tier']:<10} {s['model']:<20} {s['elapsed']:<12} {s['log_file']}")
     return 0
 
 
@@ -361,7 +590,7 @@ def stream_session(session_name: str, watchdog_timeout: str = "", kill_grace: st
     tier = meta.get("tier", "-") if meta else "-"
     model = meta.get("model", "-") if meta else "-"
     prompt = meta.get("prompt", "") if meta else ""
-    watchdog = meta.get("watchdog", watchdog_timeout or "12m") if meta else (watchdog_timeout or "12m")
+    watchdog = meta.get("watchdog", watchdog_timeout or "30m") if meta else (watchdog_timeout or "30m")
     grace = meta.get("kill_grace", kill_grace) if meta else kill_grace
     log_path = get_log_path(session_name)
 
@@ -897,6 +1126,9 @@ exit $?
     return boot_path
 
 
+RESUME_WATCHDOG_DEFAULT = "8h"
+
+
 def spawn_detached_session(
     session_name: str,
     tier: str,
@@ -908,15 +1140,18 @@ def spawn_detached_session(
     kill_grace: str,
     cwd: Optional[str] = None,
     auto_stream: bool = False,
+    keep_log: bool = False,
+    extra: Optional[Dict[str, Any]] = None,
 ) -> int:
     """Spawn an isolated headless tmux session that terminates when the command exits."""
     ensure_environment()
     log_file = get_log_path(session_name)
-    try:
-        if log_file.exists():
-            log_file.unlink()
-    except Exception:
-        pass
+    if not keep_log:
+        try:
+            if log_file.exists():
+                log_file.unlink()
+        except Exception:
+            pass
     exit_path = get_exit_path(session_name)
     exit_tmp = exit_path.with_suffix(".exit.tmp")
     boot_path = _resolve_metadata_dir() / f"{session_name}.boot.sh"
@@ -934,16 +1169,20 @@ def spawn_detached_session(
             prompt_text = arg.strip()
             break
 
+    meta_extra: Dict[str, Any] = {
+        "prompt": prompt_text,
+        "watchdog": watchdog_timeout,
+        "kill_grace": kill_grace,
+    }
+    if extra:
+        meta_extra.update(extra)
+
     save_session_metadata(
         session_name,
         tier,
         model,
         engine,
-        extra={
-            "prompt": prompt_text,
-            "watchdog": watchdog_timeout,
-            "kill_grace": kill_grace,
-        },
+        extra=meta_extra,
     )
 
     boot_path = create_runner_script(
@@ -1006,3 +1245,160 @@ def spawn_detached_session(
     print(f"📄 [arouter] Logs: {log_file}")
     print(f"👉 [arouter] Attach with: arouter attach {session_name}")
     return 0
+
+
+def _ids_match(left: str, right: str) -> bool:
+    a = (left or "").strip().lower()
+    b = (right or "").strip().lower()
+    if not a or not b:
+        return False
+    return a == b or a.startswith(b) or b.startswith(a)
+
+
+def resolve_resume_session_name(full_uuid: str, query: str = "") -> str:
+    """Pick the arouter tmux name to reuse for a Cursor transcript UUID."""
+    from sessions.reader import find_session_name, load_all_session_names
+
+    records = load_all_session_names()
+    for rec in records:
+        for key in ("chat_id", "resumed_from"):
+            if _ids_match(str(rec.get(key) or ""), full_uuid):
+                name = (rec.get("session") or "").strip()
+                if name:
+                    return name
+    name = find_session_name({}, query, records)
+    if name:
+        return name
+    return f"none-{full_uuid[:8]}"
+
+
+def format_active_tier(tier: str, source: str = "") -> str:
+    """Explorer/ps tier: live agent vs arouter vs agent-origin resume (none)."""
+    if (source or "") == "agent":
+        return "agent"
+    t = (tier or "").strip()
+    if t.lower() in ("none", "resume", "agent-resumed"):
+        return "none"
+    return t or "-"
+
+
+def resume_tier_and_model(old: Optional[Dict[str, Any]]) -> tuple:
+    """Keep arouter cheap/balanced/smart/auto. Agent-origin resume is tier none (no --model)."""
+    from router.config import TIER_MAP, load_tier_config
+
+    old = old or {}
+    raw = str(old.get("tier") or "").strip().lower()
+    mapped = TIER_MAP.get(raw)
+    if mapped or raw == "auto":
+        tier = mapped or "auto"
+        model = str(old.get("model") or "").strip()
+        if not model or model in ("-", "default"):
+            cfg = load_tier_config()
+            model = str(cfg.get(tier) or "auto")
+        return tier, model, True
+    model = str(old.get("model") or "").strip()
+    if model in ("-", "default"):
+        model = ""
+    return "none", model, False
+
+
+def resume_tracked_session(
+    target: str,
+    followup: str = "",
+    watchdog: str = RESUME_WATCHDOG_DEFAULT,
+    detach: bool = False,
+    name_only: bool = False,
+    cwd: Optional[str] = None,
+) -> int:
+    """Resume a finished/timed-out Cursor chat as a tracked arouter tmux session."""
+    from sessions.storage import _first_user_query, resolve_session_path
+
+    target = (target or "").strip()
+    if not target:
+        sys.stderr.write("🚨 [ERROR] Cannot resume: missing session id or name.\n")
+        return 1
+
+    fpath, full_id = resolve_session_path(target, name_only=name_only)
+    if not full_id:
+        sys.stderr.write(f"🚨 [ERROR] Session '{target}' not found.\n")
+        return 1
+
+    query = _first_user_query(fpath) if fpath else ""
+    session_name = resolve_resume_session_name(full_id, query)
+    named_meta = load_session_metadata(target)
+    if named_meta is not None and not _ids_match(target, full_id):
+        session_name = target
+
+    active = list_active_tmux_sessions()
+    if session_name in active:
+        if detach:
+            print(f"ℹ️  [arouter] Session '{session_name}' is already running.")
+            print(f"👉 [arouter] Attach with: arouter attach {session_name}")
+            return 0
+        return attach_session(session_name)
+
+    agent = shutil.which("agent")
+    if not agent:
+        sys.stderr.write("🚨 [ERROR] Cursor Agent CLI ('agent') not found in PATH.\n")
+        return 1
+
+    old = load_session_metadata(session_name) or {}
+    tier, model, pass_model = resume_tier_and_model(old)
+    if not model:
+        try:
+            from sessions.reader import display_model, get_session_meta
+            model = display_model(str((get_session_meta(full_id) or {}).get("model") or ""))
+            if model in ("-", ""):
+                model = ""
+        except Exception:
+            model = model
+    engine = str(old.get("engine") or "cursor")
+    orig_prompt = str(old.get("prompt") or query or "")
+    orig_start = old.get("original_start_time") or old.get("start_time")
+    work_dir = cwd or old.get("cwd") or os.getcwd()
+    if isinstance(work_dir, str):
+        work_dir = work_dir.strip() or os.getcwd()
+    else:
+        work_dir = os.getcwd()
+
+    notified = _resolve_metadata_dir() / f"{session_name}.notified"
+    try:
+        if notified.exists():
+            notified.unlink()
+    except Exception:
+        pass
+
+    dispatch_args = ["--auto-review", "--trust"]
+    if pass_model and model:
+        dispatch_args += ["--model", model]
+    dispatch_args += ["--resume", full_id]
+    follow = (followup or "").strip()
+    if follow:
+        dispatch_args.append(follow)
+
+    extra: Dict[str, Any] = {
+        "prompt": orig_prompt,
+        "chat_id": full_id,
+        "resumed_from": full_id,
+        "cwd": work_dir,
+    }
+    if orig_start is not None:
+        extra["original_start_time"] = orig_start
+    if follow:
+        extra["followup"] = follow
+
+    print(f"▶️  Resuming {full_id} as '{session_name}' (watchdog {watchdog})")
+    return spawn_detached_session(
+        session_name=session_name,
+        tier=tier,
+        model=model,
+        engine=engine,
+        engine_script=agent,
+        dispatch_args=dispatch_args,
+        watchdog_timeout=watchdog,
+        kill_grace=str(old.get("kill_grace") or "3s"),
+        cwd=work_dir,
+        auto_stream=not detach,
+        keep_log=True,
+        extra=extra,
+    )

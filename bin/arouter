@@ -36,17 +36,21 @@ Process Management Commands:
   attach <session>      Attach interactively to a running agent session (PTY)
   logs <session> [-f]   View or live-tail session log file
   kill <session>        Terminate an active agent session and clean up
+  resume <id|label>     Resume a finished/timed-out chat (default watchdog 8h)
 
 Execution Options:
   -d, --detach          Launch run inside headless tmux session
-  -n, --name <tag>      Session identifier name (default: arun-<tier>-<timestamp>)
-  -t, --timeout <dur>   Watchdog timeout limit (e.g. 5s, 12m, 1h; default: 12m)
+  -l, --label <tag>     arouter label (tmux/metadata; default: arun-<tier>-<timestamp>)
+                        Aliases: -n, --name. Cursor title is NAME, not the label.
+  -t, --timeout <dur>   Watchdog timeout (e.g. 5s, 30m, 1h, 8h, off; new runs default 30m, resume default 8h)
   --engine <adapter>    Engine adapter (cursor, codex, claude, agy, aider, vibe)
 
 Configuration Commands:
   --show                Show current tier mappings
   --get [tier]          Print model mapped to tier
   --set <tier> <model>  Map tier to model
+  --guide               Operator / LLM usage guide
+  --readme              Maintainer extension contract
   -h, --help            Show this help message
 
 Device notifications (optional):
@@ -61,6 +65,12 @@ for arg in "$@"; do
     if [[ "$arg" == "--help" || "$arg" == "-h" || "$arg" == "help" ]]; then
         show_help
         exit 0
+    fi
+    if [[ "$arg" == "--guide" || "$arg" == "guide" ]]; then
+        exec python3 -m router.cli --guide
+    fi
+    if [[ "$arg" == "--readme" || "$arg" == "readme" ]]; then
+        exec python3 -m router.cli --readme
     fi
 done
 
@@ -88,6 +98,10 @@ case "${1:-}" in
     kill)
         shift
         exec python3 -m router.cli kill "$@"
+        ;;
+    resume)
+        shift
+        exec python3 -m router.cli resume "$@"
         ;;
     --show)
         shift
@@ -124,7 +138,7 @@ with open(path, 'w') as f: json.dump(cfg, f, indent=2)"
         ;;
 esac
 
-WATCHDOG_TIMEOUT="${ATOOLS_TIMEOUT:-12m}"
+WATCHDOG_TIMEOUT="${ATOOLS_TIMEOUT:-30m}"
 KILL_GRACE="${ATOOLS_KILL_GRACE:-3s}"
 
 parse_duration() {
@@ -159,11 +173,11 @@ while [[ $# -gt 0 ]]; do
             DETACH=1
             shift
             ;;
-        -n|--name)
+        -l|--label|-n|--name)
             SESSION_NAME="$2"
             shift 2
             ;;
-        --name=*)
+        --label=*|--name=*)
             SESSION_NAME="${1#*=}"
             shift
             ;;

@@ -7,6 +7,7 @@ from router.process import (
     attach_session,
     tail_logs,
     kill_session,
+    resume_tracked_session,
 )
 
 def print_help() -> None:
@@ -26,9 +27,10 @@ AVAILABLE TIERS:
 
 PROCESS MANAGEMENT & PERSISTENCE:
   arouter ps | list       List running background agent sessions
-  arouter attach <sess>   Attach interactively to running session (PTY)
-  arouter logs <sess> [-f] View or follow session log output
-  arouter kill <sess>     Terminate an active session and clean process tree
+  arouter attach <label>  Attach interactively to running session (PTY)
+  arouter logs <label> [-f] View or follow session log output
+  arouter kill <label>    Terminate an active session and clean process tree
+  arouter resume <id|label> Resume a finished/timed-out chat (default watchdog 8h)
   arouter fleet [start|stop|status|run]
                           Manage the turn-watcher + Telegram control fleet
                           (default: status; run = foreground loop)
@@ -36,15 +38,23 @@ PROCESS MANAGEMENT & PERSISTENCE:
                           Probe Bark / Telegram / ntfy push channels
 
 EXECUTION OPTIONS:
-  -d, --detach            Launch run inside headless tmux session
-  -n, --name <tag>        Custom session name (default: arun-<tier>-<ts>)
-  -t, --timeout <dur>     Watchdog timeout limit (e.g. 5s, 15m, 1h)
+  -d, --detach            Launch detached (new run or resume)
+  -l, --label <tag>       arouter label (tmux/metadata; default: arun-<tier>-<ts>)
+                          Aliases: -n, --name. Cursor chat title is NAME, not label.
+  -t, --timeout <dur>     Watchdog (e.g. 5s, 30m, 1h, 8h, off; new runs default 30m, resume 8h)
 
 COMMAND USAGE:
   arouter                 Launch interactive TUI to reassign model tiers
   arouter --show          Display all active tier assignments
   arouter --show <tier>   Display single tier (e.g. 'arouter --show cheap')
   arouter --help          Display this help overview
+  arouter --guide         Operator / LLM usage guide
+  arouter --readme        Maintainer extension contract
+
+IDENTITY:
+  NAME    Cursor chat title (semantic)
+  LABEL   arouter tag for attach/kill/resume/sweep of ephemeral jobs
+  TIER    cheap|balanced|smart|auto, or agent (live), or none (resumed agent)
 
 DEVICE NOTIFICATIONS:
   When a run writes ~/.cursor/sessions/<name>.exit, arouter can POST the
@@ -98,6 +108,12 @@ def main() -> None:
         if arg in ('--help', '-h', 'help'):
             print_help()
             sys.exit(0)
+        elif arg in ('--guide', 'guide'):
+            from core.docs import print_tool_doc
+            sys.exit(print_tool_doc("arouter", "guide"))
+        elif arg in ('--readme', 'readme'):
+            from core.docs import print_tool_doc
+            sys.exit(print_tool_doc("arouter", "readme"))
         elif arg in ('ps', 'list'):
             sys.exit(print_sessions())
         elif arg == 'attach':
@@ -121,6 +137,8 @@ def main() -> None:
                 print("Usage: arouter kill <session>", file=sys.stderr)
                 sys.exit(1)
             sys.exit(kill_session(session))
+        elif arg == 'resume':
+            sys.exit(_cmd_resume(sys.argv[2:]))
         elif arg == 'notify':
             sys.exit(_cmd_notify(sys.argv[2:]))
         elif arg == 'fleet':
@@ -139,6 +157,63 @@ def main() -> None:
             sys.exit(0)
 
     display_interactive_menu()
+
+
+def _cmd_resume(args: list) -> int:
+    """arouter resume <id|label> [-d] [-t dur]"""
+    from core.duration import parse_duration
+    from router.process import RESUME_WATCHDOG_DEFAULT
+
+    detach = False
+    watchdog = RESUME_WATCHDOG_DEFAULT
+    name_only = False
+    positionals = []
+    i = 0
+    while i < len(args):
+        a = args[i]
+        if a in ("-d", "--detach"):
+            detach = True
+            i += 1
+            continue
+        if a in ("-t", "--timeout"):
+            if i + 1 >= len(args):
+                print("Usage: arouter resume <id|label> [-d] [-t dur]", file=sys.stderr)
+                return 1
+            watchdog = parse_duration(args[i + 1])
+            i += 2
+            continue
+        if a.startswith("--timeout="):
+            watchdog = parse_duration(a.split("=", 1)[1])
+            i += 1
+            continue
+        if a in ("-l", "--label", "-n", "--name"):
+            if i + 1 >= len(args):
+                print("Usage: arouter resume -l <label> [-d] [-t dur]", file=sys.stderr)
+                return 1
+            name_only = True
+            positionals.append(args[i + 1])
+            i += 2
+            continue
+        if a.startswith("--label=") or a.startswith("--name="):
+            name_only = True
+            positionals.append(a.split("=", 1)[1])
+            i += 1
+            continue
+        if a.startswith("-"):
+            print("Usage: arouter resume <id|label> [-d] [-t dur]", file=sys.stderr)
+            return 1
+        positionals.append(a)
+        i += 1
+    if not positionals:
+        print("Usage: arouter resume <id|label> [-d] [-t dur]", file=sys.stderr)
+        return 1
+    return resume_tracked_session(
+        positionals[0],
+        followup=" ".join(positionals[1:]),
+        watchdog=watchdog,
+        detach=detach,
+        name_only=name_only,
+    )
 
 
 def _cmd_notify(args: list) -> int:

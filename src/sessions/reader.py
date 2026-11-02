@@ -122,7 +122,8 @@ def get_session_meta(uuid_str: str) -> Dict[str, Any]:
                 meta["title"] = d.get("title", meta["title"])
                 if meta["created_ms"] and meta["updated_ms"] and meta["updated_ms"] >= meta["created_ms"]:
                     sec = int((meta["updated_ms"] - meta["created_ms"]) / 1000)
-                    meta["duration"] = f"{sec // 60}m {sec % 60:02d}s"
+                    from core.duration import format_compact_duration
+                    meta["duration"] = format_compact_duration(sec)
         except Exception:
             pass
 
@@ -182,7 +183,8 @@ def enrich_meta_from_transcript(meta: dict, fpath: str) -> dict:
 
         if (not meta.get("duration") or meta["duration"] == "N/A") and start_dt and end_dt and end_dt >= start_dt:
             sec = int((end_dt - start_dt).total_seconds())
-            meta["duration"] = f"{sec // 60}m {sec % 60:02d}s"
+            from core.duration import format_compact_duration
+            meta["duration"] = format_compact_duration(sec)
     except Exception:
         pass
     return meta
@@ -200,6 +202,27 @@ def load_all_session_names() -> List[Dict[str, Any]]:
             except Exception:
                 pass
     return results
+
+def cursor_chat_title(meta: Dict[str, Any]) -> str:
+    """Title Cursor Agent stores in chats/<id>/meta.json — same source `agent ls` uses."""
+    title = str((meta or {}).get("title") or "").strip()
+    if not title or title.upper() == "N/A":
+        return ""
+    return title
+
+
+def pick_display_name(arouter_name: str, meta: Dict[str, Any], uid: str) -> str:
+    """Friendly name: Cursor chat title, else arouter tag, else uuid prefix."""
+    title = cursor_chat_title(meta)
+    if title:
+        return title
+    an = (arouter_name or "").strip()
+    uid8 = (uid or "")[:8]
+    generated = an.startswith(("resume-", "agent-resumed", "none-"))
+    if an and an not in (uid, uid8) and not generated:
+        return an
+    return uid8 or an or "-"
+
 
 def find_session_name(meta: Dict[str, Any], query: str, session_records: list) -> str:
     """Matches a transcript to an arouter session record by prompt or timestamp."""
@@ -440,7 +463,10 @@ def get_session_turn_telemetry(session_name: str) -> Dict[str, Any]:
         "cwd": "",
         "last_role": "",
         "assistant_turns": 0,
+        "user_turns": 0,
+        "last_user_msg": None,
         "last_msg": None,
+        "dialogue": [],
         "recent_tools": [],
         "mtime": 0.0,
     }
@@ -456,7 +482,10 @@ def get_session_turn_telemetry(session_name: str) -> Dict[str, Any]:
     meta = get_session_meta(sha)
     last_role = ""
     assistant_turns = 0
+    user_turns = 0
+    last_user_msg = None
     last_msg = None
+    dialogue: List[Dict[str, str]] = []
     tool_names: List[str] = []
     current_turn_msgs: List[str] = []
 
@@ -474,13 +503,20 @@ def get_session_turn_telemetry(session_name: str) -> Dict[str, Any]:
                 if str(role or "").lower() in ("user", "human"):
                     u_txt = clean_text(entry.get("message", entry.get("content", "")))
                     if u_txt:
+                        user_turns += 1
+                        last_user_msg = u_txt
                         current_turn_msgs = []
+                        dialogue.append({"role": "user", "text": u_txt})
                 elif str(role or "").lower() in ("assistant", "model", "agent"):
                     assistant_turns += 1
                     txt = _extract_assistant_prose(entry)
                     if txt:
                         current_turn_msgs.append(txt)
                         last_msg = "\n\n".join(current_turn_msgs[-2:])
+                        if dialogue and dialogue[-1].get("role") == "assistant":
+                            dialogue[-1]["text"] = last_msg
+                        else:
+                            dialogue.append({"role": "assistant", "text": txt})
                 tool_names.extend(_collect_tool_names(entry))
     except Exception:
         pass
@@ -498,7 +534,10 @@ def get_session_turn_telemetry(session_name: str) -> Dict[str, Any]:
         "cwd": meta.get("cwd") or "",
         "last_role": last_role,
         "assistant_turns": assistant_turns,
+        "user_turns": user_turns,
+        "last_user_msg": last_user_msg,
         "last_msg": last_msg,
+        "dialogue": dialogue,
         "recent_tools": tool_names[-8:],
         "mtime": mtime,
     }

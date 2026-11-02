@@ -86,7 +86,7 @@ def _match_transcript_for_record(rec: Dict[str, Any], files: List[str]) -> Tuple
     return None, None
 
 def resolve_session_by_name(name: str, files: Optional[List[str]] = None) -> Tuple[Optional[str], Optional[str]]:
-    """Resolve an arouter -n session name to a Cursor transcript path."""
+    """Resolve an arouter --label to a Cursor transcript path."""
     from sessions.reader import load_all_session_names
 
     clean = (name or "").strip()

@@ -3,6 +3,7 @@ import sys
 import re
 import shutil
 import textwrap
+import unicodedata
 
 USE_COLOR = os.environ.get("NO_COLOR") is None and "--no-color" not in sys.argv
 
@@ -12,12 +13,18 @@ class C:
     DIM     = "\033[2m"  if USE_COLOR else ""
     ITALIC  = "\033[3m"  if USE_COLOR else ""
     RED     = "\033[31m" if USE_COLOR else ""
+    BOLD_RED = "\033[1;31m" if USE_COLOR else ""
     GREEN   = "\033[32m" if USE_COLOR else ""
+    BOLD_GREEN = "\033[1;32m" if USE_COLOR else ""
     YELLOW  = "\033[33m" if USE_COLOR else ""
+    BOLD_YELLOW = "\033[1;33m" if USE_COLOR else ""
     BLUE    = "\033[34m" if USE_COLOR else ""
+    BOLD_BLUE = "\033[1;34m" if USE_COLOR else ""
     MAGENTA = "\033[35m" if USE_COLOR else ""
     CYAN    = "\033[36m" if USE_COLOR else ""
+    BOLD_CYAN = "\033[1;36m" if USE_COLOR else ""
     GRAY    = "\033[90m" if USE_COLOR else ""
+    BOLD_GRAY = "\033[1;90m" if USE_COLOR else ""
 
 def get_wrap_width(margin: int = 4) -> int:
     cols = None
@@ -64,6 +71,83 @@ _ANSI_ALL_RE = re.compile(
     r"|\x1b\[[0-9:;<=>?]*[@-~]"
     r"|\x1b[@-Z\\-_]"
 )
+_ANSI_PREFIX_RE = re.compile(
+    r"\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)"
+    r"|\x1b\[[0-9:;<=>?]*[@-~]"
+    r"|\x1b[@-Z\\-_]"
+)
+
+
+def _char_display_width(ch: str) -> int:
+    o = ord(ch)
+    if o in (0x200B, 0x200C, 0x200D, 0xFEFF) or 0xFE00 <= o <= 0xFE0F:
+        return 0
+    if unicodedata.combining(ch):
+        return 0
+    ea = unicodedata.east_asian_width(ch)
+    if ea in ("F", "W"):
+        return 2
+    if o >= 0x1F300:
+        return 2
+    return 1
+
+
+def visible_width(text: str) -> int:
+    plain = _ANSI_ALL_RE.sub("", text or "")
+    return sum(_char_display_width(ch) for ch in plain)
+
+
+def clip_visible(text: str, max_width: int, reset: bool = True) -> str:
+    """Keep ANSI codes; truncate to max_width display columns."""
+    if max_width <= 0:
+        return ""
+    if visible_width(text) <= max_width:
+        return text
+    out = []
+    width = 0
+    i = 0
+    s = text or ""
+    while i < len(s):
+        m = _ANSI_PREFIX_RE.match(s, i)
+        if m:
+            out.append(m.group(0))
+            i = m.end()
+            continue
+        ch = s[i]
+        cw = _char_display_width(ch)
+        if width + cw > max_width:
+            break
+        out.append(ch)
+        width += cw
+        i += 1
+    clipped = "".join(out)
+    if reset and C.RESET and C.RESET not in clipped[-8:]:
+        clipped += C.RESET
+    return clipped
+
+
+def pad_visible(text: str, width: int) -> str:
+    """Right-pad (or clip) to `width` display columns, keeping ANSI codes."""
+    text = text or ""
+    w = visible_width(text)
+    if w > width:
+        return clip_visible(text, width, reset=False)
+    if w < width:
+        return text + (" " * (width - w))
+    return text
+
+
+def physical_rows(lines, cols: int) -> int:
+    """Terminal rows occupied by lines, including wrap. Empty line still uses 1 row."""
+    width = max(1, int(cols) - 1)
+    total = 0
+    for line in lines:
+        w = visible_width(line)
+        if w <= 0:
+            total += 1
+        else:
+            total += max(1, (w + width - 1) // width)
+    return total
 _CHROME_WORKING_RE = re.compile(r"\b(?:Working|Thinking|Running)\s+\d", re.I)
 _CHROME_TIP_RE = re.compile(r"^\s*Tip:\s+")
 _CHROME_FILL_RE = re.compile(r"^[\s\u2800-\u28FF\u2580-\u259F━─│┌┐└┘╮╯╰╭▀▄]+$")
