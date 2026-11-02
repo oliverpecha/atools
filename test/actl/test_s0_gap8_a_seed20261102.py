@@ -1,4 +1,4 @@
-# Authored-by: Grok (Cursor Auto), T1 R9, Reviewed-by: pending (independent GPT/Claude review required)
+# Authored-by: Grok (Cursor Auto), T1 R10, Reviewed-by: pending (R10 delta review)
 """Killing tests for T1 shard-a survivors (seed 20261102010000)."""
 from __future__ import annotations
 
@@ -6,6 +6,7 @@ import ast
 import hashlib
 import json
 import subprocess
+import types
 from pathlib import Path
 
 import pytest
@@ -77,7 +78,7 @@ def _patch_mono(monkeypatch: pytest.MonkeyPatch, mod: object) -> None:
         n["c"] += 1
         return 0.0 if n["c"] == 1 else 1.5
 
-    monkeypatch.setattr(mod.time, "monotonic", monotonic)  # type: ignore[attr-defined]
+    monkeypatch.setattr(mod, "time", types.SimpleNamespace(monotonic=monotonic))
 
 
 def _layout(
@@ -182,6 +183,18 @@ def test_g2_session_lost_exit_code_is_1_not_2(tmp_path: Path) -> None:
     assert "lost" in (step.failing_line or "").lower()
 
 
+def test_g2_output_tail_keeps_failing_line_via_or_empty_str(tmp_path: Path) -> None:
+    from actl.guards.g2_closure import run_g2_precheck
+    from actl.layout import Layout
+
+    step, obj = run_g2_precheck(Layout(tmp_path / "graph"), TAG, session_info={"lost": True})
+    assert obj is None
+    assert step.exit_code == 1
+    assert step.failing_line == "Session lost or terminated unexpectedly"
+    assert step.output_tail == step.failing_line
+    assert isinstance(step.output_tail, str)
+
+
 def test_g2_blocked_missing_notes_duration_ms_uses_times_1000(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -205,6 +218,22 @@ def test_g2_blocked_missing_notes_duration_ms_uses_times_1000(
     step, _obj = g2.run_g2_precheck(Layout(tmp_path / "graph"), TAG, closure_path=p)
     assert step.exit_code == 1
     assert "blocking_step" in (step.failing_line or "")
+    assert step.duration_ms == 1500
+
+
+def test_g2_non_dict_json_closure_duration_ms_uses_times_1000(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from actl.guards import g2_closure as g2
+    from actl.layout import Layout
+
+    p = tmp_path / "closure.json"
+    p.write_text(json.dumps(["not", "an", "object"]), encoding="utf-8")
+    _patch_mono(monkeypatch, g2)
+    step, obj = g2.run_g2_precheck(Layout(tmp_path / "graph"), TAG, closure_path=p)
+    assert obj is None
+    assert step.exit_code == 1
+    assert step.failing_line == "Closure must be a JSON object"
     assert step.duration_ms == 1500
 
 
@@ -248,6 +277,46 @@ def test_g2_coverage_unrelated_lhs_does_not_count_as_match(tmp_path: Path) -> No
     assert "not on coverage.md LHS" in (res.failing_line or "")
 
 
+def test_g2_o1_missing_coverage_exit_code_is_1_not_2(tmp_path: Path) -> None:
+    from actl.guards.g2_closure import run_g2_blocked_postcheck
+
+    layout = _layout(tmp_path)
+    (layout.sprint_dir(TAG) / "oracle-001" / "coverage.md").unlink()
+    closure = {
+        "reason": "blocked",
+        "blocking_step": "O1:01_x.sh",
+        "notes": ["blocked"],
+        "backlog": [],
+        "solution_key_divergence": {"requirement_id": "R1", "rationale": "missing coverage"},
+    }
+    res = run_g2_blocked_postcheck(layout, TAG, closure, _blocked_steps(blocking="O1:01_x.sh"))
+    assert res.exit_code == 1
+    assert "coverage.md missing" in (res.failing_line or "")
+
+
+def test_g2_o2_prefix_blocking_recognizes_aggregate_o2_exit_1(tmp_path: Path) -> None:
+    from actl.guards.g2_closure import run_g2_blocked_postcheck
+
+    layout = _layout(tmp_path)
+    closure = {
+        "reason": "blocked",
+        "blocking_step": "O2:01_case.sh",
+        "notes": ["blocked on O2 case"],
+        "backlog": [],
+        "solution_key_divergence": None,
+    }
+    steps = [
+        _sr("G3", 0),
+        _sr("G4", 0),
+        _sr("G5", 0),
+        _sr("G6", 0),
+        _sr("O2", 1),
+    ]
+    res = run_g2_blocked_postcheck(layout, TAG, closure, steps)
+    assert res.exit_code == 0
+    assert res.failing_line is None
+
+
 # --- G3 ---
 
 
@@ -279,7 +348,7 @@ def test_g3_diff_raw_invokes_git_with_capture_output_true(
         seen["capture_output"] = kwargs.get("capture_output")
         return _Proc()
 
-    monkeypatch.setattr(g3.subprocess, "run", spy)
+    monkeypatch.setattr(g3, "subprocess", types.SimpleNamespace(run=spy))
     g3._diff_raw_paths(tmp_path, "deadbeef")
     assert seen.get("capture_output") is True
 
@@ -292,7 +361,7 @@ def test_g3_not_raw_guard_does_not_drop_nul_prefixed_payload(
     class _Proc:
         stdout = b"\x00" + _raw_entry("kept.txt")
 
-    monkeypatch.setattr(g3.subprocess, "run", lambda *a, **k: _Proc())
+    monkeypatch.setattr(g3, "subprocess", types.SimpleNamespace(run=lambda *a, **k: _Proc()))
     out = g3._diff_raw_paths(tmp_path, "deadbeef")
     assert out == [("M", "100644", "kept.txt")]
 
@@ -305,7 +374,7 @@ def test_g3_diff_raw_parser_starts_at_i_equals_0_not_1(
     class _Proc:
         stdout = _raw_entry("first.txt") + _raw_entry("second.txt")
 
-    monkeypatch.setattr(g3.subprocess, "run", lambda *a, **k: _Proc())
+    monkeypatch.setattr(g3, "subprocess", types.SimpleNamespace(run=lambda *a, **k: _Proc()))
     out = g3._diff_raw_paths(tmp_path, "deadbeef")
     assert [p for _s, _m, p in out] == ["first.txt", "second.txt"]
 
@@ -318,7 +387,7 @@ def test_g3_truncated_raw_meta_uses_ge_not_gt_to_avoid_indexerror(
     class _Proc:
         stdout = b":100644 120000 " + b"a" * 40 + b" " + b"b" * 40 + b" T"
 
-    monkeypatch.setattr(g3.subprocess, "run", lambda *a, **k: _Proc())
+    monkeypatch.setattr(g3, "subprocess", types.SimpleNamespace(run=lambda *a, **k: _Proc()))
     assert g3._diff_raw_paths(tmp_path, "deadbeef") == []
 
 
@@ -350,6 +419,43 @@ def test_g3_invalid_scope_ruleset_exit_code_is_1_not_2(tmp_path: Path) -> None:
     res = run_g3(layout, TAG, wt)
     assert res.exit_code == 1
     assert "src/app.py" in (res.failing_line or "")
+
+
+def test_g3_allowed_success_duration_ms_uses_times_1000(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from actl.guards import g3_scope as g3
+
+    wt = tmp_path / "wt"
+    sha = _init_repo(wt)
+    (wt / "src").mkdir()
+    (wt / "src" / "app.py").write_text("x = 1\n", encoding="utf-8")
+    _commit_all(wt, "src")
+    layout = _layout(tmp_path, base_sha=sha)
+    _patch_mono(monkeypatch, g3)
+    res = g3.run_g3(layout, TAG, wt)
+    assert res.exit_code == 0
+    assert res.failing_line is None
+    assert res.duration_ms == 1500
+
+
+def test_g3_frozen_path_duration_ms_uses_times_1000_not_disallowed_mode(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from actl.guards import g3_scope as g3
+
+    wt = tmp_path / "wt"
+    sha = _init_repo(wt)
+    (wt / "test").mkdir()
+    (wt / "test" / "frozen.py").write_text("x = 1\n", encoding="utf-8")
+    _commit_all(wt, "frozen")
+    layout = _layout(tmp_path, base_sha=sha)
+    _patch_mono(monkeypatch, g3)
+    res = g3.run_g3(layout, TAG, wt)
+    assert res.exit_code == 1
+    assert "frozen" in (res.failing_line or "")
+    assert "disallowed mode" not in (res.failing_line or "")
+    assert res.duration_ms == 1500
 
 
 # --- G4 ---
@@ -458,6 +564,18 @@ def test_g5_relaxed_toml_escape_handler_first_and_not_or() -> None:
     from actl.guards.g5_secrets import _loads_toml_relaxed
 
     assert _loads_toml_relaxed('k = "foo\\zbar"\n') == {"k": "foo\\zbar"}
+
+
+def test_g5_relaxed_toml_backslash_scan_uses_eq_not_ne_on_two_invalid_escapes() -> None:
+    from actl.guards.g5_secrets import _loads_toml_relaxed
+
+    assert _loads_toml_relaxed('x = "a\\qb"\n y = "d\\ze"\n') == {"x": "a\\qb", "y": "d\\ze"}
+
+
+def test_g5_relaxed_toml_j_decrement_by_1_not_2_keeps_escaped_slash_and_invalid() -> None:
+    from actl.guards.g5_secrets import _loads_toml_relaxed
+
+    assert _loads_toml_relaxed('x = "a\\\\"\ny = "d\\ze"\n') == {"x": "a\\", "y": "d\\ze"}
 
 
 def test_g5_secret_hit_source_uses_path_or_diff_placeholder(

@@ -1,13 +1,16 @@
-# Authored-by: Grok (Cursor Auto), T1 R9, Reviewed-by: pending (independent GPT/Claude review required)
+# Authored-by: Grok (Cursor Auto), T1 R10, Reviewed-by: pending (R10 delta review)
 """Killing tests for T1 shard c survivors (seed 20261102010000)."""
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 import stat
 import subprocess
 import sys
 from pathlib import Path
+from types import SimpleNamespace
+
 import pytest
 
 
@@ -202,29 +205,16 @@ def test_check_shell_not_shebang_kills_not_deleted_on_present_shebang(
     assert not any("shebang" in w for w in warnings)
 
 
-def test_postparse_architect_review_eq_or_file_is_equivalent(tmp_path: Path) -> None:
-    """unpack.py:567 purpose== vs != is equivalent given the inner is_file() guard.
+def test_check_shell_missing_pipefail_warns_when_shebang_present(
+    tmp_path: Path,
+) -> None:
+    from actl.unpack import _check_shell
 
-    Inputs tried (unmutated): architect-review with and without oracle-decision.json;
-    challenger with and without the file. Validation runs iff the file exists,
-    matching `purpose != "architect-review" or file exists` because of the OR
-    with is_file() plus the inner `if p.is_file()` (no extra side effects).
-    """
-    from actl.unpack import _postparse
-
-    layout, tag = _sprint(tmp_path)
-    staging = tmp_path / "staging"
-    staging.mkdir()
-    (staging / "oracle-draft").mkdir()
-    errs, _warns = _postparse("challenger", staging, layout, tag)
-    assert any(e.code == "E_MISSING_REQUIRED" for e in errs)
-    decision = {
-        "decision": "lock_oracle",
-        "feedback": None,
-    }
-    (staging / "oracle-decision.json").write_text(json.dumps(decision), encoding="utf-8")
-    errs2, _w2 = _postparse("challenger", staging, layout, tag)
-    assert not any(e.code == "E_JSON" for e in errs2)
+    script = tmp_path / "probe.sh"
+    script.write_text("#!/bin/bash\necho ok\n", encoding="utf-8")
+    err, warnings = _check_shell(script)
+    assert err is None
+    assert any("pipefail" in w for w in warnings)
 
 
 def test_atomic_swap_not_outbox_exists_kills_not_deleted_when_both_present(
@@ -295,6 +285,84 @@ def test_unpack_amend_or_glob_kills_and_when_leftover_amends(
     assert b"RESPONSE-BODY" in parts
 
 
+def test_read_input_bytes_drawer_no_bundle_one_file_raises_usage(
+    tmp_path: Path,
+) -> None:
+    from actl.errors import UsageError
+    from actl.unpack import read_input_bytes
+
+    drawer = tmp_path / "drawer"
+    drawer.mkdir()
+    (drawer / "payload.bin").write_bytes(b"ONLY-ONE")
+    with pytest.raises(UsageError, match="No response"):
+        read_input_bytes(file_path=None, paste=False, drawer=str(drawer))
+
+
+def test_read_input_bytes_drawer_others_and_excludes_bundle_txt(
+    tmp_path: Path,
+) -> None:
+    from actl.unpack import read_input_bytes
+
+    drawer = tmp_path / "drawer"
+    drawer.mkdir()
+    (drawer / "bundle.txt").write_bytes(b"BUNDLE")
+    (drawer / "payload.bin").write_bytes(b"PAYLOAD")
+    raw, got = read_input_bytes(file_path=None, paste=False, drawer=str(drawer))
+    assert raw == b"PAYLOAD"
+    assert got == drawer
+
+
+def test_required_error_nonimported_missing_spec_draft_kills_not_deleted(
+    tmp_path: Path,
+) -> None:
+    from actl.seq import update_state
+    from actl.unpack import _required_error
+
+    layout, tag = _sprint(tmp_path)
+    staging = tmp_path / "staging-nonimp"
+    staging.mkdir()
+    (staging / "sprint.toml").write_text('live_run = "none"\n', encoding="utf-8")
+    (staging / "solution_key.patch").write_text("diff --git a/x b/x\n", encoding="utf-8")
+    err = _required_error("architect-intake", staging, layout, tag)
+    assert err is not None
+    assert err.code == "E_MISSING_REQUIRED"
+
+    (layout.sprint_toml(tag)).write_text('spec_source = "imported"\n', encoding="utf-8")
+    update_state(layout, tag, {"active_spec": "spec-001.md"})
+    (layout.sprint_dir(tag) / "spec-001.md").write_text("# imported\n", encoding="utf-8")
+    err_imp = _required_error("architect-intake", staging, layout, tag)
+    assert err_imp is None
+
+
+def test_cli_oserror_wrapper_argv_slice_1_kills_2(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import actl.cli as cli_mod
+    import actl.unpack as unpack_mod  # noqa: F401 — install argv wrapper
+
+    captured: dict[str, str] = {}
+
+    def fake_discover(subparsers):
+        p = subparsers.add_parser("unpack")
+        p.add_argument("--sprint", default="")
+
+        def func(args, layout):
+            captured["command"] = args.command
+            captured["sprint"] = args.sprint
+            return 0
+
+        p.set_defaults(func=func)
+        return ["cmd_unpack"]
+
+    monkeypatch.setattr(cli_mod, "discover_commands", fake_discover)
+    monkeypatch.setattr(cli_mod, "Layout", lambda *a, **k: object())
+    monkeypatch.setattr(sys, "argv", ["actl", "unpack", "--sprint", "2026-11-02_gap8c"])
+    rc = cli_mod.main(None)
+    assert rc == 0
+    assert captured.get("command") == "unpack"
+    assert captured.get("sprint") == "2026-11-02_gap8c"
+
+
 def test_discover_repo_root_name_eq_src_kills_ne(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     from actl.verify import _discover_repo_root
 
@@ -320,7 +388,7 @@ def test_run_o1_duration_ms_times_1000_kills_1001(
     worktree = tmp_path / "wt"
     worktree.mkdir()
     ticks = iter([10.0, 11.5])
-    monkeypatch.setattr(verify_mod.time, "monotonic", lambda: next(ticks))
+    monkeypatch.setattr(verify_mod, "time", SimpleNamespace(monotonic=lambda: next(ticks)))
 
     class _Proc:
         pid = 4242
@@ -329,10 +397,57 @@ def test_run_o1_duration_ms_times_1000_kills_1001(
         def communicate(self, timeout=None):
             return b"ok\n", b""
 
-    monkeypatch.setattr(verify_mod.subprocess, "Popen", lambda *a, **k: _Proc())
+    monkeypatch.setattr(
+        verify_mod,
+        "subprocess",
+        SimpleNamespace(
+            Popen=lambda *a, **k: _Proc(),
+            DEVNULL=subprocess.DEVNULL,
+            PIPE=subprocess.PIPE,
+            STDOUT=subprocess.STDOUT,
+            TimeoutExpired=subprocess.TimeoutExpired,
+        ),
+    )
     results = verify_mod.run_o1(oracle, worktree)
     assert len(results) == 1
     assert results[0].duration_ms == 1500
+
+
+def test_run_o1_output_sha256_or_empty_kills_and(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import actl.verify as verify_mod
+
+    oracle = tmp_path / "oracle"
+    (oracle / "proofs").mkdir(parents=True)
+    (oracle / "proofs" / "01.sh").write_text("#!/bin/bash\necho ok\n", encoding="utf-8")
+    worktree = tmp_path / "wt"
+    worktree.mkdir()
+    raw = b"non-empty-o1-bytes\n"
+
+    class _Proc:
+        pid = 4242
+        returncode = 0
+
+        def communicate(self, timeout=None):
+            return raw, b""
+
+    monkeypatch.setattr(verify_mod, "time", SimpleNamespace(monotonic=lambda: 1.0))
+    monkeypatch.setattr(
+        verify_mod,
+        "subprocess",
+        SimpleNamespace(
+            Popen=lambda *a, **k: _Proc(),
+            DEVNULL=subprocess.DEVNULL,
+            PIPE=subprocess.PIPE,
+            STDOUT=subprocess.STDOUT,
+            TimeoutExpired=subprocess.TimeoutExpired,
+        ),
+    )
+    results = verify_mod.run_o1(oracle, worktree)
+    assert len(results) == 1
+    assert results[0].output_sha256 == hashlib.sha256(raw).hexdigest()
+    assert results[0].output_sha256 != hashlib.sha256(b"").hexdigest()
 
 
 def test_run_o2_fail_is_not_none_kills_not_deleted(
@@ -365,7 +480,17 @@ def test_run_o2_fail_is_not_none_kills_not_deleted(
         )
         return _Proc()
 
-    monkeypatch.setattr(verify_mod.subprocess, "Popen", fake_popen)
+    monkeypatch.setattr(
+        verify_mod,
+        "subprocess",
+        SimpleNamespace(
+            Popen=fake_popen,
+            DEVNULL=subprocess.DEVNULL,
+            PIPE=subprocess.PIPE,
+            STDOUT=subprocess.STDOUT,
+            TimeoutExpired=subprocess.TimeoutExpired,
+        ),
+    )
     results = verify_mod.run_o2(wt, repo_test_cmd="python3 -m pytest test -q")
     assert len(results) == 1
     assert results[0].failing_line is not None
@@ -378,6 +503,7 @@ def test_git_head_check_true_kills_false_on_nongit(tmp_path: Path) -> None:
 
     empty = tmp_path / "not-a-repo"
     empty.mkdir()
+    (empty / ".git").mkdir()
     with pytest.raises(subprocess.CalledProcessError):
         _git_head(empty)
 
@@ -390,6 +516,33 @@ def test_git_head_check_true_returns_sha_on_real_repo(tmp_path: Path) -> None:
     head = _git_head(repo)
     assert len(head) == 40
     assert all(c in "0123456789abcdef" for c in head.lower())
+
+
+def test_prior_attempt_diff_base_to_head_when_worktree_present(
+    tmp_path: Path,
+) -> None:
+    import importlib.util
+
+    from actl.layout import Layout
+    from actl.verify import _git_diff, _scrub_secrets, verify_impl
+
+    helper = Path(__file__).resolve().parent / "test_verify_s1.py"
+    spec = importlib.util.spec_from_file_location("_gap8c_verify_s1", helper)
+    vs1 = importlib.util.module_from_spec(spec)
+    assert spec.loader is not None
+    spec.loader.exec_module(vs1)
+    sdir, wt = vs1._setup_golden_sandbox(tmp_path, "good.patch")
+    layout = Layout(sdir)
+    res = verify_impl(layout, vs1.TAG, closure_path=None, worktree=wt)
+    assert res.get("exit_code") == 1
+    prior_path = layout.inbox(vs1.TAG, "implementer") / "prior_attempt.json"
+    prior = json.loads(prior_path.read_text(encoding="utf-8"))
+    contract = json.loads(
+        (layout.sprint_dir(vs1.TAG) / "contract-005.json").read_text(encoding="utf-8")
+    )
+    want = _scrub_secrets(_git_diff(wt, contract["base_sha"]))
+    assert want
+    assert prior["diff"] == want
 
 
 def test_get_unique_session_files_not_empty_skip_kills_not_deleted(
@@ -410,6 +563,22 @@ def test_get_unique_session_files_not_empty_skip_kills_not_deleted(
     )
     files = storage.get_unique_session_files()
     assert files
+    assert uid in files[0]
+
+
+def test_get_unique_session_files_keeps_non_transcript_jsonl_basename(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from sessions import storage
+
+    home = tmp_path / "cursor_home"
+    uid = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+    tpath = home / "projects" / "p1" / "agent-transcripts" / uid / "other.jsonl"
+    _write_jsonl_user(tpath, "hello from other basename")
+    monkeypatch.setenv("ATOOLS_CURSOR_HOME", str(home))
+    files = storage.get_unique_session_files()
+    assert files
+    assert Path(files[0]).name == "other.jsonl"
     assert uid in files[0]
 
 
@@ -461,11 +630,14 @@ def test_resolve_session_by_name_len_prefix_eq_1_kills_ne(
     _write_jsonl_user(tpath, "unique prompt bravo")
     monkeypatch.setattr(
         "sessions.reader.load_all_session_names",
-        lambda: [{"session": "bravo-full", "prompt": "unique prompt bravo", "start_time": None}],
+        lambda: [
+            {"session": "bravo-one", "prompt": "unique prompt bravo", "start_time": None},
+            {"session": "bravo-two", "prompt": "unique prompt bravo-b", "start_time": None},
+        ],
     )
     path, sid = storage.resolve_session_by_name("bravo", files=[str(tpath)])
-    assert path == str(tpath)
-    assert sid == uid
+    assert path is None
+    assert sid is None
 
 
 def test_resolve_session_by_name_prefix_index_0_kills_1(
@@ -483,6 +655,37 @@ def test_resolve_session_by_name_prefix_index_0_kills_1(
     path, sid = storage.resolve_session_by_name("charlie", files=[str(tpath)])
     assert path == str(tpath)
     assert sid == uid
+
+
+def test_match_start_time_uid_prefix_8_kills_9(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from sessions import storage
+
+    uid = "abcdefgh" + ("0" * 24)
+    tpath = tmp_path / "projects" / "p" / "agent-transcripts" / uid / "transcript.jsonl"
+    _write_jsonl_user(tpath, "no prompt overlap zzzzzz")
+    seen: list[str] = []
+
+    def spy_meta(uuid_str: str):
+        seen.append(uuid_str)
+        return {"created_ms": 1_700_000_000_000}
+
+    monkeypatch.setattr("sessions.reader.get_session_meta", spy_meta)
+    monkeypatch.setattr(
+        "sessions.reader.enrich_meta_from_transcript",
+        lambda meta, p: meta,
+    )
+    monkeypatch.setattr(
+        "sessions.reader.load_all_session_names",
+        lambda: [{"session": "timed", "prompt": "", "start_time": 1_700_000_000.0}],
+    )
+    path, sid = storage.resolve_session_by_name("timed", files=[str(tpath)])
+    assert path == str(tpath)
+    assert sid == uid
+    assert seen
+    assert seen[0] == uid[:8]
+    assert len(seen[0]) == 8
 
 
 def _two_session_files(tmp_path: Path) -> list[str]:
@@ -523,6 +726,18 @@ def test_resolve_session_path_idx_le_len_kills_strict_lt_on_last(
     assert sid == Path(files[-1]).parent.name
 
 
+def test_resolve_session_path_latest_files_0_kills_1(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from sessions import storage
+
+    files = _two_session_files(tmp_path)
+    monkeypatch.setattr(storage, "get_unique_session_files", lambda: files)
+    fpath, sid = storage.resolve_session_path("latest")
+    assert fpath == files[0]
+    assert sid == Path(files[0]).parent.name
+
+
 def test_delete_sessions_idx_ge_1_kills_strict_lt_on_first(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -536,7 +751,7 @@ def test_delete_sessions_idx_ge_1_kills_strict_lt_on_first(
         seen.append(str(pat))
         return []
 
-    monkeypatch.setattr(storage.glob, "glob", fake_glob)
+    monkeypatch.setattr(storage, "glob", SimpleNamespace(glob=fake_glob))
     storage.delete_sessions(["1"], dry_run=True, force=False)
     first_uid = Path(files[0]).parent.name
     assert any(first_uid[:8] in p for p in seen)
@@ -555,13 +770,13 @@ def test_delete_sessions_idx_le_len_kills_strict_lt_on_last(
         seen.append(str(pat))
         return []
 
-    monkeypatch.setattr(storage.glob, "glob", fake_glob)
+    monkeypatch.setattr(storage, "glob", SimpleNamespace(glob=fake_glob))
     storage.delete_sessions([str(len(files))], dry_run=True, force=False)
     last_uid = Path(files[-1]).parent.name
     assert any(last_uid[:8] in p for p in seen)
 
 
-def test_delete_sessions_confirm_not_in_y_kills_not_deleted(
+def test_delete_sessions_confirm_y_deletes_proxy_targets(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     from sessions import storage
@@ -571,14 +786,66 @@ def test_delete_sessions_confirm_not_in_y_kills_not_deleted(
     victim.mkdir()
     (victim / "x.txt").write_text("keep-or-delete\n", encoding="utf-8")
     monkeypatch.setattr(storage, "get_unique_session_files", lambda: files)
-    monkeypatch.setattr(
-        storage.glob,
-        "glob",
-        lambda pat, *a, **k: [str(victim)] if str(pat).startswith("/root/.cursor/") else [],
-    )
-    monkeypatch.setattr("builtins.input", lambda *a, **k: "y")
+
+    def fake_glob(pat, *args, **kwargs):
+        if str(pat).startswith("/root/.cursor/"):
+            return [str(victim)]
+        return []
+
+    deleted_targets: set[Path] = set()
+
+    def fake_rmtree(d, ignore_errors=True):
+        deleted_targets.add(Path(d).resolve())
+
+    monkeypatch.setattr(storage, "glob", SimpleNamespace(glob=fake_glob))
+    monkeypatch.setattr(storage, "shutil", SimpleNamespace(rmtree=fake_rmtree))
+    monkeypatch.setattr(storage, "input", lambda *a, **k: "y", raising=False)
     monkeypatch.setattr(storage, "_arouter_names_for_uuids", lambda ids: set())
     monkeypatch.setattr(storage, "_delete_arouter_metadata_names", lambda names: 0)
     deleted = storage.delete_sessions(["1"], dry_run=False, force=False)
     assert deleted >= 1
-    assert not victim.exists()
+    assert deleted_targets == {victim.resolve()}
+
+
+def test_delete_sessions_reclaimable_1024_based_mb_kills_1025(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    from sessions import storage
+
+    files = _two_session_files(tmp_path)
+    victim = tmp_path / "victim-dir"
+    victim.mkdir()
+    (victim / "blob.bin").write_bytes(b"x" * 1_054_000)
+    monkeypatch.setattr(storage, "get_unique_session_files", lambda: files)
+    monkeypatch.setattr(
+        storage,
+        "glob",
+        SimpleNamespace(glob=lambda pat, *a, **k: [str(victim)] if str(pat).startswith("/root/.cursor/") else []),
+    )
+    storage.delete_sessions(["1"], dry_run=True, force=False)
+    out = capsys.readouterr().out
+    assert "1.01 MB" in out
+
+
+def test_delete_sessions_confirm_n_returns_0_victim_kept(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from sessions import storage
+
+    files = _two_session_files(tmp_path)
+    victim = tmp_path / "victim-dir"
+    victim.mkdir()
+    (victim / "x.txt").write_text("must-remain\n", encoding="utf-8")
+    monkeypatch.setattr(storage, "get_unique_session_files", lambda: files)
+    monkeypatch.setattr(
+        storage,
+        "glob",
+        SimpleNamespace(glob=lambda pat, *a, **k: [str(victim)] if str(pat).startswith("/root/.cursor/") else []),
+    )
+    monkeypatch.setattr(storage, "input", lambda *a, **k: "n", raising=False)
+    monkeypatch.setattr(storage, "_arouter_names_for_uuids", lambda ids: set())
+    monkeypatch.setattr(storage, "_delete_arouter_metadata_names", lambda names: 0)
+    deleted = storage.delete_sessions(["1"], dry_run=False, force=False)
+    assert deleted == 0
+    assert victim.exists()
+    assert (victim / "x.txt").is_file()
