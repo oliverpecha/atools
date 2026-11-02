@@ -1,11 +1,13 @@
-# Authored-by: Grok (Cursor Auto), R7, Reviewed-by: pending (independent GPT/Claude review required)
+# Authored-by: Grok (Cursor Auto), R7/R8, Reviewed-by: GPT-6 (changes below applied)
 """Hermetic tests that pass on the unmutated merged tree and fail under listed mutants."""
 from __future__ import annotations
 
 import argparse
 import json
+import os
 import subprocess
 import sys
+import types
 from pathlib import Path
 
 import pytest
@@ -18,6 +20,7 @@ if _SRC not in sys.path:
 from actl import bundle, cmd_bundle, cmd_dispatch_impl, cmd_promote, cmd_unpack  # noqa: E402
 from actl.errors import UsageError  # noqa: E402
 from actl.layout import Layout  # noqa: E402
+import router.process as router_process  # noqa: E402
 
 sys.path[:] = _SAVED_PATH
 
@@ -125,13 +128,52 @@ def _git_stub(monkeypatch, unset_rc=0):
             raise subprocess.CalledProcessError(rc, argv, output=stdout, stderr=stderr)
         return cp
 
-    monkeypatch.setattr(cmd_dispatch_impl.subprocess, "run", fake_run)
+    proxy = types.SimpleNamespace(
+        run=fake_run,
+        DEVNULL=subprocess.DEVNULL,
+        CalledProcessError=subprocess.CalledProcessError,
+    )
+    monkeypatch.setattr(cmd_dispatch_impl, "subprocess", proxy)
 
 
 def _patch_tmux(monkeypatch, active=None):
-    import router.process as proc
+    monkeypatch.setattr(router_process, "list_active_tmux_sessions", lambda: list(active or []))
 
-    monkeypatch.setattr(proc, "list_active_tmux_sessions", lambda: list(active or []))
+
+def _seed_target_repo(layout: Layout) -> str:
+    repo = layout.target_repo
+    repo.mkdir(parents=True, exist_ok=True)
+    env = os.environ.copy()
+    env.update(
+        {
+            "GIT_CONFIG_GLOBAL": "/dev/null",
+            "GIT_CONFIG_SYSTEM": "/dev/null",
+            "GIT_AUTHOR_NAME": "gap7",
+            "GIT_AUTHOR_EMAIL": "gap7@test",
+            "GIT_COMMITTER_NAME": "gap7",
+            "GIT_COMMITTER_EMAIL": "gap7@test",
+        }
+    )
+    git = ["git", "-c", "core.hooksPath=/dev/null"]
+    subprocess.run([*git, "init", "-q"], cwd=repo, check=True, env=env, capture_output=True)
+    (repo / "README").write_text("x\n", encoding="utf-8")
+    subprocess.run([*git, "add", "README"], cwd=repo, check=True, env=env, capture_output=True)
+    subprocess.run(
+        [*git, "commit", "-q", "--allow-empty", "-m", "init"],
+        cwd=repo,
+        check=True,
+        env=env,
+        capture_output=True,
+    )
+    sha = subprocess.run(
+        [*git, "rev-parse", "HEAD"],
+        cwd=repo,
+        check=True,
+        env=env,
+        capture_output=True,
+        text=True,
+    ).stdout.strip()
+    return sha
 
 
 def _dispatch_args(**kw):
@@ -157,11 +199,17 @@ def test_gap7_default_max_chars_is_exactly_200000():
     assert args.max_chars == 200000
 
 
-def test_gap7_empty_include_raises_invalid_path(tmp_path):
+def test_gap7_empty_include_raises_invalid_path(tmp_path, monkeypatch):
     lay = Layout(tmp_path / "g")
     lay.ensure_base_tree()
+    sha = _seed_target_repo(lay)
+    monkeypatch.setattr(
+        bundle,
+        "_git",
+        lambda *_a, **_k: subprocess.CompletedProcess(["git"], 0, stdout="", stderr=""),
+    )
     with pytest.raises(UsageError, match=r"Invalid --include path: ''"):
-        bundle._resolve_include(lay, "a" * 40, "")
+        bundle._resolve_include(lay, sha, "")
 
 
 def test_gap7_challenger_includes_active_spec_when_bytes_present(tmp_path):
@@ -254,6 +302,7 @@ def test_gap7_recorded_live_tmux_blocks_dispatch(tmp_path, monkeypatch):
         state=_state(tmux_sessions=["impl-gap7a-dead-001"]),
     )
     _patch_tmux(monkeypatch, ["impl-gap7a-dead-001"])
+    _git_stub(monkeypatch)
     monkeypatch.delenv("TMUX", raising=False)
     monkeypatch.delenv("TMUX_PANE", raising=False)
     with pytest.raises(UsageError, match="live tmux session already recorded"):
@@ -334,27 +383,6 @@ def test_gap7_halt_writes_result_exit_code_three(tmp_path, monkeypatch, capsys):
     assert doc["exit_code"] == 3
 
 
-def test_gap7_red_verify_returns_cli_rc_one(tmp_path, monkeypatch):
-    lay = _write_sprint(Layout(tmp_path / "g"))
-    _patch_tmux(monkeypatch, [])
-    _git_stub(monkeypatch)
-    monkeypatch.setattr(cmd_dispatch_impl, "start_session", lambda *a, **k: 0)
-    monkeypatch.setattr(
-        cmd_dispatch_impl,
-        "wait_session",
-        lambda *a, **k: {"name": "x", "exit_code": 1, "hard_cap": False, "lost": False},
-    )
-    monkeypatch.setattr(cmd_dispatch_impl, "archive_session_log", lambda *a, **k: None)
-    monkeypatch.setattr(
-        cmd_dispatch_impl,
-        "verify_impl",
-        lambda *a, **k: {"id": "verification-001", "halt": None, "exit_code": 1},
-    )
-    monkeypatch.delenv("TMUX", raising=False)
-    rc = cmd_dispatch_impl.handler(_dispatch_args(no_run=False), lay)
-    assert rc == 1
-
-
 def test_gap7_green_verify_returns_cli_rc_zero(tmp_path, monkeypatch):
     lay = _write_sprint(Layout(tmp_path / "g"))
     _patch_tmux(monkeypatch, [])
@@ -374,6 +402,27 @@ def test_gap7_green_verify_returns_cli_rc_zero(tmp_path, monkeypatch):
     monkeypatch.delenv("TMUX", raising=False)
     rc = cmd_dispatch_impl.handler(_dispatch_args(no_run=False), lay)
     assert rc == 0
+
+
+def test_gap7_red_verify_returns_cli_rc_one(tmp_path, monkeypatch):
+    lay = _write_sprint(Layout(tmp_path / "g"))
+    _patch_tmux(monkeypatch, [])
+    _git_stub(monkeypatch)
+    monkeypatch.setattr(cmd_dispatch_impl, "start_session", lambda *a, **k: 0)
+    monkeypatch.setattr(
+        cmd_dispatch_impl,
+        "wait_session",
+        lambda *a, **k: {"name": "x", "exit_code": 1, "hard_cap": False, "lost": False},
+    )
+    monkeypatch.setattr(cmd_dispatch_impl, "archive_session_log", lambda *a, **k: None)
+    monkeypatch.setattr(
+        cmd_dispatch_impl,
+        "verify_impl",
+        lambda *a, **k: {"id": "verification-001", "halt": None, "exit_code": 1},
+    )
+    monkeypatch.delenv("TMUX", raising=False)
+    rc = cmd_dispatch_impl.handler(_dispatch_args(no_run=False), lay)
+    assert rc == 1
 
 
 def test_gap7_promote_sprint_flag_is_required(capsys):

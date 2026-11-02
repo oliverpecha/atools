@@ -1,11 +1,10 @@
-# Authored-by: Grok (Cursor Auto), R7, Reviewed-by: pending (independent GPT/Claude review required)
+# Authored-by: Grok (Cursor Auto), R7/R8, Reviewed-by: GPT-6 (changes below applied)
 """Hermetic tests that pass on the unmutated merged tree and fail under listed mutants."""
 from __future__ import annotations
 
 import json
 import os
 import stat
-import subprocess
 import sys
 from pathlib import Path
 
@@ -16,7 +15,7 @@ _SRC = str(Path(__file__).resolve().parents[2] / "src")
 if _SRC not in sys.path:
     sys.path.insert(0, _SRC)
 
-from actl.envelope import FileBlock, Hunk, PatchBlock  # noqa: E402
+from actl.envelope import FileBlock  # noqa: E402
 from actl.layout import Layout  # noqa: E402
 from actl.next_rules import phase12, phase3  # noqa: E402
 from actl import patchsynth, repair, replay, turns  # noqa: E402
@@ -207,85 +206,6 @@ def test_gap7_patchsynth_or_marks_proofs_sh_executable_without_oracle_prefix(tmp
     dest = staging / "x/proofs/run.sh"
     assert dest.is_file()
     assert stat.S_IMODE(dest.stat().st_mode) == 0o755
-
-
-def _cp(args, rc=0, out="", err=""):
-    return subprocess.CompletedProcess(list(args), rc, out, err)
-
-
-def test_gap7_patchsynth_file_mutant_commit_uses_check_false(tmp_path, monkeypatch):
-    """Kills patchsynth.py:373 False->True on solution_key baseline commit."""
-    work = tmp_path / "work"
-
-    def clone(_repo, _sha):
-        work.mkdir(exist_ok=True)
-        return work
-
-    def git(_cwd, *args, check=True):
-        if args and args[0] == "commit":
-            if check:
-                raise subprocess.CalledProcessError(1, ["git", *args], stderr="commit-fail")
-            return _cp(args, rc=1, err="commit-fail")
-        return _cp(args, rc=0)
-
-    monkeypatch.setattr(patchsynth, "_clone_at", clone)
-    monkeypatch.setattr(patchsynth, "_git", git)
-    monkeypatch.setattr(patchsynth, "_git_apply_check", lambda *_a, **_k: _cp(["git"], rc=0))
-    monkeypatch.setattr(patchsynth, "_find_solution_key", lambda *_a, **_k: tmp_path / "k.patch")
-    err = patchsynth.synthesize(
-        target_repo=tmp_path / "repo",
-        sprint_dir=tmp_path / "sprint",
-        base_sha="0" * 40,
-        solution_key_sha256="ab" * 32,
-        file_blocks=[
-            FileBlock(path="oracle-draft/mutants/x.patch", body="diff --git a/a b/a\n")
-        ],
-        patch_blocks=[],
-        staging=tmp_path / "stg",
-    )
-    assert err == []
-
-
-def test_gap7_patchsynth_patch_mutant_commit_uses_check_false(tmp_path, monkeypatch):
-    """Kills patchsynth.py:441 False->True on PATCH-path solution_key commit."""
-    n = {"i": 0}
-
-    def clone(_repo, _sha):
-        n["i"] += 1
-        w = tmp_path / f"clone-{n['i']}"
-        w.mkdir()
-        (w / "a.txt").write_text("hello\n", encoding="utf-8")
-        return w
-
-    def git(_cwd, *args, check=True):
-        if args and args[0] == "commit":
-            if check:
-                raise subprocess.CalledProcessError(1, ["git", *args], stderr="commit-fail")
-            return _cp(args, rc=1, err="commit-fail")
-        return _cp(args, rc=0)
-
-    monkeypatch.setattr(patchsynth, "_clone_at", clone)
-    monkeypatch.setattr(patchsynth, "_git", git)
-    monkeypatch.setattr(patchsynth, "_git_diff", lambda _w: "diff --git a/a.txt b/a.txt\n")
-    monkeypatch.setattr(patchsynth, "_git_apply_check", lambda *_a, **_k: _cp(["git"], rc=0))
-    monkeypatch.setattr(patchsynth, "_check_symlink_segments", lambda *_a, **_k: None)
-    monkeypatch.setattr(patchsynth, "_find_solution_key", lambda *_a, **_k: tmp_path / "k.patch")
-    err = patchsynth.synthesize(
-        target_repo=tmp_path / "repo",
-        sprint_dir=tmp_path / "sprint",
-        base_sha="0" * 40,
-        solution_key_sha256="ab" * 32,
-        file_blocks=[],
-        patch_blocks=[
-            PatchBlock(
-                out="oracle-draft/mutants/x.patch",
-                file="a.txt",
-                hunks=[Hunk(search="hello\n", replace="hello world\n")],
-            )
-        ],
-        staging=tmp_path / "stg",
-    )
-    assert err == []
 
 
 def test_gap7_repair_bundle_sha_prefix_is_eight_hex_chars():

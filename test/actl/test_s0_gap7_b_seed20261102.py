@@ -1,4 +1,4 @@
-# Authored-by: Grok (Cursor Auto), R7, Reviewed-by: pending (independent GPT/Claude review required)
+# Authored-by: Grok (Cursor Auto), R7/R8, Reviewed-by: GPT-6 (changes below applied)
 """Hermetic tests that pass on the unmutated merged tree and fail under listed T2 mutants."""
 from __future__ import annotations
 
@@ -17,6 +17,8 @@ if _SRC not in sys.path:
 from actl import cmd_selftest, cmd_verify_impl, cmd_wait, envelope  # noqa: E402
 from actl.layout import Layout  # noqa: E402
 from actl.schemas import StepResult  # noqa: E402
+import actl.seq as seq  # noqa: E402
+import router.process as process  # noqa: E402
 
 sys.path[:] = _SAVED_PATH
 
@@ -43,14 +45,14 @@ def test_gap7_selftest_ok_uses_eq_zero_not_neq(monkeypatch, capsys):
     rc, _ = _selftest(monkeypatch, [2, 2], json_mode=True)
     doc = json.loads(capsys.readouterr().out)
     assert doc["ok"] is False
-    assert rc in (0, 3, 4)
+    assert rc == 3
 
 
 def test_gap7_selftest_ok_compares_exit_code_to_zero_not_one(monkeypatch, capsys):
     rc, _ = _selftest(monkeypatch, [0, 0], json_mode=True)
     doc = json.loads(capsys.readouterr().out)
     assert doc["ok"] is True
-    assert rc in (0, 1, 3)
+    assert rc == 0
 
 
 def test_gap7_selftest_success_exit_code_is_zero_not_one(monkeypatch):
@@ -71,9 +73,6 @@ def test_gap7_selftest_json_uses_two_space_indent(monkeypatch, capsys):
 
 
 def _patch_session(monkeypatch, sessions, exit_by_name, active=None):
-    import actl.seq as seq
-    import router.process as process
-
     monkeypatch.setattr(seq, "read_state", lambda layout, tag: {"tmux_sessions": sessions})
     monkeypatch.setattr(process, "list_active_tmux_sessions", lambda: active if active is not None else {})
     monkeypatch.setattr(process, "read_exit_code", lambda name: exit_by_name.get(name, exit_by_name.get("*")))
@@ -255,6 +254,9 @@ def test_gap7_parse_file_fence_mismatch_advances_i_by_one():
     )
     paths = [b.path for b in result.blocks if isinstance(b, envelope.FileBlock)]
     assert "solution_key.patch" in paths
+    assert result.errors
+    assert result.errors[0].code == "E_SYNTAX_MARKER"
+    assert "fence N out of range or mismatch" in result.errors[0].message
 
 
 def test_gap7_parse_patch_attrs_require_out_or_file_missing():
