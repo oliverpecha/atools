@@ -447,6 +447,109 @@ def _collect_tool_names(entry: Dict[str, Any]) -> List[str]:
     return names
 
 
+_PERMISSION_REJECT_RE = re.compile(
+    r"user rejected|rejected by user|permission denied|permission rejected|"
+    r"denied by user|rejected this (?:command|tool)|not allowed|"
+    r"approval denied|request denied",
+    re.I,
+)
+_PERMISSION_WAIT_RE = re.compile(
+    r"waiting for approval|needs (?:your )?approval|approval required|"
+    r"blocked until you approve|requesting approval",
+    re.I,
+)
+
+
+def _content_dicts(entry: Dict[str, Any]) -> List[Dict[str, Any]]:
+    found: List[Dict[str, Any]] = []
+    payload = entry.get("message", entry.get("content", entry))
+    if isinstance(payload, dict):
+        inner = payload.get("content", payload)
+        if isinstance(inner, list):
+            found.extend(b for b in inner if isinstance(b, dict))
+        elif isinstance(inner, dict):
+            found.append(inner)
+        else:
+            found.append(payload)
+    elif isinstance(payload, list):
+        found.extend(b for b in payload if isinstance(b, dict))
+    etype = str(entry.get("type") or "")
+    if etype in ("tool_use", "tool_call", "tool_result", "error") or entry.get("is_error"):
+        found.append(entry)
+    return found
+
+
+def _block_text(block: Any) -> str:
+    if isinstance(block, str):
+        return block
+    if not isinstance(block, dict):
+        return str(block or "")
+    bits: List[str] = []
+    for key in ("content", "text", "message", "error", "result"):
+        val = block.get(key)
+        if isinstance(val, str) and val.strip():
+            bits.append(val)
+        elif isinstance(val, list):
+            for item in val:
+                if isinstance(item, str) and item.strip():
+                    bits.append(item)
+                elif isinstance(item, dict):
+                    piece = item.get("text", item.get("content", ""))
+                    if isinstance(piece, str) and piece.strip():
+                        bits.append(piece)
+    return "\n".join(bits)
+
+
+def _tool_call_id(block: Dict[str, Any]) -> str:
+    for key in ("tool_use_id", "id", "call_id", "toolCallId", "tool_call_id"):
+        val = block.get(key)
+        if val is not None and str(val).strip():
+            return str(val).strip()
+    return ""
+
+
+def _permission_kind(block: Dict[str, Any], entry: Dict[str, Any]) -> Optional[str]:
+    text = " ".join(
+        part
+        for part in (
+            _block_text(block),
+            _block_text(entry),
+            str(block.get("type") or ""),
+            str(entry.get("type") or ""),
+        )
+        if part
+    )
+    if _PERMISSION_REJECT_RE.search(text):
+        return "rejected"
+    if block.get("is_error") or entry.get("is_error") or str(block.get("type") or "").lower() == "error":
+        if _PERMISSION_REJECT_RE.search(text) or "reject" in text.lower() or "denied" in text.lower():
+            return "rejected"
+    if _PERMISSION_WAIT_RE.search(text):
+        return "waiting"
+    return None
+
+
+def _is_tool_use_block(block: Dict[str, Any]) -> bool:
+    btype = str(block.get("type") or "")
+    if btype in ("tool_use", "tool_call"):
+        return True
+    return "input" in block and isinstance(block.get("name"), str)
+
+
+def _is_tool_result_block(block: Dict[str, Any], entry: Dict[str, Any]) -> bool:
+    btype = str(block.get("type") or entry.get("type") or "")
+    if btype in ("tool_result", "error"):
+        return True
+    if block.get("is_error") or entry.get("is_error"):
+        return True
+    if _tool_call_id(block) and not _is_tool_use_block(block):
+        role = str(entry.get("role") or "").lower()
+        if "tool" in role or btype:
+            return True
+    role = str(entry.get("role") or "").lower()
+    return "tool" in role and not _is_tool_use_block(block)
+
+
 def get_session_completion_and_sha(session_name: str) -> tuple[Optional[str], Optional[str]]:
     """
     Given a session name (or uuid prefix), resolves:
@@ -496,10 +599,14 @@ def get_session_turn_telemetry(session_name: str) -> Dict[str, Any]:
         "last_role": "",
         "assistant_turns": 0,
         "user_turns": 0,
+        "turn_id": "u0",
         "last_user_msg": None,
         "last_msg": None,
+        "turn_bubbles": [],
         "dialogue": [],
         "recent_tools": [],
+        "approval_events": [],
+        "latest_pending_tool_id": None,
         "mtime": 0.0,
     }
     try:
@@ -519,7 +626,11 @@ def get_session_turn_telemetry(session_name: str) -> Dict[str, Any]:
     last_msg = None
     dialogue: List[Dict[str, str]] = []
     tool_names: List[str] = []
-    current_turn_msgs: List[str] = []
+    turn_bubbles: List[str] = []
+    approval_events: List[Dict[str, str]] = []
+    pending_tools: List[Dict[str, str]] = []
+    tool_names_by_id: Dict[str, str] = {}
+    tool_idx = 0
 
     try:
         with open(target_file, "r", encoding="utf-8") as fp:
@@ -539,21 +650,52 @@ def get_session_turn_telemetry(session_name: str) -> Dict[str, Any]:
                     if u_txt:
                         user_turns += 1
                         last_user_msg = u_txt
-                        current_turn_msgs = []
+                        turn_bubbles = []
+                        pending_tools = []
+                        approval_events = []
+                        tool_names_by_id = {}
+                        tool_idx = 0
                         dialogue.append({"role": "user", "text": u_txt})
                 elif str(role or "").lower() in ("assistant", "model", "agent"):
                     assistant_turns += 1
                     txt = _extract_assistant_prose(entry)
                     if txt and not _looks_like_tool_payload(txt):
-                        current_turn_msgs.append(txt)
-                        last_msg = "\n\n".join(current_turn_msgs)
+                        turn_bubbles.append(txt)
+                        last_msg = txt
                         if dialogue and dialogue[-1].get("role") == "assistant":
-                            dialogue[-1]["text"] = last_msg
+                            dialogue[-1]["text"] = txt
                         else:
                             dialogue.append({"role": "assistant", "text": txt})
+                for block in _content_dicts(entry):
+                    if _is_tool_use_block(block):
+                        tool_idx += 1
+                        name = str(block.get("name") or entry.get("name") or "tool")
+                        tid = _tool_call_id(block) or f"u{user_turns}:t{tool_idx}:{name}"
+                        tool_names_by_id[tid] = name
+                        pending_tools.append({"id": tid, "tool": name})
+                    elif _is_tool_result_block(block, entry):
+                        name = str(block.get("name") or entry.get("name") or "")
+                        tid = _tool_call_id(block)
+                        if not tid and pending_tools:
+                            tid = pending_tools[-1]["id"]
+                            if not name:
+                                name = pending_tools[-1].get("tool") or ""
+                        if not tid:
+                            tool_idx += 1
+                            name = name or "tool"
+                            tid = f"u{user_turns}:t{tool_idx}:{name}"
+                        if not name:
+                            name = tool_names_by_id.get(tid, "tool")
+                        kind = _permission_kind(block, entry)
+                        pending_tools = [p for p in pending_tools if p.get("id") != tid]
+                        if kind:
+                            approval_events.append({"id": tid, "tool": name, "kind": kind})
                 tool_names.extend(_collect_tool_names(entry))
     except Exception:
         pass
+
+    last_msg = turn_bubbles[-1] if turn_bubbles else None
+    latest_pending = pending_tools[-1]["id"] if pending_tools else None
 
     try:
         mtime = float(os.path.getmtime(target_file)) if os.path.exists(target_file) else 0.0
@@ -569,10 +711,14 @@ def get_session_turn_telemetry(session_name: str) -> Dict[str, Any]:
         "last_role": last_role,
         "assistant_turns": assistant_turns,
         "user_turns": user_turns,
+        "turn_id": f"u{user_turns}",
         "last_user_msg": last_user_msg,
         "last_msg": last_msg,
+        "turn_bubbles": list(turn_bubbles),
         "dialogue": dialogue,
         "recent_tools": tool_names[-8:],
+        "approval_events": list(approval_events),
+        "latest_pending_tool_id": latest_pending,
         "mtime": mtime,
     }
 

@@ -1804,12 +1804,48 @@ def test_pane_with_followup_arrow_and_spinner_is_not_idle(isolate_env):
     working_pane = """
   Sketching the itinerary.
 
-  working on files
-
 → Add a follow-up                                             ctrl+c to stop
+  working on files
 """
     assert tg.pane_looks_idle_at_followup(spinner_pane) is False
     assert tg.pane_looks_idle_at_followup(working_pane) is False
+
+
+def test_assistant_prose_with_working_and_running_words_still_idle_at_followup(
+    isolate_env, monkeypatch
+):
+    tg = need("router.tg_daemon")
+    pane = """
+The daemon is running and the working directory is clean.
+
+→ Add a follow-up                                             ctrl+c to stop
+"""
+    assert tg.pane_looks_idle_at_followup(pane) is True
+    notified_calls = []
+    monkeypatch.setattr(
+        tg,
+        "get_running_sessions",
+        lambda: [{"session": "tg-prose-idle", "prompt": "status check"}],
+    )
+    monkeypatch.setattr(tg, "capture_pane", lambda _s: pane)
+    monkeypatch.setattr(
+        tg,
+        "_get_telemetry",
+        lambda _s: {
+            "sha": "abcd1234",
+            "last_role": "assistant",
+            "last_msg": "The daemon is running and the working directory is clean.",
+            "turn_bubbles": ["The daemon is running and the working directory is clean."],
+            "assistant_turns": 1,
+            "user_turns": 1,
+            "mtime": 90.0,
+        },
+    )
+    monkeypatch.setattr(tg, "_notify_turn", lambda _s, t: notified_calls.append(t) or True)
+    state = {}
+    assert tg.watch_turns_once(now=100.0, idle_grace=2.5, state=state) == []
+    assert tg.watch_turns_once(now=103.0, idle_grace=2.5, state=state) == ["tg-prose-idle"]
+    assert notified_calls
 
 
 def test_pane_approval_phrase_without_pending_jsonl_tool_is_ignored(isolate_env, monkeypatch):

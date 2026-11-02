@@ -461,6 +461,8 @@ def get_running_sessions() -> List[Dict[str, Any]]:
             "elapsed": format_duration(elapsed_sec),
             "log_file": log_file,
             "prompt": prompt,
+            "followup": str((meta or {}).get("followup") or ""),
+            "resumed_from": str((meta or {}).get("resumed_from") or ""),
             "source": "tmux",
             "chat_id": chat_id,
             "started": start_ts,

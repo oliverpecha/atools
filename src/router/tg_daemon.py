@@ -98,6 +98,34 @@ _APPROVAL_REJECT_RE = re.compile(
 )
 
 
+_SPINNER_CHARS = ("⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏", "◐", "◓", "◑", "◒")
+_ACTIVE_STATUS_WORDS = ("thinking", "generating", "streaming", "working", "running")
+
+
+def _line_has_active_status_word(text: str) -> bool:
+    lowered = text.lower()
+    return any(re.search(rf"\b{word}\b", lowered) for word in _ACTIVE_STATUS_WORDS)
+
+
+def _is_followup_or_prompt_line(ln: str) -> bool:
+    stripped = ln.strip()
+    if not stripped:
+        return False
+    low = stripped.lower()
+    if "add a follow-up" in low or "follow-up" in low:
+        return True
+    lead = stripped.lstrip()
+    return (
+        lead.startswith("→")
+        or lead.startswith("❯")
+        or lead.startswith("›")
+        or lead.startswith("»")
+        or lead == ">"
+        or lead.startswith("> ")
+        or bool(re.match(r"^>\s*$", stripped))
+    )
+
+
 def pane_looks_idle_at_followup(pane_text: str) -> bool:
     if not pane_text:
         return False
@@ -108,21 +136,27 @@ def pane_looks_idle_at_followup(pane_text: str) -> bool:
     if not nonempty:
         return False
 
+    if any(ch in "\n".join(nonempty[-6:]) for ch in _SPINNER_CHARS):
+        return False
+
     tail = nonempty[-10:]
+    prompt_idx = None
+    for idx, ln in enumerate(tail):
+        if _is_followup_or_prompt_line(ln):
+            prompt_idx = idx
+
+    if prompt_idx is not None:
+        hud_below = "\n".join(tail[prompt_idx + 1 :])
+        if _line_has_active_status_word(hud_below):
+            return False
+        return True
+
+    if _line_has_active_status_word("\n".join(nonempty[-3:])):
+        return False
+
     last_stripped = nonempty[-1].strip()
     last_lstrip = last_stripped.lstrip()
     tail_lower = "\n".join(tail).lower()
-
-    hud_block = nonempty[-10:]
-    hud_joined = "\n".join(hud_block)
-    hud_lower = hud_joined.lower()
-    spinner_chars = ("⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏", "◐", "◓", "◑", "◒")
-    if any(ch in hud_joined for ch in spinner_chars):
-        return False
-    for word in ("thinking", "generating", "streaming", "working", "running"):
-        if re.search(rf"\b{word}\b", hud_lower):
-            return False
-
     if (
         last_lstrip.startswith("❯")
         or last_lstrip.startswith("›")
@@ -367,7 +401,7 @@ def _pane_chrome_excerpt(pane_text: str, limit: int = 900) -> str:
     return body
 
 
-def _transcript_still_writing(telemetry: Dict[str, Any], ts: float, window: float = 8.0) -> bool:
+def _transcript_still_writing(telemetry: Dict[str, Any], ts: float, window: float = 4.0) -> bool:
     try:
         mtime = float(telemetry.get("mtime") or 0.0)
     except (TypeError, ValueError):
@@ -768,6 +802,10 @@ def watch_turns_once(
         pane_txt = capture_pane(session)
         pane_idle = pane_looks_idle_at_followup(pane_txt)
         telemetry = dict(_get_telemetry(session) or {})
+        try:
+            cur_user_turns = int(telemetry.get("user_turns") or 0)
+        except (TypeError, ValueError):
+            cur_user_turns = 0
         init_prompt = str(entry.get("prompt") or "").strip()
         followup = str(entry.get("followup") or "").strip()
         resumed_from = str(entry.get("resumed_from") or "").strip()
@@ -781,6 +819,14 @@ def watch_turns_once(
             telemetry["last_tg_user_prompt"] = sess_state["last_tg_user_prompt"]
 
         last_role = (telemetry.get("last_role") or "").strip()
+        if (
+            sess_state.get("armed_user_turns") is not None
+            and cur_user_turns > int(sess_state["armed_user_turns"])
+            and last_role == "assistant"
+            and telemetry.get("turn_bubbles")
+        ):
+            sess_state.pop("await_change_from", None)
+        sess_state["last_seen_user_turns"] = cur_user_turns
         bubbles = telemetry.get("turn_bubbles")
         if isinstance(bubbles, list) and bubbles:
             telemetry["last_msg"] = bubbles[-1]
@@ -983,6 +1029,7 @@ def _arm_live_followup(sess_state: Dict[str, Any], text: str) -> None:
     sess_state["await_assistant"] = True
     # Keep plan/approval fingerprints so leftover pane/JSONL is not replayed.
     sess_state["await_change_from"] = sess_state.get("fp") or sess_state.get("notified_fp") or "pending"
+    sess_state["armed_user_turns"] = int(sess_state.get("last_seen_user_turns") or 0)
     sess_state.pop("idle_since", None)
     sess_state["last_tg_user_prompt"] = text.strip()
 
