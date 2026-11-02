@@ -55,12 +55,43 @@ def display_model(model: str) -> str:
     raw = (model or "-").strip()
     return "auto" if raw.lower() == "default" else raw
 
+def _is_tool_block(block: Any) -> bool:
+    if not isinstance(block, dict):
+        return False
+    btype = str(block.get("type") or "")
+    if btype in ("tool_use", "tool_call", "tool_result"):
+        return True
+    return "input" in block and isinstance(block.get("name"), str)
+
+
+def _looks_like_tool_payload(text: str) -> bool:
+    head = (text or "").lstrip()[:240]
+    if not head:
+        return False
+    if re.search(r"['\"]type['\"]\s*:\s*['\"]tool_use['\"]", head):
+        return True
+    return head.startswith("{") and "tool_use" in head
+
+
 def clean_text(raw) -> str:
     while isinstance(raw, (dict, list)):
         if isinstance(raw, dict):
+            if _is_tool_block(raw):
+                raw = ""
+                break
             raw = raw.get("content", raw.get("text", raw.get("message", "")))
         elif isinstance(raw, list):
-            raw = "\n".join(str(b.get("text", b.get("content", b))) if isinstance(b, dict) else str(b) for b in raw)
+            bits: List[str] = []
+            for b in raw:
+                if _is_tool_block(b):
+                    continue
+                if isinstance(b, dict):
+                    piece = b.get("text", b.get("content", ""))
+                    if isinstance(piece, str) and piece.strip():
+                        bits.append(piece)
+                elif isinstance(b, str) and b.strip():
+                    bits.append(b)
+            raw = "\n".join(bits)
     raw = str(raw or "")
     raw = re.sub(r"<timestamp>.*?</timestamp>", "", raw, flags=re.DOTALL)
     raw = re.sub(r"</?user_query>", "", raw)
@@ -358,19 +389,20 @@ def _extract_assistant_prose(entry: Dict[str, Any]) -> str:
     msg = entry.get("message", entry.get("content", ""))
     blocks = msg.get("content", msg) if isinstance(msg, dict) else msg
     if isinstance(blocks, str):
-        return clean_text(blocks)
+        txt = clean_text(blocks)
+        return "" if _looks_like_tool_payload(txt) else txt
     if not isinstance(blocks, list):
-        return clean_text(blocks)
+        txt = clean_text(blocks)
+        return "" if _looks_like_tool_payload(txt) else txt
     parts: List[str] = []
     for b in blocks:
         if isinstance(b, dict):
             if b.get("type") in ("tool_use", "tool_call") or "name" in b:
                 continue
+            if str(b.get("type") or "") in ("thinking", "reasoning", "thought"):
+                continue
             txt = clean_text(b.get("text", b.get("content", "")))
             if not txt:
-                continue
-            # Skip internal reasoning/thought blocks ('**Title**\n...')
-            if txt.startswith("**") and "\n" in txt and not txt.startswith("###"):
                 continue
             parts.append(txt)
         elif isinstance(b, str):
@@ -379,7 +411,7 @@ def _extract_assistant_prose(entry: Dict[str, Any]) -> str:
                 parts.append(cleaned)
     if parts:
         return "\n\n".join(parts).strip()
-    return clean_text(msg)
+    return ""
 
 
 def _collect_tool_names(entry: Dict[str, Any]) -> List[str]:
@@ -439,9 +471,9 @@ def get_session_completion_and_sha(session_name: str) -> tuple[Optional[str], Op
                             turn_parts = []
                     elif role in ("assistant", "model", "agent"):
                         txt = _extract_assistant_prose(entry)
-                        if txt:
+                        if txt and not _looks_like_tool_payload(txt):
                             turn_parts.append(txt)
-                            last_assistant_msg = "\n\n".join(turn_parts[-2:])
+                            last_assistant_msg = turn_parts[-1]
         except Exception:
             pass
 
@@ -499,7 +531,9 @@ def get_session_turn_telemetry(session_name: str) -> Dict[str, Any]:
                 if not isinstance(entry, dict):
                     continue
                 role = entry.get("role")
-                last_role = _normalize_turn_role(role)
+                norm_role = _normalize_turn_role(role)
+                if norm_role in ("user", "assistant"):
+                    last_role = norm_role
                 if str(role or "").lower() in ("user", "human"):
                     u_txt = clean_text(entry.get("message", entry.get("content", "")))
                     if u_txt:
@@ -510,9 +544,9 @@ def get_session_turn_telemetry(session_name: str) -> Dict[str, Any]:
                 elif str(role or "").lower() in ("assistant", "model", "agent"):
                     assistant_turns += 1
                     txt = _extract_assistant_prose(entry)
-                    if txt:
+                    if txt and not _looks_like_tool_payload(txt):
                         current_turn_msgs.append(txt)
-                        last_msg = "\n\n".join(current_turn_msgs[-2:])
+                        last_msg = "\n\n".join(current_turn_msgs)
                         if dialogue and dialogue[-1].get("role") == "assistant":
                             dialogue[-1]["text"] = last_msg
                         else:
