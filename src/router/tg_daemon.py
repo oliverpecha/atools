@@ -1,12 +1,13 @@
-"""arouter fleet daemon: 2s turn watcher + Telegram control plane.
+"""arouter fleet daemon: 2s turn watcher + Telegram control plane (WI-TOOLS-18).
 
-Key accuracy guarantees (WI-TOOLS-17):
-1. Bottom-Up Latest-Turn Extraction: When scraping a tmux pane, scans upward from
-   '-> Add a follow-up' and stops at the last tool-execution / diff block or user
-   prompt banner, stripping all '▎+' diff lines, 'Edited/Read/Grepped' tool headers,
-   and '... lines hidden · ctrl+o' noise so only the assistant's final answer is sent.
-2. Post-Reply Snapshot Guard: When a swipe-reply is injected into a live session,
-   records the current fingerprint so the watcher never re-sends the old screen.
+Pane scrape still uses bottom-up extraction (WI-TOOLS-17): scan upward from
+'-> Add a follow-up', stop at the last tool/diff block, and drop TUI chrome.
+
+WI-TOOLS-18:
+1. Mirror CLI/SSH user prompts ('👤 <prompt>') into the session topic.
+2. Deduplicate Telegram-typed prompts (react ⚡ / 🔥 instead of echoing).
+3. Dedicated Forum Topic icons (⏳ working -> 🟢 ready -> 🏁 finished) and
+   typing indicators only inside per-session topics, not the shared chat.
 """
 
 from __future__ import annotations
@@ -40,33 +41,67 @@ _IDLE_HINTS = (
 )
 
 _HEADER_RE = re.compile(r"\[\s*([^|\]]+?)(?:\s*\|\s*([^\]]+?))?\s*\]")
+# Footer identity: "🟢 Ready · turn 1 · grok-4.6 · tg-message_edit · 5c8ba4c3"
+_FOOTER_ID_RE = re.compile(
+    r"·\s*([A-Za-z][A-Za-z0-9._-]{1,80})\s*·\s*([0-9a-fA-F]{7,40})\s*$"
+)
 
-# Matches TUI chrome, tool diffs ('▎+'), tool headers ('Edited', 'Read', '$'), and folding hints
+_ACTIVITY_SUMMARY_RE = re.compile(
+    r"^\s*(?:"
+    r"(?:Read|Edited|Grepped|Globbed|Searched|Listed|Monitored)"
+    r"(?:,\s*(?:read|edited|grepped|globbed|searched|listed|monitored))+\b.*"
+    r"|…?\s*\d+\s+earlier items hidden.*"
+    r"|…\s*\d+\s+(?:more|hidden|truncated).*"
+    r")$",
+    re.I,
+)
+
 _CHROME_DROP_RE = re.compile(
     r"^\s*(?:"
-    r"Cursor Agent|v\d{4}\.\d+|Tip:|→\s*Add a follow-up|Auto-review|~/|"
+    r"Cursor Agent|v\d{4}\.\d+|Tip:|→\s*.*|Auto-review|~/|"
     r"\d+\s+task|Auto\s*·|[⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏◐◓◑◒⠠⠛⠰]+|"
-    r"▎[+\-\s].*|…\s*truncated.*ctrl\+r.*|…\s*\d+.*hidden.*ctrl\+o.*|"
+    r"▎.*|…\s*truncated.*ctrl\+r.*|…\s*\d+.*hidden.*ctrl\+o.*|"
     r"(?:Edited|Read|Grepped|Globbed|Searched|Monitored)\s+\S+.*|"
     r"\$\s+.*"
     r")$",
     re.I,
 )
 
-# Boundary markers indicating tool execution blocks above the final assistant conclusion
 _TOOL_BOUNDARY_RE = re.compile(
     r"^\s*(?:"
-    r"▎[+\-\s]|…\s*truncated.*ctrl\+r|…\s*\d+.*hidden.*ctrl\+o|"
+    r"▎|…\s*truncated.*ctrl\+r|…\s*\d+.*hidden.*ctrl\+o|"
     r"(?:Edited|Read|Grepped|Globbed)\s+\S+|Monitored background tasks|"
     r"\$\s+\S+"
     r")",
     re.I,
 )
+_TOOL_TRACE_RE = re.compile(
+    r"^\s*(?:"
+    r"(?:WebSearch|WebFetch|Read|Grep|Glob|Shell|CallDynamicTool|GetDynamicTools|"
+    r"Wrote|StrReplace|Ran)\b.*"
+    r"|Found\s+\d+\s+references?"
+    r")$",
+    re.I,
+)
+
+
+
+_APPROVAL_WAIT_RE = re.compile(
+    r"waiting for approval|requesting approval|needs your approval|"
+    r"approve this|allow this command|allow this tool|blocked until you approve|"
+    r"approval required|needs review",
+    re.I,
+)
+_APPROVAL_REJECT_RE = re.compile(
+    r"user rejected|rejected by user|rejected this (?:command|tool)",
+    re.I,
+)
 
 
 def pane_looks_idle_at_followup(pane_text: str) -> bool:
-    """True when captured pane looks like Cursor CLI waiting at a follow-up prompt."""
     if not pane_text:
+        return False
+    if _APPROVAL_WAIT_RE.search(pane_text):
         return False
     lines = [ln.rstrip() for ln in pane_text.splitlines()]
     nonempty = [ln for ln in lines if ln.strip()]
@@ -78,25 +113,26 @@ def pane_looks_idle_at_followup(pane_text: str) -> bool:
     last_lstrip = last_stripped.lstrip()
     tail_lower = "\n".join(tail).lower()
 
+    hud_block = nonempty[-10:]
+    hud_joined = "\n".join(hud_block)
+    hud_lower = hud_joined.lower()
+    spinner_chars = ("⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏", "◐", "◓", "◑", "◒")
+    if any(ch in hud_joined for ch in spinner_chars):
+        return False
+    for word in ("thinking", "generating", "streaming", "working", "running"):
+        if re.search(rf"\b{word}\b", hud_lower):
+            return False
+
     if (
         last_lstrip.startswith("❯")
         or last_lstrip.startswith("›")
         or last_lstrip.startswith("»")
+        or last_lstrip.startswith("→")
         or last_lstrip == ">"
         or last_lstrip.startswith("> ")
         or re.match(r"^>\s*$", last_stripped)
     ):
         return True
-
-    end = nonempty[-3:]
-    end_joined = "\n".join(end)
-    end_lower = end_joined.lower()
-    spinner_chars = ("⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏", "◐", "◓", "◑", "◒")
-    if any(ch in end_joined for ch in spinner_chars):
-        return False
-    for word in ("thinking", "generating", "streaming", "working", "running"):
-        if re.search(rf"\b{word}\b", end_lower):
-            return False
 
     for hint in _IDLE_HINTS:
         if hint in tail_lower:
@@ -110,31 +146,33 @@ def pane_looks_idle_at_followup(pane_text: str) -> bool:
     return False
 
 
-def extract_pane_answer(pane_text: str, prompt: str = "") -> str:
-    """Extract ONLY the latest assistant response at the bottom of the tmux pane.
-
-    Scans upward from '-> Add a follow-up' so old tool diffs ('▎+'), 'Edited file +N',
-    and shell output blocks higher up in scrollback never pollute or crowd out the
-    final assistant answer.
-    """
+def extract_pane_answer(pane_text: str, prompt: str = "", extra_stops: Optional[List[str]] = None) -> str:
     if not pane_text:
         return ""
     raw_lines = [ln.rstrip() for ln in pane_text.splitlines()]
 
-    # 1. Cut everything from '→ Add a follow-up' (or footer HUD) downward
     cut_idx = len(raw_lines)
     for idx in range(len(raw_lines) - 1, -1, -1):
-        low = raw_lines[idx].lower()
-        if "add a follow-up" in low or "ctrl+c to stop" in low:
+        stripped = raw_lines[idx].strip()
+        low = stripped.lower()
+        if not stripped:
+            continue
+        if (
+            "add a follow-up" in low
+            or "ctrl+c to stop" in low
+            or stripped.startswith("→")
+            or stripped.startswith("❯")
+        ):
             cut_idx = idx
-            break
+            continue
+        break
     body_lines = raw_lines[:cut_idx]
 
-    # 2. Scan upward from the bottom to find the last tool/diff block or prompt echo.
-    #    Once we have collected non-empty assistant answer lines at the bottom, hitting
-    #    a tool boundary ('▎+', 'Edited ...', 'Read ...', 'ctrl+o to expand') means
-    #    everything above that point is pre-conclusion tool noise!
-    prompt_norm = (prompt or "").strip().lower()
+    stops = []
+    for p in [prompt, *(extra_stops or [])]:
+        n = (p or "").strip().lower()
+        if n and n not in stops:
+            stops.append(n)
     collected_rev: List[str] = []
     seen_prose = False
 
@@ -151,18 +189,20 @@ def extract_pane_answer(pane_text: str, prompt: str = "") -> str:
                 break
             continue
 
-        if prompt_norm and s.lower() == prompt_norm:
+        # Always stop at this turn's user text so older pane history is not chained in.
+        if stops and any(_line_is_user_prompt(s, p) for p in stops):
+            break
+
+        if (
+            _ACTIVITY_SUMMARY_RE.match(s)
+            or _TOOL_BOUNDARY_RE.match(s)
+            or _TOOL_TRACE_RE.match(s)
+        ):
             if seen_prose:
                 break
             continue
 
-        # If we already have substantial prose/table at the bottom and hit a tool/diff line, stop scanning upward!
-        if _TOOL_BOUNDARY_RE.match(s):
-            if seen_prose and len(collected_rev) >= 2:
-                break
-            continue
-
-        if _CHROME_DROP_RE.match(s):
+        if _CHROME_DROP_RE.match(s) or _ACTIVITY_SUMMARY_RE.match(s) or _TOOL_TRACE_RE.match(s):
             continue
 
         seen_prose = True
@@ -176,8 +216,52 @@ def extract_pane_answer(pane_text: str, prompt: str = "") -> str:
     return "\n".join(cleaned).strip()
 
 
+def _line_is_user_prompt(line: str, prompt_norm: str) -> bool:
+    sl = (line or "").strip().lower()
+    sl = re.sub(r"^[→❯›»>\s]+", "", sl).strip()
+    pn = (prompt_norm or "").strip().lower()
+    if not sl or not pn:
+        return False
+    if sl == pn:
+        return True
+    first = pn.splitlines()[0].strip()
+    if first and sl == first:
+        return True
+    last = pn.splitlines()[-1].strip()
+    if last and sl == last:
+        return True
+    if len(sl) >= 24 and (sl in pn or pn.startswith(sl)):
+        return True
+    return False
+
+
+def _is_prompt_echo(body: str, prompt: str) -> bool:
+    b = (body or "").strip()
+    p = (prompt or "").strip()
+    if not b or not p:
+        return False
+    if b == p:
+        return True
+    last = p.splitlines()[-1].strip()
+    if last and b == last:
+        return True
+    try:
+        from router.notify import _prompts_match
+
+        if _prompts_match(b, p):
+            return True
+    except Exception:
+        pass
+    return False
+
+
+def is_usable_turn_text(text: str) -> bool:
+    from router.notify import is_usable_turn_text as _usable
+
+    return _usable(text)
+
+
 def capture_pane(session_name: str) -> str:
-    """Capture tmux pane text (-J joins wrapped lines); return empty string on error."""
     if not session_name or not shutil.which("tmux"):
         return ""
     try:
@@ -200,16 +284,16 @@ def fingerprint_turn(telemetry: Optional[Dict[str, Any]]) -> str:
     last_msg = tel.get("last_msg") or ""
     if not isinstance(last_msg, str):
         last_msg = str(last_msg)
-    # Hash the FULL message (plus its tail) so a new short reply ('ok') at the bottom always produces a new fingerprint
     msg_hash = hashlib.sha256(last_msg.encode("utf-8")).hexdigest()[:16] if last_msg else ""
-    return "|".join(
-        [
-            str(tel.get("sha") or ""),
-            str(tel.get("assistant_turns") or 0),
-            str(tel.get("last_role") or ""),
-            msg_hash,
-        ]
-    )
+    # Answer text only — tool calls bump assistant_turns and must not emit extra Ready cards.
+    try:
+        user_turns = int(tel.get("user_turns") or 0)
+    except (TypeError, ValueError):
+        user_turns = 0
+    sha = str(tel.get("sha") or "")
+    if user_turns > 0:
+        return f"{sha}|u{user_turns}|{msg_hash}"
+    return f"{sha}|{msg_hash}"
 
 
 def _get_telemetry(session: str) -> Dict[str, Any]:
@@ -231,12 +315,436 @@ def _notify_turn(session: str, telemetry: Dict[str, Any]) -> bool:
         return False
 
 
+def _mirror_user_prompt(session: str, user_text: str, sha: str = "", skip_text: Optional[str] = None) -> None:
+    try:
+        from router.notify import mirror_user_turn_if_needed
+
+        mirror_user_turn_if_needed(session, user_text, sha=sha, skip_text=skip_text)
+    except Exception:
+        pass
+
+
+def _pane_progress_line(pane_text: str) -> str:
+    """Short Cursor HUD line (model · % · files)."""
+    for ln in reversed((pane_text or "").splitlines()):
+        s = ln.strip()
+        if not s:
+            continue
+        if _ACTIVITY_SUMMARY_RE.match(s):
+            return s
+        if re.search(r"\d+\s+files?\s+edited", s, re.I):
+            return re.sub(r"\s*Auto-review.*", "", s, flags=re.I).strip()
+        if re.search(r"\d+(?:\.\d+)?%", s) and "·" in s:
+            return re.sub(r"\s*Auto-review.*", "", s, flags=re.I).strip()
+    return ""
+
+
+def _pane_chrome_excerpt(pane_text: str, limit: int = 900) -> str:
+    """VPS tool log / HUD — not the assistant conclusion."""
+    taken: List[str] = []
+    in_trace = False
+    for ln in (pane_text or "").splitlines():
+        raw = ln.rstrip()
+        s = raw.strip()
+        if not s:
+            if in_trace:
+                taken.append("")
+            continue
+        if _TOOL_TRACE_RE.match(s) or _ACTIVITY_SUMMARY_RE.match(s):
+            taken.append(raw)
+            in_trace = True
+            continue
+        if in_trace and re.match(r"^\s{6,}\S", ln):
+            taken.append(raw)
+            continue
+        in_trace = False
+    hud = _pane_progress_line(pane_text)
+    if hud and hud not in "\n".join(taken):
+        taken.append(hud)
+    body = "\n".join(taken).strip()
+    if len(body) > limit:
+        body = body[: limit - 1].rstrip() + "…"
+    return body
+
+
+def _transcript_still_writing(telemetry: Dict[str, Any], ts: float, window: float = 8.0) -> bool:
+    try:
+        mtime = float(telemetry.get("mtime") or 0.0)
+    except (TypeError, ValueError):
+        return False
+    return mtime > 0 and (ts - mtime) < window
+
+
+def _set_topic_phase(session: str, sess_state: Dict[str, Any], icon: str, suffix: str) -> bool:
+    key = f"{icon}|{suffix}"
+    if sess_state.get("topic_phase") == key:
+        return False
+    try:
+        from router.notify import dedicated_topic_id, update_forum_topic_status
+
+        if dedicated_topic_id(session) is None:
+            return False
+        update_forum_topic_status(session, icon=icon, suffix=suffix)
+        sess_state["topic_phase"] = key
+        return True
+    except Exception:
+        return False
+
+
+def _emit_typing(session: str, sess_state: Dict[str, Any], ts: float) -> None:
+    """One typing pulse per phase change — not a 5s loop (that hangs the topic)."""
+    try:
+        from router.notify import dedicated_topic_id, send_chat_action
+
+        if dedicated_topic_id(session) is None:
+            return
+        if sess_state.get("typed_for_phase") == sess_state.get("topic_phase"):
+            return
+        send_chat_action(session, action="typing")
+        sess_state["typed_for_phase"] = sess_state.get("topic_phase")
+        sess_state["last_typing_ts"] = ts
+    except Exception:
+        pass
+
+
+_STATUS_PHASE = {
+    "pretool": ("💭", "Pre-tool"),
+    "draft": ("✍️", "Draft"),
+    "pane": ("🖥", "Pane"),
+    "approval": ("🔐", "Approval"),
+}
+
+
+def _status_footer(kind: str) -> str:
+    icon, suffix = _STATUS_PHASE[kind]
+    return f"{icon} {suffix}"
+
+
+def _emit_kind_feedback(session: str, sess_state: Dict[str, Any], ts: float, kind: str) -> None:
+    icon, suffix = _STATUS_PHASE[kind]
+    if _set_topic_phase(session, sess_state, icon, suffix):
+        _emit_typing(session, sess_state, ts)
+
+
+def _emit_processing_feedback(session: str, sess_state: Dict[str, Any], ts: float) -> None:
+    """Topic ⏳ Processing; typing only when we enter this phase."""
+    if _set_topic_phase(session, sess_state, "⏳", "Processing"):
+        _emit_typing(session, sess_state, ts)
+
+
+def _plan_excerpt(text: str, limit: int = 900) -> str:
+    raw = (text or "").strip()
+    if not raw:
+        return ""
+    lines = raw.splitlines()
+    taken: List[str] = []
+    for ln in lines[:10]:
+        taken.append(ln)
+        body = "\n".join(taken).strip()
+        if len(taken) >= 3 and not ln.strip():
+            break
+        if len(body) >= limit:
+            break
+    body = "\n".join(taken).strip()
+    if len(body) > limit:
+        body = body[: limit - 1].rstrip() + "…"
+    return body
+
+
+def _turn_bubbles_from_telemetry(telemetry: Dict[str, Any], user_prompt: str) -> List[str]:
+    bubbles = telemetry.get("turn_bubbles")
+    out: List[str] = []
+    if isinstance(bubbles, list):
+        for item in bubbles:
+            text = str(item or "").strip()
+            if text and not _is_prompt_echo(text, user_prompt):
+                out.append(text)
+        if out:
+            return out
+    trans = str(telemetry.get("last_msg") or "").strip()
+    if trans and not _is_prompt_echo(trans, user_prompt):
+        return [trans]
+    return []
+
+
+def _emit_status_card(
+    session: str,
+    excerpt: str,
+    sess_state: Dict[str, Any],
+    telemetry: Dict[str, Any],
+    kind: str,
+    event_id: str,
+) -> bool:
+    from router.notify import outbox_has, outbox_record, send_telegram, turn_already_notified
+
+    if not excerpt:
+        return False
+    if outbox_has(session, event_id):
+        return False
+    tel_fp = {
+        "sha": telemetry.get("sha"),
+        "last_msg": excerpt,
+        "user_turns": telemetry.get("user_turns") or 0,
+    }
+    if sess_state.get("notified_fp") == fingerprint_turn(tel_fp):
+        return False
+    if turn_already_notified(session, tel_fp):
+        return False
+    try:
+        ok = send_telegram(
+            session,
+            str(telemetry.get("sha") or ""),
+            excerpt,
+            extra={"mode": "status", "footer": _status_footer(kind)},
+        )
+    except Exception:
+        return False
+    if ok is False:
+        return False
+    outbox_record(session, event_id)
+    sess_state["last_status_kind"] = kind
+    return True
+
+
+def _emit_plan_status(
+    session: str,
+    sess_state: Dict[str, Any],
+    telemetry: Dict[str, Any],
+    user_prompt: str = "",
+) -> bool:
+    """Pre-tool for the first bubble; Draft only on strict prefix growth. Not Ready."""
+    from router.notify import bubble_fingerprint, is_usable_turn_text, strip_tui_chrome_lines, turn_already_notified
+
+    bubbles = _turn_bubbles_from_telemetry(telemetry, user_prompt)
+    if not bubbles:
+        return False
+    cleaned: List[str] = []
+    for raw in bubbles:
+        body = strip_tui_chrome_lines(raw)
+        if is_usable_turn_text(body):
+            cleaned.append(body)
+    if not cleaned:
+        return False
+
+    sha = str(telemetry.get("sha") or "")
+    user_turns = telemetry.get("user_turns") or 0
+    posted = False
+
+    if sess_state.get("plan_user_turns") != user_turns:
+        sess_state["plan_full"] = ""
+        sess_state["plan_text"] = ""
+        sess_state.pop("plan_bubble_idx", None)
+        sess_state["plan_user_turns"] = user_turns
+
+    first = cleaned[0]
+    first_excerpt = _plan_excerpt(first)
+    pre_id = f"pretool:{sha}:{user_turns}:{bubble_fingerprint(first_excerpt)}"
+    tel_fp = {"sha": sha, "last_msg": first, "user_turns": telemetry.get("user_turns") or 0}
+    already_ready = sess_state.get("notified_fp") == fingerprint_turn(tel_fp) or turn_already_notified(
+        session, tel_fp
+    )
+    if len(cleaned) == 1 and not already_ready and sess_state.get("pretool_turn") != user_turns:
+        from router.notify import outbox_has
+
+        if outbox_has(session, pre_id):
+            sess_state["pretool_turn"] = user_turns
+            sess_state.setdefault("plan_full", first)
+            sess_state.setdefault("plan_text", first_excerpt)
+        elif _emit_status_card(session, first_excerpt, sess_state, telemetry, "pretool", pre_id):
+            sess_state["pretool_turn"] = user_turns
+            sess_state["plan_full"] = first
+            sess_state["plan_text"] = first_excerpt
+            posted = True
+
+    active = cleaned[-1]
+    cur_idx = len(cleaned) - 1
+    prev_idx = sess_state.get("plan_bubble_idx")
+    prev_full = str(sess_state.get("plan_full") or "").strip()
+    if cur_idx != prev_idx:
+        sess_state["plan_bubble_idx"] = cur_idx
+        sess_state["plan_full"] = active
+        sess_state["plan_text"] = _plan_excerpt(active)
+    elif prev_full and active.startswith(prev_full) and len(active) > len(prev_full):
+        excerpt = _plan_excerpt(active)
+        draft_id = f"draft:{sha}:{user_turns}:{cur_idx}:{bubble_fingerprint(excerpt)}"
+        if _emit_status_card(session, excerpt, sess_state, telemetry, "draft", draft_id):
+            sess_state["plan_full"] = active
+            sess_state["plan_text"] = excerpt
+            posted = True
+    elif not sess_state.get("plan_full"):
+        sess_state["plan_full"] = first
+        sess_state["plan_text"] = first_excerpt
+    return posted
+
+
+def _emit_pane_chrome(
+    session: str,
+    pane_txt: str,
+    sess_state: Dict[str, Any],
+    telemetry: Dict[str, Any],
+) -> bool:
+    excerpt = _pane_chrome_excerpt(pane_txt)
+    if not excerpt or len(excerpt) < 8:
+        return False
+    chrome_fp = hashlib.sha256(excerpt.encode("utf-8")).hexdigest()[:16]
+    last_ts = float(sess_state.get("last_chrome_ts") or 0.0)
+    now = time.time()
+    if sess_state.get("chrome_sent_fp") == chrome_fp or (last_ts and (now - last_ts) < 20.0):
+        return False
+    sess_state["chrome_sent_fp"] = chrome_fp
+    sess_state["last_chrome_ts"] = now
+    sess_state["last_status_kind"] = "pane"
+    try:
+        from router.notify import send_telegram
+
+        send_telegram(
+            session,
+            str(telemetry.get("sha") or ""),
+            excerpt,
+            extra={"mode": "status", "footer": _status_footer("pane")},
+        )
+        return True
+    except Exception:
+        sess_state.pop("chrome_sent_fp", None)
+        return False
+
+
+def _pane_since_prompt(pane_txt: str, prompt: str) -> str:
+    """Pane text after the latest follow-up / user line (ignore older history)."""
+    pn = (prompt or "").strip().lower()
+    lines = (pane_txt or "").splitlines()
+    last = -1
+    for i, ln in enumerate(lines):
+        stripped = ln.strip()
+        low = stripped.lower()
+        if not stripped:
+            continue
+        if "add a follow-up" in low or "ctrl+c to stop" in low:
+            continue
+        if stripped.startswith("→") or stripped.startswith("❯"):
+            last = i
+            continue
+        if pn and _line_is_user_prompt(ln, pn):
+            last = i
+    if last < 0:
+        return pane_txt or ""
+    return "\n".join(lines[last + 1 :])
+
+
+def _pane_needs_approval(pane_text: str) -> bool:
+    return bool(_APPROVAL_WAIT_RE.search(pane_text or ""))
+
+
+def _pane_approval_rejected(pane_text: str) -> bool:
+    return bool(_APPROVAL_REJECT_RE.search(pane_text or ""))
+
+
+def _approval_notice_from_event(event: Dict[str, str]) -> str:
+    tool = str(event.get("tool") or "").strip()
+    kind = str(event.get("kind") or "")
+    if kind == "rejected":
+        if tool:
+            return f"{tool} was rejected on the VPS. Telegram cannot approve or retry it."
+        return "A VPS permission prompt was rejected. Telegram cannot approve or retry it."
+    return "Waiting on a permission prompt on the VPS. Telegram cannot approve it."
+
+
+def _approval_events_for_tick(
+    pane_txt: str,
+    telemetry: Dict[str, Any],
+) -> List[Dict[str, str]]:
+    events: List[Dict[str, str]] = []
+    raw = telemetry.get("approval_events") or []
+    if isinstance(raw, list):
+        for item in raw:
+            if isinstance(item, dict) and item.get("id") and item.get("kind") in ("rejected", "waiting"):
+                events.append(
+                    {
+                        "id": str(item["id"]),
+                        "tool": str(item.get("tool") or ""),
+                        "kind": str(item["kind"]),
+                    }
+                )
+    if _pane_needs_approval(pane_txt) and not _pane_approval_rejected(pane_txt):
+        pending = str(telemetry.get("latest_pending_tool_id") or "").strip()
+        if pending:
+            wait_id = pending
+            tool_name = ""
+            for ev in reversed(events):
+                if ev.get("id") == pending:
+                    tool_name = ev.get("tool") or ""
+                    break
+            if not any(ev.get("id") == wait_id for ev in events):
+                events.append({"id": wait_id, "tool": tool_name, "kind": "waiting"})
+    return events
+
+
+def _emit_approval_status(
+    session: str,
+    pane_txt: str,
+    sess_state: Dict[str, Any],
+    telemetry: Dict[str, Any],
+) -> bool:
+    from router.notify import bubble_fingerprint, outbox_has, outbox_record, send_telegram
+
+    events = _approval_events_for_tick(pane_txt, telemetry)
+    if not events:
+        return False
+    sha = str(telemetry.get("sha") or "")
+    posted = False
+    for event in events:
+        tool_call_id = str(event.get("id") or "")
+        if not tool_call_id:
+            continue
+        event_id = f"approval:{sha}:{tool_call_id}"
+        if outbox_has(session, event_id):
+            sess_state["approval_sent"] = event.get("kind")
+            continue
+        notice = _approval_notice_from_event(event)
+        try:
+            ok = send_telegram(
+                session,
+                sha,
+                notice,
+                extra={"mode": "status", "footer": _status_footer("approval")},
+            )
+        except Exception:
+            ok = False
+        if ok is False:
+            continue
+        outbox_record(session, event_id)
+        sess_state["approval_sent"] = event.get("kind")
+        sess_state["approval_fp"] = bubble_fingerprint(event_id)
+        sess_state["last_status_kind"] = "approval"
+        posted = True
+    return posted
+
+
+def _busy_tick(
+    session: str,
+    sess_state: Dict[str, Any],
+    telemetry: Dict[str, Any],
+    pane_txt: str,
+    user_prompt: str,
+    ts: float,
+) -> None:
+    """Working only when we actually post text; otherwise stay on Processing."""
+    live_pane = _pane_since_prompt(pane_txt, user_prompt)
+    posted = False
+    posted = _emit_approval_status(session, live_pane, sess_state, telemetry) or posted
+    posted = _emit_plan_status(session, sess_state, telemetry, user_prompt) or posted
+    kind = str(sess_state.get("last_status_kind") or "")
+    if posted and kind in _STATUS_PHASE:
+        _emit_kind_feedback(session, sess_state, ts, kind)
+    else:
+        _emit_processing_feedback(session, sess_state, ts)
+
+
 def watch_turns_once(
     now: float | None = None,
     idle_grace: float = 2.5,
     state: dict | None = None,
 ) -> list:
-    """One watcher tick; return session names notified this tick."""
     if state is None:
         state = _WATCH_STATE
     ts = time.time() if now is None else float(now)
@@ -256,36 +764,71 @@ def watch_turns_once(
             continue
         seen.add(session)
 
+        sess_state = state.setdefault(session, {})
         pane_txt = capture_pane(session)
         pane_idle = pane_looks_idle_at_followup(pane_txt)
         telemetry = dict(_get_telemetry(session) or {})
-        last_role = (telemetry.get("last_role") or "").strip()
+        init_prompt = str(entry.get("prompt") or "").strip()
+        followup = str(entry.get("followup") or "").strip()
+        resumed_from = str(entry.get("resumed_from") or "").strip()
+        # Resume metadata.prompt is the original launch query, not this turn.
+        if not telemetry.get("last_user_msg"):
+            if followup:
+                telemetry["last_user_msg"] = followup
+            elif init_prompt and not resumed_from:
+                telemetry["last_user_msg"] = init_prompt
+        if sess_state.get("last_tg_user_prompt"):
+            telemetry["last_tg_user_prompt"] = sess_state["last_tg_user_prompt"]
 
-        # Always extract the clean bottom-up pane answer when the pane is idle at 'Add a follow-up'.
-        # If the transcript is missing, stale, or shorter than the rendered pane answer, prefer the clean pane answer!
-        if pane_idle:
-            scraped = extract_pane_answer(pane_txt, prompt=str(entry.get("prompt") or ""))
-            if scraped:
-                transcript_msg = str(telemetry.get("last_msg") or "").strip()
-                # Prefer scraped pane answer when transcript didn't resolve or doesn't match the bottom of the screen
-                if not transcript_msg or (scraped[-80:] not in transcript_msg):
-                    telemetry["last_msg"] = scraped
-                telemetry["last_role"] = "assistant"
-                if not telemetry.get("assistant_turns"):
-                    telemetry["assistant_turns"] = 1
-                last_role = "assistant"
+        last_role = (telemetry.get("last_role") or "").strip()
+        bubbles = telemetry.get("turn_bubbles")
+        if isinstance(bubbles, list) and bubbles:
+            telemetry["last_msg"] = bubbles[-1]
+        tg_prompt = str(sess_state.get("last_tg_user_prompt") or "").strip()
+        user_prompt = tg_prompt or str(telemetry.get("last_user_msg") or followup or init_prompt).strip()
+
+        live_pane = _pane_since_prompt(pane_txt, user_prompt)
+        if _emit_approval_status(session, live_pane, sess_state, telemetry):
+            _emit_kind_feedback(session, sess_state, ts, "approval")
+        pending_tool = str(telemetry.get("latest_pending_tool_id") or "").strip()
+        waiting_jsonl = any(
+            isinstance(ev, dict) and ev.get("kind") == "waiting"
+            for ev in (telemetry.get("approval_events") or [])
+        )
+        if (
+            _pane_needs_approval(live_pane)
+            and not _pane_approval_rejected(live_pane)
+            and (pending_tool or waiting_jsonl)
+        ):
+            sess_state.pop("idle_since", None)
+            _busy_tick(session, sess_state, telemetry, pane_txt, user_prompt, ts)
+            continue
 
         idle = (last_role == "assistant") and pane_idle
+        body_now = str(telemetry.get("last_msg") or "")
+        if sess_state.get("await_assistant") and (
+            not idle or _is_prompt_echo(body_now, user_prompt) or not body_now.strip()
+        ):
+            sess_state.pop("idle_since", None)
+            _busy_tick(session, sess_state, telemetry, pane_txt, user_prompt, ts)
+            continue
+        if sess_state.get("await_assistant") and idle and not _is_prompt_echo(body_now, user_prompt):
+            sess_state.pop("await_assistant", None)
 
-        sess_state = state.setdefault(session, {})
         if not idle:
             sess_state.pop("idle_since", None)
+            _busy_tick(session, sess_state, telemetry, pane_txt, user_prompt, ts)
             continue
 
         fp = fingerprint_turn(telemetry)
-        # If the user just sent a swipe-reply, wait until the fingerprint changes from pre_reply_fp!
+        force_ready = False
         if sess_state.get("await_change_from") == fp:
-            continue
+            if sess_state.get("notified_fp") != fp:
+                force_ready = True
+                sess_state.pop("await_change_from", None)
+            else:
+                _emit_processing_feedback(session, sess_state, ts)
+                continue
         else:
             sess_state.pop("await_change_from", None)
 
@@ -296,15 +839,35 @@ def watch_turns_once(
         if sess_state.get("idle_since") is None:
             sess_state["idle_since"] = ts
 
-        if (ts - float(sess_state["idle_since"])) < float(idle_grace):
+        still_writing = _transcript_still_writing(telemetry, ts)
+        in_grace = (ts - float(sess_state["idle_since"])) < float(idle_grace)
+        if (in_grace or still_writing) and not force_ready:
+            _emit_processing_feedback(session, sess_state, ts)
             continue
 
         if sess_state.get("notified_fp") == fp:
+            _flush_pending_followup(session, sess_state, str(telemetry.get("sha") or ""))
             continue
 
-        _notify_turn(session, telemetry)
-        sess_state["notified_fp"] = fp
-        notified.append(session)
+        from router.notify import is_usable_turn_text as _usable_turn, outbox_has, ready_outbox_id
+
+        ready_body = str(telemetry.get("last_msg") or "")
+        if not _usable_turn(ready_body) or _is_prompt_echo(ready_body, user_prompt):
+            _emit_processing_feedback(session, sess_state, ts)
+            continue
+
+        ready_id = ready_outbox_id(telemetry)
+        if outbox_has(session, ready_id):
+            sess_state["notified_fp"] = fp
+            _flush_pending_followup(session, sess_state, str(telemetry.get("sha") or ""))
+            continue
+
+        sess_state.pop("topic_working_icon", None)
+        sess_state.pop("topic_phase", None)
+        if _notify_turn(session, telemetry):
+            sess_state["notified_fp"] = fp
+            notified.append(session)
+        _flush_pending_followup(session, sess_state, str(telemetry.get("sha") or ""))
 
     for stale in list(state.keys()):
         if stale not in seen:
@@ -313,10 +876,26 @@ def watch_turns_once(
     return notified
 
 
+def _same_turn_answer(transcript: str, scraped: str) -> bool:
+    """True when pane scrape is the TUI rendering of the same markdown transcript turn."""
+
+    def norm(value: str) -> str:
+        compact = re.sub(r"[*_`#>\[\]()]+", "", value or "")
+        return re.sub(r"\s+", " ", compact).strip().lower()
+
+    left = norm(transcript)
+    right = norm(scraped)
+    if not left or not right:
+        return False
+    return right[-160:] in left or left[-160:] in right
+
+
 def parse_session_sha_header(text: str) -> tuple[str | None, str | None]:
     if not text:
         return None, None
     m = _HEADER_RE.search(text)
+    if not m:
+        m = _FOOTER_ID_RE.search(text.strip())
     if not m:
         return None, None
     session = (m.group(1) or "").strip() or None
@@ -324,6 +903,23 @@ def parse_session_sha_header(text: str) -> tuple[str | None, str | None]:
     if session in ("arouter-fleet", "fleet"):
         return None, None
     return session, (sha or "-")
+
+
+def tmux_session_attached(session_name: str) -> bool:
+    """True when a human client is attached to this tmux session."""
+    if not session_name or not shutil.which("tmux"):
+        return False
+    try:
+        res = subprocess.run(
+            ["tmux", "list-clients", "-t", session_name],
+            capture_output=True,
+            text=True,
+            check=False,
+            timeout=5,
+        )
+        return res.returncode == 0 and bool((res.stdout or "").strip())
+    except Exception:
+        return False
 
 
 def inject_live_reply(session_name: str, text: str) -> bool:
@@ -359,9 +955,6 @@ def spawn_resume_reply(sha: str, text: str, full_id: str | None = None) -> bool:
     if not resolved or resolved == "-":
         return False
 
-    sha8 = (sha or str(resolved))[:8]
-    session_name = f"resume-{sha8}-{int(time.time())}"
-    agent = shutil.which("agent") or "agent"
     work_dir = "/root/atools"
     try:
         tel = _get_telemetry(sha)
@@ -371,83 +964,75 @@ def spawn_resume_reply(sha: str, text: str, full_id: str | None = None) -> bool:
     except Exception:
         pass
 
-    if not shutil.which("tmux"):
-        return False
-
-    cmd_str = " ".join(
-        shlex.quote(p)
-        for p in [agent, "--auto-review", "--trust", "--resume", str(resolved), text]
-    )
     try:
-        res = subprocess.run(
-            [
-                "tmux",
-                "new-session",
-                "-d",
-                "-s",
-                session_name,
-                "-c",
-                work_dir,
-                cmd_str,
-            ],
-            capture_output=True,
-            text=True,
-            check=False,
-            timeout=15,
-        )
-        if res.returncode != 0:
-            return False
-        subprocess.run(
-            ["tmux", "set-option", "-t", session_name, "remain-on-exit", "off"],
-            check=False,
-            stdout=subprocess.DEVNULL,
-            stderr=subprocess.DEVNULL,
-        )
-        try:
-            from router.process import get_log_path, save_session_metadata
+        from router.process import RESUME_WATCHDOG_DEFAULT, resume_tracked_session
 
-            log_file = get_log_path(session_name)
-            log_file.parent.mkdir(parents=True, exist_ok=True)
-            log_file.touch(exist_ok=True)
-            save_session_metadata(
-                session_name,
-                "resume",
-                "auto",
-                "cursor",
-                extra={"prompt": text, "resumed_from": str(resolved), "cwd": work_dir},
-            )
-            subprocess.run(
-                ["tmux", "pipe-pane", "-t", session_name, f"cat >> {shlex.quote(str(log_file))}"],
-                check=False,
-                stdout=subprocess.DEVNULL,
-                stderr=subprocess.DEVNULL,
-            )
-        except Exception:
-            pass
-        return True
+        rc = resume_tracked_session(
+            str(resolved),
+            followup=text,
+            watchdog=RESUME_WATCHDOG_DEFAULT,
+            detach=True,
+            cwd=work_dir,
+        )
+        return rc == 0
     except Exception:
         return False
 
 
-def handle_swipe_reply(session_name: str, sha: str, text: str) -> str:
-    """Swipe-to-Reply (or Forum Thread Reply): live inject or resume spawn."""
+def _arm_live_followup(sess_state: Dict[str, Any], text: str) -> None:
+    sess_state["await_assistant"] = True
+    # Keep plan/approval fingerprints so leftover pane/JSONL is not replayed.
+    sess_state["await_change_from"] = sess_state.get("fp") or sess_state.get("notified_fp") or "pending"
+    sess_state.pop("idle_since", None)
+    sess_state["last_tg_user_prompt"] = text.strip()
+
+
+def _flush_pending_followup(session: str, sess_state: Dict[str, Any], sha: str = "") -> bool:
+    pending = str(sess_state.get("pending_followup") or "").strip()
+    if not pending:
+        return False
+    if not inject_live_reply(session, pending):
+        return False
+    sess_state.pop("pending_followup", None)
+    _arm_live_followup(sess_state, pending)
+    return True
+
+
+def handle_swipe_reply(session_name: str, sha: str, text: str, message_id: Optional[int] = None) -> str:
+    """Swipe-to-Reply or Forum Thread Reply: live inject or resume spawn."""
     active = list_active_tmux_sessions()
     if session_name in active:
-        # Record current fingerprint before injecting keys so watcher waits for a new response
         sess_state = _WATCH_STATE.setdefault(session_name, {})
-        if sess_state.get("fp"):
-            sess_state["await_change_from"] = sess_state["fp"]
-            sess_state.pop("idle_since", None)
+        sess_state["last_tg_user_prompt"] = text.strip()
+        try:
+            from router.notify import remember_user_prompt
+
+            remember_user_prompt(session_name, text)
+        except Exception:
+            pass
+        _arm_live_followup(sess_state, text)
+        _set_topic_phase(session_name, sess_state, "⏳", "Processing")
         if inject_live_reply(session_name, text):
-            _send_telegram(
-                session_name,
-                sha,
-                f"⚡ Sent follow-up to `{session_name}`.",
-                extra={"mode": "spawn"},
-            )
+            try:
+                from router.notify import react_to_message, send_chat_action
+
+                if message_id:
+                    react_to_message(message_id, emoji="⚡")
+                else:
+                    _send_telegram(session_name, sha, f"⚡ Sent follow-up to `{session_name}`.", extra={"mode": "spawn"})
+                send_chat_action(session_name, action="typing")
+            except Exception:
+                pass
         return "live"
     target = sha if (sha and sha != "-") else session_name
     if spawn_resume_reply(target, text):
+        try:
+            from router.notify import react_to_message
+
+            if message_id:
+                    react_to_message(message_id, emoji="🔥")
+        except Exception:
+            pass
         _send_telegram(
             session_name,
             sha,
@@ -520,7 +1105,12 @@ def handle_callback(data: str) -> str:
         sha = parts[1] if len(parts) > 1 else "-"
         pane = capture_pane(session)
         ans = extract_pane_answer(pane) or (pane.strip()[-1800:] if pane else "(session pane no longer active)")
-        _send_telegram(session or "fleet", sha, f"📺 Latest Screen ({session}):\n\n{ans}", extra={"mode": "turn"})
+        _send_telegram(
+            session or "fleet",
+            sha,
+            ans,
+            extra={"mode": "turn", "footer": f"📺 Live Screen Snapshot · {session}"},
+        )
         return "screen"
 
     if raw.startswith("diff:"):
@@ -529,7 +1119,12 @@ def handle_callback(data: str) -> str:
         session = parts[0] if parts else ""
         sha = parts[1] if len(parts) > 1 else ""
         body = _git_diff_excerpt(session, sha)
-        _send_telegram(session or "fleet", sha or "-", f"📊 Git Status & Diff:\n{body}", extra={"mode": "turn"})
+        _send_telegram(
+            session or "fleet",
+            sha or "-",
+            body,
+            extra={"mode": "turn", "footer": f"📊 Git Status & Diff · {session}"},
+        )
         return "diff"
 
     if raw.startswith("tools:"):
@@ -540,9 +1135,12 @@ def handle_callback(data: str) -> str:
         tel = _get_telemetry(session) or _get_telemetry(sha)
         tools = tel.get("recent_tools") or []
         tools_s = ", ".join(str(t) for t in tools) if isinstance(tools, list) and tools else "(no tool calls recorded)"
-        last_msg = tel.get("last_msg") or ""
-        body = f"🛠 Recent Tools: {tools_s}\n\n{last_msg}".strip()
-        _send_telegram(session or "fleet", sha or "-", body, extra={"mode": "turn", "telemetry": tel})
+        _send_telegram(
+            session or "fleet",
+            sha or "-",
+            f"🛠 Tools executed in this session:\n{tools_s}",
+            extra={"mode": "turn", "telemetry": tel},
+        )
         return "tools"
 
     if raw.startswith("kill:"):
@@ -551,7 +1149,7 @@ def handle_callback(data: str) -> str:
             try:
                 kill_session(session)
                 from router.notify import close_forum_topic
-                close_forum_topic(session)
+                close_forum_topic(session, icon="🛑")
                 _send_telegram(FLEET_SESSION_NAME, "-", f"🛑 Terminated session `{session}`.", extra={"mode": "system"})
             except Exception:
                 pass
@@ -606,12 +1204,22 @@ def handle_slash(command: str, args: str) -> str:
                 timeout=30,
             )
             if res.returncode == 0:
+                # Record user prompt in state & user_stamp so the initial prompt shows once at the top of the new topic
+                sess_state = _WATCH_STATE.setdefault(name, {})
+                sess_state["last_tg_user_prompt"] = arg
+                from router.notify import remember_user_prompt, send_chat_action
+
+                remember_user_prompt(name, arg)
                 _send_telegram(
                     name,
                     "-",
-                    f"🚀 Spawned {cmd} session `{name}`:\n{arg}\n\n_(Waiting for first turn…)_",
-                    extra={"mode": "spawn"},
+                    f"👤 {arg}",
+                    extra={
+                        "mode": "spawn",
+                        "footer": f"⏳ Working · {cmd} · {name}",
+                    },
                 )
+                send_chat_action(name, action="typing")
                 return f"spawned {cmd}:{name}"
             err = (res.stderr or res.stdout or "").strip().splitlines()
             hint = err[-1] if err else f"exit {res.returncode}"
@@ -628,7 +1236,7 @@ def handle_slash(command: str, args: str) -> str:
         try:
             code = kill_session(session)
             from router.notify import close_forum_topic
-            close_forum_topic(session)
+            close_forum_topic(session, icon="🛑")
         except Exception as exc:
             return f"kill failed: {exc}"
         msg = f"🛑 Killed `{session}`" if code == 0 else f"⚠️ Kill status {code}: `{session}`"
@@ -709,6 +1317,7 @@ def route_telegram_update(update: dict) -> str:
     if expected is not None and str(chat_id) != expected:
         return "ignored"
 
+    msg_id = message.get("message_id")
     text = message.get("text") or message.get("caption") or ""
     if isinstance(text, str) and text.startswith("/"):
         parts = text.split(maxsplit=1)
@@ -716,13 +1325,7 @@ def route_telegram_update(update: dict) -> str:
         args = parts[1] if len(parts) > 1 else ""
         return handle_slash(command, args)
 
-    reply_to = message.get("reply_to_message")
-    if isinstance(reply_to, dict):
-        header_src = reply_to.get("text") or reply_to.get("caption") or ""
-        session, sha = parse_session_sha_header(str(header_src))
-        if session and isinstance(text, str) and text.strip():
-            return handle_swipe_reply(session, sha or "-", text)
-
+    # 1. Forum Topic Thread Routing (if inside a dedicated session topic, route directly!)
     thread_id = message.get("message_thread_id")
     if isinstance(thread_id, int) and thread_id > 0 and isinstance(text, str) and text.strip():
         from router.notify import resolve_session_by_topic
@@ -730,12 +1333,44 @@ def route_telegram_update(update: dict) -> str:
         if topic_sess:
             tel = _get_telemetry(topic_sess)
             sha = str(tel.get("sha") or "-")
-            return handle_swipe_reply(topic_sess, sha, text)
+            return handle_swipe_reply(topic_sess, sha, text, message_id=msg_id)
+
+    # 2. Explicit Swipe-to-Reply
+    reply_to = message.get("reply_to_message")
+    if isinstance(reply_to, dict):
+        header_src = reply_to.get("text") or reply_to.get("caption") or ""
+        session, sha = parse_session_sha_header(str(header_src))
+        if session and isinstance(text, str) and text.strip():
+            return handle_swipe_reply(session, sha or "-", text, message_id=msg_id)
 
     return "unhandled"
 
 
-def poll_telegram_once(offset: int, timeout: int = 2) -> int:
+def _tg_offset_path():
+    from pathlib import Path
+
+    env_dir = os.environ.get("ATOOLS_SESSION_DIR")
+    base = Path(env_dir) if env_dir else (Path.home() / ".cursor" / "sessions")
+    return base / "arouter-fleet.tg_offset"
+
+
+def _load_tg_offset() -> int:
+    try:
+        return int(_tg_offset_path().read_text(encoding="utf-8").strip())
+    except Exception:
+        return 0
+
+
+def _save_tg_offset(offset: int) -> None:
+    try:
+        path = _tg_offset_path()
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(str(int(offset)), encoding="utf-8")
+    except Exception:
+        pass
+
+
+def poll_telegram_once(offset: int, timeout: int = 2, apply: bool = True) -> int:
     token = _tg_token()
     if not token:
         return offset
@@ -763,10 +1398,11 @@ def poll_telegram_once(offset: int, timeout: int = 2) -> int:
     for item in data.get("result") or []:
         if not isinstance(item, dict):
             continue
-        try:
-            route_telegram_update(item)
-        except Exception:
-            pass
+        if apply:
+            try:
+                route_telegram_update(item)
+            except Exception:
+                pass
         uid = item.get("update_id")
         if isinstance(uid, int):
             new_offset = max(new_offset, uid + 1)
@@ -774,7 +1410,14 @@ def poll_telegram_once(offset: int, timeout: int = 2) -> int:
 
 
 def run_fleet(loop_sleep: float = 2.0) -> None:
-    offset = 0
+    offset = _load_tg_offset()
+    # Restart must not replay the last 100 topic messages as follow-ups.
+    if offset <= 0:
+        try:
+            offset = poll_telegram_once(0, timeout=0, apply=False)
+            _save_tg_offset(offset)
+        except Exception:
+            pass
     sleep_for = float(loop_sleep)
     while True:
         started = time.time()
@@ -785,6 +1428,8 @@ def run_fleet(loop_sleep: float = 2.0) -> None:
         tg_timeout = max(1, min(3, int(sleep_for)))
         try:
             offset = poll_telegram_once(offset, timeout=tg_timeout)
+            if offset:
+                _save_tg_offset(offset)
         except Exception:
             pass
         elapsed = time.time() - started

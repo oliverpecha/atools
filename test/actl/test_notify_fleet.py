@@ -163,6 +163,7 @@ def test_telegram_payload_header_and_keyboard(isolate_env, monkeypatch):
     try:
         monkeypatch.setenv("ATOOLS_TG_BOT_TOKEN", "tok123")
         monkeypatch.setenv("ATOOLS_TG_CHAT_ID", "424242")
+        isolate_env["sess"].joinpath("my-sess.tg_topic").write_text("42\n", encoding="utf-8")
         _redirect_telegram_posts(notify, base, monkeypatch)
 
         ok = send_telegram("my-sess", "abcd1234", "turn body here")
@@ -175,8 +176,9 @@ def test_telegram_payload_header_and_keyboard(isolate_env, monkeypatch):
         assert isinstance(payload, dict)
         assert str(payload.get("chat_id")) == "424242"
         text = payload.get("text") or ""
-        assert "[my-sess | abcd1234]" in text
+        assert "[my-sess | abcd1234]" not in text
         assert "turn body here" in text
+        assert payload.get("parse_mode") == "HTML"
 
         markup = payload.get("reply_markup") or {}
         rows = markup.get("inline_keyboard") or []
@@ -228,24 +230,20 @@ def test_turn_stamp_idempotency(isolate_env, monkeypatch):
         assert notify_turn_ready("agent-a", telemetry) is False
         assert len(records) == first_count
 
-        # Changing assistant_turns allows another notify.
+        # Tool calls bump assistant_turns — that must not send another Ready.
         tel_turns = dict(telemetry)
         tel_turns["assistant_turns"] = 3
-        assert notify_turn_ready("agent-a", tel_turns) is True
-        deadline = time.time() + 2.0
-        while len(records) <= first_count and time.time() < deadline:
-            time.sleep(0.01)
-        assert len(records) > first_count
-        mid_count = len(records)
+        assert notify_turn_ready("agent-a", tel_turns) is False
+        assert len(records) == first_count
 
-        # Changing last_msg allows yet another.
+        # Changing last_msg allows another notify.
         tel_msg = dict(tel_turns)
         tel_msg["last_msg"] = "second reply"
         assert notify_turn_ready("agent-a", tel_msg) is True
         deadline = time.time() + 2.0
-        while len(records) <= mid_count and time.time() < deadline:
+        while len(records) <= first_count and time.time() < deadline:
             time.sleep(0.01)
-        assert len(records) > mid_count
+        assert len(records) > first_count
     finally:
         server.shutdown()
         server.server_close()
@@ -267,8 +265,9 @@ def test_swipe_reply_live_and_resume(isolate_env, monkeypatch):
     monkeypatch.setattr(tg, "inject_live_reply", lambda s, t: injected.append((s, t)) or True)
     monkeypatch.setattr(tg, "spawn_resume_reply", lambda sha, text, full_id=None: resumed.append((sha, text)) or True)
 
-    # Live session present → inject.
+    # Live session present → inject even if a client is attached.
     monkeypatch.setattr(tg, "list_active_tmux_sessions", lambda: ["live-sess"])
+    monkeypatch.setattr(tg, "tmux_session_attached", lambda _s: True)
     assert handle_swipe_reply("live-sess", "abcd1234", "go live") == "live"
     assert injected == [("live-sess", "go live")]
     assert resumed == []
@@ -374,7 +373,7 @@ def test_extract_pane_answer_and_watcher_fallback(isolate_env, monkeypatch):
     assert "bin/" in extracted
     assert "Add a follow-up" not in extracted
 
-    # Verify watch_turns_once triggers notify even if reader telemetry has empty last_msg
+    # JSONL is the only Ready body; an idle pane must not fill empty telemetry.
     notified_calls = []
     monkeypatch.setattr(tg, "get_running_sessions", lambda: [{"session": "tg-cheap-123", "prompt": "list the contents of /root/atools"}])
     monkeypatch.setattr(tg, "capture_pane", lambda s: sample_pane)
@@ -383,9 +382,479 @@ def test_extract_pane_answer_and_watcher_fallback(isolate_env, monkeypatch):
 
     state = {}
     assert tg.watch_turns_once(now=100.0, idle_grace=2.5, state=state) == []
-    assert tg.watch_turns_once(now=103.0, idle_grace=2.5, state=state) == ["tg-cheap-123"]
-    assert len(notified_calls) == 1
-    assert "Contents of /root/atools:" in notified_calls[0][1]["last_msg"]
+    assert tg.watch_turns_once(now=103.0, idle_grace=2.5, state=state) == []
+    assert notified_calls == []
+
+
+def test_followup_arrow_not_in_ready_body(isolate_env):
+    tg = need("router.tg_daemon")
+    notify = need("router.notify")
+    pane = """
+Got it — another test. This reply is the Ready body to check against.
+
+  → Another test
+  → Add a follow-up                                             ctrl+c to stop
+"""
+    ans = notify.strip_tui_chrome_lines(tg.extract_pane_answer(pane, prompt="Another test"))
+    assert ans.startswith("Got it")
+    assert "→" not in ans
+    assert "Ready body to check against." in ans
+    assert not ans.strip().endswith("Another test")
+
+
+def test_ready_drops_tool_trace_keeps_conclusion(isolate_env):
+    tg = need("router.tg_daemon")
+    notify = need("router.notify")
+    pane = """
+I'll pick a new city, outline a short plan, then research a compact itinerary.
+
+    WebSearch Marrakech travel tips 2026 best time Medina scams Ourika or
+              Essaouira day trip
+    Found 1 reference
+
+  Plan: four days in Marrakech, sleep in a medina riad near Jemaa el-Fna.
+  Day 1 — square and souks.
+
+→ Add a follow-up                                             ctrl+c to stop
+"""
+    ans = notify.strip_tui_chrome_lines(
+        tg.extract_pane_answer(pane, prompt="Test another trip idea")
+    )
+    assert "WebSearch" not in ans
+    assert "Found 1" not in ans
+    assert "I'll pick a new city" not in ans
+    assert "Day 1" in ans
+    assert "Marrakech" in ans
+
+
+def test_stale_ready_not_reposted_as_working(isolate_env, monkeypatch):
+    notify = need("router.notify")
+    tg = need("router.tg_daemon")
+    old = (
+        "Those HUD lines are no longer posted. The topic stays on Processing "
+        "until there is real assistant text or Ready. Fleet restarted."
+    )
+    isolate_env["sess"].joinpath("tg-stale.turn_stamp").write_text(
+        notify._turn_fingerprint({"sha": "abcd1234", "last_msg": old}) + "\n",
+        encoding="utf-8",
+    )
+    sent = []
+    monkeypatch.setattr(
+        tg,
+        "get_running_sessions",
+        lambda: [{"session": "tg-stale", "prompt": "Test another trip idea"}],
+    )
+    monkeypatch.setattr(tg, "capture_pane", lambda _s: "thinking generating files")
+    monkeypatch.setattr(
+        tg,
+        "_get_telemetry",
+        lambda _s: {
+            "sha": "abcd1234",
+            "last_role": "assistant",
+            "last_msg": old,
+            "assistant_turns": 2,
+            "mtime": 100.0,
+        },
+    )
+    monkeypatch.setattr(tg, "_notify_turn", lambda *_a, **_k: True)
+    monkeypatch.setattr(notify, "dedicated_topic_id", lambda _s: 1)
+    monkeypatch.setattr(notify, "update_forum_topic_status", lambda *_a, **_k: True)
+    monkeypatch.setattr(notify, "send_telegram", lambda *_a, **_k: sent.append("sent") or True)
+    monkeypatch.setattr(notify, "send_chat_action", lambda *_a, **_k: None)
+    assert tg.watch_turns_once(now=100.0, idle_grace=2.5, state={}) == []
+    assert sent == []
+
+
+def test_fresh_transcript_stays_processing_not_ready(isolate_env, monkeypatch):
+    tg = need("router.tg_daemon")
+    pane = """
+Final answer text for this turn only.
+
+→ Add a follow-up                                             ctrl+c to stop
+"""
+    notified_calls = []
+    monkeypatch.setattr(tg, "get_running_sessions", lambda: [{"session": "tg-phase", "prompt": "go"}])
+    monkeypatch.setattr(tg, "capture_pane", lambda _s: pane)
+    monkeypatch.setattr(
+        tg,
+        "_get_telemetry",
+        lambda _s: {
+            "sha": "abcd1234",
+            "last_role": "assistant",
+            "last_msg": "Final answer text for this turn only.",
+            "assistant_turns": 2,
+            "mtime": 102.5,
+        },
+    )
+    monkeypatch.setattr(tg, "_notify_turn", lambda _s, tel: notified_calls.append(tel) or True)
+    state = {}
+    assert tg.watch_turns_once(now=100.0, idle_grace=2.5, state=state) == []
+    assert tg.watch_turns_once(now=103.0, idle_grace=2.5, state=state) == []
+    assert notified_calls == []
+    assert tg.watch_turns_once(now=112.0, idle_grace=2.5, state=state) == ["tg-phase"]
+    assert notified_calls[0]["last_msg"].startswith("Final answer")
+
+
+def test_followup_before_ready_still_sends_answer(isolate_env, monkeypatch):
+    tg = need("router.tg_daemon")
+    pane = """
+**Plan:** four days in Kyoto.
+
+Day 1 Higashiyama. Day 2 Arashiyama. Day 3 Fushimi Inari. Day 4 Philosopher's Path.
+
+→ Didn’t get the answer in the
+"""
+    notified_calls = []
+    monkeypatch.setattr(
+        tg,
+        "get_running_sessions",
+        lambda: [{"session": "tg-miss", "prompt": "Try another trip idea"}],
+    )
+    monkeypatch.setattr(tg, "capture_pane", lambda _s: pane)
+    kyoto = (
+        "**Plan:** four days in Kyoto.\n\n"
+        "Day 1 Higashiyama. Day 2 Arashiyama. Day 3 Fushimi Inari. Day 4 Philosopher's Path."
+    )
+    tel = {
+        "sha": "abcd1234",
+        "last_role": "assistant",
+        "last_msg": kyoto,
+        "turn_bubbles": [
+            "I'll pick a different city, sketch a short plan, then research a compact itinerary.",
+            kyoto,
+        ],
+        "assistant_turns": 4,
+        "user_turns": 1,
+        "mtime": 100.0,
+    }
+    monkeypatch.setattr(tg, "_get_telemetry", lambda _s: dict(tel))
+    monkeypatch.setattr(tg, "_notify_turn", lambda _s, t: notified_calls.append(t) or True)
+    fp = tg.fingerprint_turn({"sha": "abcd1234", "last_msg": kyoto, "user_turns": 1})
+    state = {
+        "tg-miss": {
+            "await_assistant": True,
+            "await_change_from": fp,
+            "last_tg_user_prompt": "Didn’t get the answer in the",
+        }
+    }
+    assert tg.watch_turns_once(now=100.0, idle_grace=8.0, state=state) == ["tg-miss"]
+    assert "Kyoto" in notified_calls[0]["last_msg"]
+
+
+def test_plan_working_card_then_ready(isolate_env, monkeypatch):
+    tg = need("router.tg_daemon")
+    sent = []
+    monkeypatch.setattr(
+        tg,
+        "get_running_sessions",
+        lambda: [{"session": "tg-plan", "prompt": "fix notify"}],
+    )
+    monkeypatch.setattr(
+        tg,
+        "capture_pane",
+        lambda _s: "thinking about the approach\nworking on files",
+    )
+    monkeypatch.setattr(
+        tg,
+        "_get_telemetry",
+        lambda _s: {
+            "sha": "abcd1234",
+            "last_role": "assistant",
+            "last_msg": "Hypothesis: footer was scraped as the body. Plan: strip it and wait for idle.",
+            "assistant_turns": 1,
+            "mtime": 50.0,
+        },
+    )
+    monkeypatch.setattr(tg, "_notify_turn", lambda _s, tel: sent.append(("ready", tel.get("last_msg"))) or True)
+
+    import router.notify as notify_mod
+
+    monkeypatch.setattr(
+        notify_mod,
+        "send_telegram",
+        lambda s, sha, txt, extra=None: sent.append((extra or {}, txt)) or True,
+    )
+    state = {}
+    assert tg.watch_turns_once(now=100.0, idle_grace=2.5, state=state) == []
+    assert sent
+    assert sent[0][0].get("footer", "").startswith("💭 Pre-tool")
+    assert "Hypothesis" in sent[0][1]
+    assert all(item[0] != "ready" for item in sent if item[0] == "ready" or True)
+    assert not any(x == "ready" for x, *_rest in [(i[0] if isinstance(i[0], str) else None,) for i in sent])
+
+
+def test_growing_draft_footer_not_pretool(isolate_env, monkeypatch):
+    tg = need("router.tg_daemon")
+    sent = []
+    last_msg = {"v": "I'll pick a new city, outline a short plan, then research a compact itinerary."}
+    monkeypatch.setattr(
+        tg,
+        "get_running_sessions",
+        lambda: [{"session": "tg-draft", "prompt": "Test another trip idea"}],
+    )
+    monkeypatch.setattr(tg, "capture_pane", lambda _s: "thinking generating files")
+    monkeypatch.setattr(
+        tg,
+        "_get_telemetry",
+        lambda _s: {
+            "sha": "abcd1234",
+            "last_role": "assistant",
+            "last_msg": last_msg["v"],
+            "assistant_turns": 1,
+            "mtime": 100.0,
+        },
+    )
+    monkeypatch.setattr(tg, "_notify_turn", lambda *_a, **_k: True)
+
+    import router.notify as notify_mod
+
+    monkeypatch.setattr(notify_mod, "dedicated_topic_id", lambda _s: 1)
+    monkeypatch.setattr(notify_mod, "update_forum_topic_status", lambda *_a, **_k: True)
+    monkeypatch.setattr(
+        notify_mod,
+        "send_telegram",
+        lambda s, sha, txt, extra=None: sent.append((extra or {}, txt)) or True,
+    )
+    monkeypatch.setattr(notify_mod, "send_chat_action", lambda *_a, **_k: None)
+    state = {}
+    assert tg.watch_turns_once(now=100.0, idle_grace=2.5, state=state) == []
+    assert sent[0][0].get("footer", "").startswith("💭 Pre-tool")
+    last_msg["v"] = (
+        last_msg["v"] + "\n\nPlan: four days in Marrakech, sleep in a medina riad."
+    )
+    assert tg.watch_turns_once(now=101.0, idle_grace=2.5, state=state) == []
+    assert sent[1][0].get("footer", "").startswith("✍️ Draft")
+    assert "Marrakech" in sent[1][1]
+
+
+def test_new_turn_after_old_plan_is_pretool_not_draft(isolate_env, monkeypatch):
+    tg = need("router.tg_daemon")
+    sent = []
+    monkeypatch.setattr(
+        tg,
+        "get_running_sessions",
+        lambda: [{"session": "tg-new", "prompt": "Test"}],
+    )
+    monkeypatch.setattr(tg, "capture_pane", lambda _s: "thinking generating files")
+    monkeypatch.setattr(
+        tg,
+        "_get_telemetry",
+        lambda _s: {
+            "sha": "abcd1234",
+            "last_role": "assistant",
+            "last_msg": "Got it — Telegram reached this session. Test ok.",
+            "assistant_turns": 3,
+            "mtime": 100.0,
+        },
+    )
+    monkeypatch.setattr(tg, "_notify_turn", lambda *_a, **_k: True)
+
+    import router.notify as notify_mod
+
+    monkeypatch.setattr(notify_mod, "dedicated_topic_id", lambda _s: 1)
+    monkeypatch.setattr(notify_mod, "update_forum_topic_status", lambda *_a, **_k: True)
+    monkeypatch.setattr(
+        notify_mod,
+        "send_telegram",
+        lambda s, sha, txt, extra=None: sent.append((extra or {}, txt)) or True,
+    )
+    monkeypatch.setattr(notify_mod, "send_chat_action", lambda *_a, **_k: None)
+    state = {
+        "tg-new": {
+            "plan_text": "Telegram follow-ups are probably being dropped because this session is attached.",
+            "plan_sent_fp": "oldfp",
+        }
+    }
+    assert tg.watch_turns_once(now=100.0, idle_grace=2.5, state=state) == []
+    assert sent
+    assert sent[0][0].get("footer", "").startswith("💭 Pre-tool")
+    assert "Test ok" in sent[0][1]
+
+
+def test_old_reject_above_new_prompt_is_not_resent(isolate_env, monkeypatch):
+    tg = need("router.tg_daemon")
+    sent = []
+    pane = """
+    WebSearch Melbourne 4 day itinerary Great Ocean Road 2026 laneways User Rejected
+
+→ Test
+thinking generating files
+"""
+    monkeypatch.setattr(
+        tg,
+        "get_running_sessions",
+        lambda: [{"session": "tg-stale-rej", "prompt": "Test"}],
+    )
+    monkeypatch.setattr(tg, "capture_pane", lambda _s: pane)
+    monkeypatch.setattr(
+        tg,
+        "_get_telemetry",
+        lambda _s: {
+            "sha": "abcd1234",
+            "last_role": "assistant",
+            "last_msg": "",
+            "assistant_turns": 1,
+            "mtime": 100.0,
+        },
+    )
+    monkeypatch.setattr(tg, "_notify_turn", lambda *_a, **_k: True)
+
+    import router.notify as notify_mod
+
+    monkeypatch.setattr(notify_mod, "dedicated_topic_id", lambda _s: 1)
+    monkeypatch.setattr(notify_mod, "update_forum_topic_status", lambda *_a, **_k: True)
+    monkeypatch.setattr(
+        notify_mod,
+        "send_telegram",
+        lambda s, sha, txt, extra=None: sent.append((extra or {}, txt)) or True,
+    )
+    monkeypatch.setattr(notify_mod, "send_chat_action", lambda *_a, **_k: None)
+    assert tg.watch_turns_once(now=100.0, idle_grace=2.5, state={}) == []
+    assert sent == []
+
+
+def test_old_reject_ignored_when_tg_paste_does_not_match_arrow_line(isolate_env, monkeypatch):
+    tg = need("router.tg_daemon")
+    sent = []
+    pane = """
+    WebSearch Melbourne 4 day itinerary Great Ocean Road 2026 laneways User Rejected
+
+→ Test
+thinking generating files
+"""
+    long_prompt = (
+        "Testmy message from this topic.\nTest\n\n"
+        "messages that returned to tg below. #1 is old"
+    )
+    monkeypatch.setattr(
+        tg,
+        "get_running_sessions",
+        lambda: [{"session": "tg-stale-rej2", "prompt": long_prompt}],
+    )
+    monkeypatch.setattr(tg, "capture_pane", lambda _s: pane)
+    monkeypatch.setattr(
+        tg,
+        "_get_telemetry",
+        lambda _s: {
+            "sha": "abcd1234",
+            "last_role": "assistant",
+            "last_msg": "",
+            "assistant_turns": 1,
+            "mtime": 100.0,
+            "last_user_msg": long_prompt,
+        },
+    )
+    monkeypatch.setattr(tg, "_notify_turn", lambda *_a, **_k: True)
+
+    import router.notify as notify_mod
+
+    monkeypatch.setattr(notify_mod, "dedicated_topic_id", lambda _s: 1)
+    monkeypatch.setattr(notify_mod, "update_forum_topic_status", lambda *_a, **_k: True)
+    monkeypatch.setattr(
+        notify_mod,
+        "send_telegram",
+        lambda s, sha, txt, extra=None: sent.append((extra or {}, txt)) or True,
+    )
+    monkeypatch.setattr(notify_mod, "send_chat_action", lambda *_a, **_k: None)
+    state = {"tg-stale-rej2": {"last_tg_user_prompt": long_prompt}}
+    assert tg.watch_turns_once(now=100.0, idle_grace=2.5, state=state) == []
+    assert sent == []
+
+
+def test_busy_without_text_stays_processing(isolate_env, monkeypatch):
+    tg = need("router.tg_daemon")
+    sent = []
+    phases = []
+    monkeypatch.setattr(
+        tg,
+        "get_running_sessions",
+        lambda: [{"session": "tg-silent", "prompt": "Let's test."}],
+    )
+    monkeypatch.setattr(tg, "capture_pane", lambda _s: "thinking generating files")
+    monkeypatch.setattr(
+        tg,
+        "_get_telemetry",
+        lambda _s: {
+            "sha": "abcd1234",
+            "last_role": "assistant",
+            "last_msg": "",
+            "assistant_turns": 1,
+            "mtime": 100.0,
+        },
+    )
+    monkeypatch.setattr(tg, "_notify_turn", lambda *_a, **_k: sent.append("ready") or True)
+
+    import router.notify as notify_mod
+
+    monkeypatch.setattr(notify_mod, "dedicated_topic_id", lambda _s: 1)
+    monkeypatch.setattr(
+        notify_mod,
+        "update_forum_topic_status",
+        lambda s, icon="", suffix="": phases.append(f"{icon} {suffix}"),
+    )
+    monkeypatch.setattr(
+        notify_mod,
+        "send_telegram",
+        lambda s, sha, txt, extra=None: sent.append((extra or {}, txt)),
+    )
+    actions = []
+    monkeypatch.setattr(notify_mod, "send_chat_action", lambda *_a, **_k: actions.append("type"))
+    state = {}
+    assert tg.watch_turns_once(now=100.0, idle_grace=2.5, state=state) == []
+    assert sent == []
+    assert phases[-1] == "⏳ Processing"
+    assert tg.watch_turns_once(now=106.0, idle_grace=2.5, state=state) == []
+    assert actions == ["type"]
+
+
+def test_working_posts_text_then_returns_to_processing(isolate_env, monkeypatch):
+    tg = need("router.tg_daemon")
+    sent = []
+    phases = []
+    last_msg = {"v": "Hypothesis: silent Working hid the plan. Post the text, then wait."}
+    monkeypatch.setattr(
+        tg,
+        "get_running_sessions",
+        lambda: [{"session": "tg-loop", "prompt": "Let's test."}],
+    )
+    monkeypatch.setattr(tg, "capture_pane", lambda _s: "thinking generating files")
+    monkeypatch.setattr(
+        tg,
+        "_get_telemetry",
+        lambda _s: {
+            "sha": "abcd1234",
+            "last_role": "assistant",
+            "last_msg": last_msg["v"],
+            "assistant_turns": 1,
+            "mtime": 100.0,
+        },
+    )
+    monkeypatch.setattr(tg, "_notify_turn", lambda *_a, **_k: sent.append("ready") or True)
+
+    import router.notify as notify_mod
+
+    monkeypatch.setattr(notify_mod, "dedicated_topic_id", lambda _s: 1)
+    monkeypatch.setattr(
+        notify_mod,
+        "update_forum_topic_status",
+        lambda s, icon="", suffix="": phases.append(f"{icon} {suffix}"),
+    )
+    monkeypatch.setattr(
+        notify_mod,
+        "send_telegram",
+        lambda s, sha, txt, extra=None: sent.append((extra or {}, txt)),
+    )
+    monkeypatch.setattr(notify_mod, "send_chat_action", lambda *_a, **_k: None)
+    state = {}
+    assert tg.watch_turns_once(now=100.0, idle_grace=2.5, state=state) == []
+    assert sent and sent[0][0].get("footer", "").startswith("💭 Pre-tool")
+    assert "Hypothesis" in sent[0][1]
+    assert phases[-1] == "💭 Pre-tool"
+
+    assert tg.watch_turns_once(now=101.0, idle_grace=2.5, state=state) == []
+    assert phases[-1] == "⏳ Processing"
+    assert sum(1 for item in sent if isinstance(item, tuple)) == 1
+    assert "ready" not in sent
 
 
 def test_context_aware_buttons_and_clean_headers(isolate_env):
@@ -446,3 +915,1053 @@ def test_s12_regression_bottom_up_strips_tool_diffs_and_keeps_conclusion(isolate
     assert "Edited prompt.txt" not in ans
     assert "ctrl+o to expand" not in ans
     assert "▎+" not in ans
+    assert "▎" not in ans
+
+
+def test_ignore_tool_caret_scrape_and_skip_empty_ready(isolate_env, monkeypatch):
+    tg = need("router.tg_daemon")
+    pane = """
+▎
+▎+ src/router/notify.py
+  → Add a follow-up                                             ctrl+c to stop
+"""
+    assert tg.extract_pane_answer(pane) == ""
+    assert tg.is_usable_turn_text("▎") is False
+    assert tg.is_usable_turn_text("ok") is False
+    assert tg.is_usable_turn_text("Answer okay") is True
+    assert tg.is_usable_turn_text("🟢 Ready · turn 71 · grok-4.6 · tg-message_edit · 5c8ba4c3") is False
+
+    notified_calls = []
+    monkeypatch.setattr(tg, "get_running_sessions", lambda: [{"session": "tg-caret", "prompt": "continue"}])
+    monkeypatch.setattr(tg, "capture_pane", lambda _s: pane)
+    monkeypatch.setattr(
+        tg,
+        "_get_telemetry",
+        lambda _s: {
+            "sha": "5c8ba4c3",
+            "last_role": "assistant",
+            "last_msg": "**Answer okay** — layout is what we wanted.",
+            "assistant_turns": 32,
+        },
+    )
+    monkeypatch.setattr(tg, "_notify_turn", lambda _s, tel: notified_calls.append(tel) or True)
+    monkeypatch.setattr(tg, "_mirror_user_prompt", lambda *_a, **_k: None)
+    state = {}
+    assert tg.watch_turns_once(now=100.0, idle_grace=2.5, state=state) == []
+    assert tg.watch_turns_once(now=103.0, idle_grace=2.5, state=state) == ["tg-caret"]
+    assert notified_calls[0]["last_msg"].startswith("**Answer okay**")
+
+    notified_calls.clear()
+    monkeypatch.setattr(
+        tg,
+        "_get_telemetry",
+        lambda _s: {"sha": "5c8ba4c3", "last_role": "assistant", "last_msg": "▎", "assistant_turns": 33},
+    )
+    state2 = {}
+    assert tg.watch_turns_once(now=100.0, idle_grace=2.5, state=state2) == []
+    assert tg.watch_turns_once(now=103.0, idle_grace=2.5, state=state2) == []
+    assert notified_calls == []
+
+
+def test_activity_summary_not_in_answer_and_transcript_wins(isolate_env, monkeypatch):
+    tg = need("router.tg_daemon")
+    pane = """
+Those ▎ cards are tool-diff chrome, not answers. I'll stop the watcher from notifying on that,
+and keep Ready messages only when there is real assistant text.
+
+  Read, grepped 4 files, 1 grep
+  … 2 earlier items hidden
+  → Add a follow-up                                             ctrl+c to stop
+"""
+    ans = tg.extract_pane_answer(pane)
+    assert "tool-diff chrome" in ans
+    assert "Read, grepped" not in ans
+    assert "earlier items hidden" not in ans
+
+    notified_calls = []
+    dirty_pane = pane
+    monkeypatch.setattr(tg, "get_running_sessions", lambda: [{"session": "tg-ans", "prompt": "continue"}])
+    monkeypatch.setattr(tg, "capture_pane", lambda _s: dirty_pane)
+    monkeypatch.setattr(
+        tg,
+        "_get_telemetry",
+        lambda _s: {
+            "sha": "5c8ba4c3",
+            "last_role": "assistant",
+            "last_msg": "That earlier test run failed because the noop path was too slow. It is already fixed.",
+            "assistant_turns": 46,
+        },
+    )
+    monkeypatch.setattr(tg, "_notify_turn", lambda _s, tel: notified_calls.append(tel) or True)
+    monkeypatch.setattr(tg, "_mirror_user_prompt", lambda *_a, **_k: None)
+    state = {}
+    assert tg.watch_turns_once(now=100.0, idle_grace=2.5, state=state) == []
+    assert tg.watch_turns_once(now=103.0, idle_grace=2.5, state=state) == ["tg-ans"]
+    sent = notified_calls[0]["last_msg"]
+    assert "already fixed" in sent
+    assert "tool-diff chrome" not in sent
+    assert "Read, grepped" not in sent
+    assert "earlier items hidden" not in sent
+
+
+def test_strip_tool_json_and_hud_not_ready(isolate_env):
+    notify = need("router.notify")
+    blob = (
+        "{'type': 'tool_use', 'name': 'Shell', 'input': {'command': 'echo hi'}}\n\n"
+        "Fleet is restarted. The next Ready card should match the session.\n\n"
+        "Grok 4.6 Medium · 57.6% · 3 files edited                                             Auto-review\n"
+        "~"
+    )
+    cleaned = notify.strip_tui_chrome_lines(blob)
+    assert "tool_use" not in cleaned
+    assert "Fleet is restarted" in cleaned
+    assert "Auto-review" not in cleaned
+    assert "files edited" not in cleaned
+    assert notify.is_usable_turn_text(cleaned) is True
+    assert notify.is_usable_turn_text(
+        "🟢 Ready · turn 71 · grok-4.6 · tg-message_edit · 5c8ba4c3"
+    ) is False
+    assert notify.is_usable_turn_text("Grok 4.6 Medium · 57.6% · 3 files edited") is False
+    assert notify.is_usable_turn_text("{'type': 'tool_use', 'name': 'Shell', 'input': {}}") is False
+
+
+def test_reader_drops_tool_use_from_last_msg(isolate_env, tmp_path):
+    reader = need("sessions.reader")
+    tool = {"type": "tool_use", "name": "Shell", "input": {"command": "ls"}}
+    assert reader.clean_text([tool, {"text": "Hello from the agent."}]) == "Hello from the agent."
+    assert reader._looks_like_tool_payload(str(tool)) is True
+
+
+def test_hud_progress_is_not_sent_as_working(isolate_env, monkeypatch):
+    tg = need("router.tg_daemon")
+    sent = []
+    pane = """
+doing work
+  Grok 4.6 Medium · 43.6% · 3 files edited                      Run Everything
+  ~
+"""
+    monkeypatch.setattr(
+        tg,
+        "get_running_sessions",
+        lambda: [{"session": "tg-hud", "prompt": "fix notify"}],
+    )
+    monkeypatch.setattr(tg, "capture_pane", lambda _s: pane)
+    monkeypatch.setattr(
+        tg,
+        "_get_telemetry",
+        lambda _s: {
+            "sha": "abcd1234",
+            "last_role": "assistant",
+            "last_msg": "",
+            "assistant_turns": 1,
+            "mtime": 100.0,
+        },
+    )
+    monkeypatch.setattr(tg, "_notify_turn", lambda *_a, **_k: True)
+    import router.notify as notify_mod
+
+    monkeypatch.setattr(notify_mod, "dedicated_topic_id", lambda _s: 1)
+    monkeypatch.setattr(notify_mod, "update_forum_topic_status", lambda *_a, **_k: True)
+    monkeypatch.setattr(
+        notify_mod,
+        "send_telegram",
+        lambda s, sha, txt, extra=None: sent.append((extra or {}, txt)) or True,
+    )
+    monkeypatch.setattr(notify_mod, "send_chat_action", lambda *_a, **_k: None)
+    assert tg.watch_turns_once(now=100.0, idle_grace=2.5, state={}) == []
+    assert sent == []
+
+
+def test_wi18_message_first_and_no_redundant_header_in_topic(isolate_env, monkeypatch):
+    notify = need("router.notify")
+    # Inside a forum topic (in_topic=True), header must be empty (no redundant session name)
+    assert notify.format_telegram_header("tg-cheap-123", "abcd1234", mode="turn", in_topic=True) == ""
+    assert notify.format_telegram_header("tg-cheap-123", "abcd1234", mode="turn", in_topic=False) == ""
+    # Message-first formatter puts answer at index 0 and status footer at the end
+    formatted = notify.format_turn_message_first(
+        "Here is the primary finding.",
+        "🟢 Ready for input (Turn #1) · auto",
+        header="",
+    )
+    assert formatted.startswith("Here is the primary finding.")
+    assert formatted.endswith("🟢 Ready for input (Turn #1) · auto")
+
+    # Verify user turn mirroring sends '👤 <prompt>' once and deduplicates
+    sent = []
+    monkeypatch.setattr(notify, "send_telegram", lambda s, sha, txt, extra=None: sent.append((s, txt, extra)) or True)
+    assert notify.mirror_user_turn_if_needed("sess-1", "explain router.py", sha="12345678") is True
+    assert len(sent) == 1
+    assert sent[0][1] == "👤 explain router.py"
+    # Second call with same user prompt is suppressed
+    assert notify.mirror_user_turn_if_needed("sess-1", "explain router.py", sha="12345678") is False
+    # If typed directly in Telegram (skip_text matches), it is suppressed
+    assert notify.mirror_user_turn_if_needed("sess-1", "next question", sha="12345678", skip_text="next question") is False
+
+
+def test_chunk_text_splits_and_caps_utf16(isolate_env):
+    notify = need("router.notify")
+    chunk = notify._chunk_text
+    assert chunk("short") == ["short"]
+
+    lines = [f"line-{i:02d} " + ("x" * 80) for i in range(20)]
+    parts = chunk("\n".join(lines), max_chars=400)
+    assert len(parts) >= 2
+    assert all(notify._utf16_len(p) <= 400 for p in parts)
+    assert "line-00" in parts[0]
+
+    huge = "\n".join(f"{i:04d} " + ("y" * 200) for i in range(80))
+    capped = chunk(huge, max_chars=300)
+    assert len(capped) == 4
+    assert "middle chunks omitted" in capped[1]
+
+    grin = "😀" * 10
+    assert notify._utf16_len(grin) == 20
+    emoji_parts = chunk(grin, max_chars=6)
+    assert all(notify._utf16_len(p) <= 6 for p in emoji_parts)
+
+
+def test_mirror_retries_when_send_fails(isolate_env, monkeypatch):
+    notify = need("router.notify")
+    attempts: List[str] = []
+
+    def flaky(_s, _sha, txt, extra=None):
+        attempts.append(txt)
+        return len(attempts) >= 2
+
+    monkeypatch.setattr(notify, "send_telegram", flaky)
+    assert notify.mirror_user_turn_if_needed("sess-1", "do the thing") is False
+    assert attempts == ["👤 do the thing"]
+    assert notify.mirror_user_turn_if_needed("sess-1", "do the thing") is True
+    assert attempts == ["👤 do the thing", "👤 do the thing"]
+    assert notify.mirror_user_turn_if_needed("sess-1", "do the thing") is False
+    assert len(attempts) == 2
+
+
+def test_react_to_message_payload(isolate_env, monkeypatch):
+    notify = need("router.notify")
+    server, base, records = _start_recording_server()
+    try:
+        monkeypatch.setenv("ATOOLS_TG_BOT_TOKEN", "tok123")
+        monkeypatch.setenv("ATOOLS_TG_CHAT_ID", "424242")
+        _redirect_telegram_posts(notify, base, monkeypatch)
+        assert notify.react_to_message(99, emoji="🔥") is True
+        deadline = time.time() + 2.0
+        while not records and time.time() < deadline:
+            time.sleep(0.01)
+        assert records
+        payload = records[0]["json"]
+        assert "setMessageReaction" in records[0]["path"]
+        assert payload["message_id"] == 99
+        assert str(payload.get("chat_id")) == "424242"
+        assert payload["reaction"] == [{"type": "emoji", "emoji": "🔥"}]
+    finally:
+        server.shutdown()
+        server.server_close()
+
+
+def test_shared_topic_has_no_bracket_header(isolate_env, monkeypatch):
+    notify = need("router.notify")
+    tg = need("router.tg_daemon")
+    server, base, records = _start_recording_server()
+    try:
+        monkeypatch.setenv("ATOOLS_TG_BOT_TOKEN", "tok123")
+        monkeypatch.setenv("ATOOLS_TG_CHAT_ID", "424242")
+        _redirect_telegram_posts(notify, base, monkeypatch)
+        monkeypatch.setattr(notify, "get_or_create_forum_topic", lambda *_a, **_k: 555)
+        ok = notify.send_telegram(
+            "my-sess",
+            "abcd1234",
+            "**Headers:** use `code`",
+            extra={"mode": "turn", "footer": "🟢 Ready · turn 1 · my-sess · abcd1234"},
+        )
+        assert ok is True
+        payload = records[0]["json"]
+        text = payload.get("text") or ""
+        assert "[my-sess | abcd1234]" not in text
+        assert "Turn complete" not in text
+        assert "<b>Headers:</b>" in text
+        assert "<code>code</code>" in text
+        assert payload.get("parse_mode") == "HTML"
+        assert payload.get("message_thread_id") == 555
+        assert tg.parse_session_sha_header(text) == ("my-sess", "abcd1234")
+    finally:
+        server.shutdown()
+        server.server_close()
+
+
+def test_dedicated_topic_omits_header(isolate_env, monkeypatch):
+    notify = need("router.notify")
+    isolate_env["sess"].joinpath("my-sess.tg_topic").write_text("777\n", encoding="utf-8")
+    server, base, records = _start_recording_server()
+    try:
+        monkeypatch.setenv("ATOOLS_TG_BOT_TOKEN", "tok123")
+        monkeypatch.setenv("ATOOLS_TG_CHAT_ID", "424242")
+        _redirect_telegram_posts(notify, base, monkeypatch)
+        ok = notify.send_telegram("my-sess", "abcd1234", "turn body here", extra={"mode": "turn"})
+        assert ok is True
+        payload = records[0]["json"]
+        text = payload.get("text") or ""
+        assert "[my-sess" not in text
+        assert "turn body here" in text
+        assert payload.get("message_thread_id") == 777
+    finally:
+        server.shutdown()
+        server.server_close()
+
+
+def test_working_status_stays_in_dedicated_topic(isolate_env, monkeypatch):
+    notify = need("router.notify")
+    isolate_env["sess"].joinpath("my-sess.tg_topic").write_text("777\n", encoding="utf-8")
+    server, base, records = _start_recording_server()
+    try:
+        monkeypatch.setenv("ATOOLS_TG_BOT_TOKEN", "tok123")
+        monkeypatch.setenv("ATOOLS_TG_CHAT_ID", "424242")
+        _redirect_telegram_posts(notify, base, monkeypatch)
+        ok = notify.send_telegram(
+            "my-sess",
+            "abcd1234",
+            "Hypothesis: trip plan then itinerary.",
+            extra={"mode": "none", "footer": "🏃‍♀️ Working"},
+        )
+        assert ok is True
+        payload = records[0]["json"]
+        assert payload.get("message_thread_id") == 777
+        assert "Hypothesis" in (payload.get("text") or "")
+    finally:
+        server.shutdown()
+        server.server_close()
+
+
+def test_session_send_does_not_fall_back_to_general(isolate_env, monkeypatch):
+    notify = need("router.notify")
+    monkeypatch.setenv("ATOOLS_TG_BOT_TOKEN", "tok123")
+    monkeypatch.setenv("ATOOLS_TG_CHAT_ID", "424242")
+    monkeypatch.setattr(notify, "get_or_create_forum_topic", lambda *_a, **_k: None)
+    posted = []
+    monkeypatch.setattr(notify, "_post", lambda *a, **k: posted.append(a) or b'{"ok":true}')
+    assert notify.send_telegram("my-sess", "abcd", "body", extra={"mode": "status"}) is False
+    assert posted == []
+
+
+def test_failed_ready_does_not_stamp(isolate_env, monkeypatch):
+    notify = need("router.notify")
+    monkeypatch.setenv("ATOOLS_TG_BOT_TOKEN", "tok123")
+    monkeypatch.setenv("ATOOLS_TG_CHAT_ID", "424242")
+    monkeypatch.setattr(notify, "send_telegram", lambda *_a, **_k: False)
+    telemetry = {"sha": "deadbeef", "assistant_turns": 1, "last_msg": "ready body here"}
+    assert notify.notify_turn_ready("agent-a", telemetry) is False
+    assert not isolate_env["sess"].joinpath("agent-a.turn_stamp").exists()
+
+
+def test_auto_review_posts_working_in_topic(isolate_env, monkeypatch):
+    tg = need("router.tg_daemon")
+    sent = []
+    monkeypatch.setattr(
+        tg,
+        "get_running_sessions",
+        lambda: [{"session": "tg-perm", "prompt": "Test trip"}],
+    )
+    monkeypatch.setattr(
+        tg,
+        "capture_pane",
+        lambda _s: "Waiting for approval\nAllow this tool?\nWebSearch",
+    )
+    monkeypatch.setattr(
+        tg,
+        "_get_telemetry",
+        lambda _s: {
+            "sha": "abcd1234",
+            "last_role": "assistant",
+            "last_msg": "",
+            "assistant_turns": 1,
+            "user_turns": 1,
+            "latest_pending_tool_id": "call_ws_wait",
+            "mtime": 100.0,
+        },
+    )
+    monkeypatch.setattr(tg, "_notify_turn", lambda *_a, **_k: True)
+
+    import router.notify as notify_mod
+
+    monkeypatch.setattr(notify_mod, "dedicated_topic_id", lambda _s: 1)
+    monkeypatch.setattr(notify_mod, "update_forum_topic_status", lambda *_a, **_k: True)
+    monkeypatch.setattr(
+        notify_mod,
+        "send_telegram",
+        lambda s, sha, txt, extra=None: sent.append((extra or {}, txt)) or True,
+    )
+    monkeypatch.setattr(notify_mod, "send_chat_action", lambda *_a, **_k: None)
+    assert tg.watch_turns_once(now=100.0, idle_grace=2.5, state={}) == []
+    assert sent
+    assert "permission prompt" in sent[0][1]
+    assert sent[0][0].get("footer", "").startswith("🔐 Approval")
+    outbox = isolate_env["sess"].joinpath("tg-perm.outbox").read_text(encoding="utf-8")
+    assert "approval:abcd1234:call_ws_wait" in outbox
+
+
+def test_user_rejected_search_notifies_on_idle_pane(isolate_env, monkeypatch):
+    tg = need("router.tg_daemon")
+    sent = []
+    pane = """
+  Plan: four days in Melbourne, base in the CBD.
+
+    WebSearch Melbourne 4 day itinerary Great Ocean Road 2026 laneways User Rejected
+
+  Day 1. Flinders Street, Hosier Lane, NGV.
+
+→ Add a follow-up                                             ctrl+c to stop
+"""
+    monkeypatch.setattr(
+        tg,
+        "get_running_sessions",
+        lambda: [{"session": "tg-reject", "prompt": "Another trip idea, this time in Australia."}],
+    )
+    monkeypatch.setattr(tg, "capture_pane", lambda _s: pane)
+    monkeypatch.setattr(
+        tg,
+        "_get_telemetry",
+        lambda _s: {
+            "sha": "abcd1234",
+            "last_role": "assistant",
+            "last_msg": "Plan: four days in Melbourne, base in the CBD.",
+            "assistant_turns": 2,
+            "user_turns": 1,
+            "approval_events": [
+                {"id": "call_ws_1", "tool": "WebSearch", "kind": "rejected"}
+            ],
+            "mtime": 90.0,
+        },
+    )
+    monkeypatch.setattr(tg, "_notify_turn", lambda *_a, **_k: True)
+
+    import router.notify as notify_mod
+
+    monkeypatch.setattr(notify_mod, "dedicated_topic_id", lambda _s: 1)
+    monkeypatch.setattr(notify_mod, "update_forum_topic_status", lambda *_a, **_k: True)
+    monkeypatch.setattr(
+        notify_mod,
+        "send_telegram",
+        lambda s, sha, txt, extra=None: sent.append((extra or {}, txt)) or True,
+    )
+    monkeypatch.setattr(notify_mod, "send_chat_action", lambda *_a, **_k: None)
+    assert tg.watch_turns_once(now=100.0, idle_grace=2.5, state={}) == []
+    assert sent
+    assert sent[0][0].get("footer", "").startswith("🔐 Approval")
+    assert "WebSearch" in sent[0][1]
+    assert "rejected" in sent[0][1].lower()
+
+
+def test_forum_thread_routes_without_header(isolate_env, monkeypatch):
+    tg = need("router.tg_daemon")
+    isolate_env["sess"].joinpath("live-sess.tg_topic").write_text("42\n", encoding="utf-8")
+    injected: List[Tuple[str, str]] = []
+    monkeypatch.setattr(tg, "inject_live_reply", lambda s, t: injected.append((s, t)) or True)
+    monkeypatch.setattr(tg, "list_active_tmux_sessions", lambda: ["live-sess"])
+    monkeypatch.setattr(tg, "tmux_session_attached", lambda _s: False)
+    monkeypatch.setattr(tg, "capture_pane", lambda _s: "")
+    monkeypatch.setattr(tg, "_get_telemetry", lambda _s: {"sha": "abcd1234"})
+    update = {
+        "message": {
+            "chat": {"id": 99},
+            "message_id": 12,
+            "message_thread_id": 42,
+            "text": "continue from the topic",
+        }
+    }
+    assert tg.route_telegram_update(update) == "live"
+    assert injected == [("live-sess", "continue from the topic")]
+
+
+def test_resume_does_not_mirror_original_prompt(isolate_env, monkeypatch):
+    tg = need("router.tg_daemon")
+    mirrored: List[str] = []
+    monkeypatch.setattr(
+        tg,
+        "_mirror_user_prompt",
+        lambda _s, u, sha="", skip_text=None: mirrored.append(u),
+    )
+    monkeypatch.setattr(tg, "capture_pane", lambda _s: "")
+    monkeypatch.setattr(
+        tg,
+        "_get_telemetry",
+        lambda _s: {"sha": "abcd1234", "last_role": "user", "last_msg": None},
+    )
+    monkeypatch.setattr(tg, "_notify_turn", lambda _s, _tel: True)
+
+    monkeypatch.setattr(
+        tg,
+        "get_running_sessions",
+        lambda: [
+            {
+                "session": "resume-abcd",
+                "prompt": "original launch prompt",
+                "resumed_from": "full-id-here",
+                "followup": "please continue",
+            }
+        ],
+    )
+    tg.watch_turns_once(now=100.0, idle_grace=2.5, state={})
+    assert mirrored == []
+
+    monkeypatch.setattr(
+        tg,
+        "get_running_sessions",
+        lambda: [
+            {
+                "session": "resume-abcd",
+                "prompt": "original launch prompt",
+                "resumed_from": "full-id-here",
+                "followup": "",
+            }
+        ],
+    )
+    tg.watch_turns_once(now=100.0, idle_grace=2.5, state={})
+    assert mirrored == []
+
+
+def test_markdown_to_telegram_html_and_legacy_strip(isolate_env):
+    notify = need("router.notify")
+    html = notify.markdown_to_telegram_html("**Headers:** and `code` and [docs](https://example.com)")
+    assert "<b>Headers:</b>" in html
+    assert "<code>code</code>" in html
+    assert '<a href="https://example.com">docs</a>' in html
+    stripped = notify._strip_legacy_turn_chrome(
+        "[tg-message_edit | 5c8ba4c3]\n\n🟢 Turn complete — swipe-reply to continue:\n\nThe review items"
+    )
+    assert stripped == "The review items"
+    assert "Turn complete" not in stripped
+    assert "[" not in stripped
+
+
+def test_ready_body_is_final_jsonl_bubble_not_pane(isolate_env, monkeypatch):
+    tg = need("router.tg_daemon")
+    pane_plain = """
+Headers: omitted only when a per-session topic exists
+→ Test
+→ Add a follow-up                                             ctrl+c to stop
+"""
+    notified_calls = []
+    monkeypatch.setattr(tg, "get_running_sessions", lambda: [{"session": "tg-md-1", "prompt": "review"}])
+    monkeypatch.setattr(tg, "capture_pane", lambda _s: pane_plain)
+    monkeypatch.setattr(
+        tg,
+        "_get_telemetry",
+        lambda _s: {
+            "sha": "5c8ba4c3",
+            "last_role": "assistant",
+            "last_msg": "Headers: omitted only when a per-session topic exists",
+            "turn_bubbles": [
+                "Intro the user does not see on the VPS.",
+                "Headers: omitted only when a per-session topic exists",
+            ],
+            "assistant_turns": 2,
+            "user_turns": 1,
+        },
+    )
+    monkeypatch.setattr(tg, "_notify_turn", lambda _s, tel: notified_calls.append(tel) or True)
+    monkeypatch.setattr(tg, "_mirror_user_prompt", lambda *_a, **_k: None)
+    state = {}
+    assert tg.watch_turns_once(now=100.0, idle_grace=2.5, state=state) == []
+    assert tg.watch_turns_once(now=103.0, idle_grace=2.5, state=state) == ["tg-md-1"]
+    sent = notified_calls[0]["last_msg"]
+    assert sent.startswith("Headers: omitted")
+    assert "Intro the user does not see" not in sent
+    assert "→ Test" not in sent
+
+
+def test_extract_stops_at_current_prompt_and_skips_echo(isolate_env, monkeypatch):
+    tg = need("router.tg_daemon")
+    pane = """
+Previous user dump about turn 33 and ▎ cards
+Those ▎ cards are tool-diff chrome, not answers.
+
+workflow
+→ Add a follow-up                                             ctrl+c to stop
+"""
+    assert tg.extract_pane_answer(pane, prompt="workflow") == ""
+    pane2 = """
+Older chained prompt that must not appear
+workflow
+The actual assistant reply for this turn only.
+→ Add a follow-up                                             ctrl+c to stop
+"""
+    ans = tg.extract_pane_answer(pane2, prompt="workflow")
+    assert ans == "The actual assistant reply for this turn only."
+    assert "Older chained" not in ans
+    assert tg._is_prompt_echo("workflow", "workflow") is True
+
+    notified_calls = []
+    monkeypatch.setattr(tg, "get_running_sessions", lambda: [{"session": "tg-echo", "prompt": "workflow"}])
+    monkeypatch.setattr(tg, "capture_pane", lambda _s: pane)
+    monkeypatch.setattr(
+        tg,
+        "_get_telemetry",
+        lambda _s: {"sha": "5c8ba4c3", "last_role": "assistant", "last_msg": "workflow", "assistant_turns": 71},
+    )
+    monkeypatch.setattr(tg, "_notify_turn", lambda _s, tel: notified_calls.append(tel) or True)
+    state = {"tg-echo": {"last_tg_user_prompt": "workflow", "await_assistant": True}}
+    assert tg.watch_turns_once(now=100.0, idle_grace=2.5, state=state) == []
+    assert tg.watch_turns_once(now=103.0, idle_grace=2.5, state=state) == []
+    assert notified_calls == []
+
+
+def test_leftover_user_rejected_pane_without_jsonl_does_not_emit_approval(isolate_env, monkeypatch):
+    tg = need("router.tg_daemon")
+    sent = []
+    pane = """
+    WebSearch leftover query User Rejected
+
+→ Add a follow-up                                             ctrl+c to stop
+"""
+    monkeypatch.setattr(
+        tg,
+        "get_running_sessions",
+        lambda: [{"session": "tg-no-jsonl-rej", "prompt": "continue"}],
+    )
+    monkeypatch.setattr(tg, "capture_pane", lambda _s: pane)
+    monkeypatch.setattr(
+        tg,
+        "_get_telemetry",
+        lambda _s: {
+            "sha": "abcd1234",
+            "last_role": "assistant",
+            "last_msg": "Here is the final answer for this turn.",
+            "turn_bubbles": ["Here is the final answer for this turn."],
+            "assistant_turns": 1,
+            "user_turns": 2,
+            "approval_events": [],
+            "mtime": 90.0,
+        },
+    )
+    monkeypatch.setattr(tg, "_notify_turn", lambda *_a, **_k: True)
+    import router.notify as notify_mod
+
+    monkeypatch.setattr(notify_mod, "dedicated_topic_id", lambda _s: 1)
+    monkeypatch.setattr(notify_mod, "update_forum_topic_status", lambda *_a, **_k: True)
+    monkeypatch.setattr(
+        notify_mod,
+        "send_telegram",
+        lambda s, sha, txt, extra=None: sent.append((extra or {}, txt)) or True,
+    )
+    monkeypatch.setattr(notify_mod, "send_chat_action", lambda *_a, **_k: None)
+    assert tg.watch_turns_once(now=100.0, idle_grace=2.5, state={}) == []
+    assert not any(
+        isinstance(item, tuple) and str((item[0] or {}).get("footer") or "").startswith("🔐 Approval")
+        for item in sent
+    )
+
+
+def test_approval_keyed_by_jsonl_tool_id_survives_restart_and_wording(isolate_env, monkeypatch):
+    tg = need("router.tg_daemon")
+    sent = []
+    tel = {
+        "sha": "abcd1234",
+        "last_role": "assistant",
+        "last_msg": "",
+        "assistant_turns": 1,
+        "user_turns": 3,
+        "approval_events": [{"id": "toolu_stable", "tool": "WebSearch", "kind": "rejected"}],
+        "mtime": 100.0,
+    }
+    monkeypatch.setattr(
+        tg, "get_running_sessions", lambda: [{"session": "tg-appr", "prompt": "go"}]
+    )
+    monkeypatch.setattr(tg, "capture_pane", lambda _s: "thinking generating files")
+    monkeypatch.setattr(tg, "_get_telemetry", lambda _s: dict(tel))
+    monkeypatch.setattr(tg, "_notify_turn", lambda *_a, **_k: True)
+    import router.notify as notify_mod
+
+    monkeypatch.setattr(notify_mod, "dedicated_topic_id", lambda _s: 1)
+    monkeypatch.setattr(notify_mod, "update_forum_topic_status", lambda *_a, **_k: True)
+    monkeypatch.setattr(
+        notify_mod,
+        "send_telegram",
+        lambda s, sha, txt, extra=None: sent.append(txt) or True,
+    )
+    monkeypatch.setattr(notify_mod, "send_chat_action", lambda *_a, **_k: None)
+    assert tg.watch_turns_once(now=100.0, idle_grace=2.5, state={}) == []
+    assert sent
+    outbox = isolate_env["sess"].joinpath("tg-appr.outbox").read_text(encoding="utf-8")
+    assert "approval:abcd1234:toolu_stable" in outbox
+    first = len(sent)
+    tel["approval_events"] = [
+        {"id": "toolu_stable", "tool": "WebSearch", "kind": "rejected"}
+    ]
+    assert tg.watch_turns_once(now=101.0, idle_grace=2.5, state={}) == []
+    assert len(sent) == first
+
+
+def test_multi_bubble_pretool_then_ready_final_only(isolate_env, monkeypatch):
+    tg = need("router.tg_daemon")
+    sent = []
+    notified = []
+    tel = {
+        "sha": "abcd1234",
+        "last_role": "assistant",
+        "last_msg": "Here is the final answer.",
+        "turn_bubbles": ["I will check files...", "Here is the final answer."],
+        "assistant_turns": 2,
+        "user_turns": 1,
+        "mtime": 50.0,
+    }
+    monkeypatch.setattr(
+        tg, "get_running_sessions", lambda: [{"session": "tg-bubbles", "prompt": "do it"}]
+    )
+    monkeypatch.setattr(tg, "capture_pane", lambda _s: "thinking generating files")
+    monkeypatch.setattr(tg, "_get_telemetry", lambda _s: dict(tel))
+    monkeypatch.setattr(tg, "_notify_turn", lambda _s, t: notified.append(t) or True)
+    import router.notify as notify_mod
+
+    monkeypatch.setattr(notify_mod, "dedicated_topic_id", lambda _s: 1)
+    monkeypatch.setattr(notify_mod, "update_forum_topic_status", lambda *_a, **_k: True)
+    monkeypatch.setattr(
+        notify_mod,
+        "send_telegram",
+        lambda s, sha, txt, extra=None: sent.append((extra or {}, txt)) or True,
+    )
+    monkeypatch.setattr(notify_mod, "send_chat_action", lambda *_a, **_k: None)
+    state = {}
+    assert tg.watch_turns_once(now=100.0, idle_grace=2.5, state=state) == []
+    assert not any(
+        isinstance(item, tuple) and str((item[0] or {}).get("footer") or "").startswith("💭 Pre-tool")
+        for item in sent
+    )
+    assert not any(str((i[0] or {}).get("footer") or "").startswith("🟢") for i in sent)
+
+    idle_pane = "Here is the final answer.\n→ Add a follow-up\n"
+    monkeypatch.setattr(tg, "capture_pane", lambda _s: idle_pane)
+    tel["mtime"] = 90.0
+    assert tg.watch_turns_once(now=103.0, idle_grace=2.5, state=state) == []
+    assert tg.watch_turns_once(now=106.0, idle_grace=2.5, state=state) == ["tg-bubbles"]
+    assert notified[0]["last_msg"] == "Here is the final answer."
+    assert "I will check files" not in notified[0]["last_msg"]
+
+
+def test_outbox_survives_empty_watch_state_restart(isolate_env, monkeypatch):
+    tg = need("router.tg_daemon")
+    notify = need("router.notify")
+    sent = []
+    bubbles0 = "I will check files first then answer."
+    final = "Here is the final answer after tools."
+    tel = {
+        "sha": "abcd1234",
+        "last_role": "assistant",
+        "last_msg": final,
+        "turn_bubbles": [bubbles0, final],
+        "assistant_turns": 2,
+        "user_turns": 4,
+        "approval_events": [{"id": "call_9", "tool": "Shell", "kind": "rejected"}],
+        "mtime": 50.0,
+    }
+    monkeypatch.setattr(
+        tg, "get_running_sessions", lambda: [{"session": "tg-restart", "prompt": "do it"}]
+    )
+    monkeypatch.setattr(tg, "capture_pane", lambda _s: "thinking generating files")
+    monkeypatch.setattr(tg, "_get_telemetry", lambda _s: dict(tel))
+
+    def fake_notify(session, telemetry):
+        sent.append(("ready", telemetry.get("last_msg")))
+        notify.outbox_record(
+            session,
+            notify.ready_outbox_id(telemetry),
+        )
+        return True
+
+    monkeypatch.setattr(tg, "_notify_turn", fake_notify)
+    monkeypatch.setattr(notify, "dedicated_topic_id", lambda _s: 1)
+    monkeypatch.setattr(notify, "update_forum_topic_status", lambda *_a, **_k: True)
+    monkeypatch.setattr(
+        notify,
+        "send_telegram",
+        lambda s, sha, txt, extra=None: sent.append((extra or {}, txt)) or True,
+    )
+    monkeypatch.setattr(notify, "send_chat_action", lambda *_a, **_k: None)
+
+    state = {}
+    assert tg.watch_turns_once(now=100.0, idle_grace=2.5, state=state) == []
+    idle_pane = f"{final}\n→ Add a follow-up\n"
+    monkeypatch.setattr(tg, "capture_pane", lambda _s: idle_pane)
+    tel["mtime"] = 90.0
+    assert tg.watch_turns_once(now=104.0, idle_grace=2.5, state=state) == []
+    assert tg.watch_turns_once(now=108.0, idle_grace=2.5, state=state) == ["tg-restart"]
+    outbox_text = isolate_env["sess"].joinpath("tg-restart.outbox").read_text(encoding="utf-8")
+    assert "approval:abcd1234:call_9" in outbox_text
+    assert "ready:" in outbox_text
+    before = len(sent)
+    assert tg.watch_turns_once(now=200.0, idle_grace=2.5, state={}) == []
+    assert len(sent) == before
+
+
+def test_topic_green_only_after_successful_telegram_ready(isolate_env, monkeypatch):
+    notify = need("router.notify")
+    phases = []
+    monkeypatch.setenv("ATOOLS_TG_BOT_TOKEN", "tok123")
+    monkeypatch.setenv("ATOOLS_TG_CHAT_ID", "424242")
+    isolate_env["sess"].joinpath("agent-g.tg_topic").write_text("7\n", encoding="utf-8")
+    telemetry = {
+        "sha": "deadbeef",
+        "assistant_turns": 1,
+        "user_turns": 1,
+        "last_msg": "Final ready body for the topic icon.",
+        "turn_bubbles": ["Final ready body for the topic icon."],
+    }
+    monkeypatch.setattr(notify, "send_telegram", lambda *_a, **_k: False)
+    monkeypatch.setattr(
+        notify,
+        "update_forum_topic_status",
+        lambda s, icon="", suffix="", cfg=None: phases.append(f"{icon} {suffix}") or True,
+    )
+    assert notify.notify_turn_ready("agent-g", telemetry) is False
+    assert phases == []
+    assert not isolate_env["sess"].joinpath("agent-g.turn_stamp").exists()
+
+    monkeypatch.setattr(notify, "send_telegram", lambda *_a, **_k: True)
+    assert notify.notify_turn_ready("agent-g", telemetry) is True
+    assert phases == ["🟢 ready"]
+    assert isolate_env["sess"].joinpath("agent-g.outbox").is_file()
+
+    tg = need("router.tg_daemon")
+    busy_phases = []
+    monkeypatch.setattr(
+        tg, "get_running_sessions", lambda: [{"session": "agent-g", "prompt": "go"}]
+    )
+    monkeypatch.setattr(tg, "capture_pane", lambda _s: "thinking generating files")
+    monkeypatch.setattr(
+        tg,
+        "_get_telemetry",
+        lambda _s: {
+            "sha": "deadbeef",
+            "last_role": "assistant",
+            "last_msg": "pre-tool sentence about the approach going forward.",
+            "turn_bubbles": ["pre-tool sentence about the approach going forward."],
+            "assistant_turns": 1,
+            "user_turns": 2,
+            "mtime": 100.0,
+        },
+    )
+    monkeypatch.setattr(tg, "_notify_turn", lambda *_a, **_k: True)
+    monkeypatch.setattr(notify, "dedicated_topic_id", lambda _s: 7)
+    monkeypatch.setattr(
+        notify,
+        "update_forum_topic_status",
+        lambda s, icon="", suffix="", cfg=None: busy_phases.append(f"{icon} {suffix}") or True,
+    )
+    monkeypatch.setattr(notify, "send_telegram", lambda *_a, **_k: True)
+    monkeypatch.setattr(notify, "send_chat_action", lambda *_a, **_k: None)
+    tg.watch_turns_once(now=100.0, idle_grace=2.5, state={})
+    assert "🟢 ready" not in busy_phases
+
+
+def test_reader_last_msg_is_final_bubble_and_approval_from_jsonl(isolate_env, tmp_path, monkeypatch):
+    reader = need("sessions.reader")
+    transcript = tmp_path / "abc12345deadbeef" / "transcript.jsonl"
+    transcript.parent.mkdir()
+    rows = [
+        {"role": "user", "content": "please inspect the files now"},
+        {"role": "assistant", "content": "I will check files..."},
+        {
+            "role": "assistant",
+            "content": [
+                {
+                    "type": "tool_use",
+                    "id": "toolu_1",
+                    "name": "WebSearch",
+                    "input": {"query": "x"},
+                }
+            ],
+        },
+        {
+            "role": "tool",
+            "type": "tool_result",
+            "tool_use_id": "toolu_1",
+            "is_error": True,
+            "content": "User rejected this tool",
+        },
+        {"role": "assistant", "content": "Here is the final answer."},
+    ]
+    transcript.write_text("\n".join(json.dumps(r) for r in rows) + "\n", encoding="utf-8")
+    monkeypatch.setattr(
+        reader, "_resolve_session_transcript", lambda _n: (str(transcript), "abc12345deadbeef")
+    )
+    tel = reader.get_session_turn_telemetry("sess")
+    assert tel["turn_bubbles"] == ["I will check files...", "Here is the final answer."]
+    assert tel["last_msg"] == "Here is the final answer."
+    assert tel["turn_id"] == "u1"
+    assert tel["approval_events"] == [
+        {"id": "toolu_1", "tool": "WebSearch", "kind": "rejected"}
+    ]
+
+
+def test_pane_with_followup_arrow_and_spinner_is_not_idle(isolate_env):
+    tg = need("router.tg_daemon")
+    spinner_pane = """
+  Sketching the itinerary.
+
+  ⠋ thinking
+
+→ Add a follow-up                                             ctrl+c to stop
+"""
+    working_pane = """
+  Sketching the itinerary.
+
+  working on files
+
+→ Add a follow-up                                             ctrl+c to stop
+"""
+    assert tg.pane_looks_idle_at_followup(spinner_pane) is False
+    assert tg.pane_looks_idle_at_followup(working_pane) is False
+
+
+def test_pane_approval_phrase_without_pending_jsonl_tool_is_ignored(isolate_env, monkeypatch):
+    tg = need("router.tg_daemon")
+    sent = []
+    pane = """
+Waiting for approval
+Allow this tool?
+WebSearch leftover with no JSONL tool id
+
+→ Add a follow-up                                             ctrl+c to stop
+"""
+    monkeypatch.setattr(
+        tg,
+        "get_running_sessions",
+        lambda: [{"session": "tg-no-pending", "prompt": "continue"}],
+    )
+    monkeypatch.setattr(tg, "capture_pane", lambda _s: pane)
+    monkeypatch.setattr(
+        tg,
+        "_get_telemetry",
+        lambda _s: {
+            "sha": "abcd1234",
+            "last_role": "assistant",
+            "last_msg": "Here is the final answer for this turn.",
+            "turn_bubbles": ["Here is the final answer for this turn."],
+            "assistant_turns": 1,
+            "user_turns": 2,
+            "latest_pending_tool_id": None,
+            "approval_events": [],
+            "mtime": 90.0,
+        },
+    )
+    monkeypatch.setattr(tg, "_notify_turn", lambda *_a, **_k: True)
+    import router.notify as notify_mod
+
+    monkeypatch.setattr(notify_mod, "dedicated_topic_id", lambda _s: 1)
+    monkeypatch.setattr(notify_mod, "update_forum_topic_status", lambda *_a, **_k: True)
+    monkeypatch.setattr(
+        notify_mod,
+        "send_telegram",
+        lambda s, sha, txt, extra=None: sent.append((extra or {}, txt)) or True,
+    )
+    monkeypatch.setattr(notify_mod, "send_chat_action", lambda *_a, **_k: None)
+    assert tg.watch_turns_once(now=100.0, idle_grace=2.5, state={}) == []
+    assert not any(
+        isinstance(item, tuple) and str((item[0] or {}).get("footer") or "").startswith("🔐 Approval")
+        for item in sent
+    )
+
+
+def test_second_bubble_prefix_growth_emits_draft_and_late_tick_skips_stale_pretool(
+    isolate_env, monkeypatch
+):
+    tg = need("router.tg_daemon")
+    sent = []
+    bubbles = [
+        "I'll pick a new city, outline a short plan, then research a compact itinerary.",
+        "Plan: four days in Marrakech.",
+    ]
+    tel = {
+        "sha": "abcd1234",
+        "last_role": "assistant",
+        "last_msg": bubbles[-1],
+        "turn_bubbles": bubbles,
+        "assistant_turns": 2,
+        "user_turns": 1,
+        "mtime": 100.0,
+    }
+    monkeypatch.setattr(
+        tg,
+        "get_running_sessions",
+        lambda: [{"session": "tg-bub-draft", "prompt": "Test another trip idea"}],
+    )
+    monkeypatch.setattr(tg, "capture_pane", lambda _s: "thinking generating files")
+    monkeypatch.setattr(tg, "_get_telemetry", lambda _s: dict(tel))
+    monkeypatch.setattr(tg, "_notify_turn", lambda *_a, **_k: True)
+
+    import router.notify as notify_mod
+
+    monkeypatch.setattr(notify_mod, "dedicated_topic_id", lambda _s: 1)
+    monkeypatch.setattr(notify_mod, "update_forum_topic_status", lambda *_a, **_k: True)
+    monkeypatch.setattr(
+        notify_mod,
+        "send_telegram",
+        lambda s, sha, txt, extra=None: sent.append((extra or {}, txt)) or True,
+    )
+    monkeypatch.setattr(notify_mod, "send_chat_action", lambda *_a, **_k: None)
+    state = {}
+    assert tg.watch_turns_once(now=100.0, idle_grace=2.5, state=state) == []
+    assert not any(
+        isinstance(item, tuple) and str((item[0] or {}).get("footer") or "").startswith("💭 Pre-tool")
+        for item in sent
+    )
+    bubbles[1] = bubbles[1] + " Sleep in a medina riad near Jemaa el-Fna."
+    tel["last_msg"] = bubbles[1]
+    tel["turn_bubbles"] = list(bubbles)
+    assert tg.watch_turns_once(now=101.0, idle_grace=2.5, state=state) == []
+    assert sent
+    assert sent[-1][0].get("footer", "").startswith("✍️ Draft")
+    assert "Jemaa" in sent[-1][1]
+
+
+def test_identical_assistant_reply_on_next_user_turn_still_notifies_ready(isolate_env, monkeypatch):
+    notify = need("router.notify")
+    tg = need("router.tg_daemon")
+    notify_turn_ready = need_attr(notify, "notify_turn_ready")
+    msg = "Done — all checks pass."
+    server, base, records = _start_recording_server()
+    try:
+        monkeypatch.setenv("ATOOLS_BARK_URL", base + "/bark")
+        tel1 = {
+            "sha": "deadbeef",
+            "assistant_turns": 1,
+            "user_turns": 1,
+            "last_msg": msg,
+        }
+        assert notify_turn_ready("agent-same", tel1) is True
+        tel2 = dict(tel1)
+        tel2["user_turns"] = 2
+        tel2["assistant_turns"] = 2
+        assert notify_turn_ready("agent-same", tel2) is True
+    finally:
+        server.shutdown()
+        server.server_close()
+
+    pane = f"{msg}\n\n→ Add a follow-up                                             ctrl+c to stop\n"
+    notified_calls = []
+    tel_watch = {
+        "sha": "abcd1234",
+        "last_role": "assistant",
+        "last_msg": msg,
+        "turn_bubbles": [msg],
+        "assistant_turns": 1,
+        "user_turns": 1,
+        "mtime": 90.0,
+    }
+    monkeypatch.setattr(
+        tg,
+        "get_running_sessions",
+        lambda: [{"session": "tg-same-msg", "prompt": "run checks"}],
+    )
+    monkeypatch.setattr(tg, "capture_pane", lambda _s: pane)
+    monkeypatch.setattr(tg, "_get_telemetry", lambda _s: dict(tel_watch))
+    monkeypatch.setattr(tg, "_notify_turn", lambda _s, t: notified_calls.append(dict(t)) or True)
+    state = {}
+    assert tg.watch_turns_once(now=100.0, idle_grace=2.5, state=state) == []
+    assert tg.watch_turns_once(now=103.0, idle_grace=2.5, state=state) == ["tg-same-msg"]
+    tel_watch["user_turns"] = 2
+    tel_watch["assistant_turns"] = 2
+    assert tg.watch_turns_once(now=106.0, idle_grace=2.5, state=state) == []
+    assert tg.watch_turns_once(now=109.0, idle_grace=2.5, state=state) == ["tg-same-msg"]
+    assert len(notified_calls) == 2
+    assert notified_calls[0]["user_turns"] == 1
+    assert notified_calls[1]["user_turns"] == 2
