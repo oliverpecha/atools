@@ -1527,12 +1527,54 @@ def _flush_pending_followup(session: str, sess_state: Dict[str, Any], sha: str =
     return True
 
 
+def _proc_cmdline(pid: int) -> str:
+    try:
+        raw = Path(f"/proc/{int(pid)}/cmdline").read_bytes()
+    except Exception:
+        return ""
+    return raw.replace(b"\0", b" ").decode("utf-8", "replace").lower()
+
+
+def _descendant_cmds(pid: int, depth: int = 0, seen: Optional[set] = None) -> str:
+    """Concatenate cmdline text for pid and its descendants (cap depth/breadth)."""
+    if seen is None:
+        seen = set()
+    try:
+        ipid = int(pid)
+    except (TypeError, ValueError):
+        return ""
+    if ipid <= 1 or ipid in seen or depth > 6:
+        return ""
+    seen.add(ipid)
+    blob = _proc_cmdline(ipid)
+    try:
+        children = list(Path("/proc").iterdir())
+    except Exception:
+        return blob
+    for proc in children:
+        if not proc.name.isdigit():
+            continue
+        try:
+            ppid = int((proc / "stat").read_text().split()[3])
+        except Exception:
+            continue
+        if ppid != ipid:
+            continue
+        try:
+            cpid = int(proc.name)
+        except ValueError:
+            continue
+        blob += " " + _descendant_cmds(cpid, depth + 1, seen)
+    return blob
+
+
 def _session_alive_for_inject(session_name: str) -> bool:
-    """True only when tmux is up, runner has not exited, and an agent-ish pane exists.
+    """True only when tmux is up, runner has not exited, and an agent still runs.
 
     A Forum Topic can outlive the VPS session. If we treated a lingering tmux
-    shell / .exit'd runner as live, Telegram replies would queue forever and
-    appear to go nowhere.
+    bash wrapper / .exit'd runner as live, Telegram replies would queue forever
+    and appear to go nowhere. pane_current_command is often just `bash` (the
+    run.sh wrapper) while `timeout`/`agent` are children — walk /proc.
     """
     if not session_name:
         return False
@@ -1552,7 +1594,7 @@ def _session_alive_for_inject(session_name: str) -> bool:
         return False
     try:
         res = subprocess.run(
-            ["tmux", "list-panes", "-t", session_name, "-F", "#{pane_current_command}"],
+            ["tmux", "list-panes", "-t", session_name, "-F", "#{pane_pid}"],
             capture_output=True,
             text=True,
             check=False,
@@ -1560,8 +1602,19 @@ def _session_alive_for_inject(session_name: str) -> bool:
         )
     except Exception:
         return False
-    cmds = " ".join((res.stdout or "").lower().split())
-    # timeout wraps agent; bare node is the Cursor agent runtime.
+    blob = (res.stdout or "").strip()
+    if not blob:
+        return False
+    cmds = ""
+    for line in blob.splitlines():
+        line = line.strip()
+        if not line:
+            continue
+        try:
+            cmds += " " + _descendant_cmds(int(line))
+        except ValueError:
+            continue
+    # timeout wraps agent; node is the Cursor agent runtime.
     return any(tok in cmds for tok in ("agent", "node", "timeout"))
 
 

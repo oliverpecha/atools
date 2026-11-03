@@ -1954,7 +1954,7 @@ def test_pane_running_hud_above_composer_is_not_idle(isolate_env):
     assert tg.pane_looks_idle_at_followup(reading_hud) is False
 
 
-def test_session_alive_for_inject_requires_agent_pane(isolate_env, monkeypatch):
+def test_session_alive_for_inject_requires_agent_descendant(isolate_env, monkeypatch):
     tg = need("router.tg_daemon")
     monkeypatch.setattr(tg, "list_active_tmux_sessions", lambda: {"dead-sess": 1.0})
     monkeypatch.setattr(tg, "read_exit_code", lambda _s: 0)
@@ -1966,23 +1966,21 @@ def test_session_alive_for_inject_requires_agent_pane(isolate_env, monkeypatch):
     def fake_run(cmd, **k):
         class R:
             returncode = 0
-            stdout = "bash\n"
+            stdout = "4242\n"
             stderr = ""
 
         return R()
 
     monkeypatch.setattr(tg.subprocess, "run", fake_run)
+    # Wrapper bash only → dead for inject purposes.
+    monkeypatch.setattr(tg, "_descendant_cmds", lambda pid, depth=0, seen=None: "bash /tmp/run.sh")
     assert tg._session_alive_for_inject("dead-sess") is False
-
-    def fake_run_agent(cmd, **k):
-        class R:
-            returncode = 0
-            stdout = "timeout\n"
-            stderr = ""
-
-        return R()
-
-    monkeypatch.setattr(tg.subprocess, "run", fake_run_agent)
+    # Child timeout/agent under bash → alive.
+    monkeypatch.setattr(
+        tg,
+        "_descendant_cmds",
+        lambda pid, depth=0, seen=None: "bash /tmp/run.sh /usr/bin/timeout --foreground agent --resume x",
+    )
     assert tg._session_alive_for_inject("dead-sess") is True
 
 
