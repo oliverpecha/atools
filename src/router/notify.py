@@ -150,12 +150,106 @@ def _topic_ttl_seconds(cfg: Optional[Dict[str, Any]] = None) -> float:
         tg = cfg.get("telegram") if isinstance(cfg, dict) else None
         raw = tg.get("topic_ttl_hours") if isinstance(tg, dict) else None
         try:
-            hours = float(raw) if raw is not None else 12.0
+            hours = float(raw) if raw is not None else 3.0
         except (TypeError, ValueError):
-            hours = 12.0
+            hours = 3.0
     if hours <= 0:
         return 0.0
     return float(hours) * 3600.0
+
+
+def _file_mtime(path: Path) -> float:
+    try:
+        if path.is_file():
+            return float(path.stat().st_mtime)
+    except Exception:
+        pass
+    return 0.0
+
+
+def session_last_activity_ts(session_name: str) -> float:
+    """Best-effort last real activity from transcript/log/meta mtimes (not adoption time)."""
+    if not session_name:
+        return 0.0
+    times: List[float] = []
+    transcript_mtime = 0.0
+    try:
+        from sessions.reader import get_session_turn_telemetry
+
+        tel = get_session_turn_telemetry(session_name) or {}
+        sha = str(tel.get("sha") or "")
+        full_id = str(tel.get("full_id") or "")
+        has_meta = (_session_meta_dir() / f"{session_name}.json").is_file()
+        matched = bool(
+            has_meta
+            or (sha and (session_name == sha or session_name.startswith(sha) or sha.startswith(session_name)))
+            or (
+                full_id
+                and (
+                    session_name == full_id
+                    or session_name.startswith(full_id[:8])
+                    or full_id.startswith(session_name)
+                )
+            )
+        )
+        transcript_mtime = float(tel.get("mtime") or 0.0) if matched else 0.0
+        if transcript_mtime > 0:
+            times.append(transcript_mtime)
+    except Exception:
+        transcript_mtime = 0.0
+
+    exit_mtime = _file_mtime(_session_meta_dir() / f"{session_name}.exit")
+    if exit_mtime > 0:
+        times.append(exit_mtime)
+    for suffix in (".turn_stamp", ".json"):
+        mt = _file_mtime(_session_meta_dir() / f"{session_name}{suffix}")
+        if mt > 0:
+            times.append(mt)
+    try:
+        from router.process import get_log_path
+
+        log_mtime = _file_mtime(get_log_path(session_name))
+        if log_mtime > 0:
+            times.append(log_mtime)
+    except Exception:
+        pass
+
+    topic_mtime = _file_mtime(_topic_path(session_name))
+    if topic_mtime > 0:
+        if exit_mtime > 0:
+            times.append(min(topic_mtime, exit_mtime))
+        elif transcript_mtime <= 0 and not times:
+            times.append(topic_mtime)
+        elif transcript_mtime <= 0 and exit_mtime <= 0:
+            times.append(topic_mtime)
+    return max(times) if times else 0.0
+
+
+def clamp_stale_topic_timestamps(session_name: str, rec: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
+    """If registry stamps are newer than filesystem activity, pull them back to real mtime."""
+    if rec is None:
+        rec = get_topic_record(session_name)
+    if not isinstance(rec, dict) or not session_name:
+        return dict(rec) if isinstance(rec, dict) else {}
+    rec = dict(rec)
+    activity = session_last_activity_ts(session_name)
+    if activity <= 0:
+        return rec
+    fields: Dict[str, Any] = {}
+    for key in ("last_active_at", "closed_at"):
+        raw = rec.get(key)
+        if raw is None or raw == "":
+            continue
+        try:
+            val = float(raw)
+        except (TypeError, ValueError):
+            continue
+        if val > activity + 60.0:
+            fields[key] = activity
+            rec[key] = activity
+    if fields:
+        upsert_topic_record(session_name, **fields)
+    return rec
 
 
 def load_topics_registry() -> Dict[str, Any]:
@@ -953,6 +1047,40 @@ def resolve_session_by_topic(thread_id: int) -> Optional[str]:
             elif best_name is None:
                 best_name = name
     return best_name
+
+
+def build_purged_topic_keyboard(session_name: str, sha: str = "-") -> List[List[Dict[str, str]]]:
+    sha_s = sha or "-"
+    return [
+        [
+            {"text": "▶️ Reopen", "callback_data": f"reopen:{session_name}:{sha_s}"[:64]},
+            {"text": "📜 See Log", "callback_data": f"log:{session_name}:{sha_s}"[:64]},
+            {"text": "📋 All Sessions", "callback_data": "sessions:all"},
+        ]
+    ]
+
+
+def notify_topic_purged(
+    session_name: str,
+    sha: str = "-",
+    inactive_seconds: float = 0.0,
+    cfg: Optional[Dict[str, Any]] = None,
+) -> bool:
+    """Post a General-topic card after an inactive Forum Topic is deleted."""
+    del cfg
+    hours = max(0.0, float(inactive_seconds or 0.0)) / 3600.0
+    sha_s = str(sha or "-")
+    sha_bit = f" · `{sha_s[:8]}`" if sha_s and sha_s not in ("-", "") else ""
+    text = f"🧹 Deleted inactive topic `{session_name}`{sha_bit} (idle {hours:.1f}h)."
+    return send_telegram(
+        "arouter-fleet",
+        sha_s or "-",
+        text,
+        extra={
+            "mode": "system",
+            "keyboard": build_purged_topic_keyboard(session_name, sha_s or "-"),
+        },
+    )
 
 
 def build_context_keyboard(

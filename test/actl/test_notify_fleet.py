@@ -2193,3 +2193,176 @@ def test_keep_and_deltopic_callbacks_and_topics_slash(isolate_env, monkeypatch):
     finally:
         server.shutdown()
         server.server_close()
+
+
+# ---------------------------------------------------------------------------
+# WI-TOOLS-21: 3h inactive purge, mtime backfill, General archive card
+# ---------------------------------------------------------------------------
+
+
+def test_default_topic_ttl_is_three_hours(isolate_env):
+    notify = need("router.notify")
+    assert notify._topic_ttl_seconds() == 3.0 * 3600.0
+
+
+def test_session_last_activity_ts_prefers_exit_mtime_over_topic(isolate_env, monkeypatch):
+    notify = need("router.notify")
+    sess = isolate_env["sess"]
+    name = "old-idle"
+    exit_p = sess / f"{name}.exit"
+    topic_p = sess / f"{name}.tg_topic"
+    exit_p.write_text("0\n", encoding="utf-8")
+    topic_p.write_text("9\n", encoding="utf-8")
+    old = 1_700_000_000.0
+    os_utime = __import__("os").utime
+    os_utime(exit_p, (old, old))
+    os_utime(topic_p, (old + 10_000, old + 10_000))
+    monkeypatch.setattr(
+        "sessions.reader.get_session_turn_telemetry",
+        lambda _n: {"mtime": 0.0},
+    )
+    got = notify.session_last_activity_ts(name)
+    assert abs(got - old) < 1.0
+
+
+def test_purged_topic_keyboard_and_general_notify(isolate_env, monkeypatch):
+    notify = need("router.notify")
+    kb = notify.build_purged_topic_keyboard("tg-gone", "abcd1234")
+    buttons = {b["text"]: b["callback_data"] for b in kb[0]}
+    assert buttons["▶️ Reopen"] == "reopen:tg-gone:abcd1234"
+    assert buttons["📜 See Log"] == "log:tg-gone:abcd1234"
+    assert buttons["📋 All Sessions"] == "sessions:all"
+
+    server, base, records = _start_recording_server()
+    try:
+        monkeypatch.setenv("ATOOLS_TG_BOT_TOKEN", "tok123")
+        monkeypatch.setenv("ATOOLS_TG_CHAT_ID", "424242")
+        _redirect_telegram_posts(notify, base, monkeypatch)
+        assert notify.notify_topic_purged("tg-gone", sha="abcd1234", inactive_seconds=10800) is True
+        deadline = time.time() + 2.0
+        while not records and time.time() < deadline:
+            time.sleep(0.01)
+        assert records
+        payload = records[0]["json"]
+        assert "message_thread_id" not in payload
+        text = payload.get("text") or ""
+        assert "tg-gone" in text
+        assert "3.0h" in text
+        assert "abcd1234"[:8] in text
+        row = (payload.get("reply_markup") or {}).get("inline_keyboard") or []
+        labels = [b["text"] for b in row[0]]
+        assert labels == ["▶️ Reopen", "📜 See Log", "📋 All Sessions"]
+    finally:
+        server.shutdown()
+        server.server_close()
+
+
+def test_reconcile_clamps_inflated_timestamps_and_notifies_purge(isolate_env, monkeypatch):
+    notify = need("router.notify")
+    tg = need("router.tg_daemon")
+    sess = "tg-stale-adopt"
+    isolate_env["sess"].joinpath(f"{sess}.tg_topic").write_text("33\n", encoding="utf-8")
+    isolate_env["sess"].joinpath(f"{sess}.exit").write_text("0\n", encoding="utf-8")
+    old = time.time() - (4.0 * 3600.0)
+    __import__("os").utime(isolate_env["sess"] / f"{sess}.exit", (old, old))
+    __import__("os").utime(isolate_env["sess"] / f"{sess}.tg_topic", (old, old))
+    now = time.time()
+    notify.upsert_topic_record(
+        sess,
+        thread_id=33,
+        state="closed",
+        sha="abcd1234",
+        closed_at=now,
+        last_active_at=now,
+        keep=False,
+    )
+
+    server, base, records = _start_recording_server()
+    try:
+        monkeypatch.setenv("ATOOLS_TG_BOT_TOKEN", "tok123")
+        monkeypatch.setenv("ATOOLS_TG_CHAT_ID", "424242")
+        _redirect_telegram_posts(notify, base, monkeypatch)
+        monkeypatch.setattr(tg, "get_running_sessions", lambda: [])
+        monkeypatch.setattr(tg, "read_exit_code", lambda _s: 0)
+        summary = tg.reconcile_forum_topics(now=now, state={})
+        assert sess in summary["purged"]
+        rec = notify.get_topic_record(sess)
+        assert rec and rec.get("state") == "purged"
+        texts = [str((r.get("json") or {}).get("text") or "") for r in records]
+        assert any("Deleted inactive topic" in t and sess in t for t in texts)
+        assert "deleteForumTopic" in _tg_methods(records)
+        send_payloads = [
+            r.get("json") or {}
+            for r in records
+            if str(r.get("path") or "").endswith("sendMessage")
+        ]
+        purged_msgs = [p for p in send_payloads if "Deleted inactive topic" in str(p.get("text") or "")]
+        assert purged_msgs
+        assert "message_thread_id" not in purged_msgs[0]
+    finally:
+        server.shutdown()
+        server.server_close()
+
+
+def test_reopen_log_and_sessions_callbacks(isolate_env, monkeypatch):
+    notify = need("router.notify")
+    tg = need("router.tg_daemon")
+    sess = "tg-archive"
+    isolate_env["sess"].joinpath(f"{sess}.log").write_text("final assistant line\n", encoding="utf-8")
+    isolate_env["logs"].joinpath(f"{sess}.log").write_text("pane log tail here\n", encoding="utf-8")
+    notify.upsert_topic_record(sess, thread_id=0, state="purged", sha="abcd1234", closed_at=1.0)
+
+    sent: List[Tuple[str, str, Any]] = []
+    created: List[str] = []
+    resumed: List[Tuple[str, str]] = []
+    monkeypatch.setattr(
+        tg,
+        "_send_telegram",
+        lambda s, sha, txt, extra=None: sent.append((s, txt, extra)) or True,
+    )
+    monkeypatch.setattr(
+        notify,
+        "get_or_create_forum_topic",
+        lambda s, cfg=None: created.append(s) or 101,
+    )
+    monkeypatch.setattr(tg, "get_running_sessions", lambda: [])
+    monkeypatch.setattr(
+        tg,
+        "spawn_resume_reply",
+        lambda sha, text, full_id=None: resumed.append((sha, text)) or True,
+    )
+    monkeypatch.setattr(tg, "_get_telemetry", lambda _s: {"sha": "abcd1234", "last_msg": "last answer body"})
+    monkeypatch.setattr(
+        "sessions.reader.get_session_turn_telemetry",
+        lambda _s: {"sha": "abcd1234", "last_msg": "last answer body", "mtime": 1.0},
+    )
+
+    assert tg.handle_callback(f"reopen:{sess}:abcd1234") == "reopen"
+    rec = notify.get_topic_record(sess)
+    assert rec and rec.get("state") == "working"
+    assert rec.get("closed_at") is None
+    assert created == [sess]
+    assert resumed == [("abcd1234", "Continue session — reopened from Telegram.")]
+    assert sent
+    assert sent[0][0] == sess
+    assert (sent[0][2] or {}).get("footer", "").startswith("🔄 Reopened")
+
+    sent.clear()
+    assert tg.handle_callback(f"log:{sess}:abcd1234") == "log"
+    assert sent[0][0] == "arouter-fleet"
+    assert "Log for" in sent[0][1]
+    assert sess in sent[0][1]
+    kb = (sent[0][2] or {}).get("keyboard") or []
+    assert kb and kb[0][2]["callback_data"] == "sessions:all"
+
+    sent.clear()
+    monkeypatch.setattr(
+        tg,
+        "get_running_sessions",
+        lambda: [{"session": "live-now", "sha": "ffff1111", "model": "grok", "elapsed": "2m"}],
+    )
+    assert tg.handle_callback("sessions:all") == "sessions"
+    assert sent[0][0] == "arouter-fleet"
+    assert (sent[0][2] or {}).get("mode") == "ps"
+    assert "live-now" in sent[0][1]
+    assert "🟢" in sent[0][1]

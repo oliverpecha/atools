@@ -779,13 +779,16 @@ def reconcile_forum_topics(now: Optional[float] = None, state: Optional[dict] = 
     """Sync Forum Topics to asessions: adopt/reopen live, close exited, purge expired."""
     from router.notify import (
         bind_resumed_topic,
+        clamp_stale_topic_timestamps,
         close_forum_topic,
         dedicated_topic_id,
         delete_forum_topic,
         get_topic_record,
         load_topics_registry,
         notify_session_finished,
+        notify_topic_purged,
         reopen_forum_topic,
+        session_last_activity_ts,
         upsert_topic_record,
         _session_meta_dir,
         _topic_path,
@@ -879,7 +882,7 @@ def reconcile_forum_topics(now: Optional[float] = None, state: Optional[dict] = 
     for session in sorted(candidates):
         if session == FLEET_SESSION_NAME or session in running_names:
             continue
-        rec = get_topic_record(session) or {}
+        rec = clamp_stale_topic_timestamps(session, get_topic_record(session) or {})
         try:
             alias_tid = int(rec.get("thread_id") or 0)
         except (TypeError, ValueError):
@@ -902,10 +905,21 @@ def reconcile_forum_topics(now: Optional[float] = None, state: Optional[dict] = 
         except Exception:
             pass
         rec = get_topic_record(session) or {}
+        activity = session_last_activity_ts(session)
+        closed_at = rec.get("closed_at")
+        try:
+            closed_f = float(closed_at) if closed_at is not None else 0.0
+        except (TypeError, ValueError):
+            closed_f = 0.0
+        if activity > 0 and (closed_f <= 0 or closed_f > activity + 60.0):
+            closed_at = activity
+        elif not closed_at:
+            closed_at = ts
         upsert_topic_record(
             session,
             state="closed",
-            closed_at=rec.get("closed_at") or ts,
+            closed_at=closed_at,
+            last_active_at=activity or rec.get("last_active_at") or ts,
             exit_code=code,
         )
         result["closed"].append(session)
@@ -913,21 +927,58 @@ def reconcile_forum_topics(now: Optional[float] = None, state: Optional[dict] = 
     ttl = _topic_ttl_seconds()
     if ttl > 0:
         for session, rec in list((load_topics_registry().get("topics") or {}).items()):
-            if not isinstance(rec, dict) or rec.get("state") != "closed" or rec.get("keep"):
+            if not isinstance(rec, dict) or rec.get("keep") or rec.get("state") == "purged":
                 continue
+            if session == FLEET_SESSION_NAME:
+                continue
+            if session not in running_names:
+                rec = clamp_stale_topic_timestamps(session, rec)
             try:
                 tid = int(rec.get("thread_id") or 0)
             except (TypeError, ValueError):
                 tid = 0
-            if tid and tid in live_tids:
+            state_name = str(rec.get("state") or "")
+            if tid and tid in live_tids and state_name not in ("working", "ready"):
                 continue
-            ref_ts = float(rec.get("closed_at") or rec.get("last_active_at") or rec.get("created_at") or 0.0)
-            if ref_ts > 0 and (ts - ref_ts) >= ttl:
+            activity = session_last_activity_ts(session)
+            idle_long = activity > 0 and (ts - activity) >= ttl
+            try:
+                closed_ref = float(rec.get("closed_at") or rec.get("last_active_at") or rec.get("created_at") or 0.0)
+            except (TypeError, ValueError):
+                closed_ref = 0.0
+            if state_name in ("working", "ready"):
+                if not idle_long:
+                    continue
                 try:
-                    delete_forum_topic(session)
+                    if session in running_names:
+                        kill_session(session)
                 except Exception:
                     pass
-                result["purged"].append(session)
+                try:
+                    close_forum_topic(session)
+                except Exception:
+                    pass
+                ref_ts = activity
+            elif state_name == "closed":
+                ref_ts = closed_ref
+                if ref_ts <= 0 or (ts - ref_ts) < ttl:
+                    continue
+            else:
+                continue
+            if ref_ts <= 0 or (ts - ref_ts) < ttl:
+                continue
+            deleted = False
+            try:
+                deleted = bool(delete_forum_topic(session))
+            except Exception:
+                deleted = False
+            result["purged"].append(session)
+            if deleted:
+                sha = str(rec.get("sha") or "")
+                try:
+                    notify_topic_purged(session, sha=sha, inactive_seconds=ts - ref_ts)
+                except Exception:
+                    pass
 
     if state is not None:
         for stale in list(state.keys()):
@@ -1305,10 +1356,205 @@ def _git_diff_excerpt(session: str, sha: str, cap: int = 3500) -> str:
     return out
 
 
+def _session_log_excerpt(session: str, sha: str, limit: int = 3200) -> str:
+    parts: List[str] = []
+    try:
+        from sessions.reader import get_session_completion_and_sha, get_session_turn_telemetry
+
+        tel = get_session_turn_telemetry(session) or {}
+        last = str(tel.get("last_msg") or "").strip()
+        if last:
+            parts.append(last)
+        else:
+            target = sha if sha and sha not in ("-", "") else session
+            _, msg = get_session_completion_and_sha(target)
+            if msg:
+                parts.append(str(msg).strip())
+    except Exception:
+        pass
+    try:
+        from core.terminal import _ANSI_ALL_RE
+        from router.process import get_log_path
+
+        log_p = get_log_path(session)
+        if log_p.is_file():
+            raw = _ANSI_ALL_RE.sub("", log_p.read_text(encoding="utf-8", errors="replace"))
+            tail = raw[-limit:] if len(raw) > limit else raw
+            if tail.strip():
+                parts.append(tail.strip())
+    except Exception:
+        pass
+    body = "\n\n".join(p for p in parts if p).strip()
+    if not body:
+        return f"(no log available for `{session}`)"
+    if len(body) > limit:
+        return body[-limit:].lstrip()
+    return body
+
+
+def _format_session_age(seconds: float) -> str:
+    dt = max(0.0, float(seconds))
+    if dt < 3600:
+        return f"{int(dt // 60)}m"
+    if dt < 86400:
+        return f"{dt / 3600:.1f}h"
+    return f"{dt / 86400:.1f}d"
+
+
+def _sessions_all_text() -> str:
+    from router.notify import load_topics_registry, session_last_activity_ts
+    from router.process import load_session_metadata
+
+    now_ts = time.time()
+    rows: List[Tuple[float, str]] = []
+    seen: set[str] = set()
+
+    try:
+        running = get_running_sessions()
+    except Exception:
+        running = []
+    running_names: set[str] = set()
+    for entry in running:
+        if not isinstance(entry, dict):
+            continue
+        name = str(entry.get("session") or entry.get("name") or "")
+        if not name or name == FLEET_SESSION_NAME:
+            continue
+        running_names.add(name)
+        sha = str(entry.get("sha") or "-")[:8]
+        model = str(entry.get("model") or "-")
+        elapsed = str(entry.get("elapsed") or "")
+        age = elapsed or _format_session_age(now_ts - session_last_activity_ts(name))
+        rows.append((now_ts, f"🟢 `{name}` · {sha} · {model} · {age}"))
+        seen.add(name)
+
+    topics = (load_topics_registry().get("topics") or {})
+    for name, rec in topics.items():
+        if not isinstance(rec, dict):
+            continue
+        session = str(rec.get("session") or name)
+        if not session or session == FLEET_SESSION_NAME or session in seen:
+            continue
+        st = str(rec.get("state") or "")
+        icon = "🟢" if st in ("working", "ready") else ("🧹" if st == "purged" else "🏁")
+        sha = str(rec.get("sha") or "-")[:8]
+        model = "-"
+        try:
+            meta = load_session_metadata(session) or {}
+            model = str(meta.get("model") or "-")
+        except Exception:
+            model = "-"
+        try:
+            ref = float(rec.get("last_active_at") or rec.get("closed_at") or rec.get("created_at") or 0.0)
+        except (TypeError, ValueError):
+            ref = 0.0
+        activity = session_last_activity_ts(session)
+        sort_ts = max(ref, activity)
+        age = _format_session_age(now_ts - sort_ts if sort_ts else 0.0)
+        rows.append((sort_ts, f"{icon} `{session}` · {sha} · {model} · {age}"))
+        seen.add(session)
+
+    meta_dir = None
+    try:
+        from router.notify import _session_meta_dir
+
+        meta_dir = _session_meta_dir()
+    except Exception:
+        meta_dir = None
+    if meta_dir is not None and meta_dir.is_dir():
+        for p in meta_dir.glob("*.json"):
+            session = p.name[: -len(".json")]
+            if not session or session == FLEET_SESSION_NAME or session in seen or session.endswith(".topics"):
+                continue
+            if session == "arouter-fleet.topics":
+                continue
+            try:
+                meta = json.loads(p.read_text(encoding="utf-8"))
+            except Exception:
+                meta = {}
+            if not isinstance(meta, dict):
+                meta = {}
+            sha = str(meta.get("chat_id") or meta.get("sha") or "-")[:8]
+            model = str(meta.get("model") or "-")
+            try:
+                sort_ts = float(p.stat().st_mtime)
+            except Exception:
+                sort_ts = 0.0
+            icon = "🏁"
+            age = _format_session_age(now_ts - sort_ts if sort_ts else 0.0)
+            rows.append((sort_ts, f"{icon} `{session}` · {sha} · {model} · {age}"))
+            seen.add(session)
+
+    rows.sort(key=lambda item: item[0], reverse=True)
+    lines = [item[1] for item in rows[:15]]
+    if not lines:
+        return "😴 No sessions recorded."
+    return "📋 All Sessions\n" + "\n".join(lines)
+
+
 def handle_callback(data: str) -> str:
     raw = (data or "").strip()
     if not raw:
         return "unknown"
+
+    if raw == "sessions:all" or raw.startswith("sessions:"):
+        _send_telegram(FLEET_SESSION_NAME, "-", _sessions_all_text(), extra={"mode": "ps"})
+        return "sessions"
+
+    if raw.startswith("reopen:"):
+        rest = raw[7:]
+        parts = rest.split(":", 1)
+        session = (parts[0] or "").strip()
+        sha = (parts[1] if len(parts) > 1 else "-") or "-"
+        if session:
+            try:
+                from router.notify import get_or_create_forum_topic, upsert_topic_record
+
+                upsert_topic_record(
+                    session,
+                    state="working",
+                    closed_at=None,
+                    last_active_at=time.time(),
+                    thread_id=0,
+                )
+                get_or_create_forum_topic(session)
+                body = _session_log_excerpt(session, sha)
+                _send_telegram(
+                    session,
+                    sha,
+                    body,
+                    extra={"mode": "turn", "footer": f"🔄 Reopened · {session}"},
+                )
+                running = {
+                    str(e.get("session") or e.get("name") or "")
+                    for e in (get_running_sessions() or [])
+                    if isinstance(e, dict)
+                }
+                if session not in running:
+                    spawn_resume_reply(sha if sha != "-" else session, "Continue session — reopened from Telegram.")
+            except Exception:
+                pass
+        return "reopen"
+
+    if raw.startswith("log:"):
+        rest = raw[4:]
+        parts = rest.split(":", 1)
+        session = (parts[0] or "").strip()
+        sha = (parts[1] if len(parts) > 1 else "-") or "-"
+        if session:
+            try:
+                from router.notify import build_purged_topic_keyboard
+
+                excerpt = _session_log_excerpt(session, sha)
+                _send_telegram(
+                    FLEET_SESSION_NAME,
+                    sha,
+                    f"📜 Log for `{session}`:\n\n{excerpt}",
+                    extra={"mode": "system", "keyboard": build_purged_topic_keyboard(session, sha)},
+                )
+            except Exception:
+                pass
+        return "log"
 
     if raw == "ps:refresh":
         handle_slash("ps", "")
