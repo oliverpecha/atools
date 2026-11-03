@@ -265,6 +265,10 @@ def test_swipe_reply_live_and_resume(isolate_env, monkeypatch):
 
     monkeypatch.setattr(tg, "inject_live_reply", lambda s, t: injected.append((s, t)) or True)
     monkeypatch.setattr(tg, "spawn_resume_reply", lambda sha, text, full_id=None: resumed.append((sha, text)) or True)
+    monkeypatch.setattr(tg, "capture_pane", lambda _s: "→ Add a follow-up")
+    monkeypatch.setattr(tg, "pane_looks_idle_at_followup", lambda _p: True)
+    alive = {"ok": True}
+    monkeypatch.setattr(tg, "_session_alive_for_inject", lambda _s: alive["ok"])
 
     # Live session present → inject even if a client is attached.
     monkeypatch.setattr(tg, "list_active_tmux_sessions", lambda: ["live-sess"])
@@ -277,6 +281,7 @@ def test_swipe_reply_live_and_resume(isolate_env, monkeypatch):
     resumed.clear()
 
     # Session exited → resume spawn.
+    alive["ok"] = False
     monkeypatch.setattr(tg, "list_active_tmux_sessions", lambda: [])
     assert handle_swipe_reply("gone-sess", "abcd1234", "go resume") == "resume"
     assert resumed == [("abcd1234", "go resume")]
@@ -285,6 +290,7 @@ def test_swipe_reply_live_and_resume(isolate_env, monkeypatch):
     # route_telegram_update with reply_to header + new text.
     injected.clear()
     resumed.clear()
+    alive["ok"] = True
     monkeypatch.setattr(tg, "list_active_tmux_sessions", lambda: ["live-sess"])
     update = {
         "message": {
@@ -343,6 +349,7 @@ def test_swipe_reply_queues_when_agent_busy(isolate_env, monkeypatch, tmp_path):
     injected: List[Tuple[str, str]] = []
     monkeypatch.setattr(tg, "inject_live_reply", lambda s, t: injected.append((s, t)) or True)
     monkeypatch.setattr(tg, "list_active_tmux_sessions", lambda: ["live-sess"])
+    monkeypatch.setattr(tg, "_session_alive_for_inject", lambda _s: True)
     monkeypatch.setattr(tg, "capture_pane", lambda _s: "⠋ thinking")
     idle = {"ok": False}
     monkeypatch.setattr(tg, "pane_looks_idle_at_followup", lambda _p: idle["ok"])
@@ -1462,8 +1469,10 @@ def test_forum_thread_routes_without_header(isolate_env, monkeypatch):
     injected: List[Tuple[str, str]] = []
     monkeypatch.setattr(tg, "inject_live_reply", lambda s, t: injected.append((s, t)) or True)
     monkeypatch.setattr(tg, "list_active_tmux_sessions", lambda: ["live-sess"])
+    monkeypatch.setattr(tg, "_session_alive_for_inject", lambda _s: True)
     monkeypatch.setattr(tg, "tmux_session_attached", lambda _s: False)
-    monkeypatch.setattr(tg, "capture_pane", lambda _s: "")
+    monkeypatch.setattr(tg, "capture_pane", lambda _s: "→ Add a follow-up")
+    monkeypatch.setattr(tg, "pane_looks_idle_at_followup", lambda _p: True)
     monkeypatch.setattr(tg, "_get_telemetry", lambda _s: {"sha": "abcd1234"})
     update = {
         "message": {
@@ -1943,6 +1952,61 @@ def test_pane_running_hud_above_composer_is_not_idle(isolate_env):
   → U there?
 """
     assert tg.pane_looks_idle_at_followup(reading_hud) is False
+
+
+def test_session_alive_for_inject_requires_agent_pane(isolate_env, monkeypatch):
+    tg = need("router.tg_daemon")
+    monkeypatch.setattr(tg, "list_active_tmux_sessions", lambda: {"dead-sess": 1.0})
+    monkeypatch.setattr(tg, "read_exit_code", lambda _s: 0)
+    assert tg._session_alive_for_inject("dead-sess") is False
+
+    monkeypatch.setattr(tg, "read_exit_code", lambda _s: None)
+    monkeypatch.setattr(tg.shutil, "which", lambda n: "/usr/bin/tmux" if n == "tmux" else None)
+
+    def fake_run(cmd, **k):
+        class R:
+            returncode = 0
+            stdout = "bash\n"
+            stderr = ""
+
+        return R()
+
+    monkeypatch.setattr(tg.subprocess, "run", fake_run)
+    assert tg._session_alive_for_inject("dead-sess") is False
+
+    def fake_run_agent(cmd, **k):
+        class R:
+            returncode = 0
+            stdout = "timeout\n"
+            stderr = ""
+
+        return R()
+
+    monkeypatch.setattr(tg.subprocess, "run", fake_run_agent)
+    assert tg._session_alive_for_inject("dead-sess") is True
+
+
+def test_swipe_reply_resumes_when_topic_alive_but_session_dead(isolate_env, monkeypatch):
+    tg = need("router.tg_daemon")
+    resumed = []
+    monkeypatch.setattr(tg, "_session_alive_for_inject", lambda _s: False)
+    monkeypatch.setattr(tg, "list_active_tmux_sessions", lambda: {})
+    monkeypatch.setattr(
+        tg,
+        "spawn_resume_reply",
+        lambda target, text, full_id=None: resumed.append((target, text, full_id)) or True,
+    )
+    monkeypatch.setattr(tg, "_send_telegram", lambda *a, **k: True)
+    monkeypatch.setattr(
+        "router.notify.get_topic_record",
+        lambda _s: {"full_id": "abcd1234-ffff-0000-0000-000000000001", "thread_id": 9},
+    )
+    monkeypatch.setattr("router.notify.bind_resumed_topic", lambda *a, **k: 9)
+    monkeypatch.setattr("router.notify.reopen_forum_topic", lambda *a, **k: True)
+    monkeypatch.setattr("router.notify.react_to_message", lambda *a, **k: True)
+    assert tg.handle_swipe_reply("old-label", "abcd1234", "hello from topic") == "resume"
+    assert resumed and resumed[0][1] == "hello from topic"
+    assert resumed[0][2] == "abcd1234-ffff-0000-0000-000000000001"
 
 
 def test_inject_refuses_and_dismisses_followups_panel(isolate_env, monkeypatch):

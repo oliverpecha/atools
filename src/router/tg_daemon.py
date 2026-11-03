@@ -1074,6 +1074,16 @@ def watch_turns_once(
         _hydrate_pending(session, sess_state)
         pane_txt = capture_pane(session)
         pane_idle = pane_looks_idle_at_followup(pane_txt)
+        # Flush queued Telegram turns as soon as the composer is truly idle —
+        # do not wait for the Ready notify path (long tools otherwise starve the queue).
+        if pane_idle and sess_state.get("pending_followups"):
+            sha_hint = ""
+            try:
+                sha_hint = str((_get_telemetry(session) or {}).get("sha") or "")
+            except Exception:
+                sha_hint = ""
+            if _flush_pending_followup(session, sess_state, sha_hint):
+                continue
         telemetry = dict(_get_telemetry(session) or {})
         try:
             cur_user_turns = int(telemetry.get("user_turns") or 0)
@@ -1517,10 +1527,47 @@ def _flush_pending_followup(session: str, sess_state: Dict[str, Any], sha: str =
     return True
 
 
+def _session_alive_for_inject(session_name: str) -> bool:
+    """True only when tmux is up, runner has not exited, and an agent-ish pane exists.
+
+    A Forum Topic can outlive the VPS session. If we treated a lingering tmux
+    shell / .exit'd runner as live, Telegram replies would queue forever and
+    appear to go nowhere.
+    """
+    if not session_name:
+        return False
+    try:
+        active = list_active_tmux_sessions()
+    except Exception:
+        active = {}
+    if session_name not in active:
+        return False
+    try:
+        code = read_exit_code(session_name)
+    except Exception:
+        code = None
+    if code is not None:
+        return False
+    if not shutil.which("tmux"):
+        return False
+    try:
+        res = subprocess.run(
+            ["tmux", "list-panes", "-t", session_name, "-F", "#{pane_current_command}"],
+            capture_output=True,
+            text=True,
+            check=False,
+            timeout=3,
+        )
+    except Exception:
+        return False
+    cmds = " ".join((res.stdout or "").lower().split())
+    # timeout wraps agent; bare node is the Cursor agent runtime.
+    return any(tok in cmds for tok in ("agent", "node", "timeout"))
+
+
 def handle_swipe_reply(session_name: str, sha: str, text: str, message_id: Optional[int] = None) -> str:
     """Swipe-to-Reply or Forum Thread Reply: live inject or resume spawn."""
-    active = list_active_tmux_sessions()
-    if session_name in active:
+    if _session_alive_for_inject(session_name):
         sess_state = _WATCH_STATE.setdefault(session_name, {})
         _hydrate_pending(session_name, sess_state)
         sess_state["last_tg_user_prompt"] = text.strip()
@@ -1559,14 +1606,30 @@ def handle_swipe_reply(session_name: str, sha: str, text: str, message_id: Optio
             return "live"
         _queue_followup(sess_state, text, session=session_name)
         return "queued"
+
+    # Topic open but session dead/inactive → resume Cursor thread and inject.
+    if session_name in list_active_tmux_sessions():
+        try:
+            kill_session(session_name)
+        except Exception:
+            pass
     target = sha if (sha and sha != "-") else session_name
-    if spawn_resume_reply(target, text):
+    full_id = ""
+    try:
+        from router.notify import get_topic_record
+
+        rec = get_topic_record(session_name) or {}
+        full_id = str(rec.get("full_id") or "").strip()
+    except Exception:
+        full_id = ""
+    resume_key = full_id or target
+    if spawn_resume_reply(target, text, full_id=full_id or None):
         try:
             from router.notify import bind_resumed_topic, react_to_message, reopen_forum_topic
 
             if message_id:
-                    react_to_message(message_id, emoji="🔥")
-            bound = bind_resumed_topic(session_name, target)
+                react_to_message(message_id, emoji="🔥")
+            bound = bind_resumed_topic(session_name, resume_key)
             if not bound:
                 reopen_forum_topic(session_name)
         except Exception:
@@ -1574,10 +1637,17 @@ def handle_swipe_reply(session_name: str, sha: str, text: str, message_id: Optio
         _send_telegram(
             session_name,
             sha,
-            f"▶️ Resumed `{target[:8]}` with your follow-up.",
+            f"▶️ Resumed `{str(resume_key)[:8]}` with your follow-up.",
             extra={"mode": "spawn"},
         )
-    return "resume"
+        return "resume"
+    _send_telegram(
+        session_name,
+        sha,
+        f"⚠️ Could not resume `{session_name}` — agent missing or spawn failed. Try again.",
+        extra={"mode": "spawn"},
+    )
+    return "resume-failed"
 
 
 def _send_telegram(
