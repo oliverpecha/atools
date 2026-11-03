@@ -466,7 +466,7 @@ def test_resume_live_session_attaches(tmp_path, monkeypatch):
     monkeypatch.setattr(proc, "resolve_resume_session_name", lambda uid, query="": "Cursor-S12")
     rc = proc.resume_tracked_session("9c1dd10e")
     assert rc == 0
-    assert attached == [("Cursor-S12", True)]
+    assert attached == [("Cursor-S12", False)]
 
 
 def test_prepare_live_tmux_enables_mouse_scroll(monkeypatch):
@@ -484,28 +484,29 @@ def test_prepare_live_tmux_enables_mouse_scroll(monkeypatch):
     assert any("alternate-screen off" in j for j in joined)
 
 
-def test_attach_session_defaults_to_tmux_and_switches_when_nested(monkeypatch):
+def test_attach_session_defaults_to_stream_and_tmux_switches_when_nested(monkeypatch):
     calls = []
+    streamed = []
     monkeypatch.setattr(proc, "list_active_tmux_sessions", lambda: {"live-sess": 1.0})
     monkeypatch.setattr(proc, "prepare_live_tmux", lambda n: None)
+    monkeypatch.setattr(proc, "stream_session", lambda n, **k: streamed.append(n) or 0)
     monkeypatch.setattr(
         proc.subprocess,
         "run",
         lambda cmd, **k: calls.append(list(cmd)) or type("R", (), {"returncode": 0})(),
     )
-    monkeypatch.setenv("TMUX", "/tmp/tmux-0/default,1,0")
     assert proc.attach_session("live-sess") == 0
+    assert streamed == ["live-sess"]
+    assert calls == []
+
+    streamed.clear()
+    monkeypatch.setenv("TMUX", "/tmp/tmux-0/default,1,0")
+    assert proc.attach_session("live-sess", force_tmux=True) == 0
+    assert streamed == []
     assert calls and calls[0][:2] == ["tmux", "switch-client"]
     assert calls[0][-1] == "live-sess"
 
     calls.clear()
     monkeypatch.delenv("TMUX", raising=False)
-    assert proc.attach_session("live-sess") == 0
+    assert proc.attach_session("live-sess", force_tmux=True) == 0
     assert calls and calls[0][:2] == ["tmux", "attach-session"]
-
-    calls.clear()
-    streamed = []
-    monkeypatch.setattr(proc, "stream_session", lambda n, **k: streamed.append(n) or 0)
-    assert proc.attach_session("live-sess", force_tmux=False) == 0
-    assert streamed == ["live-sess"]
-    assert calls == []

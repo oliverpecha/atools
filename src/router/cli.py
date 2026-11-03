@@ -27,8 +27,8 @@ AVAILABLE TIERS:
 
 PROCESS MANAGEMENT & PERSISTENCE:
   arouter ps | list       List running background agent sessions
-  arouter attach <label>  Attach to running session (tmux PTY; Ctrl-B d detaches)
-                          --stream|-S uses log proxy (Ctrl+C detaches, never kills)
+  arouter attach <label>  Stream-attach (Ctrl+C → shell / resume / kill / asessions)
+                          -t|--tmux for raw tmux PTY (Cursor owns Ctrl+C confirm)
   arouter logs <label> [-f] View or follow session log output
   arouter kill <label>    Terminate an active session and clean process tree
   arouter resume <id|label> Resume a finished/timed-out chat (default watchdog 8h)
@@ -118,15 +118,12 @@ def main() -> None:
         elif arg in ('ps', 'list'):
             sys.exit(print_sessions())
         elif arg == 'attach':
-            # Default: real tmux (Ctrl-B d detaches, session keeps running).
-            # --stream: log proxy where Ctrl+C detaches (never kills).
-            force_tmux = not any(a in ("--stream", "-S") for a in sys.argv[2:])
-            if any(a in ("-t", "--tmux") for a in sys.argv[2:]):
-                force_tmux = True
+            # Default: stream proxy with Ctrl+C manage menu. -t/--tmux = raw PTY.
+            force_tmux = any(a in ("-t", "--tmux") for a in sys.argv[2:])
             targets = [a for a in sys.argv[2:] if not a.startswith('-')]
             session = targets[0] if targets else ""
             if not session:
-                print("Usage: arouter attach <session> [--stream|-S]", file=sys.stderr)
+                print("Usage: arouter attach <session> [-t|--tmux]", file=sys.stderr)
                 sys.exit(1)
             sys.exit(attach_session(session, force_tmux=force_tmux))
         elif arg == 'logs':

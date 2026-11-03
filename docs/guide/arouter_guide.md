@@ -57,9 +57,9 @@ Resume of a **cheap/acheap** (or balanced/smart) run after kill or timeout **kee
 ## 5. Commands agents should prefer
 
 - Inspect running jobs: `arouter ps` (columns: **LABEL**, TIER, MODEL, ELAPSED).
-- Attach: `arouter attach <label>` (real tmux). **Detach without killing:** `Ctrl-B` then `d`. If you were already inside tmux, arouter uses `switch-client` so that prefix still works; return with `tmux switch-client -l`. Stream proxy only if you pass `--stream` (`Ctrl+C` detaches; only `k` kills).
-- Kill: `arouter kill <label>` (this is what stops the agent — not Ctrl+C / Ctrl+B).
-- Resume finished/timed-out chat: `arouter resume <uuid|label>` (or `asessions --resume`). asessions prints the audit + last 3 turns, then **tmux-attaches** the live Agent TUI. Scroll with the mouse wheel or `Ctrl-B` then `[`. Detach with `Ctrl-B` then `d` (session keeps running).
+- Attach: `arouter attach <label>` (stream proxy). **Ctrl+C** opens the manage menu: back to shell / resume stream / kill / asessions. Enter or `b` leaves the agent running. Ctrl+B is Cursor “left”, not a detach key. Raw tmux PTY: `arouter attach <label> -t` (then Cursor’s own Ctrl+C confirm applies; nest-safe `switch-client` if already in tmux).
+- Kill: `arouter kill <label>`, or `k` / second Ctrl+C from the stream manage menu.
+- Resume finished/timed-out chat: `arouter resume <uuid|label>` (or `asessions --resume`). asessions prints the audit + last 3 turns, then attaches (stream by default via resume path may force tmux for the live TUI).
 - Telegram fleet: `arouter fleet start|stop|status`. `start` installs a systemd user unit (`Restart=always`) that runs the daemon; crash/exit lines go to `~/.cursor/logs/arouter-fleet.log`. If systemd is unavailable it falls back to a tmux restart loop.
 - Tier map: `arouter --show` / `arouter --show cheap`
 - This file: `arouter --guide`

@@ -78,7 +78,7 @@ History **TIME/DATE** is **ended** (`updatedAtMs`), not start.
 - New or reused **label** in tmux.
 - cheap/acheap/… stays that tier + `--model`.
 - Former `agent` run becomes tier `none`, label default `none-<uuid8>`.
-- Prints the session audit header then **last 3 user turns**, then **tmux-attaches** the live Agent follow-up box (native TUI: typing, cursor, colors, mouse-wheel / `Ctrl-B [` scroll). **Detach without killing:** `Ctrl-B` then `d` (if you were already in tmux, arouter `switch-client`s so the prefix still works; return with `tmux switch-client -l`). Ctrl+C inside the Agent TUI goes to the agent — it does not detach. Telegram injects still clear the composer so turns do not chain. `--last N` / `-L N` (or `asessions <id> --resume N`) changes how many turns print before attach. `[o]` still dumps the full log without resuming.
+- Prints the session audit header then **last 3 user turns**, then attaches the live Agent follow-up box. On the stream path, **Ctrl+C** opens the arouter menu (back to shell / resume / kill / asessions); Enter/`b` detaches without killing. Ctrl+B is Cursor left/back, not detach. Raw tmux (`force_tmux`) uses Cursor’s own Ctrl+C confirm. Telegram injects still clear the composer so turns do not chain. `--last N` / `-L N` (or `asessions <id> --resume N`) changes how many turns print before attach. `[o]` still dumps the full log without resuming.
 
 ---
 

@@ -156,7 +156,7 @@ def test_resume_tracked_skips_history_replay(tmp_path, monkeypatch):
     )
     assert proc.resume_tracked_session("deadbeef") == 0
     assert captured["auto_stream"] is False
-    assert attached == [True]
+    assert attached == [False]
 
 
 def test_show_session_missing_ok_does_not_exit(monkeypatch):

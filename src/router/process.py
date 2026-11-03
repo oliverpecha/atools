@@ -759,9 +759,6 @@ def stream_session(
     mute_tui = bool(start_at_end)
     stream_filter = SimpleStreamFilter() if simple_tty and not mute_tui else None
     echo_line: List[str] = []
-    # Muscle-memory tmux prefix in stream mode (not a real attach).
-    prefix_armed = {"on": False}
-    detach_requested = {"on": False}
 
     def set_title(title: str) -> None:
         if sys.stdout.isatty() and not simple_tty:
@@ -797,7 +794,7 @@ def stream_session(
             old_stdin_attr = None
 
     def forward_keys() -> None:
-        if fd is None or detach_requested["on"]:
+        if fd is None:
             return
         try:
             r_in, _, _ = select.select([fd], [], [], 0)
@@ -806,26 +803,8 @@ def stream_session(
                 if key_bytes:
                     # Host ICRNL (or paste) can still deliver NL; map to CR so
                     # Enter submits instead of inserting a silent newline.
+                    # Ctrl+B is Cursor "left" here — never treat it as a tmux prefix.
                     key_bytes = key_bytes.replace(b"\n", b"\r")
-                    # Stream mode has no tmux client: honor Ctrl-B d / Ctrl-B q
-                    # as detach so users are not stuck forwarding the prefix.
-                    out = bytearray()
-                    for b in key_bytes:
-                        if prefix_armed["on"]:
-                            prefix_armed["on"] = False
-                            if b in (ord("d"), ord("D"), ord("q"), ord("Q")):
-                                detach_requested["on"] = True
-                                return
-                            # Not a detach chord — drop the prefix, forward the key.
-                            out.append(b)
-                            continue
-                        if b == 0x02:  # Ctrl-B
-                            prefix_armed["on"] = True
-                            continue
-                        out.append(b)
-                    if detach_requested["on"] or not out:
-                        return
-                    key_bytes = bytes(out)
                     hex_args = [f"{b:02x}" for b in key_bytes]
                     res = subprocess.run(
                         ["tmux", "send-keys", "-t", session_name, "-H", *hex_args],
@@ -866,7 +845,7 @@ def stream_session(
         print_pane_snapshot(session_name)
         reset_stream_colors()
         print(f"{'─' * rule_w}")
-        print("⌨️  Follow-up is live. Type to continue. Ctrl+C detaches (does not kill).")
+        print("⌨️  Follow-up is live. Type to continue. Ctrl+C opens the arouter menu.")
 
     for _ in range(25):
         forward_keys()
@@ -892,13 +871,6 @@ def stream_session(
                 try:
                     while True:
                         forward_keys()
-                        if detach_requested["on"]:
-                            set_title("")
-                            print(
-                                f"\nℹ️  [arouter] Detached from '{session_name}' "
-                                f"(still running). Reattach: arouter attach {session_name}"
-                            )
-                            return 0
                         chunk = f.read(4096)
                         if chunk:
                             if not mute_tui:
@@ -946,18 +918,18 @@ def stream_session(
                             else:
                                 time.sleep(0.03)
                 except KeyboardInterrupt:
-                    # Stream proxy is not real tmux: Ctrl+C must detach without
-                    # killing. A second Ctrl+C (or Enter) also leaves; only `k` kills.
+                    # Stream attach owns Ctrl+C (Cursor's own Ctrl+C confirm only
+                    # applies inside raw tmux attach). First Ctrl+C → manage menu.
                     set_title(f"⏸️ [{session_name}] Paused")
                     choice = "leave"
                     sys.stdout.write(
-                        f"\n\033[1;32m🟢 Session still running\033[0m "
-                        f"\033[1;36m🤖 \"{session_name}\"\033[0m\n"
+                        f"\n\033[1;32m🟢 Work continues streaming in the background for\033[0m "
+                        f"\033[1;36m🤖 Session \"{session_name}\"\033[0m\n"
                     )
                     sys.stdout.write(
-                        "\033[1m[enter/Ctrl+C/d]\033[0m Detach   "
+                        "\033[1m[enter/b]\033[0m Back to shell   "
                         "\033[1m[r]\033[0m Resume stream   "
-                        "\033[1m[k]\033[0m Kill   "
+                        "\033[1m[k]\033[0m Kill session   "
                         "\033[1m[s]\033[0m All sessions\n"
                         "Selection: "
                     )
@@ -977,7 +949,10 @@ def stream_session(
                             termios.tcsetattr(fd, termios.TCSADRAIN, raw_attr)
                             while True:
                                 ch = sys.stdin.read(1)
-                                if ch in ("\x03", "\r", "\n", " ", "b", "B", "d", "D", "l", "L", "\x04"):
+                                if ch == "\x03":
+                                    choice = "double_ctrl_c"
+                                    break
+                                elif ch in ("\r", "\n", " ", "b", "B", "d", "D", "l", "L", "\x04"):
                                     choice = "leave"
                                     break
                                 elif ch in ("k", "K"):
@@ -1007,10 +982,10 @@ def stream_session(
                         sys.stdout.write("\r\033[2K\033[1A\033[2K\033[1A\033[2K\033[1A\033[2K\r")
                         sys.stdout.flush()
                         continue
-                    elif choice == "k":
+                    elif choice in ("k", "double_ctrl_c"):
                         set_title("")
                         sys.stdout.write("\n")
-                        kill_session(session_name, manual=True)
+                        kill_session(session_name, manual=(choice == "double_ctrl_c"))
                         sys.exit(0)
                     elif choice == "s":
                         set_title("")
@@ -1025,8 +1000,8 @@ def stream_session(
                         set_title("")
                         sys.stdout.write("\n")
                         print(
-                            f"ℹ️  [arouter] Detached from '{session_name}' "
-                            f"(still running). Reattach: arouter attach {session_name}"
+                            f"ℹ️  [arouter] Detached from session '{session_name}'. "
+                            f"Reattach with: arouter attach {session_name}"
                         )
                         return 0
     finally:
@@ -1177,15 +1152,16 @@ def prepare_live_tmux(session_name: str) -> None:
 
 def attach_session(
     session_name: str,
-    force_tmux: bool = True,
+    force_tmux: bool = False,
     start_at_end: bool = False,
     wait_followup: bool = False,
 ) -> int:
     """Attach to a live session.
 
-    Default is real tmux (detach with Ctrl-B then d; agent keeps running). When
-    already inside tmux, switch-client is used so the outer prefix is not nested
-    away. Pass force_tmux=False for the log stream proxy (Ctrl+C detaches).
+    Default is the stream proxy: Ctrl+C opens the manage menu (back to shell /
+    resume / kill / asessions). Ctrl+B is forwarded to Cursor (left/back), not
+    treated as a tmux prefix. Pass force_tmux=True for a raw tmux PTY (Cursor's
+    own Ctrl+C confirm applies there; nest-safe switch-client when already in tmux).
     """
     active = list_active_tmux_sessions()
     if session_name not in active:
@@ -1194,21 +1170,14 @@ def attach_session(
     if force_tmux:
         prepare_live_tmux(session_name)
         if os.environ.get("TMUX"):
-            # Nested `tmux attach` steals Ctrl-B from the outer client so detach
-            # appears broken. switch-client keeps a single prefix.
+            # Nested `tmux attach` steals Ctrl-B from the outer client.
             sys.stdout.write(
                 f"ℹ️  [arouter] Already in tmux — switching to '{session_name}'.\n"
-                f"   Detach without killing: Ctrl-B then d  "
-                f"(or return: tmux switch-client -l)\n"
+                f"   Leave pane: Ctrl-B then d  (or: tmux switch-client -l)\n"
             )
             sys.stdout.flush()
             res = subprocess.run(["tmux", "switch-client", "-t", session_name])
             return int(res.returncode or 0)
-        sys.stdout.write(
-            f"ℹ️  [arouter] Attached to '{session_name}'. "
-            f"Detach without killing: Ctrl-B then d\n"
-        )
-        sys.stdout.flush()
         res = subprocess.run(["tmux", "attach-session", "-t", session_name])
         if session_name not in list_active_tmux_sessions():
             handle_post_session_flow(session_name)
@@ -1615,7 +1584,8 @@ def resume_tracked_session(
             print(f"ℹ️  [arouter] Session '{session_name}' is already running.")
             print(f"👉 [arouter] Attach with: arouter attach {session_name}")
             return 0
-        return attach_session(session_name, force_tmux=bool(skip_history_replay))
+        # Stream attach so Ctrl+C opens the manage menu (not Cursor's exit confirm).
+        return attach_session(session_name, force_tmux=False)
 
     agent = shutil.which("agent")
     if not agent:
@@ -1686,6 +1656,14 @@ def resume_tracked_session(
         return rc
     if skip_history_replay:
         wait_for_followup_prompt(session_name)
-        print("🔗 Live Agent TUI — type in the follow-up box. Scroll: mouse wheel or Ctrl-B then [. Detach: Ctrl-B then d")
-        return attach_session(session_name, force_tmux=True)
+        print(
+            "🔗 Live stream — type in the follow-up box. "
+            "Ctrl+C → back to shell / resume / kill / asessions"
+        )
+        return attach_session(
+            session_name,
+            force_tmux=False,
+            start_at_end=True,
+            wait_followup=False,
+        )
     return stream_session(session_name)
