@@ -504,6 +504,121 @@ ANSI_SANITIZE_RE = re.compile(
     r'|\x1b\](?:10|11|12);\?[^\x07\x1b]*(?:\x07|\x1b\\)'
     r'|\x1b\[\?1004[hl]'
 )
+_SNAPSHOT_ANSI_RE = re.compile(
+    r"\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)"
+    r"|\x1b\[[0-9:;<=>?]*[@-~]"
+    r"|\x1b[@-Z\\-_]"
+)
+
+
+def reset_stream_colors() -> None:
+    """Drop leaked TUI fg/bg (black-on-black) back to the terminal defaults."""
+    if sys.stdout.isatty():
+        sys.stdout.write("\033[0m\033[39m\033[49m")
+        sys.stdout.flush()
+
+
+def _echo_pop_word(line_buf: List[str]) -> str:
+    n = 0
+    while line_buf and line_buf[-1] in " \t":
+        line_buf.pop()
+        n += 1
+    while line_buf and line_buf[-1] not in " \t":
+        line_buf.pop()
+        n += 1
+    return "\b \b" * n
+
+
+def echo_forwarded_keys(key_bytes: bytes, line_buf: Optional[List[str]] = None) -> str:
+    """Local echo on one line. CSI skipped; Option/Ctrl-W deletes a word."""
+    raw = key_bytes or b""
+    out: List[str] = []
+    i = 0
+    while i < len(raw):
+        # Option-Delete / Meta-Backspace / Ctrl-W: one word, not a newline.
+        if raw[i] == 0x17 or (
+            raw[i] == 0x1B and i + 1 < len(raw) and raw[i + 1] in (0x7F, 0x08)
+        ):
+            if raw[i] == 0x1B:
+                i += 2
+            else:
+                i += 1
+            if line_buf is not None:
+                out.append(_echo_pop_word(line_buf))
+            continue
+        if raw[i] == 0x1B:
+            i += 1
+            if i < len(raw) and raw[i] in (ord("["), ord("O")):
+                i += 1
+                while i < len(raw) and not (0x40 <= raw[i] <= 0x7E):
+                    i += 1
+                if i < len(raw):
+                    i += 1
+            continue
+        ch = bytes([raw[i]]).decode("utf-8", errors="replace")
+        # Multi-byte UTF-8
+        if raw[i] >= 0xC0:
+            seq = bytearray([raw[i]])
+            i += 1
+            while i < len(raw) and 0x80 <= raw[i] <= 0xBF:
+                seq.append(raw[i])
+                i += 1
+            ch = seq.decode("utf-8", errors="replace")
+        else:
+            i += 1
+        if ch in "\r\n":
+            out.append("\n")
+            if line_buf is not None:
+                line_buf.clear()
+        elif ch in "\x7f\x08":
+            out.append("\b \b")
+            if line_buf:
+                line_buf.pop()
+        elif ch == "\t" or ch.isprintable():
+            out.append(ch)
+            if line_buf is not None:
+                line_buf.append(ch)
+    return "".join(out)
+
+
+def pane_snapshot_text(session_name: str) -> str:
+    """Plain-text current tmux pane, with TUI control sequences stripped."""
+    raw = ""
+    try:
+        from router.tg_daemon import capture_pane
+
+        raw = capture_pane(session_name) or ""
+    except Exception:
+        raw = ""
+    if not raw.strip() and shutil.which("tmux"):
+        try:
+            res = subprocess.run(
+                ["tmux", "capture-pane", "-p", "-J", "-S", "-80", "-t", session_name],
+                capture_output=True,
+                text=True,
+                check=False,
+                timeout=5,
+            )
+            raw = res.stdout or ""
+        except Exception:
+            raw = ""
+    text = _SNAPSHOT_ANSI_RE.sub("", raw)
+    lines = [ln.rstrip() for ln in text.splitlines()]
+    while lines and not lines[0].strip():
+        lines.pop(0)
+    while lines and not lines[-1].strip():
+        lines.pop()
+    return "\n".join(lines).rstrip()
+
+
+def print_pane_snapshot(session_name: str) -> None:
+    text = pane_snapshot_text(session_name)
+    if not text.strip():
+        print("ℹ️  Live follow-up is ready. Type to continue; history replay is not streamed.")
+        return
+    print(text)
+    if not text.endswith("\n"):
+        print()
 
 
 def handle_post_session_flow(session_name: str) -> None:
@@ -586,7 +701,47 @@ def handle_post_session_flow(session_name: str) -> None:
         pass
 
 
-def stream_session(session_name: str, watchdog_timeout: str = "", kill_grace: str = "3s") -> int:
+FOLLOWUP_WAIT_DEFAULT = 180.0
+
+
+def wait_for_followup_prompt(
+    session_name: str,
+    timeout: float = FOLLOWUP_WAIT_DEFAULT,
+    on_tick=None,
+) -> bool:
+    """Block until the tmux pane is idle at the agent follow-up prompt."""
+    deadline = time.monotonic() + max(0.0, float(timeout))
+    announced = False
+    while time.monotonic() < deadline:
+        if on_tick is not None:
+            try:
+                on_tick()
+            except Exception:
+                pass
+        if session_name not in list_active_tmux_sessions():
+            return False
+        try:
+            from router.tg_daemon import capture_pane, pane_looks_idle_at_followup
+
+            pane = capture_pane(session_name)
+            if pane_looks_idle_at_followup(pane):
+                return True
+        except Exception:
+            pass
+        if sys.stdout.isatty() and not announced:
+            print("⏳ Waiting for follow-up prompt (skipping history replay)…")
+            announced = True
+        time.sleep(0.25)
+    return False
+
+
+def stream_session(
+    session_name: str,
+    watchdog_timeout: str = "",
+    kill_grace: str = "3s",
+    start_at_end: bool = False,
+    wait_followup: bool = False,
+) -> int:
     """Stream session output directly to the active terminal preserving scrollback with tab title HUD and Ctrl+C intercept."""
     meta = load_session_metadata(session_name)
     tier = meta.get("tier", "-") if meta else "-"
@@ -599,7 +754,11 @@ def stream_session(session_name: str, watchdog_timeout: str = "", kill_grace: st
     from core.terminal import SimpleStreamFilter, is_simple_tty
 
     simple_tty = is_simple_tty()
-    stream_filter = SimpleStreamFilter() if simple_tty else None
+    # Resume/attach: never replay TUI frames (they paint black-on-black and
+    # turn each composer redraw into a new line). Echo keys locally instead.
+    mute_tui = bool(start_at_end)
+    stream_filter = SimpleStreamFilter() if simple_tty and not mute_tui else None
+    echo_line: List[str] = []
 
     def set_title(title: str) -> None:
         if sys.stdout.isatty() and not simple_tty:
@@ -616,27 +775,6 @@ def stream_session(session_name: str, watchdog_timeout: str = "", kill_grace: st
         if cleaned:
             sys.stdout.write(cleaned)
             sys.stdout.flush()
-
-    set_title(f"🤖 [{session_name}] Live | Ctrl+C to manage")
-
-    print(f"\n🚀 [{session_name}] tier: {tier} | model: {model} | watchdog: {watchdog} (Ctrl+C to manage)")
-    rule_w = 77
-    if simple_tty:
-        try:
-            rule_w = max(10, min(77, shutil.get_terminal_size((40, 24)).columns - 1))
-        except Exception:
-            rule_w = 40
-    print("─" * rule_w)
-
-    for _ in range(25):
-        if log_path.exists():
-            break
-        time.sleep(0.1)
-
-    if not log_path.exists():
-        set_title("")
-        sys.stderr.write(f"🚨 [ERROR] Log file not found: {log_path}\n")
-        return 1
 
     import termios
     import tty
@@ -680,20 +818,64 @@ def stream_session(session_name: str, watchdog_timeout: str = "", kill_grace: st
                             stdout=subprocess.DEVNULL,
                             stderr=subprocess.DEVNULL,
                         )
+                    if mute_tui or stream_filter is not None:
+                        shown = echo_forwarded_keys(key_bytes, echo_line)
+                        if shown:
+                            sys.stdout.write(shown)
+                            sys.stdout.flush()
         except Exception:
             pass
 
+    set_title(f"🤖 [{session_name}] Live | Ctrl+C to manage")
+
+    print(f"\n🚀 [{session_name}] tier: {tier} | model: {model} | watchdog: {watchdog} (Ctrl+C to manage)")
+    rule_w = 77
+    if simple_tty:
+        try:
+            rule_w = max(10, min(77, shutil.get_terminal_size((40, 24)).columns - 1))
+        except Exception:
+            rule_w = 40
+    print("─" * rule_w)
+    reset_stream_colors()
+    if start_at_end:
+        if wait_followup:
+            wait_for_followup_prompt(session_name, on_tick=forward_keys)
+        reset_stream_colors()
+        print_pane_snapshot(session_name)
+        reset_stream_colors()
+        print(f"{'─' * rule_w}")
+        print("⌨️  Follow-up is live. Type to continue. Ctrl+C detaches.")
+
+    for _ in range(25):
+        forward_keys()
+        if log_path.exists():
+            break
+        time.sleep(0.1)
+
+    if not log_path.exists():
+        set_title("")
+        sys.stderr.write(f"🚨 [ERROR] Log file not found: {log_path}\n")
+        if old_stdin_attr is not None and fd is not None:
+            try:
+                termios.tcsetattr(fd, termios.TCSADRAIN, old_stdin_attr)
+            except Exception:
+                pass
+        return 1
+
     try:
         with open(log_path, "r", encoding="utf-8", errors="replace") as f:
+            if start_at_end:
+                f.seek(0, os.SEEK_END)
             while True:
                 try:
                     while True:
                         forward_keys()
                         chunk = f.read(4096)
                         if chunk:
-                            emit_stream(chunk)
+                            if not mute_tui:
+                                emit_stream(chunk)
                         else:
-                            if stream_filter is not None:
+                            if stream_filter is not None and not mute_tui:
                                 tail = stream_filter.flush_partial()
                                 if tail:
                                     sys.stdout.write(tail)
@@ -934,18 +1116,43 @@ def run_argv_filtered(argv: List[str]) -> int:
             pass
 
 
-def attach_session(session_name: str, force_tmux: bool = False) -> int:
+def prepare_live_tmux(session_name: str) -> None:
+    """Mouse-wheel copy-mode + large history so the live Agent pane is user-scrollable."""
+    if not session_name or not shutil.which("tmux"):
+        return
+    cmds = (
+        ["set-option", "-t", session_name, "mouse", "on"],
+        ["set-option", "-t", session_name, "history-limit", "50000"],
+        ["set-option", "-t", session_name, "mode-keys", "vi"],
+        ["set-window-option", "-t", session_name, "alternate-screen", "off"],
+    )
+    for args in cmds:
+        subprocess.run(
+            ["tmux", *args],
+            check=False,
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+        )
+
+
+def attach_session(
+    session_name: str,
+    force_tmux: bool = False,
+    start_at_end: bool = False,
+    wait_followup: bool = False,
+) -> int:
     """Attach to session: defaults to stream proxy for unlimited scrollback, or raw tmux PTY if forced."""
     active = list_active_tmux_sessions()
     if session_name not in active:
         sys.stderr.write(f"🚨 [ERROR] No active tmux session found named '{session_name}'.\n")
         return 1
     if force_tmux:
+        prepare_live_tmux(session_name)
         res = subprocess.run(["tmux", "attach-session", "-t", session_name])
         if session_name not in list_active_tmux_sessions():
             handle_post_session_flow(session_name)
         return res.returncode
-    return stream_session(session_name)
+    return stream_session(session_name, start_at_end=start_at_end, wait_followup=wait_followup)
 
 
 def kill_session(session_name: str, manual: bool = False) -> int:
@@ -1144,6 +1351,8 @@ def spawn_detached_session(
     auto_stream: bool = False,
     keep_log: bool = False,
     extra: Optional[Dict[str, Any]] = None,
+    start_at_end: bool = False,
+    wait_followup: bool = False,
 ) -> int:
     """Spawn an isolated headless tmux session that terminates when the command exits."""
     ensure_environment()
@@ -1231,6 +1440,7 @@ def spawn_detached_session(
 
     # Prevent zombie sessions across any host environment
     subprocess.run(["tmux", "set-option", "-t", session_name, "remain-on-exit", "off"], check=False, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    prepare_live_tmux(session_name)
 
     # Tap console stream to disk via pipe-pane (preserves native PTY for interactive TUI)
     subprocess.run(
@@ -1241,7 +1451,13 @@ def spawn_detached_session(
     )
 
     if auto_stream:
-        return stream_session(session_name, watchdog_timeout, kill_grace)
+        return stream_session(
+            session_name,
+            watchdog_timeout,
+            kill_grace,
+            start_at_end=start_at_end,
+            wait_followup=wait_followup,
+        )
 
     print(f"🚀 [arouter] Detached session '{session_name}' spawned.")
     print(f"📄 [arouter] Logs: {log_file}")
@@ -1311,6 +1527,7 @@ def resume_tracked_session(
     detach: bool = False,
     name_only: bool = False,
     cwd: Optional[str] = None,
+    skip_history_replay: bool = True,
 ) -> int:
     """Resume a finished/timed-out Cursor chat as a tracked arouter tmux session."""
     from sessions.storage import _first_user_query, resolve_session_path
@@ -1337,7 +1554,7 @@ def resume_tracked_session(
             print(f"ℹ️  [arouter] Session '{session_name}' is already running.")
             print(f"👉 [arouter] Attach with: arouter attach {session_name}")
             return 0
-        return attach_session(session_name)
+        return attach_session(session_name, force_tmux=bool(skip_history_replay))
 
     agent = shutil.which("agent")
     if not agent:
@@ -1390,7 +1607,7 @@ def resume_tracked_session(
         extra["followup"] = follow
 
     print(f"▶️  Resuming {full_id} as '{session_name}' (watchdog {watchdog})")
-    return spawn_detached_session(
+    rc = spawn_detached_session(
         session_name=session_name,
         tier=tier,
         model=model,
@@ -1400,7 +1617,14 @@ def resume_tracked_session(
         watchdog_timeout=watchdog,
         kill_grace=str(old.get("kill_grace") or "3s"),
         cwd=work_dir,
-        auto_stream=not detach,
+        auto_stream=False,
         keep_log=True,
         extra=extra,
     )
+    if rc != 0 or detach:
+        return rc
+    if skip_history_replay:
+        wait_for_followup_prompt(session_name)
+        print("🔗 Live Agent TUI — type in the follow-up box. Scroll: mouse wheel or Ctrl-B then [. Detach: Ctrl-B then d")
+        return attach_session(session_name, force_tmux=True)
+    return stream_session(session_name)

@@ -45,7 +45,7 @@ Resume reuses an existing label when metadata `chat_id` / `resumed_from` matches
    - arouter tiers `cheap|balanced|smart|auto` (and `acheap` aliases) → keep tier, pass `--model`.
    - otherwise → stored/listed tier `none`, do **not** pass `--model`.
 4. Dispatch: `agent --auto-review --trust [--model <m>] --resume <uuid>` inside tmux + watchdog (default 8h).
-5. Same Cursor thread. New tmux wrapper only.
+5. Same Cursor thread. New tmux wrapper only. Stream attach starts at log EOF after the follow-up prompt is idle so the pane history is not dumped. `asessions --resume` prints the audit header and last 3 user turns first.
 
 Live untracked `agent` stays listed as tier `agent` (`source=agent`). After asessions resume it is tmux-tracked with tier `none`.
 
@@ -61,6 +61,7 @@ Live untracked `agent` stays listed as tier `agent` (`source=agent`). After ases
 | `--guide` / `guide` | Print `docs/guide/arouter_guide.md` |
 | `--readme` / `readme` | Print this file |
 | `--help` | Short help (not the guide) |
+| `fleet start\|stop\|status` | Telegram watcher; `start` installs systemd `Restart=always` (tmux loop fallback) and logs to `~/.cursor/logs/arouter-fleet.log` |
 
 `asessions -l` is **`--list`**, not label. asessions label flag is `--label` (aliases `-n`/`--name` except `asessions rm -n` = dry-run).
 

@@ -103,6 +103,14 @@ case "${1:-}" in
         shift
         exec python3 -m router.cli resume "$@"
         ;;
+    fleet)
+        shift
+        exec python3 -m router.cli fleet "$@"
+        ;;
+    notify)
+        shift
+        exec python3 -m router.cli notify "$@"
+        ;;
     --show)
         shift
         exec python3 -m router.cli --show "$@"

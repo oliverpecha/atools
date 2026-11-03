@@ -22,8 +22,11 @@ asessions --list              Static history table
 asessions <uuid|label|#>      Full transcript
 asessions --label hotfix      Transcript by arouter label
 asessions <id> --summary      Duration / token economics
-asessions --resume <id>       Tracked resume (tmux, default 8h watchdog)
-asessions --resume --label hotfix -t 2h
+asessions <id> --depth        Turn totals only (not `-t`, which is watchdog timeout)
+asessions <id> --last 5       Print last 5 user turns (and the audit header)
+asessions --resume <id>       Tracked resume (last 3 user turns, 8h watchdog)
+asessions <id> --resume 8     Resume and open last 8 user turns
+asessions --resume --label hotfix -t 2h --last all
 asessions rm <id|#...>        Delete transcripts (confirm unless -f)
 asessions --help
 asessions --guide
@@ -38,8 +41,8 @@ asessions --readme
 
 | Key | Action |
 |---|---|
-| Enter / r | Finished row: tracked resume (8h). Active row: attach (or explain live `agent`). |
-| o | Open transcript |
+| Enter / r | Finished row: tracked resume (audit + last 3 turns, then live Agent TUI). Active row: attach the live tmux pane (or explain live `agent`). |
+| o | Open **full** transcript |
 | d | Delete (confirm). Active: confirm, then kill, then delete. |
 | k | Kill active only |
 | h / b | Full history / back |
@@ -75,6 +78,7 @@ History **TIME/DATE** is **ended** (`updatedAtMs`), not start.
 - New or reused **label** in tmux.
 - cheap/acheap/… stays that tier + `--model`.
 - Former `agent` run becomes tier `none`, label default `none-<uuid8>`.
+- Prints the session audit header then **last 3 user turns**, then **tmux-attaches** the live Agent follow-up box (native TUI: typing, cursor, colors, mouse-wheel / `Ctrl-B [` scroll). Detach with `Ctrl-B` then `d`. Telegram injects still clear the composer so turns do not chain. `--last N` / `-L N` (or `asessions <id> --resume N`) changes how many turns print before attach. `[o]` still dumps the full log without resuming.
 
 ---
 

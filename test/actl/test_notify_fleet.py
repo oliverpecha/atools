@@ -300,6 +300,104 @@ def test_swipe_reply_live_and_resume(isolate_env, monkeypatch):
     assert injected == [("live-sess", "new follow-up text")]
 
 
+def test_inject_live_reply_clears_composer_first(isolate_env, monkeypatch):
+    tg = need("router.tg_daemon")
+    cmds = []
+
+    def fake_run(cmd, **kwargs):
+        cmds.append(cmd)
+
+        class R:
+            returncode = 0
+            stdout = ""
+            stderr = ""
+
+        return R()
+
+    monkeypatch.setattr(tg.subprocess, "run", fake_run)
+    monkeypatch.setattr(tg.shutil, "which", lambda n: "/usr/bin/tmux" if n == "tmux" else None)
+    monkeypatch.setattr(tg, "capture_pane", lambda _s: "→ Add a follow-up")
+    assert tg.inject_live_reply("live-sess", "only this") is True
+    hex_cmds = [cmd for cmd in cmds if "-H" in cmd]
+    assert any("7f" in cmd for cmd in hex_cmds), cmds
+    lit = [cmd for cmd in cmds if "-l" in cmd]
+    assert lit and "only this" in lit[0]
+
+
+def test_composer_draft_from_pane_reads_followup_box():
+    tg = need("router.tg_daemon")
+    pane = """
+🤖 AGENT
+hello
+  → Test. What is a day of the week that starts by T?
+  ctrl+c to stop
+  1 task
+"""
+    assert tg.composer_draft_from_pane(pane) == "Test. What is a day of the week that starts by T?"
+    assert tg.composer_draft_from_pane("→ Add a follow-up") == ""
+
+
+def test_swipe_reply_queues_when_agent_busy(isolate_env, monkeypatch, tmp_path):
+    tg = need("router.tg_daemon")
+    handle_swipe_reply = need_attr(tg, "handle_swipe_reply")
+    injected: List[Tuple[str, str]] = []
+    monkeypatch.setattr(tg, "inject_live_reply", lambda s, t: injected.append((s, t)) or True)
+    monkeypatch.setattr(tg, "list_active_tmux_sessions", lambda: ["live-sess"])
+    monkeypatch.setattr(tg, "capture_pane", lambda _s: "⠋ thinking")
+    monkeypatch.setattr(tg, "pane_looks_idle_at_followup", lambda _p: False)
+    tg._WATCH_STATE.clear()
+    assert handle_swipe_reply("live-sess", "abcd1234", "first") == "queued"
+    assert handle_swipe_reply("live-sess", "abcd1234", "second") == "queued"
+    assert injected == []
+    q = tg._WATCH_STATE["live-sess"]["pending_followups"]
+    assert q == ["first", "second"]
+    assert tg._flush_pending_followup("live-sess", tg._WATCH_STATE["live-sess"]) is True
+    assert injected == [("live-sess", "first")]
+    assert tg._WATCH_STATE["live-sess"]["pending_followups"] == ["second"]
+    pending = tmp_path / "sessions" / "live-sess.pending_followups"
+    assert json.loads(pending.read_text(encoding="utf-8")) == ["second"]
+    tg._WATCH_STATE.clear()
+    restored: Dict[str, Any] = {}
+    tg._hydrate_pending("live-sess", restored)
+    assert restored["pending_followups"] == ["second"]
+
+
+def test_start_fleet_prefers_systemd(isolate_env, monkeypatch, tmp_path):
+    tg = need("router.tg_daemon")
+    monkeypatch.setenv("HOME", str(tmp_path))
+    calls: List[Tuple[str, ...]] = []
+    n = {"status": 0}
+
+    def status() -> bool:
+        n["status"] += 1
+        return n["status"] >= 2
+
+    class _R:
+        def __init__(self, code=0, err=""):
+            self.returncode = code
+            self.stderr = err
+            self.stdout = ""
+
+    monkeypatch.setattr(tg, "fleet_status", status)
+    monkeypatch.setattr(tg, "_systemctl_user", lambda *a, **k: calls.append(a) or _R())
+    monkeypatch.setattr(tg, "_start_fleet_tmux", lambda: False)
+    monkeypatch.setattr("router.process.enable_linger", lambda: None)
+    assert tg.start_fleet() is True
+    assert any(c and c[0] == "enable" for c in calls)
+    unit = tmp_path / ".config" / "systemd" / "user" / "arouter-fleet.service"
+    assert unit.exists()
+    text = unit.read_text(encoding="utf-8")
+    assert "Restart=always" in text
+    assert "PYTHONUNBUFFERED=1" in text
+
+
+def test_fleet_log_flushes(isolate_env, tmp_path):
+    tg = need("router.tg_daemon")
+    tg._fleet_log("crash-line")
+    logged = (tmp_path / "logs" / "arouter-fleet.log").read_text(encoding="utf-8")
+    assert "crash-line" in logged
+
+
 # ---------------------------------------------------------------------------
 # 6. CLI smoke
 # ---------------------------------------------------------------------------
@@ -2223,6 +2321,63 @@ def test_session_last_activity_ts_prefers_exit_mtime_over_topic(isolate_env, mon
     )
     got = notify.session_last_activity_ts(name)
     assert abs(got - old) < 1.0
+
+
+def test_session_last_activity_ts_uses_turn_stamp_not_recent_exit(isolate_env, monkeypatch):
+    notify = need("router.notify")
+    sess = isolate_env["sess"]
+    name = "idle-at-prompt"
+    turn_p = sess / f"{name}.turn_stamp"
+    exit_p = sess / f"{name}.exit"
+    turn_p.write_text("fp\n", encoding="utf-8")
+    exit_p.write_text("0\n", encoding="utf-8")
+    os_utime = __import__("os").utime
+    old = 1_700_000_000.0
+    os_utime(turn_p, (old, old))
+    os_utime(exit_p, (old + 20_000, old + 20_000))
+    monkeypatch.setattr(
+        "sessions.reader.get_session_turn_telemetry",
+        lambda _n: {"mtime": 0.0},
+    )
+    got = notify.session_last_activity_ts(name)
+    assert abs(got - old) < 1.0
+
+
+def test_reconcile_purges_closed_topic_from_last_turn_not_exit(isolate_env, monkeypatch):
+    notify = need("router.notify")
+    tg = need("router.tg_daemon")
+    sess = "tg-idle-turn"
+    isolate_env["sess"].joinpath(f"{sess}.tg_topic").write_text("44\n", encoding="utf-8")
+    isolate_env["sess"].joinpath(f"{sess}.exit").write_text("0\n", encoding="utf-8")
+    isolate_env["sess"].joinpath(f"{sess}.turn_stamp").write_text("fp\n", encoding="utf-8")
+    now = time.time()
+    turn_ts = now - (4.0 * 3600.0)
+    exit_ts = now - (1.0 * 3600.0)
+    os_utime = __import__("os").utime
+    os_utime(isolate_env["sess"] / f"{sess}.turn_stamp", (turn_ts, turn_ts))
+    os_utime(isolate_env["sess"] / f"{sess}.exit", (exit_ts, exit_ts))
+    notify.upsert_topic_record(
+        sess,
+        thread_id=44,
+        state="closed",
+        sha="abcd1234",
+        closed_at=exit_ts,
+        last_active_at=exit_ts,
+        keep=False,
+    )
+    server, base, records = _start_recording_server()
+    try:
+        monkeypatch.setenv("ATOOLS_TG_BOT_TOKEN", "tok123")
+        monkeypatch.setenv("ATOOLS_TG_CHAT_ID", "424242")
+        _redirect_telegram_posts(notify, base, monkeypatch)
+        monkeypatch.setattr(tg, "get_running_sessions", lambda: [])
+        summary = tg.reconcile_forum_topics(now=now, state={})
+        assert sess in summary["purged"]
+        assert notify.get_topic_record(sess).get("state") == "purged"
+        assert "deleteForumTopic" in _tg_methods(records)
+    finally:
+        server.shutdown()
+        server.server_close()
 
 
 def test_purged_topic_keyboard_and_general_notify(isolate_env, monkeypatch):

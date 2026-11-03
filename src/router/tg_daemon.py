@@ -19,9 +19,12 @@ import re
 import shlex
 import shutil
 import subprocess
+import sys
 import time
+import traceback
 import urllib.error
 import urllib.request
+from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
 
 from router.process import (
@@ -32,6 +35,7 @@ from router.process import (
 )
 
 FLEET_SESSION_NAME = "arouter-fleet"
+FLEET_UNIT = "arouter-fleet.service"
 
 _WATCH_STATE: Dict[str, Dict[str, Any]] = {}
 
@@ -941,14 +945,23 @@ def reconcile_forum_topics(now: Optional[float] = None, state: Optional[dict] = 
             if tid and tid in live_tids and state_name not in ("working", "ready"):
                 continue
             activity = session_last_activity_ts(session)
-            idle_long = activity > 0 and (ts - activity) >= ttl
             try:
                 closed_ref = float(rec.get("closed_at") or rec.get("last_active_at") or rec.get("created_at") or 0.0)
             except (TypeError, ValueError):
                 closed_ref = 0.0
+            ref_candidates = [v for v in (activity, closed_ref) if v and v > 0]
+            ref_ts = min(ref_candidates) if ref_candidates else 0.0
+            if session in running_names:
+                try:
+                    started = float((live_by_name.get(session) or {}).get("started") or 0.0)
+                except (TypeError, ValueError):
+                    started = 0.0
+                if started > 0:
+                    ref_ts = max(ref_ts, started)
+            idle_long = ref_ts > 0 and (ts - ref_ts) >= ttl
+            if not idle_long:
+                continue
             if state_name in ("working", "ready"):
-                if not idle_long:
-                    continue
                 try:
                     if session in running_names:
                         kill_session(session)
@@ -958,14 +971,7 @@ def reconcile_forum_topics(now: Optional[float] = None, state: Optional[dict] = 
                     close_forum_topic(session)
                 except Exception:
                     pass
-                ref_ts = activity
-            elif state_name == "closed":
-                ref_ts = closed_ref
-                if ref_ts <= 0 or (ts - ref_ts) < ttl:
-                    continue
-            else:
-                continue
-            if ref_ts <= 0 or (ts - ref_ts) < ttl:
+            elif state_name != "closed":
                 continue
             deleted = False
             try:
@@ -1016,6 +1022,7 @@ def watch_turns_once(
         seen.add(session)
 
         sess_state = state.setdefault(session, {})
+        _hydrate_pending(session, sess_state)
         pane_txt = capture_pane(session)
         pane_idle = pane_looks_idle_at_followup(pane_txt)
         telemetry = dict(_get_telemetry(session) or {})
@@ -1185,12 +1192,103 @@ def tmux_session_attached(session_name: str) -> bool:
         return False
 
 
-def inject_live_reply(session_name: str, text: str) -> bool:
+def composer_draft_from_pane(pane_text: str) -> str:
+    """Text currently in the Agent follow-up box (not prior transcript)."""
+    lines = [ln.rstrip() for ln in (pane_text or "").splitlines()]
+    start = None
+    for idx, ln in enumerate(lines):
+        if _is_followup_or_prompt_line(ln):
+            start = idx
+    if start is None:
+        return ""
+    chunk: List[str] = []
+    for ln in lines[start:]:
+        s = ln.strip()
+        if not s:
+            if chunk:
+                break
+            continue
+        low = s.lower()
+        if "ctrl+c to stop" in low:
+            s = re.sub(r"(?i)ctrl\+c to stop.*", "", s).strip()
+            if not s:
+                continue
+        if (
+            _line_has_active_status_word(s)
+            or "auto-review" in low
+            or s.startswith("🟢")
+            or s.startswith("~")
+            or re.match(r"^\d+\s+task", low)
+        ):
+            break
+        chunk.append(s)
+    if not chunk:
+        return ""
+    first = re.sub(r"^[→❯›»>\s]+", "", chunk[0]).strip()
+    rest = chunk[1:]
+    text = first + "".join(rest)
+    text = re.sub(r"(?i)add a follow-up", "", text)
+    text = re.sub(r"(?i)ctrl\+c to stop", "", text)
+    return text.strip()
+
+
+def _tmux_send_hex(session_name: str, hex_bytes: List[str], timeout: int = 10) -> bool:
+    if not hex_bytes:
+        return True
+    for i in range(0, len(hex_bytes), 120):
+        batch = hex_bytes[i : i + 120]
+        res = subprocess.run(
+            ["tmux", "send-keys", "-t", session_name, "-H", *batch],
+            capture_output=True,
+            text=True,
+            check=False,
+            timeout=timeout,
+        )
+        if res.returncode != 0:
+            return False
+    return True
+
+
+def clear_live_composer(session_name: str) -> bool:
+    """Erase leftover follow-up text. Cursor Agent ignores Ctrl-U; backspace the draft."""
     if not session_name or not shutil.which("tmux"):
         return False
     try:
+        draft = composer_draft_from_pane(capture_pane(session_name))
+        n = min(2500, max(96, len(draft) + 64))
+        if not _tmux_send_hex(session_name, ["7f"] * n):
+            return False
+        time.sleep(0.05)
+        leftover = composer_draft_from_pane(capture_pane(session_name))
+        if leftover and leftover.lower() not in ("add a follow-up",):
+            extra = min(2500, len(leftover) + 128)
+            if not _tmux_send_hex(session_name, ["7f"] * extra):
+                return False
+        return True
+    except Exception:
+        return False
+
+
+def inject_live_reply(session_name: str, text: str) -> bool:
+    """Type exactly `text` into an empty follow-up box, then submit."""
+    if not session_name or not shutil.which("tmux"):
+        return False
+    payload = (text or "").strip()
+    if not payload:
+        return False
+    try:
+        if not clear_live_composer(session_name):
+            return False
+        leftover = composer_draft_from_pane(capture_pane(session_name)).strip()
+        if leftover.lower() == "add a follow-up":
+            leftover = ""
+        if leftover:
+            # Do not type on top of a prior turn. Caller queues until the box is empty.
+            if leftover == payload:
+                return _tmux_send_hex(session_name, ["0d"])
+            return False
         r1 = subprocess.run(
-            ["tmux", "send-keys", "-t", session_name, "-l", text],
+            ["tmux", "send-keys", "-t", session_name, "-l", payload],
             capture_output=True,
             text=True,
             check=False,
@@ -1251,13 +1349,77 @@ def _arm_live_followup(sess_state: Dict[str, Any], text: str) -> None:
     sess_state["last_tg_user_prompt"] = text.strip()
 
 
+def _pending_path(session: str) -> Path:
+    env_dir = os.environ.get("ATOOLS_SESSION_DIR")
+    base = Path(env_dir) if env_dir else (Path.home() / ".cursor" / "sessions")
+    return base / f"{session}.pending_followups"
+
+
+def _save_pending(session: str, sess_state: Dict[str, Any]) -> None:
+    path = _pending_path(session)
+    q = sess_state.get("pending_followups")
+    items = [str(x).strip() for x in q] if isinstance(q, list) else []
+    items = [x for x in items if x]
+    try:
+        if not items:
+            path.unlink(missing_ok=True)
+            return
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(json.dumps(items), encoding="utf-8")
+    except Exception:
+        pass
+
+
+def _hydrate_pending(session: str, sess_state: Dict[str, Any]) -> None:
+    if sess_state.get("pending_loaded"):
+        return
+    sess_state["pending_loaded"] = True
+    if sess_state.get("pending_followups"):
+        return
+    try:
+        raw = json.loads(_pending_path(session).read_text(encoding="utf-8"))
+    except Exception:
+        return
+    if isinstance(raw, list):
+        sess_state["pending_followups"] = [str(x).strip() for x in raw if str(x).strip()]
+
+
+def _queue_followup(sess_state: Dict[str, Any], text: str, session: str = "") -> None:
+    """Queue one Telegram follow-up. Never concatenate with earlier drafts."""
+    payload = (text or "").strip()
+    if not payload:
+        return
+    q = sess_state.setdefault("pending_followups", [])
+    if not isinstance(q, list):
+        q = []
+        sess_state["pending_followups"] = q
+    if not q or q[-1] != payload:
+        q.append(payload)
+    sess_state.pop("pending_followup", None)
+    if session:
+        _save_pending(session, sess_state)
+
+
 def _flush_pending_followup(session: str, sess_state: Dict[str, Any], sha: str = "") -> bool:
-    pending = str(sess_state.get("pending_followup") or "").strip()
+    q = sess_state.get("pending_followups")
+    if not isinstance(q, list) or not q:
+        legacy = str(sess_state.get("pending_followup") or "").strip()
+        sess_state.pop("pending_followup", None)
+        if not legacy:
+            return False
+        q = [legacy]
+        sess_state["pending_followups"] = q
+    pending = str(q[0] or "").strip()
     if not pending:
+        q.pop(0)
+        _save_pending(session, sess_state)
         return False
     if not inject_live_reply(session, pending):
         return False
-    sess_state.pop("pending_followup", None)
+    q.pop(0)
+    if not q:
+        sess_state.pop("pending_followups", None)
+    _save_pending(session, sess_state)
     _arm_live_followup(sess_state, pending)
     return True
 
@@ -1267,6 +1429,7 @@ def handle_swipe_reply(session_name: str, sha: str, text: str, message_id: Optio
     active = list_active_tmux_sessions()
     if session_name in active:
         sess_state = _WATCH_STATE.setdefault(session_name, {})
+        _hydrate_pending(session_name, sess_state)
         sess_state["last_tg_user_prompt"] = text.strip()
         try:
             from router.notify import remember_user_prompt
@@ -1274,8 +1437,21 @@ def handle_swipe_reply(session_name: str, sha: str, text: str, message_id: Optio
             remember_user_prompt(session_name, text)
         except Exception:
             pass
-        _arm_live_followup(sess_state, text)
         _set_topic_phase(session_name, sess_state, "⏳", "Processing")
+        pane_txt = capture_pane(session_name)
+        busy = bool(pane_txt.strip()) and not pane_looks_idle_at_followup(pane_txt)
+        if busy:
+            _queue_followup(sess_state, text, session=session_name)
+            try:
+                from router.notify import react_to_message, send_chat_action
+
+                if message_id:
+                    react_to_message(message_id, emoji="⚡")
+                send_chat_action(session_name, action="typing")
+            except Exception:
+                pass
+            return "queued"
+        _arm_live_followup(sess_state, text)
         if inject_live_reply(session_name, text):
             try:
                 from router.notify import react_to_message, send_chat_action
@@ -1287,7 +1463,9 @@ def handle_swipe_reply(session_name: str, sha: str, text: str, message_id: Optio
                 send_chat_action(session_name, action="typing")
             except Exception:
                 pass
-        return "live"
+            return "live"
+        _queue_followup(sess_state, text, session=session_name)
+        return "queued"
     target = sha if (sha and sha != "-") else session_name
     if spawn_resume_reply(target, text):
         try:
@@ -1957,18 +2135,26 @@ def poll_telegram_once(offset: int, timeout: int = 2, apply: bool = True) -> int
     for item in data.get("result") or []:
         if not isinstance(item, dict):
             continue
+        uid = item.get("update_id")
         if apply:
             try:
-                route_telegram_update(item)
-            except Exception:
-                pass
-        uid = item.get("update_id")
+                label = route_telegram_update(item)
+                msg = item.get("message") or item.get("edited_message") or {}
+                thread = msg.get("message_thread_id") if isinstance(msg, dict) else None
+                snippet = ""
+                if isinstance(msg, dict):
+                    snippet = str(msg.get("text") or msg.get("caption") or "")[:80]
+                _fleet_log(f"tg update={uid} thread={thread} result={label} text={snippet!r}")
+            except Exception as exc:
+                _fleet_log(f"tg update={uid} error {type(exc).__name__}: {exc}")
+                _fleet_log(traceback.format_exc())
         if isinstance(uid, int):
             new_offset = max(new_offset, uid + 1)
     return new_offset
 
 
 def run_fleet(loop_sleep: float = 2.0) -> None:
+    _fleet_log(f"daemon pid={os.getpid()} unbuffered=1")
     offset = _load_tg_offset()
     # Restart must not replay the last 100 topic messages as follow-ups.
     if offset <= 0:
@@ -2001,19 +2187,128 @@ def main() -> None:
     run_fleet()
 
 
+def _fleet_log_path() -> Path:
+    env_dir = os.environ.get("ATOOLS_LOG_DIR")
+    base = Path(env_dir) if env_dir else (Path.home() / ".cursor" / "logs")
+    return base / "arouter-fleet.log"
+
+
+def _fleet_log(msg: str) -> None:
+    line = f"{time.strftime('%Y-%m-%dT%H:%M:%SZ', time.gmtime())} {msg}\n"
+    try:
+        path = _fleet_log_path()
+        path.parent.mkdir(parents=True, exist_ok=True)
+        with path.open("a", encoding="utf-8") as fh:
+            fh.write(line)
+            fh.flush()
+    except Exception:
+        pass
+
+
+def _atools_root() -> Path:
+    return Path(__file__).resolve().parents[2]
+
+
+def _fleet_unit_path() -> Path:
+    return Path.home() / ".config" / "systemd" / "user" / FLEET_UNIT
+
+
+def _systemctl_user(*args: str, timeout: int = 20) -> subprocess.CompletedProcess:
+    env = os.environ.copy()
+    env.setdefault("XDG_RUNTIME_DIR", f"/run/user/{os.getuid()}")
+    return subprocess.run(
+        ["systemctl", "--user", *args],
+        capture_output=True,
+        text=True,
+        check=False,
+        timeout=timeout,
+        env=env,
+    )
+
+
+def _daemon_running() -> bool:
+    try:
+        for proc in Path("/proc").iterdir():
+            if not proc.name.isdigit():
+                continue
+            try:
+                parts = (proc / "cmdline").read_bytes().split(b"\0")
+            except Exception:
+                continue
+            decoded = [p.decode("utf-8", "replace") for p in parts if p]
+            if (
+                len(decoded) >= 3
+                and decoded[0].endswith(("python", "python3"))
+                and "router.tg_daemon" in decoded
+            ):
+                return True
+    except Exception:
+        pass
+    return False
+
+
 def fleet_status() -> bool:
+    try:
+        if _systemctl_user("is-active", "--quiet", FLEET_UNIT).returncode == 0:
+            return True
+    except Exception:
+        pass
+    if _daemon_running():
+        return True
     try:
         return FLEET_SESSION_NAME in list_active_tmux_sessions()
     except Exception:
         return False
 
 
-def start_fleet() -> bool:
-    if fleet_status():
-        return True
+def _write_fleet_unit() -> Path:
+    log = _fleet_log_path()
+    log.parent.mkdir(parents=True, exist_ok=True)
+    unit = _fleet_unit_path()
+    unit.parent.mkdir(parents=True, exist_ok=True)
+    root = _atools_root()
+    python = sys.executable or "/usr/bin/python3"
+    unit.write_text(
+        "[Unit]\n"
+        "Description=arouter Telegram fleet daemon\n"
+        "After=default.target\n"
+        "\n"
+        "[Service]\n"
+        "Type=simple\n"
+        f"WorkingDirectory={root}\n"
+        "Environment=PYTHONUNBUFFERED=1\n"
+        "Environment=PYTHONPATH=src\n"
+        f"ExecStart={python} -m router.tg_daemon\n"
+        "Restart=always\n"
+        "RestartSec=2\n"
+        f"StandardOutput=append:{log}\n"
+        f"StandardError=append:{log}\n"
+        "\n"
+        "[Install]\n"
+        "WantedBy=default.target\n",
+        encoding="utf-8",
+    )
+    return unit
+
+
+def _start_fleet_tmux() -> bool:
     if not shutil.which("tmux"):
         return False
-    cmd = "PYTHONPATH=src python3 -m router.tg_daemon"
+    log = _fleet_log_path()
+    try:
+        log.parent.mkdir(parents=True, exist_ok=True)
+    except Exception:
+        pass
+    log_q = shlex.quote(str(log))
+    cmd = (
+        f"while true; do "
+        f"echo \"$(date -u +%Y-%m-%dT%H:%M:%SZ) fleet start\" >> {log_q}; "
+        f"PYTHONUNBUFFERED=1 PYTHONPATH=src python3 -m router.tg_daemon >> {log_q} 2>&1; "
+        f"ec=$?; "
+        f"echo \"$(date -u +%Y-%m-%dT%H:%M:%SZ) fleet exit $ec\" >> {log_q}; "
+        f"sleep 2; "
+        f"done"
+    )
     try:
         res = subprocess.run(
             [
@@ -2023,7 +2318,7 @@ def start_fleet() -> bool:
                 "-s",
                 FLEET_SESSION_NAME,
                 "-c",
-                "/root/atools",
+                str(_atools_root()),
                 cmd,
             ],
             capture_output=True,
@@ -2031,25 +2326,62 @@ def start_fleet() -> bool:
             check=False,
             timeout=15,
         )
-        return res.returncode == 0 and fleet_status()
+        return res.returncode == 0
     except Exception:
         return False
 
 
-def stop_fleet() -> bool:
-    if not shutil.which("tmux"):
-        return False
+def start_fleet() -> bool:
+    if fleet_status():
+        return True
     try:
-        res = subprocess.run(
+        from router.process import enable_linger
+
+        enable_linger()
+    except Exception:
+        pass
+    try:
+        subprocess.run(
             ["tmux", "kill-session", "-t", FLEET_SESSION_NAME],
             capture_output=True,
             text=True,
             check=False,
             timeout=10,
         )
-        return res.returncode == 0 or not fleet_status()
     except Exception:
-        return False
+        pass
+    try:
+        _write_fleet_unit()
+        _systemctl_user("daemon-reload")
+        res = _systemctl_user("enable", "--now", FLEET_UNIT)
+        if res.returncode == 0 and fleet_status():
+            _fleet_log("supervisor=systemd unit=arouter-fleet.service")
+            return True
+        _fleet_log(f"systemd start failed rc={res.returncode} {res.stderr.strip()}")
+    except Exception as exc:
+        _fleet_log(f"systemd start error {type(exc).__name__}: {exc}")
+    if _start_fleet_tmux():
+        _fleet_log("supervisor=tmux-loop (systemd unavailable)")
+        return True
+    return fleet_status()
+
+
+def stop_fleet() -> bool:
+    try:
+        _systemctl_user("disable", "--now", FLEET_UNIT)
+    except Exception:
+        pass
+    try:
+        subprocess.run(
+            ["tmux", "kill-session", "-t", FLEET_SESSION_NAME],
+            capture_output=True,
+            text=True,
+            check=False,
+            timeout=10,
+        )
+    except Exception:
+        pass
+    return not fleet_status()
 
 
 if __name__ == "__main__":

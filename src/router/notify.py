@@ -168,10 +168,10 @@ def _file_mtime(path: Path) -> float:
 
 
 def session_last_activity_ts(session_name: str) -> float:
-    """Best-effort last real activity from transcript/log/meta mtimes (not adoption time)."""
+    """Last conversational activity, not adoption/.tg_topic/log-pipe stamps."""
     if not session_name:
         return 0.0
-    times: List[float] = []
+    conv: List[float] = []
     transcript_mtime = 0.0
     try:
         from sessions.reader import get_session_turn_telemetry
@@ -179,10 +179,17 @@ def session_last_activity_ts(session_name: str) -> float:
         tel = get_session_turn_telemetry(session_name) or {}
         sha = str(tel.get("sha") or "")
         full_id = str(tel.get("full_id") or "")
-        has_meta = (_session_meta_dir() / f"{session_name}.json").is_file()
+        chat_id = ""
+        meta_path = _session_meta_dir() / f"{session_name}.json"
+        if meta_path.is_file():
+            try:
+                meta = json.loads(meta_path.read_text(encoding="utf-8"))
+                if isinstance(meta, dict):
+                    chat_id = str(meta.get("chat_id") or meta.get("resumed_from") or "")
+            except Exception:
+                chat_id = ""
         matched = bool(
-            has_meta
-            or (sha and (session_name == sha or session_name.startswith(sha) or sha.startswith(session_name)))
+            (sha and (session_name == sha or session_name.startswith(sha) or sha.startswith(session_name)))
             or (
                 full_id
                 and (
@@ -191,38 +198,52 @@ def session_last_activity_ts(session_name: str) -> float:
                     or full_id.startswith(session_name)
                 )
             )
+            or (chat_id and sha and (chat_id.startswith(sha) or sha.startswith(chat_id[:8])))
+            or (chat_id and full_id and (full_id.startswith(chat_id) or chat_id.startswith(full_id[:8])))
         )
         transcript_mtime = float(tel.get("mtime") or 0.0) if matched else 0.0
         if transcript_mtime > 0:
-            times.append(transcript_mtime)
+            conv.append(transcript_mtime)
     except Exception:
         transcript_mtime = 0.0
 
+    mt = _file_mtime(_session_meta_dir() / f"{session_name}.turn_stamp")
+    if mt > 0:
+        conv.append(mt)
+    meta_path = _session_meta_dir() / f"{session_name}.json"
+    if meta_path.is_file():
+        try:
+            data = json.loads(meta_path.read_text(encoding="utf-8"))
+            if isinstance(data, dict):
+                start = float(data.get("start_time") or 0.0)
+                if start > 0:
+                    conv.append(start)
+        except Exception:
+            pass
+    if conv:
+        return max(conv)
+
+    fallback: List[float] = []
     exit_mtime = _file_mtime(_session_meta_dir() / f"{session_name}.exit")
     if exit_mtime > 0:
-        times.append(exit_mtime)
-    for suffix in (".turn_stamp", ".json"):
-        mt = _file_mtime(_session_meta_dir() / f"{session_name}{suffix}")
-        if mt > 0:
-            times.append(mt)
+        fallback.append(exit_mtime)
+    json_mtime = _file_mtime(meta_path)
+    if json_mtime > 0:
+        fallback.append(json_mtime)
     try:
         from router.process import get_log_path
 
         log_mtime = _file_mtime(get_log_path(session_name))
         if log_mtime > 0:
-            times.append(log_mtime)
+            fallback.append(log_mtime)
     except Exception:
         pass
-
+    if fallback:
+        return max(fallback)
     topic_mtime = _file_mtime(_topic_path(session_name))
-    if topic_mtime > 0:
-        if exit_mtime > 0:
-            times.append(min(topic_mtime, exit_mtime))
-        elif transcript_mtime <= 0 and not times:
-            times.append(topic_mtime)
-        elif transcript_mtime <= 0 and exit_mtime <= 0:
-            times.append(topic_mtime)
-    return max(times) if times else 0.0
+    if exit_mtime > 0 and topic_mtime > 0:
+        return min(topic_mtime, exit_mtime)
+    return topic_mtime
 
 
 def clamp_stale_topic_timestamps(session_name: str, rec: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:

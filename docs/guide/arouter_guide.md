@@ -59,7 +59,8 @@ Resume of a **cheap/acheap** (or balanced/smart) run after kill or timeout **kee
 - Inspect running jobs: `arouter ps` (columns: **LABEL**, TIER, MODEL, ELAPSED).
 - Attach: `arouter attach <label>`
 - Kill: `arouter kill <label>`
-- Resume finished/timed-out chat: `arouter resume <uuid|label>` (or `asessions --resume`)
+- Resume finished/timed-out chat: `arouter resume <uuid|label>` (or `asessions --resume`). asessions prints the audit + last 3 turns, then **tmux-attaches** the live Agent TUI. Scroll with the mouse wheel or `Ctrl-B` then `[`. Detach with `Ctrl-B` then `d`.
+- Telegram fleet: `arouter fleet start|stop|status`. `start` installs a systemd user unit (`Restart=always`) that runs the daemon; crash/exit lines go to `~/.cursor/logs/arouter-fleet.log`. If systemd is unavailable it falls back to a tmux restart loop.
 - Tier map: `arouter --show` / `arouter --show cheap`
 - This file: `arouter --guide`
 - Maintainer contract: `arouter --readme`

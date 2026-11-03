@@ -27,7 +27,9 @@ Identity resolution order for display: Cursor `title` → non-generated arouter 
 |---|---|
 | `--list`, `-l`, `list` | Static table (`-l` is list, **not** label) |
 | `--label`, `--name`, `-n` | Resolve by arouter label (`-n` is **not** dry-run except under `rm`) |
-| `--resume` | Tracked resume |
+| `--resume` | Tracked resume (audit + last 3 user turns, then `tmux attach` to the live Agent TUI) |
+| `-L` / `--last N` | How many user turns to open (`all` = every turn). Resume default is 3. View default is all. |
+| `--depth` / `depth` | Print user/agent/tool turn totals only. Not `-t` (watchdog timeout). |
 | `-t` / `--timeout`, `-d` / `--detach` | Resume watchdog / detach |
 | `--guide` / `guide`, `--readme` / `readme` | Print docs (read-only) |
 | `--help` / `-h` | Short help |

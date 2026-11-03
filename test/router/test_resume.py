@@ -392,6 +392,8 @@ def test_resume_agent_origin_skips_model_flag(tmp_path, monkeypatch):
 
     monkeypatch.setattr(proc, "list_active_tmux_sessions", lambda: {})
     monkeypatch.setattr(proc, "spawn_detached_session", fake_spawn)
+    monkeypatch.setattr(proc, "wait_for_followup_prompt", lambda *a, **k: True)
+    monkeypatch.setattr(proc, "attach_session", lambda n, **k: 0)
     monkeypatch.setattr(proc.shutil, "which", lambda n: "/bin/agent" if n == "agent" else None)
     monkeypatch.setattr(
         "sessions.storage.resolve_session_path",
@@ -423,6 +425,8 @@ def test_resume_cheap_passes_model(tmp_path, monkeypatch):
 
     monkeypatch.setattr(proc, "list_active_tmux_sessions", lambda: {})
     monkeypatch.setattr(proc, "spawn_detached_session", fake_spawn)
+    monkeypatch.setattr(proc, "wait_for_followup_prompt", lambda *a, **k: True)
+    monkeypatch.setattr(proc, "attach_session", lambda n, **k: 0)
     monkeypatch.setattr(proc.shutil, "which", lambda n: "/bin/agent" if n == "agent" else None)
     monkeypatch.setattr(
         "sessions.storage.resolve_session_path",
@@ -448,7 +452,11 @@ def test_resume_live_session_attaches(tmp_path, monkeypatch):
     monkeypatch.setenv("ATOOLS_LOG_DIR", str(tmp_path / "logs"))
     attached = []
     monkeypatch.setattr(proc, "list_active_tmux_sessions", lambda: {"Cursor-S12": 1.0})
-    monkeypatch.setattr(proc, "attach_session", lambda n: attached.append(n) or 0)
+    monkeypatch.setattr(
+        proc,
+        "attach_session",
+        lambda n, **k: attached.append((n, bool(k.get("force_tmux")))) or 0,
+    )
     monkeypatch.setattr(proc, "load_session_metadata", lambda n: {"session": n, "prompt": "x"})
     monkeypatch.setattr(
         "sessions.storage.resolve_session_path",
@@ -458,4 +466,19 @@ def test_resume_live_session_attaches(tmp_path, monkeypatch):
     monkeypatch.setattr(proc, "resolve_resume_session_name", lambda uid, query="": "Cursor-S12")
     rc = proc.resume_tracked_session("9c1dd10e")
     assert rc == 0
-    assert attached == ["Cursor-S12"]
+    assert attached == [("Cursor-S12", True)]
+
+
+def test_prepare_live_tmux_enables_mouse_scroll(monkeypatch):
+    calls = []
+    monkeypatch.setattr(proc.shutil, "which", lambda n: "/usr/bin/tmux")
+    monkeypatch.setattr(
+        proc.subprocess,
+        "run",
+        lambda cmd, **k: calls.append(list(cmd)) or type("R", (), {"returncode": 0})(),
+    )
+    proc.prepare_live_tmux("stream_remedy")
+    joined = [" ".join(c) for c in calls]
+    assert any("mouse on" in j for j in joined)
+    assert any("history-limit 50000" in j for j in joined)
+    assert any("alternate-screen off" in j for j in joined)

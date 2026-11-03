@@ -155,31 +155,73 @@ def format_tool(name: str, args) -> str:
         return f"{C.CYAN}⚙️ {name}{C.RESET}: {', '.join(items)}"
     return f"{C.CYAN}⚙️ {name}{C.RESET}: {str(args)[:70]}"
 
+DEFAULT_RESUME_LAST_TURNS = 3
+
+
+def parse_last_turns(raw: str) -> Optional[int]:
+    """Parse --last. None means open every user turn. 'all'/'full'/'*' also mean every turn."""
+    text = str(raw or "").strip().lower()
+    if text in ("all", "full", "*", "everything"):
+        return None
+    if not re.fullmatch(r"[0-9]+", text):
+        raise ValueError(f"invalid turn window '{raw}'")
+    return int(text)
+
+
+def user_turn_starts(dialogue: List[List[str]]) -> List[int]:
+    return [i for i, item in enumerate(dialogue) if item and item[0] == "USER"]
+
+
+def slice_last_user_turns(dialogue: List[List[str]], last_turns: Optional[int]) -> tuple:
+    """Return (slice, shown_user_turns, total_user_turns). last_turns None = all."""
+    starts = user_turn_starts(dialogue)
+    total = len(starts)
+    if last_turns is None:
+        return dialogue, total, total
+    n = max(0, int(last_turns))
+    if n == 0:
+        return [], 0, total
+    if n >= total:
+        return dialogue, total, total
+    return dialogue[starts[-n]:], n, total
+
+
+def opening_turns_banner(shown: int, total: int, resuming: bool = False) -> str:
+    verb = "Opening" if resuming else "Showing"
+    if total <= 0:
+        return f"{verb} 0 of 0 user turns."
+    if shown >= total:
+        return f"{verb} all {total} user turns."
+    return f"{verb} last {shown} of {total} user turns."
+
+
 def resume_cursor_session(
     full_uuid: str,
     detach: bool = False,
     watchdog: str = "8h",
     name_only: bool = False,
+    last_turns: Optional[int] = DEFAULT_RESUME_LAST_TURNS,
 ) -> int:
     """Resume a finished session as a tracked arouter tmux job (default 8h watchdog)."""
     from router.process import resume_tracked_session
 
+    show_session(
+        full_uuid,
+        name_only=name_only,
+        last_turns=last_turns,
+        resuming=True,
+    )
     return resume_tracked_session(
         full_uuid,
         watchdog=watchdog,
         detach=detach,
         name_only=name_only,
+        skip_history_replay=True,
     )
 
-def show_session(target_uuid: str, summary_only: bool = False, name_only: bool = False) -> None:
-    fpath, full_id = resolve_session_path(target_uuid, name_only=name_only)
-    if not fpath:
-        kind = "name" if name_only else "id/name"
-        print(f"Error: Session {kind} '{target_uuid}' not found.")
-        sys.exit(1)
 
-    meta = get_session_meta(full_id)
-    meta = enrich_meta_from_transcript(meta, fpath)
+def _load_session_audit(fpath: str, full_id: str) -> Dict[str, Any]:
+    meta = enrich_meta_from_transcript(get_session_meta(full_id), fpath)
 
     is_frontier = any(x in meta["model"].lower() for x in ("sonnet", "opus", "gpt-4", "o1", "o3"))
     in_rate = 3.00 if is_frontier else 0.75
@@ -195,7 +237,7 @@ def show_session(target_uuid: str, summary_only: bool = False, name_only: bool =
     agent_turns = 0
     tool_calls = 0
     dialogue_chars = 0
-    dialogue = []
+    dialogue: List[List[str]] = []
 
     with open(fpath, "r", encoding="utf-8") as f:
         for line in f:
@@ -268,7 +310,30 @@ def show_session(target_uuid: str, summary_only: bool = False, name_only: bool =
     cache_pct = (cum_cached / total_in * 100) if total_in else 0
     blended = (realized_cost / (total_tokens / 1e6)) if total_tokens else 0
     plan_pct = (realized_cost / 20.0) * 100
+    return {
+        "meta": meta,
+        "full_id": full_id,
+        "dialogue": dialogue,
+        "user_turns": user_turns,
+        "agent_turns": agent_turns,
+        "tool_calls": tool_calls,
+        "dialogue_chars": dialogue_chars,
+        "total_in": total_in,
+        "cum_cached": cum_cached,
+        "cum_fresh": cum_fresh,
+        "cum_out": cum_out,
+        "total_tokens": total_tokens,
+        "cache_pct": cache_pct,
+        "realized_cost": realized_cost,
+        "uncached_cost": uncached_cost,
+        "blended": blended,
+        "plan_pct": plan_pct,
+    }
 
+
+def _print_audit_header(audit: Dict[str, Any]) -> None:
+    meta = audit["meta"]
+    full_id = audit["full_id"]
     print("\n" + C.BOLD + "═" * 80 + C.RESET)
     print(f"  {C.BOLD}SESSION AUDIT:{C.RESET} {C.CYAN}{full_id}{C.RESET}")
     print(C.BOLD + "═" * 80 + C.RESET)
@@ -281,25 +346,26 @@ def show_session(target_uuid: str, summary_only: bool = False, name_only: bool =
     print(f"    Workspace Root:    {meta['cwd']}")
     print("  " + C.GRAY + "─" * 76 + C.RESET)
     print(f"  {C.BOLD}Heuristic Wire Reconstruction{C.RESET} {C.GRAY}(Tool-Payload & Reasoning Simulation){C.RESET}")
-    print(f"    Cumulative Prompt Context:   ~{total_in:,} tokens")
-    print(f"      Cache Read (Repeated):     ~{cum_cached:,} tokens ({cache_pct:.1f}%)")
-    print(f"      Fresh Input (Payloads):    ~{cum_fresh:,} tokens ({100-cache_pct:.1f}%)")
-    print(f"    Cumulative Output Tokens:    ~{cum_out:,} tokens")
-    print(f"    Total Wire Token Volume:     ~{total_tokens:,} tokens")
+    print(f"    Cumulative Prompt Context:   ~{audit['total_in']:,} tokens")
+    print(f"      Cache Read (Repeated):     ~{audit['cum_cached']:,} tokens ({audit['cache_pct']:.1f}%)")
+    print(f"      Fresh Input (Payloads):    ~{audit['cum_fresh']:,} tokens ({100 - audit['cache_pct']:.1f}%)")
+    print(f"    Cumulative Output Tokens:    ~{audit['cum_out']:,} tokens")
+    print(f"    Total Wire Token Volume:     ~{audit['total_tokens']:,} tokens")
     print("  " + C.GRAY + "─" * 76 + C.RESET)
     print(f"  {C.BOLD}Estimated Realized Billing{C.RESET} {C.GRAY}({meta['model']}){C.RESET}")
-    print(f"    Realized Cost:               {C.GREEN}~${realized_cost:.2f}{C.RESET} {C.GRAY}(~{plan_pct:.1f}% of $20/mo plan){C.RESET}")
-    print(f"    Uncached Benchmark:          ~${uncached_cost:.2f} {C.GRAY}(absorbed {100-(realized_cost/uncached_cost*100 if uncached_cost else 0):.1f}% via caching){C.RESET}")
-    print(f"    Effective Blended Rate:      ~${blended:.3f} / 1M tokens")
+    uncached = audit["uncached_cost"]
+    absorbed = 100 - (audit["realized_cost"] / uncached * 100 if uncached else 0)
+    print(f"    Realized Cost:               {C.GREEN}~${audit['realized_cost']:.2f}{C.RESET} {C.GRAY}(~{audit['plan_pct']:.1f}% of $20/mo plan){C.RESET}")
+    print(f"    Uncached Benchmark:          ~${uncached:.2f} {C.GRAY}(absorbed {absorbed:.1f}% via caching){C.RESET}")
+    print(f"    Effective Blended Rate:      ~${audit['blended']:.3f} / 1M tokens")
     print("  " + C.GRAY + "─" * 76 + C.RESET)
     print(f"  {C.BOLD}Operational Telemetry{C.RESET}")
-    print(f"    Turn Accounting:             {user_turns} user turns | {agent_turns} agent turns | {tool_calls} tool calls")
-    print(f"    Logged Transcript Text:      ~{int(dialogue_chars / 3.7):,} dialogue tokens ({len(dialogue)} entries)")
+    print(f"    Turn Accounting:             {audit['user_turns']} user turns | {audit['agent_turns']} agent turns | {audit['tool_calls']} tool calls")
+    print(f"    Logged Transcript Text:      ~{int(audit['dialogue_chars'] / 3.7):,} dialogue tokens ({len(audit['dialogue'])} entries)")
     print(C.BOLD + "═" * 80 + C.RESET + "\n")
 
-    if summary_only:
-        return
 
+def _print_dialogue(dialogue: List[List[str]]) -> None:
     for item in dialogue:
         role, text = item[0], item[1]
         if role == "USER":
@@ -322,9 +388,53 @@ def show_session(target_uuid: str, summary_only: bool = False, name_only: bool =
         elif role == "TOOL":
             print(f"  {text}")
 
+
+def show_session(
+    target_uuid: str,
+    summary_only: bool = False,
+    name_only: bool = False,
+    last_turns: Optional[int] = None,
+    depth_only: bool = False,
+    resuming: bool = False,
+    missing_ok: bool = False,
+) -> bool:
+    fpath, full_id = resolve_session_path(target_uuid, name_only=name_only)
+    if not fpath:
+        kind = "name" if name_only else "id/name"
+        if missing_ok:
+            return False
+        print(f"Error: Session {kind} '{target_uuid}' not found.")
+        sys.exit(1)
+
+    audit = _load_session_audit(fpath, full_id)
+    meta = audit["meta"]
+
+    if depth_only:
+        print(
+            f"{C.BOLD}SESSION DEPTH{C.RESET} {C.CYAN}{full_id}{C.RESET}\n"
+            f"  {audit['user_turns']} user turns | {audit['agent_turns']} agent turns | {audit['tool_calls']} tool calls"
+        )
+        return True
+
+    _print_audit_header(audit)
+
+    if summary_only:
+        return True
+
+    shown_dialogue, shown, total = slice_last_user_turns(audit["dialogue"], last_turns)
+    if last_turns is not None or resuming:
+        print(f"{C.BOLD}{opening_turns_banner(shown, total, resuming=resuming)}{C.RESET}")
+        if resuming:
+            print(f"{C.GRAY}Live history replay is skipped. Use --last N to open more, --last all for the full log, or asessions <id> --depth for totals.{C.RESET}\n")
+        elif shown < total:
+            print(f"{C.GRAY}Use --last N (or omit it) to open more. Totals: asessions {full_id[:8]} --depth{C.RESET}\n")
+
+    _print_dialogue(shown_dialogue)
+
     print("\n" + "─" * 80)
-    print(f"✨ {C.BOLD}Session {full_id[:8]}{C.RESET} · {C.CYAN}{meta['model']}{C.RESET} · {user_turns} user | {agent_turns} agent | {tool_calls} tools · {C.GREEN}~${realized_cost:.2f}{C.RESET}")
+    print(f"✨ {C.BOLD}Session {full_id[:8]}{C.RESET} · {C.CYAN}{meta['model']}{C.RESET} · {audit['user_turns']} user | {audit['agent_turns']} agent | {audit['tool_calls']} tools · {C.GREEN}~${audit['realized_cost']:.2f}{C.RESET}")
     print("─" * 80 + "\n")
+    return True
 
 def list_sessions() -> None:
     files = get_unique_session_files()
@@ -599,6 +709,25 @@ def kill_active_session_record(data: Dict[str, Any], kill_tmux=None) -> None:
     kill_tmux(name)
 
 
+def _preview_session_turns(sel: Dict[str, Any], last_turns: int = DEFAULT_RESUME_LAST_TURNS) -> None:
+    """Print audit + last N user turns for an explorer row. Never aborts attach."""
+    data = sel.get("data") or {}
+    seen = set()
+    for raw in (
+        data.get("chat_id"),
+        data.get("full_id"),
+        data.get("resumed_from"),
+        data.get("session"),
+        sel.get("id"),
+    ):
+        target = str(raw or "").strip()
+        if not target or target in seen:
+            continue
+        seen.add(target)
+        if show_session(target, last_turns=last_turns, resuming=True, missing_ok=True):
+            return
+
+
 def interactive_explorer() -> int:
     import contextlib
     import io
@@ -607,11 +736,11 @@ def interactive_explorer() -> int:
     import time
     import shutil
     try:
-        from router.process import get_running_sessions, kill_session, stream_session, tick_session_clocks
+        from router.process import attach_session, get_running_sessions, kill_session, tick_session_clocks
     except ImportError:
         get_running_sessions = lambda: []
         kill_session = lambda s: 0
-        stream_session = lambda s: 0
+        attach_session = lambda s, **_k: 0
         tick_session_clocks = lambda sessions, now=None: sessions or []
 
     fd = sys.stdin.fileno()
@@ -786,7 +915,7 @@ def interactive_explorer() -> int:
                     buf.append(f"{prefix}{color}{items[idx]['label']}{C.RESET}")
 
                 buf.append(f"{C.GRAY}{'─' * rule_w}{C.RESET}")
-                buf.append(f" {C.BOLD}Keys:{C.RESET} [↑/↓] Nav  [Enter/r] Resume  [o] Log  [d] Del  [k] Kill  [q] Quit")
+                buf.append(f" {C.BOLD}Keys:{C.RESET} [↑/↓] Nav  [Enter/r] Resume (last 3)  [o] Full log  [d] Del  [k] Kill  [q] Quit")
                 buf.append(f"{C.BOLD}{'=' * rule_w}{C.RESET}")
 
             else:  # view_mode == "full"
@@ -835,7 +964,7 @@ def interactive_explorer() -> int:
                     buf.append(f"{prefix}{color}{items[idx]['label']}{C.RESET}")
 
                 buf.append(f"{C.GRAY}{'─' * rule_w}{C.RESET}")
-                buf.append(f" {C.BOLD}Keys:{C.RESET} [↑/↓] Nav  [Enter/r] Resume  [o] Log  [d] Del  [b] Back  [q] Quit")
+                buf.append(f" {C.BOLD}Keys:{C.RESET} [↑/↓] Nav  [Enter/r] Resume (last 3)  [o] Full log  [d] Del  [b] Back  [q] Quit")
                 buf.append(f"{C.BOLD}{'=' * rule_w}{C.RESET}")
 
             # Clip to terminal width so wrapped rows cannot desync the CUP rewind.
@@ -866,7 +995,7 @@ def interactive_explorer() -> int:
                 full_id = sel["data"].get("full_id") or sel["id"]
                 _clear_frame()
                 _restore_explorer_tty()
-                sys.exit(resume_cursor_session(full_id))
+                sys.exit(resume_cursor_session(full_id, last_turns=DEFAULT_RESUME_LAST_TURNS))
 
             def _attach_or_explain_active(sel: Dict[str, Any]) -> str:
                 data = sel.get("data") or {}
@@ -883,7 +1012,9 @@ def interactive_explorer() -> int:
                         f"{C.BOLD}[q]{C.RESET} Quit"
                     )
                 _clear_frame()
-                sys.exit(stream_session(sel["id"]))
+                _restore_explorer_tty()
+                print("🔗 Live Agent TUI — type in the follow-up box. Scroll: mouse wheel or Ctrl-B then [. Detach: Ctrl-B then d")
+                sys.exit(attach_session(sel["id"], force_tmux=True))
                 return "quit"
 
             def _open_transcript(sel: Dict[str, Any]) -> None:
@@ -1013,9 +1144,10 @@ def print_sessions_help() -> None:
 CURSOR AGENT SESSIONS (asessions) - Help & Telemetry Reference
 ======================================================================
 Usage: asessions [options]
-       asessions <session_id | label | row_#> [--summary]
+       asessions <session_id | label | row_#> [--summary] [--last N]
        asessions --label <label> [--summary]
-       asessions --resume <session_id | label> [-d] [-t dur]
+       asessions --resume <session_id | label> [--last N] [-d] [-t dur]
+       asessions <session_id> --depth
        asessions rm [-f] [--dry-run] <session_id | row_#> [session_id...]
 
 Commands & Modes:
@@ -1024,6 +1156,7 @@ Commands & Modes:
   asessions <id | label | #>    View full formatted dialogue & tool calls
   asessions --label <label>     View transcript by arouter label (not Cursor title)
   asessions <id | #> --summary  View metadata, duration, and token economics
+  asessions <id> --depth        Print user/agent/tool turn totals only (not --timeout)
   asessions --resume <id|label> Tracked resume (tmux + ACTIVE, default watchdog 8h)
   asessions rm <id | #...>      Delete session transcripts and sqlite records
   asessions --help, -h          Show this help overview
@@ -1036,7 +1169,7 @@ Identity:
   TIER    cheap|balanced|smart|auto, agent (live), or none (resumed agent)
 
 Interactive Explorer Controls:
-  [Enter] / [r]                 Resume highlighted finished session (8h watchdog)
+  [Enter] / [r]                 Resume (audit + last 3 turns, then live Agent TUI) / attach active TUI
   [o]                           Open full session transcript without resuming
   [h]                           Toggle full past-session table
   [d]                           Delete highlighted session (with confirmation)
@@ -1046,10 +1179,14 @@ Interactive Explorer Controls:
 Resume options:
   -t, --timeout <dur>           Watchdog (same as arouter: 30, 45m, 2h, 1d, off)
   -d, --detach                  Spawn in tmux without attaching
+  -L, --last N                  User turns to open before resume (default 3; --last all for every turn)
+  --depth                       Print turn totals only (use this, not -t / --turns)
   --label <tag>                 Resolve by arouter label (aliases -n / --name)
 
 Options:
   --label <tag>                 Resolve by arouter label (skip UUID match)
+  -L, --last N                  Limit printed user turns (view default: all)
+  --depth                       Turn totals only
   -f, --force                   Bypass confirmation prompt on delete
   --dry-run                     Preview files to be deleted without removing (rm only)
                                 (asessions rm -n is dry-run, not label)
@@ -1066,6 +1203,17 @@ def _is_resume_invocation(args: List[str]) -> bool:
     return any(a == "--resume" or a.startswith("--resume=") for a in args)
 
 
+def _take_last_turns_flag(args: List[str], i: int) -> tuple:
+    a = args[i]
+    if a in ("-L", "--last"):
+        if i + 1 >= len(args):
+            raise ValueError("Usage: asessions --last N")
+        return parse_last_turns(args[i + 1]), i + 2
+    if a.startswith("--last="):
+        return parse_last_turns(a.split("=", 1)[1]), i + 1
+    raise ValueError(f"Error: Unknown option '{a}'.")
+
+
 def _run_resume_command(args: List[str]) -> int:
     from core.duration import parse_duration
 
@@ -1073,6 +1221,7 @@ def _run_resume_command(args: List[str]) -> int:
     watchdog = "8h"
     name_only = False
     name_target = None
+    last_turns: Optional[int] = DEFAULT_RESUME_LAST_TURNS
     positionals: List[str] = []
     i = 0
     while i < len(args):
@@ -1089,9 +1238,16 @@ def _run_resume_command(args: List[str]) -> int:
             detach = True
             i += 1
             continue
+        if al in ("-L", "--last") or a.startswith("--last="):
+            try:
+                last_turns, i = _take_last_turns_flag(args, i)
+            except ValueError as exc:
+                print(str(exc), file=sys.stderr)
+                return 1
+            continue
         if al in ("-t", "--timeout"):
             if i + 1 >= len(args):
-                print("Usage: asessions --resume <id|label> [-d] [-t dur]", file=sys.stderr)
+                print("Usage: asessions --resume <id|label> [--last N] [-d] [-t dur]", file=sys.stderr)
                 return 1
             watchdog = parse_duration(args[i + 1])
             i += 2
@@ -1102,7 +1258,7 @@ def _run_resume_command(args: List[str]) -> int:
             continue
         if al in ("--label", "-n", "--name"):
             if i + 1 >= len(args) or args[i + 1].startswith("-"):
-                print("Usage: asessions --resume --label <label> [-d] [-t dur]", file=sys.stderr)
+                print("Usage: asessions --resume --label <label> [--last N] [-d] [-t dur]", file=sys.stderr)
                 return 1
             name_only = True
             name_target = args[i + 1]
@@ -1119,11 +1275,25 @@ def _run_resume_command(args: List[str]) -> int:
         positionals.append(a)
         i += 1
 
+    if not name_only and len(positionals) >= 2:
+        extra = positionals[-1]
+        try:
+            last_turns = parse_last_turns(extra)
+            positionals = positionals[:-1]
+        except ValueError:
+            pass
+
     target = name_target if name_only else (positionals[0] if positionals else None)
     if not target:
-        print("Usage: asessions --resume <id|label> [-d] [-t dur]", file=sys.stderr)
+        print("Usage: asessions --resume <id|label> [--last N] [-d] [-t dur]", file=sys.stderr)
         return 1
-    return resume_cursor_session(target, detach=detach, watchdog=watchdog, name_only=name_only)
+    return resume_cursor_session(
+        target,
+        detach=detach,
+        watchdog=watchdog,
+        name_only=name_only,
+        last_turns=last_turns,
+    )
 
 
 def main() -> None:
@@ -1172,6 +1342,8 @@ def main() -> None:
             sys.exit(0)
 
         summary_flag = False
+        depth_only = False
+        last_turns = None
         name_only = False
         name_target = None
         positionals = []
@@ -1181,6 +1353,17 @@ def main() -> None:
             if a in ("--summary", "-s", "summary"):
                 summary_flag = True
                 i += 1
+                continue
+            if a in ("--depth", "depth"):
+                depth_only = True
+                i += 1
+                continue
+            if a in ("-L", "--last") or a.startswith("--last="):
+                try:
+                    last_turns, i = _take_last_turns_flag(args, i)
+                except ValueError as exc:
+                    print(str(exc), file=sys.stderr)
+                    sys.exit(1)
                 continue
             if a in ("--label", "-n", "--name"):
                 if i + 1 >= len(args) or args[i + 1].startswith("-"):
@@ -1204,12 +1387,24 @@ def main() -> None:
             positionals.append(a)
             i += 1
 
-        target = name_target if name_only else (positionals[0] if positionals else None)
+        filtered = [p for p in positionals if p.lower() != "depth"]
+        if any(p.lower() == "depth" for p in positionals):
+            depth_only = True
+        target = name_target if name_only else (filtered[0] if filtered else None)
         if not target:
+            if depth_only:
+                print("Usage: asessions <session_id | label> --depth", file=sys.stderr)
+                sys.exit(1)
             list_sessions()
             sys.exit(0)
 
-        show_session(target, summary_only=summary_flag, name_only=name_only)
+        show_session(
+            target,
+            summary_only=summary_flag,
+            name_only=name_only,
+            last_turns=last_turns,
+            depth_only=depth_only,
+        )
     except KeyboardInterrupt:
         sys.exit(0)
 
