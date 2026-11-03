@@ -104,11 +104,16 @@ _APPROVAL_REJECT_RE = re.compile(
 
 
 _SPINNER_CHARS = ("⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏", "◐", "◓", "◑", "◒")
+# Words that appear in assistant *prose* must NOT alone mark the pane busy when
+# they sit above an idle → Add a follow-up line (see prose idle test). HUD lines
+# are matched separately via _RUNNING_HUD_RE / braille+status.
 _ACTIVE_STATUS_WORDS = ("thinking", "generating", "streaming", "working", "running")
 # Cursor Agent HUD uses miscellaneous braille spinners (not only the classic set).
 _BRAILLE_RE = re.compile(r"[\u2800-\u28FF]")
+# Token-count HUDs: "Running 9.16k tokens", "Reading 1.56k tokens", etc.
 _RUNNING_HUD_RE = re.compile(
-    r"(?:^|\s)(?:Running|Thinking|Generating|Streaming)\s+\d",
+    r"(?:^|\s)(?:Running|Reading|Thinking|Generating|Streaming|Editing|"
+    r"Grepping|Searching|Planning|Compacting|Waiting)\s+\d",
     re.I | re.M,
 )
 _FOLLOWUPS_PANEL_RE = re.compile(
@@ -1313,6 +1318,25 @@ def clear_live_composer(session_name: str) -> bool:
         return False
 
 
+def _dismiss_followups_panel(session_name: str) -> None:
+    """Esc out of Cursor's multi-follow-ups steer UI if it is open."""
+    try:
+        pane = capture_pane(session_name)
+    except Exception:
+        return
+    if not _FOLLOWUPS_PANEL_RE.search(pane or ""):
+        return
+    # Esc cancels the panel ("esc cancel"); repeat once if still visible.
+    for _ in range(2):
+        _tmux_send_hex(session_name, ["1b"])
+        time.sleep(0.08)
+        try:
+            if not _FOLLOWUPS_PANEL_RE.search(capture_pane(session_name) or ""):
+                return
+        except Exception:
+            return
+
+
 def inject_live_reply(session_name: str, text: str) -> bool:
     """Type exactly `text` into an empty follow-up box, then submit."""
     if not session_name or not shutil.which("tmux"):
@@ -1321,6 +1345,15 @@ def inject_live_reply(session_name: str, text: str) -> bool:
     if not payload:
         return False
     try:
+        pane_before = capture_pane(session_name)
+        # Mid-turn inject becomes Cursor "follow-ups" chaining — refuse and
+        # dismiss any leftover steer panel before the caller re-queues.
+        if pane_before.strip() and (
+            not pane_looks_idle_at_followup(pane_before) or _FOLLOWUPS_PANEL_RE.search(pane_before)
+        ):
+            _dismiss_followups_panel(session_name)
+            return False
+        _dismiss_followups_panel(session_name)
         if not clear_live_composer(session_name):
             return False
         leftover = composer_draft_from_pane(capture_pane(session_name)).strip()
@@ -1338,6 +1371,14 @@ def inject_live_reply(session_name: str, text: str) -> bool:
             check=False,
             timeout=10,
         )
+        # Re-check: if typing opened/kept a follow-ups panel, Esc and fail so
+        # the message stays queued instead of chaining as a steer.
+        pane_mid = capture_pane(session_name)
+        if _FOLLOWUPS_PANEL_RE.search(pane_mid or "") or (
+            pane_mid.strip() and not pane_looks_idle_at_followup(pane_mid)
+        ):
+            _dismiss_followups_panel(session_name)
+            return False
         r2 = subprocess.run(
             ["tmux", "send-keys", "-t", session_name, "-H", "0d"],
             capture_output=True,

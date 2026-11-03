@@ -1937,6 +1937,34 @@ def test_pane_running_hud_above_composer_is_not_idle(isolate_env):
   → Add a follow-up
 """
     assert tg.pane_looks_idle_at_followup(running_only) is False
+    reading_hud = """
+ ⠘⠆ Reading  1.56k tokens
+
+  → U there?
+"""
+    assert tg.pane_looks_idle_at_followup(reading_hud) is False
+
+
+def test_inject_refuses_and_dismisses_followups_panel(isolate_env, monkeypatch):
+    tg = need("router.tg_daemon")
+    panes = [
+        "┌─ follow-ups ──\n│ ○ U there?\n│ enter steer\n⠘⠆ Reading  1k tokens\n→ U there?",
+        "→ Add a follow-up",
+    ]
+    sent_hex = []
+
+    def fake_capture(_s):
+        return panes[0] if panes else "→ Add a follow-up"
+
+    monkeypatch.setattr(tg, "capture_pane", fake_capture)
+    monkeypatch.setattr(tg.shutil, "which", lambda n: "/usr/bin/tmux" if n == "tmux" else None)
+    monkeypatch.setattr(
+        tg,
+        "_tmux_send_hex",
+        lambda s, keys: sent_hex.append(list(keys)) or True,
+    )
+    assert tg.inject_live_reply("live-sess", "U there?") is False
+    assert any(keys == ["1b"] for keys in sent_hex)
 
 
 def test_flush_pending_skips_when_pane_busy(isolate_env, monkeypatch):
