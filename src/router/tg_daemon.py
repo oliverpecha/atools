@@ -28,6 +28,7 @@ from router.process import (
     get_running_sessions,
     kill_session,
     list_active_tmux_sessions,
+    read_exit_code,
 )
 
 FLEET_SESSION_NAME = "arouter-fleet"
@@ -774,6 +775,167 @@ def _busy_tick(
         _emit_processing_feedback(session, sess_state, ts)
 
 
+def reconcile_forum_topics(now: Optional[float] = None, state: Optional[dict] = None) -> Dict[str, List[str]]:
+    """Sync Forum Topics to asessions: adopt/reopen live, close exited, purge expired."""
+    from router.notify import (
+        bind_resumed_topic,
+        close_forum_topic,
+        dedicated_topic_id,
+        delete_forum_topic,
+        get_topic_record,
+        load_topics_registry,
+        notify_session_finished,
+        reopen_forum_topic,
+        upsert_topic_record,
+        _session_meta_dir,
+        _topic_path,
+        _topic_ttl_seconds,
+    )
+
+    ts = time.time() if now is None else float(now)
+    result: Dict[str, List[str]] = {"adopted": [], "reopened": [], "closed": [], "purged": []}
+
+    try:
+        sessions = get_running_sessions()
+    except Exception:
+        sessions = []
+
+    running_names: set[str] = set()
+    live_by_name: Dict[str, Dict[str, Any]] = {}
+    for entry in sessions:
+        if not isinstance(entry, dict):
+            continue
+        session = str(entry.get("session") or entry.get("name") or "")
+        if not session or session == FLEET_SESSION_NAME:
+            continue
+        running_names.add(session)
+        live_by_name[session] = entry
+
+    for session, entry in live_by_name.items():
+        resumed_from = str(entry.get("resumed_from") or "").strip()
+        has_file = _topic_path(session).is_file()
+        if resumed_from and not has_file:
+            try:
+                tid = bind_resumed_topic(session, resumed_from)
+            except Exception:
+                tid = None
+            if tid:
+                result["adopted"].append(session)
+                has_file = True
+        rec = get_topic_record(session)
+        has_topic = has_file or dedicated_topic_id(session) is not None or rec is not None
+        if not has_topic:
+            continue
+        tel: Dict[str, Any] = {}
+        try:
+            tel = _get_telemetry(session) or {}
+        except Exception:
+            tel = {}
+        sha = str(tel.get("sha") or entry.get("sha") or (rec or {}).get("sha") or "")
+        full_id = str(tel.get("full_id") or entry.get("full_id") or (rec or {}).get("full_id") or "")
+        prev_state = str((rec or {}).get("state") or "")
+        fields: Dict[str, Any] = {"last_active_at": ts}
+        if sha:
+            fields["sha"] = sha
+        if full_id:
+            fields["full_id"] = full_id
+        tid = dedicated_topic_id(session)
+        if tid:
+            fields["thread_id"] = tid
+        if prev_state == "closed":
+            try:
+                reopen_forum_topic(session)
+            except Exception:
+                pass
+            fields["state"] = "working"
+            fields["closed_at"] = None
+            result["reopened"].append(session)
+        elif prev_state not in ("working", "ready"):
+            fields["state"] = "working"
+        upsert_topic_record(session, **fields)
+
+    live_tids: set[int] = set()
+    for name in running_names:
+        rec = get_topic_record(name)
+        try:
+            if rec:
+                live_tids.add(int(rec.get("thread_id") or 0))
+        except (TypeError, ValueError):
+            pass
+        tid = dedicated_topic_id(name)
+        if tid:
+            live_tids.add(int(tid))
+    live_tids.discard(0)
+
+    candidates: set[str] = set()
+    meta = _session_meta_dir()
+    if meta.is_dir():
+        for p in meta.glob("*.tg_topic"):
+            candidates.add(p.name[: -len(".tg_topic")])
+    for name, rec in (load_topics_registry().get("topics") or {}).items():
+        if isinstance(rec, dict) and rec.get("state") in ("working", "ready"):
+            candidates.add(str(rec.get("session") or name))
+
+    for session in sorted(candidates):
+        if session == FLEET_SESSION_NAME or session in running_names:
+            continue
+        rec = get_topic_record(session) or {}
+        try:
+            alias_tid = int(rec.get("thread_id") or 0)
+        except (TypeError, ValueError):
+            alias_tid = 0
+        if not alias_tid:
+            tid_file = dedicated_topic_id(session)
+            alias_tid = int(tid_file or 0)
+        if alias_tid and alias_tid in live_tids:
+            continue
+        try:
+            code = read_exit_code(session)
+        except Exception:
+            code = None
+        try:
+            notify_session_finished(session, exit_code=code)
+        except Exception:
+            pass
+        try:
+            close_forum_topic(session)
+        except Exception:
+            pass
+        rec = get_topic_record(session) or {}
+        upsert_topic_record(
+            session,
+            state="closed",
+            closed_at=rec.get("closed_at") or ts,
+            exit_code=code,
+        )
+        result["closed"].append(session)
+
+    ttl = _topic_ttl_seconds()
+    if ttl > 0:
+        for session, rec in list((load_topics_registry().get("topics") or {}).items()):
+            if not isinstance(rec, dict) or rec.get("state") != "closed" or rec.get("keep"):
+                continue
+            try:
+                tid = int(rec.get("thread_id") or 0)
+            except (TypeError, ValueError):
+                tid = 0
+            if tid and tid in live_tids:
+                continue
+            ref_ts = float(rec.get("closed_at") or rec.get("last_active_at") or rec.get("created_at") or 0.0)
+            if ref_ts > 0 and (ts - ref_ts) >= ttl:
+                try:
+                    delete_forum_topic(session)
+                except Exception:
+                    pass
+                result["purged"].append(session)
+
+    if state is not None:
+        for stale in list(state.keys()):
+            if stale not in running_names:
+                state.pop(stale, None)
+    return result
+
+
 def watch_turns_once(
     now: float | None = None,
     idle_grace: float = 2.5,
@@ -783,6 +945,10 @@ def watch_turns_once(
         state = _WATCH_STATE
     ts = time.time() if now is None else float(now)
     notified: List[str] = []
+    try:
+        reconcile_forum_topics(now=ts, state=state)
+    except Exception:
+        pass
 
     try:
         sessions = get_running_sessions()
@@ -1074,10 +1240,13 @@ def handle_swipe_reply(session_name: str, sha: str, text: str, message_id: Optio
     target = sha if (sha and sha != "-") else session_name
     if spawn_resume_reply(target, text):
         try:
-            from router.notify import react_to_message
+            from router.notify import bind_resumed_topic, react_to_message, reopen_forum_topic
 
             if message_id:
                     react_to_message(message_id, emoji="🔥")
+            bound = bind_resumed_topic(session_name, target)
+            if not bound:
+                reopen_forum_topic(session_name)
         except Exception:
             pass
         _send_telegram(
@@ -1202,6 +1371,48 @@ def handle_callback(data: str) -> str:
                 pass
         return "kill"
 
+    if raw.startswith("keep:"):
+        session = raw[5:].strip()
+        if session:
+            try:
+                from router.notify import set_topic_keep
+
+                set_topic_keep(session)
+                rec_keep = False
+                try:
+                    from router.notify import get_topic_record
+
+                    rec_keep = bool((get_topic_record(session) or {}).get("keep"))
+                except Exception:
+                    rec_keep = False
+                flag = "📌 saved" if rec_keep else "unpinned"
+                _send_telegram(
+                    FLEET_SESSION_NAME,
+                    "-",
+                    f"{flag}: `{session}`",
+                    extra={"mode": "system"},
+                )
+            except Exception:
+                pass
+        return "keep"
+
+    if raw.startswith("deltopic:"):
+        session = raw[9:].strip()
+        if session:
+            try:
+                from router.notify import delete_forum_topic
+
+                delete_forum_topic(session)
+                _send_telegram(
+                    FLEET_SESSION_NAME,
+                    "-",
+                    f"🗑 Deleted topic `{session}`.",
+                    extra={"mode": "system"},
+                )
+            except Exception:
+                pass
+        return "deltopic"
+
     return "unknown"
 
 
@@ -1274,6 +1485,61 @@ def handle_slash(command: str, args: str) -> str:
             return f"spawn failed {cmd}:{name}: {hint}"
         except Exception as exc:
             return f"spawn failed {cmd}:{name}: {exc}"
+
+    if cmd == "topics":
+        try:
+            from router.notify import load_topics_registry
+
+            topics = (load_topics_registry().get("topics") or {})
+        except Exception:
+            topics = {}
+        now_ts = time.time()
+        open_lines: List[str] = []
+        closed_lines: List[str] = []
+        for name in sorted(topics, key=lambda n: str(n)):
+            rec = topics.get(name)
+            if not isinstance(rec, dict):
+                continue
+            st = str(rec.get("state") or "?")
+            if st == "purged":
+                continue
+            keep = " 📌" if rec.get("keep") else ""
+            ref = rec.get("last_active_at") or rec.get("closed_at") or rec.get("created_at") or 0
+            try:
+                dt = max(0.0, now_ts - float(ref))
+            except (TypeError, ValueError):
+                dt = 0.0
+            if dt < 3600:
+                age = f"{int(dt // 60)}m"
+            elif dt < 86400:
+                age = f"{dt / 3600:.1f}h"
+            else:
+                age = f"{dt / 86400:.1f}d"
+            line = f"• {name} [{st}]{keep} · {age}"
+            if st in ("working", "ready"):
+                open_lines.append(line)
+            else:
+                closed_lines.append(line)
+        parts = ["📂 Forum Topics", "Open:"]
+        parts.extend(open_lines or ["(none)"])
+        parts.append("Closed:")
+        parts.extend(closed_lines or ["(none)"])
+        _send_telegram(FLEET_SESSION_NAME, "-", "\n".join(parts), extra={"mode": "system"})
+        return "topics"
+
+    if cmd in ("gc", "gctopics"):
+        try:
+            summary = reconcile_forum_topics()
+        except Exception as exc:
+            _send_telegram(FLEET_SESSION_NAME, "-", f"⚠️ GC failed: {exc}", extra={"mode": "system"})
+            return "gc failed"
+        text = (
+            f"♻️ GC: closed {len(summary.get('closed') or [])}, "
+            f"purged {len(summary.get('purged') or [])}, "
+            f"reopened {len(summary.get('reopened') or [])}"
+        )
+        _send_telegram(FLEET_SESSION_NAME, "-", text, extra={"mode": "system"})
+        return "gc"
 
     if cmd == "kill":
         session = arg.split()[0] if arg else ""

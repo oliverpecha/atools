@@ -38,6 +38,7 @@ def isolate_env(tmp_path, monkeypatch):
         "ATOOLS_NOTIFY_URL",
         "ATOOLS_NOTIFY_TOKEN",
         "ATOOLS_NOTIFY_KIND",
+        "ATOOLS_TOPIC_TTL_HOURS",
     ):
         monkeypatch.delenv(key, raising=False)
 
@@ -2001,3 +2002,194 @@ def test_identical_assistant_reply_on_next_user_turn_still_notifies_ready(isolat
     assert len(notified_calls) == 2
     assert notified_calls[0]["user_turns"] == 1
     assert notified_calls[1]["user_turns"] == 2
+
+
+# ---------------------------------------------------------------------------
+# WI-TOOLS-20: Forum Topic lifecycle state machine
+# ---------------------------------------------------------------------------
+
+
+def _tg_methods(records: List[Dict[str, Any]]) -> List[str]:
+    out: List[str] = []
+    for rec in records:
+        path = str(rec.get("path") or "")
+        out.append(path.rsplit("/", 1)[-1])
+    return out
+
+
+def test_topic_reconciler_closes_exited_session_and_records_closed_at(isolate_env, monkeypatch):
+    notify = need("router.notify")
+    tg = need("router.tg_daemon")
+    sess = "tg-closed-1"
+    isolate_env["sess"].joinpath(f"{sess}.tg_topic").write_text("4242\n", encoding="utf-8")
+    isolate_env["sess"].joinpath(f"{sess}.exit").write_text("0\n", encoding="utf-8")
+    notify.upsert_topic_record(
+        sess,
+        thread_id=4242,
+        state="working",
+        sha="abcd1234",
+        created_at=50.0,
+        last_active_at=90.0,
+    )
+
+    server, base, records = _start_recording_server()
+    try:
+        monkeypatch.setenv("ATOOLS_TG_BOT_TOKEN", "tok123")
+        monkeypatch.setenv("ATOOLS_TG_CHAT_ID", "424242")
+        _redirect_telegram_posts(notify, base, monkeypatch)
+        monkeypatch.setattr(tg, "get_running_sessions", lambda: [{"session": sess, "sha": "abcd1234"}])
+        monkeypatch.setattr(tg, "_get_telemetry", lambda _s: {"sha": "abcd1234", "full_id": "abcd1234deadbeef"})
+        live = tg.reconcile_forum_topics(now=100.0, state={})
+        assert sess not in live["closed"]
+        rec = notify.get_topic_record(sess)
+        assert rec and rec.get("state") in ("working", "ready")
+
+        monkeypatch.setattr(tg, "get_running_sessions", lambda: [])
+        monkeypatch.setattr(tg, "read_exit_code", lambda _s: 0)
+        summary = tg.reconcile_forum_topics(now=110.0, state={})
+        assert sess in summary["closed"]
+        rec = notify.get_topic_record(sess)
+        assert rec is not None
+        assert rec.get("state") == "closed"
+        assert rec.get("closed_at")
+        assert rec.get("exit_code") == 0
+        assert "closeForumTopic" in _tg_methods(records)
+    finally:
+        server.shutdown()
+        server.server_close()
+
+
+def test_topic_reconciler_purges_closed_topic_after_ttl_and_respects_keep(isolate_env, monkeypatch):
+    notify = need("router.notify")
+    tg = need("router.tg_daemon")
+    gone = "tg-expire"
+    kept = "tg-keep"
+    isolate_env["sess"].joinpath(f"{gone}.tg_topic").write_text("11\n", encoding="utf-8")
+    isolate_env["sess"].joinpath(f"{kept}.tg_topic").write_text("22\n", encoding="utf-8")
+    notify.upsert_topic_record(
+        gone, thread_id=11, state="closed", closed_at=100.0, last_active_at=100.0, keep=False
+    )
+    notify.upsert_topic_record(
+        kept, thread_id=22, state="closed", closed_at=100.0, last_active_at=100.0, keep=False
+    )
+
+    server, base, records = _start_recording_server()
+    try:
+        monkeypatch.setenv("ATOOLS_TG_BOT_TOKEN", "tok123")
+        monkeypatch.setenv("ATOOLS_TG_CHAT_ID", "424242")
+        monkeypatch.setenv("ATOOLS_TOPIC_TTL_HOURS", "1")
+        _redirect_telegram_posts(notify, base, monkeypatch)
+        monkeypatch.setattr(tg, "get_running_sessions", lambda: [])
+        assert notify.set_topic_keep(kept, keep=True) is True
+        assert notify.get_topic_record(kept).get("keep") is True
+
+        summary = tg.reconcile_forum_topics(now=100.0 + 3600.0 + 5.0, state={})
+        assert gone in summary["purged"]
+        assert kept not in summary["purged"]
+        assert "deleteForumTopic" in _tg_methods(records)
+        assert not isolate_env["sess"].joinpath(f"{gone}.tg_topic").exists()
+        assert isolate_env["sess"].joinpath(f"{kept}.tg_topic").is_file()
+        assert notify.get_topic_record(gone).get("state") == "purged"
+        assert notify.get_topic_record(kept).get("state") == "closed"
+        assert notify.get_topic_record(kept).get("keep") is True
+    finally:
+        server.shutdown()
+        server.server_close()
+
+
+def test_resume_rebinds_and_reopens_existing_forum_topic(isolate_env, monkeypatch):
+    notify = need("router.notify")
+    tg = need("router.tg_daemon")
+    old = "orig-sess"
+    full_id = "deadbeefcafebabe"
+    isolate_env["sess"].joinpath(f"{old}.tg_topic").write_text("99\n", encoding="utf-8")
+    notify.upsert_topic_record(
+        old,
+        thread_id=99,
+        state="closed",
+        sha="deadbeef",
+        full_id=full_id,
+        closed_at=50.0,
+        last_active_at=50.0,
+    )
+
+    server, base, records = _start_recording_server()
+    try:
+        monkeypatch.setenv("ATOOLS_TG_BOT_TOKEN", "tok123")
+        monkeypatch.setenv("ATOOLS_TG_CHAT_ID", "424242")
+        _redirect_telegram_posts(notify, base, monkeypatch)
+        monkeypatch.setattr(
+            tg,
+            "get_running_sessions",
+            lambda: [
+                {
+                    "session": "resume-deadbeef",
+                    "resumed_from": full_id,
+                    "sha": "deadbeef",
+                    "full_id": full_id,
+                }
+            ],
+        )
+        monkeypatch.setattr(
+            tg,
+            "_get_telemetry",
+            lambda _s: {"sha": "deadbeef", "full_id": full_id},
+        )
+        summary = tg.reconcile_forum_topics(now=200.0, state={})
+        assert "resume-deadbeef" in summary["adopted"] or "resume-deadbeef" in summary["reopened"]
+        tid = notify.dedicated_topic_id("resume-deadbeef")
+        assert tid == 99
+        rec = notify.get_topic_record("resume-deadbeef")
+        assert rec and rec.get("thread_id") == 99
+        assert rec.get("state") in ("working", "ready")
+        assert isolate_env["sess"].joinpath("resume-deadbeef.tg_topic").read_text(encoding="utf-8").strip() == "99"
+        assert "reopenForumTopic" in _tg_methods(records)
+        assert "createForumTopic" not in _tg_methods(records)
+
+        tid2 = notify.bind_resumed_topic("resume-sha", "deadbeef")
+        assert tid2 == 99
+    finally:
+        server.shutdown()
+        server.server_close()
+
+
+def test_keep_and_deltopic_callbacks_and_topics_slash(isolate_env, monkeypatch):
+    notify = need("router.notify")
+    tg = need("router.tg_daemon")
+    sess = "tg-ctrl"
+    isolate_env["sess"].joinpath(f"{sess}.tg_topic").write_text("77\n", encoding="utf-8")
+    notify.upsert_topic_record(
+        sess, thread_id=77, state="closed", closed_at=100.0, last_active_at=100.0, keep=False
+    )
+
+    sent: List[str] = []
+    server, base, records = _start_recording_server()
+    try:
+        monkeypatch.setenv("ATOOLS_TG_BOT_TOKEN", "tok123")
+        monkeypatch.setenv("ATOOLS_TG_CHAT_ID", "424242")
+        _redirect_telegram_posts(notify, base, monkeypatch)
+        monkeypatch.setattr(tg, "_send_telegram", lambda s, sha, txt, extra=None: sent.append(txt) or True)
+
+        kb = notify.build_context_keyboard(sess, "abcd1234", mode="finished", telemetry={})
+        labels = [b["text"] for row in kb for b in row]
+        assert "📌 Keep" in labels
+        assert "🗑 Delete" in labels
+        assert any(b["callback_data"] == f"keep:{sess}" for row in kb for b in row)
+        assert any(b["callback_data"] == f"deltopic:{sess}" for row in kb for b in row)
+
+        assert tg.handle_callback(f"keep:{sess}") == "keep"
+        assert notify.get_topic_record(sess).get("keep") is True
+        assert isolate_env["sess"].joinpath(f"{sess}.tg_topic").is_file()
+
+        assert tg.handle_slash("topics", "") == "topics"
+        assert sent
+        assert sess in sent[-1]
+        assert "📌" in sent[-1] or "closed" in sent[-1].lower() or "[closed]" in sent[-1]
+
+        assert tg.handle_callback(f"deltopic:{sess}") == "deltopic"
+        assert notify.get_topic_record(sess).get("state") == "purged"
+        assert not isolate_env["sess"].joinpath(f"{sess}.tg_topic").exists()
+        assert "deleteForumTopic" in _tg_methods(records)
+    finally:
+        server.shutdown()
+        server.server_close()

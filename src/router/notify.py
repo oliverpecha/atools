@@ -17,6 +17,7 @@ import os
 import re
 import subprocess
 import sys
+import time
 import urllib.error
 import urllib.request
 from pathlib import Path
@@ -130,6 +131,154 @@ def _topic_path(session_name: str) -> Path:
     return _session_meta_dir() / f"{session_name}.tg_topic"
 
 
+def _topics_registry_path() -> Path:
+    return _session_meta_dir() / "arouter-fleet.topics.json"
+
+
+def _topic_ttl_seconds(cfg: Optional[Dict[str, Any]] = None) -> float:
+    """Hours → seconds. Env ATOOLS_TOPIC_TTL_HOURS wins; <= 0 disables auto-purge."""
+    hours: Optional[float] = None
+    env_raw = os.environ.get("ATOOLS_TOPIC_TTL_HOURS")
+    if env_raw is not None and str(env_raw).strip() != "":
+        try:
+            hours = float(env_raw)
+        except (TypeError, ValueError):
+            hours = None
+    if hours is None:
+        if cfg is None:
+            cfg = _load_notify_cfg()
+        tg = cfg.get("telegram") if isinstance(cfg, dict) else None
+        raw = tg.get("topic_ttl_hours") if isinstance(tg, dict) else None
+        try:
+            hours = float(raw) if raw is not None else 12.0
+        except (TypeError, ValueError):
+            hours = 12.0
+    if hours <= 0:
+        return 0.0
+    return float(hours) * 3600.0
+
+
+def load_topics_registry() -> Dict[str, Any]:
+    path = _topics_registry_path()
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+        if isinstance(data, dict):
+            topics = data.get("topics")
+            if not isinstance(topics, dict):
+                data["topics"] = {}
+            return data
+    except Exception:
+        pass
+    return {"topics": {}}
+
+
+def save_topics_registry(data: Dict[str, Any]) -> None:
+    path = _topics_registry_path()
+    payload = data if isinstance(data, dict) else {"topics": {}}
+    if not isinstance(payload.get("topics"), dict):
+        payload["topics"] = {}
+    try:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        tmp = path.with_suffix(".json.tmp")
+        tmp.write_text(json.dumps(payload, indent=2, sort_keys=True) + "\n", encoding="utf-8")
+        tmp.replace(path)
+    except Exception:
+        pass
+
+
+def get_topic_record(session_name: str) -> Optional[Dict[str, Any]]:
+    if not session_name:
+        return None
+    rec = (load_topics_registry().get("topics") or {}).get(session_name)
+    return dict(rec) if isinstance(rec, dict) else None
+
+
+def upsert_topic_record(session_name: str, **fields: Any) -> Dict[str, Any]:
+    if not session_name:
+        return {}
+    data = load_topics_registry()
+    topics = data.setdefault("topics", {})
+    rec = topics.get(session_name)
+    now = time.time()
+    if not isinstance(rec, dict):
+        rec = {
+            "session": session_name,
+            "thread_id": 0,
+            "sha": "",
+            "full_id": "",
+            "state": "working",
+            "exit_code": None,
+            "keep": False,
+            "created_at": now,
+            "last_active_at": now,
+            "closed_at": None,
+        }
+    rec.update(fields)
+    rec["session"] = session_name
+    topics[session_name] = rec
+    save_topics_registry(data)
+    return dict(rec)
+
+
+def _sync_tg_topic_file(session_name: str, thread_id: int) -> None:
+    if not session_name or not thread_id:
+        return
+    tpath = _topic_path(session_name)
+    try:
+        tpath.parent.mkdir(parents=True, exist_ok=True)
+        tpath.write_text(f"{int(thread_id)}\n", encoding="utf-8")
+    except Exception:
+        pass
+
+
+def _ensure_topic_registry(session_name: str, thread_id: int, **extra: Any) -> None:
+    if not session_name or not thread_id:
+        return
+    rec = get_topic_record(session_name)
+    fields: Dict[str, Any] = {"thread_id": int(thread_id)}
+    if rec is None:
+        fields["state"] = extra.get("state") or "working"
+        fields["created_at"] = time.time()
+        fields["last_active_at"] = time.time()
+    elif int(rec.get("thread_id") or 0) != int(thread_id):
+        fields["thread_id"] = int(thread_id)
+    fields.update(extra)
+    upsert_topic_record(session_name, **fields)
+
+
+def _aliases_for_thread(thread_id: int) -> List[str]:
+    names: List[str] = []
+    try:
+        tid = int(thread_id)
+    except (TypeError, ValueError):
+        return names
+    if tid <= 0:
+        return names
+    meta = _session_meta_dir()
+    if meta.is_dir():
+        for p in meta.glob("*.tg_topic"):
+            try:
+                if int(p.read_text(encoding="utf-8").strip()) == tid:
+                    names.append(p.name[: -len(".tg_topic")])
+            except Exception:
+                continue
+    for name, rec in (load_topics_registry().get("topics") or {}).items():
+        if not isinstance(rec, dict):
+            continue
+        try:
+            if int(rec.get("thread_id") or 0) == tid:
+                names.append(str(rec.get("session") or name))
+        except (TypeError, ValueError):
+            continue
+    seen: set[str] = set()
+    out: List[str] = []
+    for n in names:
+        if n and n not in seen:
+            seen.add(n)
+            out.append(n)
+    return out
+
+
 def _user_prompt_hash(text: str) -> str:
     return hashlib.sha256((text or "").strip().encode("utf-8")).hexdigest()[:16]
 
@@ -199,13 +348,24 @@ def dedicated_topic_id(session_name: str) -> Optional[int]:
     if not session_name:
         return None
     tpath = _topic_path(session_name)
-    if not tpath.is_file():
-        return None
-    try:
-        val = int(tpath.read_text(encoding="utf-8").strip())
-    except Exception:
-        return None
-    return val if val > 0 else None
+    if tpath.is_file():
+        try:
+            val = int(tpath.read_text(encoding="utf-8").strip())
+        except Exception:
+            val = 0
+        if val > 0:
+            _ensure_topic_registry(session_name, val)
+            return val
+    rec = get_topic_record(session_name)
+    if rec and rec.get("state") != "purged":
+        try:
+            val = int(rec.get("thread_id") or 0)
+        except (TypeError, ValueError):
+            val = 0
+        if val > 0:
+            _sync_tg_topic_file(session_name, val)
+            return val
+    return None
 
 
 def _is_dedicated_topic(session_name: str, thread_id: Any) -> bool:
@@ -396,9 +556,19 @@ def get_or_create_forum_topic(session_name: str, cfg: Optional[Dict[str, Any]] =
         try:
             val = int(tpath.read_text(encoding="utf-8").strip())
             if val > 0:
+                _ensure_topic_registry(session_name, val)
                 return val
         except Exception:
             pass
+    rec = get_topic_record(session_name)
+    if rec and rec.get("state") != "purged":
+        try:
+            existing = int(rec.get("thread_id") or 0)
+        except (TypeError, ValueError):
+            existing = 0
+        if existing > 0:
+            _sync_tg_topic_file(session_name, existing)
+            return existing
 
     if cfg is None:
         cfg = _load_notify_cfg()
@@ -436,6 +606,13 @@ def get_or_create_forum_topic(session_name: str, cfg: Optional[Dict[str, Any]] =
         if isinstance(thread_id, int) and thread_id > 0:
             tpath.parent.mkdir(parents=True, exist_ok=True)
             tpath.write_text(f"{thread_id}\n", encoding="utf-8")
+            upsert_topic_record(
+                session_name,
+                thread_id=thread_id,
+                state="working",
+                closed_at=None,
+                last_active_at=time.time(),
+            )
             return thread_id
     except Exception:
         pass
@@ -444,13 +621,17 @@ def get_or_create_forum_topic(session_name: str, cfg: Optional[Dict[str, Any]] =
 
 def update_forum_topic_status(session_name: str, icon: str = "🟢", suffix: str = "", cfg: Optional[Dict[str, Any]] = None) -> bool:
     """Update the Forum Topic tab title to reflect live state (⏳ working, 🟢 ready, 🏁 finished)."""
-    tpath = _topic_path(session_name)
-    if not tpath.is_file():
-        return False
-    try:
-        thread_id = int(tpath.read_text(encoding="utf-8").strip())
-    except Exception:
-        return False
+    thread_id = dedicated_topic_id(session_name)
+    if not thread_id:
+        tpath = _topic_path(session_name)
+        if not tpath.is_file():
+            return False
+        try:
+            thread_id = int(tpath.read_text(encoding="utf-8").strip())
+        except Exception:
+            return False
+        if thread_id <= 0:
+            return False
     if cfg is None:
         cfg = _load_notify_cfg()
     token, chat_id = _telegram_creds(cfg)
@@ -461,6 +642,13 @@ def update_forum_topic_status(session_name: str, icon: str = "🟢", suffix: str
     payload = {"chat_id": chat_id, "message_thread_id": thread_id, "name": label[:120]}
     try:
         _post(url, json.dumps(payload).encode("utf-8"), {"Content-Type": "application/json; charset=utf-8"}, timeout=5.0)
+        rec = get_topic_record(session_name) or {}
+        state = rec.get("state") or "working"
+        if icon == "🟢":
+            state = "ready"
+        elif icon in ("⏳", "💭", "✍️", "🖥", "🔐") and state in ("closed", "purged", None, ""):
+            state = "working"
+        upsert_topic_record(session_name, thread_id=thread_id, last_active_at=time.time(), state=state)
         return True
     except Exception:
         return False
@@ -512,42 +700,259 @@ def react_to_message(message_id: int, emoji: str = "⚡", cfg: Optional[Dict[str
 
 
 def close_forum_topic(session_name: str, icon: str = "🏁", cfg: Optional[Dict[str, Any]] = None) -> bool:
-    tpath = _topic_path(session_name)
-    if not tpath.is_file():
-        return False
-    try:
-        thread_id = int(tpath.read_text(encoding="utf-8").strip())
-    except Exception:
+    thread_id = dedicated_topic_id(session_name)
+    if thread_id is None:
+        rec = get_topic_record(session_name)
+        try:
+            thread_id = int((rec or {}).get("thread_id") or 0) or None
+        except (TypeError, ValueError):
+            thread_id = None
+    if not thread_id:
         return False
     if cfg is None:
         cfg = _load_notify_cfg()
     token, chat_id = _telegram_creds(cfg)
-    if not token or not chat_id:
+    ok = False
+    if token and chat_id:
+        update_forum_topic_status(session_name, icon=icon, cfg=cfg)
+        url = f"https://api.telegram.org/bot{token}/closeForumTopic"
+        payload = {"chat_id": chat_id, "message_thread_id": thread_id}
+        try:
+            _post(url, json.dumps(payload).encode("utf-8"), {"Content-Type": "application/json; charset=utf-8"})
+            ok = True
+        except Exception:
+            ok = False
+    rec = get_topic_record(session_name) or {}
+    upsert_topic_record(
+        session_name,
+        thread_id=thread_id,
+        state="closed",
+        closed_at=rec.get("closed_at") or time.time(),
+        last_active_at=rec.get("last_active_at") or time.time(),
+    )
+    return ok
+
+
+def reopen_forum_topic(
+    session_name: str,
+    icon: str = "⏳",
+    suffix: str = "Processing",
+    cfg: Optional[Dict[str, Any]] = None,
+) -> bool:
+    thread_id = dedicated_topic_id(session_name)
+    if thread_id is None:
+        rec = get_topic_record(session_name)
+        try:
+            thread_id = int((rec or {}).get("thread_id") or 0) or None
+        except (TypeError, ValueError):
+            thread_id = None
+    if not thread_id:
         return False
-    update_forum_topic_status(session_name, icon=icon, cfg=cfg)
-    url = f"https://api.telegram.org/bot{token}/closeForumTopic"
-    payload = {"chat_id": chat_id, "message_thread_id": thread_id}
-    try:
-        _post(url, json.dumps(payload).encode("utf-8"), {"Content-Type": "application/json; charset=utf-8"})
-        return True
-    except Exception:
+    if cfg is None:
+        cfg = _load_notify_cfg()
+    token, chat_id = _telegram_creds(cfg)
+    ok = False
+    if token and chat_id:
+        url = f"https://api.telegram.org/bot{token}/reopenForumTopic"
+        payload = {"chat_id": chat_id, "message_thread_id": thread_id}
+        try:
+            _post(url, json.dumps(payload).encode("utf-8"), {"Content-Type": "application/json; charset=utf-8"})
+            ok = True
+        except Exception:
+            ok = False
+    _sync_tg_topic_file(session_name, thread_id)
+    upsert_topic_record(
+        session_name,
+        thread_id=thread_id,
+        state="working",
+        closed_at=None,
+        last_active_at=time.time(),
+    )
+    update_forum_topic_status(session_name, icon=icon, suffix=suffix, cfg=cfg)
+    return ok
+
+
+def delete_forum_topic(session_name: str, cfg: Optional[Dict[str, Any]] = None) -> bool:
+    thread_id = dedicated_topic_id(session_name)
+    if thread_id is None:
+        rec = get_topic_record(session_name)
+        try:
+            thread_id = int((rec or {}).get("thread_id") or 0) or None
+        except (TypeError, ValueError):
+            thread_id = None
+    if not thread_id:
         return False
+    if cfg is None:
+        cfg = _load_notify_cfg()
+    token, chat_id = _telegram_creds(cfg)
+    ok = False
+    if token and chat_id:
+        url = f"https://api.telegram.org/bot{token}/deleteForumTopic"
+        payload = {"chat_id": chat_id, "message_thread_id": thread_id}
+        try:
+            _post(url, json.dumps(payload).encode("utf-8"), {"Content-Type": "application/json; charset=utf-8"})
+            ok = True
+        except Exception:
+            ok = False
+    aliases = _aliases_for_thread(thread_id)
+    if session_name not in aliases:
+        aliases.append(session_name)
+    for alias in aliases:
+        tpath = _topic_path(alias)
+        try:
+            if tpath.is_file():
+                tpath.unlink()
+        except Exception:
+            pass
+        upsert_topic_record(alias, thread_id=thread_id, state="purged")
+    return ok
+
+
+def set_topic_keep(
+    session_name: str,
+    keep: Optional[bool] = None,
+    cfg: Optional[Dict[str, Any]] = None,
+) -> bool:
+    rec = get_topic_record(session_name)
+    thread_id = dedicated_topic_id(session_name)
+    if thread_id is None and rec:
+        try:
+            thread_id = int(rec.get("thread_id") or 0) or None
+        except (TypeError, ValueError):
+            thread_id = None
+    if rec is None and not thread_id:
+        return False
+    current = bool((rec or {}).get("keep"))
+    new_keep = (not current) if keep is None else bool(keep)
+    names = _aliases_for_thread(thread_id) if thread_id else [session_name]
+    if session_name not in names:
+        names.append(session_name)
+    for name in names:
+        fields: Dict[str, Any] = {"keep": new_keep}
+        if thread_id:
+            fields["thread_id"] = thread_id
+        upsert_topic_record(name, **fields)
+    rec = get_topic_record(session_name) or {}
+    state = rec.get("state") or "closed"
+    if new_keep:
+        suffix = "📌 saved"
+        icon = "📌"
+        if state == "working":
+            icon = "⏳"
+        elif state == "ready":
+            icon = "🟢"
+        elif state == "closed":
+            icon = "🏁"
+    else:
+        suffix = "ready" if state == "ready" else ("Processing" if state == "working" else "")
+        icon = "🟢" if state == "ready" else ("⏳" if state == "working" else "🏁")
+    update_forum_topic_status(session_name, icon=icon, suffix=suffix, cfg=cfg)
+    return True
+
+
+def bind_resumed_topic(
+    new_session: str,
+    resumed_from: str,
+    cfg: Optional[Dict[str, Any]] = None,
+) -> Optional[int]:
+    rf = (resumed_from or "").strip()
+    if not new_session or not rf:
+        return None
+    found_tid: Optional[int] = None
+    data = load_topics_registry()
+    best_ts = -1.0
+    for name, rec in (data.get("topics") or {}).items():
+        if not isinstance(rec, dict) or rec.get("state") == "purged":
+            continue
+        session = str(rec.get("session") or name)
+        sha = str(rec.get("sha") or "")
+        full_id = str(rec.get("full_id") or "")
+        matched = (
+            session == rf
+            or (sha and (sha == rf or sha == rf[:8] or rf.startswith(sha)))
+            or (full_id and (full_id == rf or full_id.startswith(rf) or rf.startswith(full_id)))
+        )
+        if not matched:
+            continue
+        try:
+            tid = int(rec.get("thread_id") or 0)
+        except (TypeError, ValueError):
+            continue
+        if tid <= 0:
+            continue
+        ts = float(rec.get("last_active_at") or rec.get("created_at") or 0.0)
+        if ts >= best_ts:
+            found_tid = tid
+            best_ts = ts
+    if found_tid is None:
+        tpath = _topic_path(rf)
+        if tpath.is_file():
+            try:
+                tid = int(tpath.read_text(encoding="utf-8").strip())
+                if tid > 0:
+                    found_tid = tid
+            except Exception:
+                found_tid = None
+        if found_tid is None:
+            file_id = dedicated_topic_id(rf)
+            if file_id:
+                found_tid = file_id
+    if not found_tid:
+        return None
+    _sync_tg_topic_file(new_session, found_tid)
+    upsert_topic_record(
+        new_session,
+        thread_id=found_tid,
+        state="working",
+        closed_at=None,
+        last_active_at=time.time(),
+        sha=rf[:8],
+        full_id=rf if len(rf) > 8 else "",
+    )
+    reopen_forum_topic(new_session, cfg=cfg)
+    return found_tid
 
 
 def resolve_session_by_topic(thread_id: int) -> Optional[str]:
     if not thread_id or thread_id <= 0:
         return None
-    meta_dir = _session_meta_dir()
-    if not meta_dir.is_dir():
+    try:
+        tid = int(thread_id)
+    except (TypeError, ValueError):
         return None
-    for p in meta_dir.glob("*.tg_topic"):
-        try:
-            val = int(p.read_text(encoding="utf-8").strip())
-            if val == int(thread_id):
-                return p.name[: -len(".tg_topic")]
-        except Exception:
+    best_name: Optional[str] = None
+    best_ts = -1.0
+    for name, rec in (load_topics_registry().get("topics") or {}).items():
+        if not isinstance(rec, dict) or rec.get("state") == "purged":
             continue
-    return None
+        try:
+            if int(rec.get("thread_id") or 0) != tid:
+                continue
+        except (TypeError, ValueError):
+            continue
+        ts = float(rec.get("last_active_at") or rec.get("created_at") or 0.0)
+        if ts >= best_ts:
+            best_name = str(rec.get("session") or name)
+            best_ts = ts
+    meta_dir = _session_meta_dir()
+    if meta_dir.is_dir():
+        for p in meta_dir.glob("*.tg_topic"):
+            try:
+                val = int(p.read_text(encoding="utf-8").strip())
+            except Exception:
+                continue
+            if val != tid:
+                continue
+            name = p.name[: -len(".tg_topic")]
+            rec = get_topic_record(name)
+            if rec and rec.get("state") != "purged":
+                ts = float(rec.get("last_active_at") or rec.get("created_at") or 0.0)
+                if ts >= best_ts:
+                    best_name = name
+                    best_ts = ts
+            elif best_name is None:
+                best_name = name
+    return best_name
 
 
 def build_context_keyboard(
@@ -591,6 +996,8 @@ def build_context_keyboard(
 
     if mode == "finished":
         row.append({"text": "📜 Log", "callback_data": f"screen:{session_name}:{sha_s}"})
+        row.append({"text": "📌 Keep", "callback_data": f"keep:{session_name}"})
+        row.append({"text": "🗑 Delete", "callback_data": f"deltopic:{session_name}"})
         return [row] if row else []
 
     row.append({"text": "📺 Screen", "callback_data": f"screen:{session_name}:{sha_s}"})
