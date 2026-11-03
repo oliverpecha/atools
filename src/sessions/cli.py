@@ -1013,7 +1013,7 @@ def interactive_explorer() -> int:
                     )
                 _clear_frame()
                 _restore_explorer_tty()
-                print("🔗 Live Agent TUI — type in the follow-up box. Scroll: mouse wheel or Ctrl-B then [. Detach: Ctrl-B then d")
+                print("🔗 Live Agent TUI — type in the follow-up box. Scroll: mouse wheel or Ctrl-B then [. Detach without killing: Ctrl-B then d")
                 sys.exit(attach_session(sel["id"], force_tmux=True))
                 return "quit"
 

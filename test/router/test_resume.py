@@ -482,3 +482,30 @@ def test_prepare_live_tmux_enables_mouse_scroll(monkeypatch):
     assert any("mouse on" in j for j in joined)
     assert any("history-limit 50000" in j for j in joined)
     assert any("alternate-screen off" in j for j in joined)
+
+
+def test_attach_session_defaults_to_tmux_and_switches_when_nested(monkeypatch):
+    calls = []
+    monkeypatch.setattr(proc, "list_active_tmux_sessions", lambda: {"live-sess": 1.0})
+    monkeypatch.setattr(proc, "prepare_live_tmux", lambda n: None)
+    monkeypatch.setattr(
+        proc.subprocess,
+        "run",
+        lambda cmd, **k: calls.append(list(cmd)) or type("R", (), {"returncode": 0})(),
+    )
+    monkeypatch.setenv("TMUX", "/tmp/tmux-0/default,1,0")
+    assert proc.attach_session("live-sess") == 0
+    assert calls and calls[0][:2] == ["tmux", "switch-client"]
+    assert calls[0][-1] == "live-sess"
+
+    calls.clear()
+    monkeypatch.delenv("TMUX", raising=False)
+    assert proc.attach_session("live-sess") == 0
+    assert calls and calls[0][:2] == ["tmux", "attach-session"]
+
+    calls.clear()
+    streamed = []
+    monkeypatch.setattr(proc, "stream_session", lambda n, **k: streamed.append(n) or 0)
+    assert proc.attach_session("live-sess", force_tmux=False) == 0
+    assert streamed == ["live-sess"]
+    assert calls == []

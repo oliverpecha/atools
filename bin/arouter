@@ -33,7 +33,8 @@ Tier resolution profiles:
 
 Process Management Commands:
   ps, list              List running background agent sessions
-  attach <session>      Attach interactively to a running agent session (PTY)
+  attach <session>      Attach via tmux (Ctrl-B d detaches; agent keeps running)
+                        --stream|-S for log proxy (Ctrl+C detaches; k kills)
   logs <session> [-f]   View or live-tail session log file
   kill <session>        Terminate an active agent session and clean up
   resume <id|label>     Resume a finished/timed-out chat (default watchdog 8h)

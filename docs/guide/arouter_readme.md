@@ -45,7 +45,7 @@ Resume reuses an existing label when metadata `chat_id` / `resumed_from` matches
    - arouter tiers `cheap|balanced|smart|auto` (and `acheap` aliases) → keep tier, pass `--model`.
    - otherwise → stored/listed tier `none`, do **not** pass `--model`.
 4. Dispatch: `agent --auto-review --trust [--model <m>] --resume <uuid>` inside tmux + watchdog (default 8h).
-5. Same Cursor thread. New tmux wrapper only. Stream attach starts at log EOF after the follow-up prompt is idle so the pane history is not dumped. `asessions --resume` prints the audit header and last 3 user turns first.
+5. Same Cursor thread. New tmux wrapper only. Attach defaults to real tmux (`Ctrl-B d` detaches; agent keeps running). Inside an existing tmux client, use `switch-client` so the prefix is not nested. `--stream` is the log proxy (`Ctrl+C` / `Ctrl-B d` detach; only `k` kills). `asessions --resume` prints the audit header and last 3 user turns first.
 
 Live untracked `agent` stays listed as tier `agent` (`source=agent`). After asessions resume it is tmux-tracked with tier `none`.
 
