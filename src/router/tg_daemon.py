@@ -105,6 +105,16 @@ _APPROVAL_REJECT_RE = re.compile(
 
 _SPINNER_CHARS = ("⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏", "◐", "◓", "◑", "◒")
 _ACTIVE_STATUS_WORDS = ("thinking", "generating", "streaming", "working", "running")
+# Cursor Agent HUD uses miscellaneous braille spinners (not only the classic set).
+_BRAILLE_RE = re.compile(r"[\u2800-\u28FF]")
+_RUNNING_HUD_RE = re.compile(
+    r"(?:^|\s)(?:Running|Thinking|Generating|Streaming)\s+\d",
+    re.I | re.M,
+)
+_FOLLOWUPS_PANEL_RE = re.compile(
+    r"┌─\s*follow-ups|enter steer|↑ select/edit",
+    re.I,
+)
 
 
 def _line_has_active_status_word(text: str) -> bool:
@@ -112,11 +122,33 @@ def _line_has_active_status_word(text: str) -> bool:
     return any(re.search(rf"\b{word}\b", lowered) for word in _ACTIVE_STATUS_WORDS)
 
 
+def _hud_looks_busy(text: str) -> bool:
+    """True for Cursor Agent activity HUD (spinners / Running N / follow-ups panel)."""
+    blob = text or ""
+    if not blob.strip():
+        return False
+    if _FOLLOWUPS_PANEL_RE.search(blob):
+        return True
+    if _RUNNING_HUD_RE.search(blob):
+        return True
+    if any(ch in blob for ch in _SPINNER_CHARS):
+        return True
+    # Braille near a status word (covers ⠠⠛ Running, ⠰⠳ Running, …).
+    if _BRAILLE_RE.search(blob) and _line_has_active_status_word(blob):
+        return True
+    return False
+
+
 def _is_followup_or_prompt_line(ln: str) -> bool:
     stripped = ln.strip()
     if not stripped:
         return False
     low = stripped.lower()
+    # The multi-follow-up *panel* is busy chrome, not an idle composer.
+    if "┌─" in stripped and "follow-up" in low:
+        return False
+    if "enter steer" in low:
+        return False
     if "add a follow-up" in low or "follow-up" in low:
         return True
     lead = stripped.lstrip()
@@ -141,7 +173,9 @@ def pane_looks_idle_at_followup(pane_text: str) -> bool:
     if not nonempty:
         return False
 
-    if any(ch in "\n".join(nonempty[-6:]) for ch in _SPINNER_CHARS):
+    # Scan a wide tail: Running / braille HUD often sits *above* the → composer.
+    recent = "\n".join(nonempty[-14:])
+    if _hud_looks_busy(recent):
         return False
 
     tail = nonempty[-10:]
@@ -152,7 +186,7 @@ def pane_looks_idle_at_followup(pane_text: str) -> bool:
 
     if prompt_idx is not None:
         hud_below = "\n".join(tail[prompt_idx + 1 :])
-        if _line_has_active_status_word(hud_below):
+        if _line_has_active_status_word(hud_below) or _hud_looks_busy(hud_below):
             return False
         return True
 
@@ -1424,6 +1458,14 @@ def _flush_pending_followup(session: str, sess_state: Dict[str, Any], sha: str =
         q.pop(0)
         _save_pending(session, sess_state)
         return False
+    # Never type into a busy / Running / follow-ups-panel pane — that chains
+    # Telegram text into Cursor's steer queue instead of a real user turn.
+    try:
+        pane_txt = capture_pane(session)
+    except Exception:
+        pane_txt = ""
+    if pane_txt.strip() and not pane_looks_idle_at_followup(pane_txt):
+        return False
     if not inject_live_reply(session, pending):
         return False
     q.pop(0)
@@ -2271,6 +2313,19 @@ def fleet_status() -> bool:
         return False
 
 
+def _fleet_path_env() -> str:
+    """Ensure ~/.local/bin (Cursor `agent`) is on PATH for resume spawns."""
+    home_bin = str(Path.home() / ".local" / "bin")
+    seen = set()
+    parts: list[str] = []
+    for p in [home_bin, *((os.environ.get("PATH") or "/usr/bin:/bin").split(":"))]:
+        if not p or p in seen:
+            continue
+        seen.add(p)
+        parts.append(p)
+    return ":".join(parts)
+
+
 def _write_fleet_unit() -> Path:
     log = _fleet_log_path()
     log.parent.mkdir(parents=True, exist_ok=True)
@@ -2278,6 +2333,7 @@ def _write_fleet_unit() -> Path:
     unit.parent.mkdir(parents=True, exist_ok=True)
     root = _atools_root()
     python = sys.executable or "/usr/bin/python3"
+    path_env = _fleet_path_env()
     unit.write_text(
         "[Unit]\n"
         "Description=arouter Telegram fleet daemon\n"
@@ -2288,6 +2344,7 @@ def _write_fleet_unit() -> Path:
         f"WorkingDirectory={root}\n"
         "Environment=PYTHONUNBUFFERED=1\n"
         "Environment=PYTHONPATH=src\n"
+        f"Environment=PATH={path_env}\n"
         f"ExecStart={python} -m router.tg_daemon\n"
         "Restart=always\n"
         "RestartSec=2\n"
@@ -2310,10 +2367,11 @@ def _start_fleet_tmux() -> bool:
     except Exception:
         pass
     log_q = shlex.quote(str(log))
+    path_q = shlex.quote(_fleet_path_env())
     cmd = (
         f"while true; do "
         f"echo \"$(date -u +%Y-%m-%dT%H:%M:%SZ) fleet start\" >> {log_q}; "
-        f"PYTHONUNBUFFERED=1 PYTHONPATH=src python3 -m router.tg_daemon >> {log_q} 2>&1; "
+        f"PATH={path_q} PYTHONUNBUFFERED=1 PYTHONPATH=src python3 -m router.tg_daemon >> {log_q} 2>&1; "
         f"ec=$?; "
         f"echo \"$(date -u +%Y-%m-%dT%H:%M:%SZ) fleet exit $ec\" >> {log_q}; "
         f"sleep 2; "

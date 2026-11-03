@@ -344,13 +344,19 @@ def test_swipe_reply_queues_when_agent_busy(isolate_env, monkeypatch, tmp_path):
     monkeypatch.setattr(tg, "inject_live_reply", lambda s, t: injected.append((s, t)) or True)
     monkeypatch.setattr(tg, "list_active_tmux_sessions", lambda: ["live-sess"])
     monkeypatch.setattr(tg, "capture_pane", lambda _s: "⠋ thinking")
-    monkeypatch.setattr(tg, "pane_looks_idle_at_followup", lambda _p: False)
+    idle = {"ok": False}
+    monkeypatch.setattr(tg, "pane_looks_idle_at_followup", lambda _p: idle["ok"])
     tg._WATCH_STATE.clear()
     assert handle_swipe_reply("live-sess", "abcd1234", "first") == "queued"
     assert handle_swipe_reply("live-sess", "abcd1234", "second") == "queued"
     assert injected == []
     q = tg._WATCH_STATE["live-sess"]["pending_followups"]
     assert q == ["first", "second"]
+    # Still busy → flush must not type into the Running pane.
+    assert tg._flush_pending_followup("live-sess", tg._WATCH_STATE["live-sess"]) is False
+    assert injected == []
+    idle["ok"] = True
+    monkeypatch.setattr(tg, "capture_pane", lambda _s: "→ Add a follow-up")
     assert tg._flush_pending_followup("live-sess", tg._WATCH_STATE["live-sess"]) is True
     assert injected == [("live-sess", "first")]
     assert tg._WATCH_STATE["live-sess"]["pending_followups"] == ["second"]
@@ -1908,6 +1914,40 @@ def test_pane_with_followup_arrow_and_spinner_is_not_idle(isolate_env):
 """
     assert tg.pane_looks_idle_at_followup(spinner_pane) is False
     assert tg.pane_looks_idle_at_followup(working_pane) is False
+
+
+def test_pane_running_hud_above_composer_is_not_idle(isolate_env):
+    tg = need("router.tg_daemon")
+    # Cursor puts braille + "Running N tokens" *above* the → draft; old idle
+    # checks only looked below the arrow and falsely injected Telegram text.
+    pane = """
+ ┌─ follow-ups ──────────────────────────────────────────────┐
+ │ ○ Thanks. Although messages sent from telegram            │
+ │ enter steer · ↑ select/edit · esc cancel                  │
+ └────────────────────────────────────────────────────────────┘
+
+ ⠠⠛ Running  9.16k tokens
+
+  → Thanks. Although messages sent from telegram keep being chained
+"""
+    assert tg.pane_looks_idle_at_followup(pane) is False
+    running_only = """
+ ⠰⠳ Running  3.36k tokens
+
+  → Add a follow-up
+"""
+    assert tg.pane_looks_idle_at_followup(running_only) is False
+
+
+def test_flush_pending_skips_when_pane_busy(isolate_env, monkeypatch):
+    tg = need("router.tg_daemon")
+    injected = []
+    monkeypatch.setattr(tg, "capture_pane", lambda _s: "⠠⠛ Running  1k tokens\n→ Add a follow-up")
+    monkeypatch.setattr(tg, "inject_live_reply", lambda s, t: injected.append((s, t)) or True)
+    state = {"pending_followups": ["U there?"]}
+    assert tg._flush_pending_followup("live-sess", state) is False
+    assert injected == []
+    assert state["pending_followups"] == ["U there?"]
 
 
 def test_assistant_prose_with_working_and_running_words_still_idle_at_followup(
