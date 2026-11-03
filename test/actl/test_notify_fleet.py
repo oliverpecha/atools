@@ -2521,3 +2521,110 @@ def test_reopen_log_and_sessions_callbacks(isolate_env, monkeypatch):
     assert (sent[0][2] or {}).get("mode") == "ps"
     assert "live-now" in sent[0][1]
     assert "🟢" in sent[0][1]
+
+
+# ---------------------------------------------------------------------------
+# WI-TOOLS-23: arouter label -L{n} depth gate (Telegram has no label field)
+# ---------------------------------------------------------------------------
+
+
+def test_label_depth_level_and_telegram_gate():
+    notify = need("router.notify")
+    assert notify.label_depth_level("label-example-L1") == 1
+    assert notify.label_depth_level("one-level-L3") == 3
+    assert notify.label_depth_level("ps53-r11w2-r1f-L2") == 2
+    assert notify.label_depth_level("arun-balanced-1793741341") is None
+    assert notify.label_depth_level("d8f9805d") is None
+    assert notify.telegram_transmit_allowed("label-example-L1") is True
+    assert notify.telegram_transmit_allowed("stream_remedy") is True
+    assert notify.telegram_transmit_allowed("arun-auto-1") is True
+    assert notify.telegram_transmit_allowed("one-level-L3") is False
+    assert notify.telegram_transmit_allowed("worker-L2") is False
+    assert notify.telegram_transmit_allowed("worker-L10") is False
+
+
+def test_deep_level_labels_skip_forum_topic_and_send(isolate_env, monkeypatch):
+    notify = need("router.notify")
+    posts = []
+
+    def fake_post(url, body, headers=None, timeout=8.0):
+        posts.append(url)
+        if "createForumTopic" in url:
+            return b'{"ok":true,"result":{"message_thread_id":42}}'
+        return b'{"ok":true}'
+
+    monkeypatch.setattr(notify, "_post", fake_post)
+    monkeypatch.setattr(
+        notify,
+        "_load_notify_cfg",
+        lambda: {"telegram": {"bot_token": "t", "chat_id": "-1001", "auto_topics": True}},
+    )
+    assert notify.get_or_create_forum_topic("leaf-L2") is None
+    assert notify.get_or_create_forum_topic("leaf-L3") is None
+    assert notify.send_telegram("leaf-L2", "abcd", "body") is False
+    assert notify.send_telegram("one-level-L3", "abcd", "body") is False
+    assert posts == []
+    assert notify.get_or_create_forum_topic("orch-L1") == 42
+    assert any("createForumTopic" in u for u in posts)
+    assert notify.get_or_create_forum_topic("label-example-L1") == 42
+
+
+def test_purge_deep_level_topics_swipes_Ln_gt_1(isolate_env, monkeypatch):
+    notify = need("router.notify")
+    sess = isolate_env["sess"]
+    deleted = []
+
+    def fake_delete(name, cfg=None):
+        deleted.append(name)
+        notify.upsert_topic_record(name, state="purged")
+        tpath = sess / f"{name}.tg_topic"
+        if tpath.is_file():
+            tpath.unlink()
+        return True
+
+    monkeypatch.setattr(notify, "delete_forum_topic", fake_delete)
+    for name, tid, state in (
+        ("keep-me-L1", 111, "closed"),
+        ("swipe-L2", 112, "ready"),
+        ("swipe-L3", 113, "closed"),
+        ("plain-label", 114, "working"),
+    ):
+        (sess / f"{name}.tg_topic").write_text(f"{tid}\n", encoding="utf-8")
+        notify.upsert_topic_record(name, thread_id=tid, state=state)
+
+    purged = notify.purge_deep_level_topics()
+    assert sorted(purged) == ["swipe-L2", "swipe-L3"]
+    assert sorted(deleted) == ["swipe-L2", "swipe-L3"]
+    assert notify.get_topic_record("keep-me-L1")["state"] == "closed"
+    assert notify.get_topic_record("plain-label")["state"] == "working"
+
+
+def test_reconcile_purges_deep_level_topics(isolate_env, monkeypatch):
+    tg = need("router.tg_daemon")
+    notify = need("router.notify")
+    sess = isolate_env["sess"]
+    deleted = []
+    monkeypatch.setattr(tg, "get_running_sessions", lambda: [])
+    monkeypatch.setattr(notify, "notify_session_finished", lambda *a, **k: False)
+    monkeypatch.setattr(notify, "close_forum_topic", lambda *a, **k: True)
+    monkeypatch.setattr(notify, "notify_topic_purged", lambda *a, **k: None)
+    monkeypatch.setattr(notify, "_topic_ttl_seconds", lambda: 0)
+
+    def fake_delete(name, cfg=None):
+        deleted.append(name)
+        notify.upsert_topic_record(name, state="purged", thread_id=200)
+        tpath = sess / f"{name}.tg_topic"
+        if tpath.is_file():
+            tpath.unlink()
+        return True
+
+    monkeypatch.setattr(notify, "delete_forum_topic", fake_delete)
+    (sess / "deep-L2.tg_topic").write_text("200\n", encoding="utf-8")
+    notify.upsert_topic_record("deep-L2", thread_id=200, state="ready")
+    (sess / "top-L1.tg_topic").write_text("201\n", encoding="utf-8")
+    notify.upsert_topic_record("top-L1", thread_id=201, state="ready")
+
+    summary = tg.reconcile_forum_topics(now=1000.0, state={})
+    assert "deep-L2" in summary["purged"]
+    assert "top-L1" not in summary["purged"]
+    assert "deep-L2" in deleted

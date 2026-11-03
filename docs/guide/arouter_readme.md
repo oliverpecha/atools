@@ -78,3 +78,5 @@ When help text changes, update `bin/arouter` `show_help`, `router.cli.print_help
 ## 6. Planned label sweep (do not implement here)
 
 Ephemeral labels (`none-*`, default `arun-*` without a user `--label`) may later be garbage-collected by age. Durable user labels must be kept. Filtering must key off **label**, never Cursor title.
+
+Depth suffix is on the **arouter label** (session id), not a Telegram field. Labels ending `-L{n}` with `n > 1` must not create Forum Topics or post Ready/Finished (`telegram_transmit_allowed` / `purge_deep_level_topics` in `src/router/notify.py`). `-L1` and labels without the suffix (including default sha/`arun-*`) still transmit.

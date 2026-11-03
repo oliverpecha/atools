@@ -70,6 +70,15 @@ Explorer: `asessions` (Enter/r resumes with 8h watchdog).
 
 ---
 
-## 6. Labels and future sweep
+## 6. Labels, depth (`-Ln`), and Telegram
 
-Labels mark arouter-owned jobs. Generated labels (`arun-*`, `none-<uuid8>`) are the ones considered ephemeral. A later sweeper will drop temporary age-spawned agents by label without touching Cursor titles or durable labels you set with `--label hotfix`.
+Labels mark arouter-owned jobs. Telegram does **not** encode labels: the arouter session id *is* the label (`-l` / `-n`). If you omit one, arouter invents it (`arun-<tier>-<epoch>`, or a short sha / `none-<uuid8>` on resume). Generated labels are ephemeral; durable ones are what you set with `--label hotfix`.
+
+When an arouter session **spawns** further asessions, finish every **arouter label** with a depth suffix `-L{n}` where `n >= 1`. Fleet keys Telegram off that label string only:
+
+| Arouter label | Role | Telegram Forum Topic |
+|---|---|---|
+| `…-L1` (or no `-Ln` suffix, including bare sha / `arun-*`) | Orchestrator / top-level | **Yes** — create topic and post Ready/Finished |
+| `…-L2`, `…-L3`, … | Leaf / deeper workers | **No** — never create a topic; fleet swipes any existing `-L{n}` tab with `n > 1` |
+
+Examples: `label-example-L1` is transmitted; `one-level-L3` and `ps53-r11w2-r1f-L2` are not. Spawned workers must bump the digit (`L1` → `-L2`, `L2` → `-L3`).

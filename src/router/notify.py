@@ -25,6 +25,25 @@ from typing import Any, Dict, List, Optional
 
 from core.config import ROUTER_CONFIG_PATH
 
+# Depth is encoded only in the arouter label (session id / -l). Telegram has no
+# separate label field. -L{n} with n > 1 stays off Telegram; -L1 and labels
+# without the suffix (including default sha / arun-*) still transmit.
+_LABEL_DEPTH_RE = re.compile(r"-L(\d+)$")
+
+
+def label_depth_level(session_name: str) -> Optional[int]:
+    """Return n when the arouter label ends with -Ln; otherwise None."""
+    m = _LABEL_DEPTH_RE.search(str(session_name or "").strip())
+    if not m:
+        return None
+    return int(m.group(1))
+
+
+def telegram_transmit_allowed(session_name: str) -> bool:
+    """Gate Forum Topics / TG posts by arouter label. -L{n} with n > 1 → False."""
+    level = label_depth_level(session_name)
+    return level is None or level <= 1
+
 
 def _load_notify_cfg() -> Dict[str, Any]:
     cfg: Dict[str, Any] = {}
@@ -666,6 +685,8 @@ def _git_dirty_count(cwd: Optional[str] = None) -> int:
 def get_or_create_forum_topic(session_name: str, cfg: Optional[Dict[str, Any]] = None) -> Optional[int]:
     if not session_name or session_name in ("arouter-fleet", "notify-test", "fleet"):
         return None
+    if not telegram_transmit_allowed(session_name):
+        return None
     tpath = _topic_path(session_name)
     if tpath.is_file():
         try:
@@ -854,6 +875,8 @@ def reopen_forum_topic(
     suffix: str = "Processing",
     cfg: Optional[Dict[str, Any]] = None,
 ) -> bool:
+    if not telegram_transmit_allowed(session_name):
+        return False
     thread_id = dedicated_topic_id(session_name)
     if thread_id is None:
         rec = get_topic_record(session_name)
@@ -923,6 +946,54 @@ def delete_forum_topic(session_name: str, cfg: Optional[Dict[str, Any]] = None) 
     return ok
 
 
+def purge_deep_level_topics(cfg: Optional[Dict[str, Any]] = None) -> List[str]:
+    """Swipe Telegram Forum Topics for labels ending -L{n} with n > 1.
+
+    Leaves -L1 and non-level labels alone. Marks registry rows purged even when
+    Telegram delete fails so fleet stops reopening them.
+    """
+    if cfg is None:
+        cfg = _load_notify_cfg()
+    purged: List[str] = []
+    seen: set[str] = set()
+    names: List[str] = []
+    for name, rec in (load_topics_registry().get("topics") or {}).items():
+        if isinstance(rec, dict):
+            names.append(str(rec.get("session") or name))
+        else:
+            names.append(str(name))
+    meta = _session_meta_dir()
+    if meta.is_dir():
+        for p in meta.glob("*.tg_topic"):
+            names.append(p.name[: -len(".tg_topic")])
+    for session in names:
+        if not session or session in seen:
+            continue
+        seen.add(session)
+        if telegram_transmit_allowed(session):
+            continue
+        rec = get_topic_record(session) or {}
+        if str(rec.get("state") or "") == "purged" and not _topic_path(session).is_file():
+            try:
+                tid = int(rec.get("thread_id") or 0)
+            except (TypeError, ValueError):
+                tid = 0
+            if tid <= 0:
+                continue
+        try:
+            delete_forum_topic(session, cfg=cfg)
+        except Exception:
+            upsert_topic_record(session, state="purged")
+            tpath = _topic_path(session)
+            try:
+                if tpath.is_file():
+                    tpath.unlink()
+            except Exception:
+                pass
+        purged.append(session)
+    return purged
+
+
 def set_topic_keep(
     session_name: str,
     keep: Optional[bool] = None,
@@ -972,6 +1043,8 @@ def bind_resumed_topic(
 ) -> Optional[int]:
     rf = (resumed_from or "").strip()
     if not new_session or not rf:
+        return None
+    if not telegram_transmit_allowed(new_session):
         return None
     found_tid: Optional[int] = None
     data = load_topics_registry()
@@ -1427,6 +1500,8 @@ def send_telegram(
         "notify-test",
         "fleet",
     )
+    if not skip_topic and not telegram_transmit_allowed(session_name):
+        return False
     if thread_id is None and not skip_topic:
         thread_id = get_or_create_forum_topic(session_name, cfg=cfg)
     if not skip_topic and not thread_id:
@@ -1560,7 +1635,8 @@ def notify_turn_ready(session_name: str, telemetry: Dict[str, Any]) -> bool:
 
     token, chat_id = _telegram_creds(cfg)
     telegram_ok = False
-    if token and chat_id:
+    tg_allowed = telegram_transmit_allowed(session_name)
+    if token and chat_id and tg_allowed:
         if not send_telegram(
             session_name,
             sha,
@@ -1664,7 +1740,8 @@ def notify_session_finished(session_name: str, exit_code: Optional[int] = None) 
             pass
 
     last_u = telemetry.get("last_user_msg") or ""
-    if last_u:
+    tg_allowed = telegram_transmit_allowed(session_name)
+    if last_u and tg_allowed:
         mirror_user_turn_if_needed(session_name, str(last_u), sha=str(sha or ""))
 
     title = f"arouter {status}: {session_name}"
@@ -1673,7 +1750,7 @@ def notify_session_finished(session_name: str, exit_code: Optional[int] = None) 
     )
 
     ok = False
-    if send_telegram(
+    if tg_allowed and send_telegram(
         session_name,
         str(sha or ""),
         message_first_body,
@@ -1693,7 +1770,10 @@ def notify_session_finished(session_name: str, exit_code: Optional[int] = None) 
             extra={"tags": "white_check_mark" if exit_code in (None, 0) else "warning", "session": session_name},
         ):
             ok = True
-    close_forum_topic(session_name, icon=topic_icon, cfg=cfg)
+    if tg_allowed:
+        close_forum_topic(session_name, icon=topic_icon, cfg=cfg)
+    elif dedicated_topic_id(session_name) or get_topic_record(session_name):
+        delete_forum_topic(session_name, cfg=cfg)
     return ok
 
 

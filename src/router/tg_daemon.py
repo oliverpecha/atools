@@ -791,8 +791,10 @@ def reconcile_forum_topics(now: Optional[float] = None, state: Optional[dict] = 
         load_topics_registry,
         notify_session_finished,
         notify_topic_purged,
+        purge_deep_level_topics,
         reopen_forum_topic,
         session_last_activity_ts,
+        telegram_transmit_allowed,
         upsert_topic_record,
         _session_meta_dir,
         _topic_path,
@@ -801,6 +803,12 @@ def reconcile_forum_topics(now: Optional[float] = None, state: Optional[dict] = 
 
     ts = time.time() if now is None else float(now)
     result: Dict[str, List[str]] = {"adopted": [], "reopened": [], "closed": [], "purged": []}
+
+    try:
+        for name in purge_deep_level_topics():
+            result["purged"].append(name)
+    except Exception:
+        pass
 
     try:
         sessions = get_running_sessions()
@@ -819,6 +827,8 @@ def reconcile_forum_topics(now: Optional[float] = None, state: Optional[dict] = 
         live_by_name[session] = entry
 
     for session, entry in live_by_name.items():
+        if not telegram_transmit_allowed(session):
+            continue
         resumed_from = str(entry.get("resumed_from") or "").strip()
         has_file = _topic_path(session).is_file()
         if resumed_from and not has_file:
