@@ -138,10 +138,28 @@ def _hud_looks_busy(text: str) -> bool:
         return True
     if any(ch in blob for ch in _SPINNER_CHARS):
         return True
-    # Braille near a status word (covers ⠠⠛ Running, ⠰⠳ Running, …).
-    if _BRAILLE_RE.search(blob) and _line_has_active_status_word(blob):
+    # Any braille in the HUD tail means an in-flight Agent status line
+    # (⠠⠛ Running, ⠰⠳ Grepping, …) — even when the status word is unfamiliar.
+    if _BRAILLE_RE.search(blob):
         return True
     return False
+
+
+def composer_ready_for_inject(pane_text: str) -> bool:
+    """True only for a truly idle empty follow-up box (no steer / no draft / no HUD).
+
+    Cursor often shows → between tools while still in a turn; typing then Enter
+    chains the Telegram text into the follow-ups steer list. We only inject when
+    the placeholder 'Add a follow-up' is visible and the pane is idle.
+    """
+    if not pane_looks_idle_at_followup(pane_text):
+        return False
+    if _FOLLOWUPS_PANEL_RE.search(pane_text or ""):
+        return False
+    draft = composer_draft_from_pane(pane_text).strip()
+    if not draft:
+        return True
+    return draft.lower() in ("add a follow-up", "add a follow up")
 
 
 def _is_followup_or_prompt_line(ln: str) -> bool:
@@ -1074,16 +1092,6 @@ def watch_turns_once(
         _hydrate_pending(session, sess_state)
         pane_txt = capture_pane(session)
         pane_idle = pane_looks_idle_at_followup(pane_txt)
-        # Flush queued Telegram turns as soon as the composer is truly idle —
-        # do not wait for the Ready notify path (long tools otherwise starve the queue).
-        if pane_idle and sess_state.get("pending_followups"):
-            sha_hint = ""
-            try:
-                sha_hint = str((_get_telemetry(session) or {}).get("sha") or "")
-            except Exception:
-                sha_hint = ""
-            if _flush_pending_followup(session, sess_state, sha_hint):
-                continue
         telemetry = dict(_get_telemetry(session) or {})
         try:
             cur_user_turns = int(telemetry.get("user_turns") or 0)
@@ -1356,23 +1364,21 @@ def inject_live_reply(session_name: str, text: str) -> bool:
         return False
     try:
         pane_before = capture_pane(session_name)
-        # Mid-turn inject becomes Cursor "follow-ups" chaining — refuse and
-        # dismiss any leftover steer panel before the caller re-queues.
-        if pane_before.strip() and (
-            not pane_looks_idle_at_followup(pane_before) or _FOLLOWUPS_PANEL_RE.search(pane_before)
-        ):
+        # Mid-turn / soft tool-gap inject becomes Cursor "follow-ups" chaining.
+        if not composer_ready_for_inject(pane_before):
             _dismiss_followups_panel(session_name)
             return False
         _dismiss_followups_panel(session_name)
         if not clear_live_composer(session_name):
             return False
-        leftover = composer_draft_from_pane(capture_pane(session_name)).strip()
-        if leftover.lower() == "add a follow-up":
+        pane_clear = capture_pane(session_name)
+        if not composer_ready_for_inject(pane_clear):
+            return False
+        leftover = composer_draft_from_pane(pane_clear).strip()
+        if leftover.lower() in ("add a follow-up", "add a follow up"):
             leftover = ""
         if leftover:
-            # Do not type on top of a prior turn. Caller queues until the box is empty.
-            if leftover == payload:
-                return _tmux_send_hex(session_name, ["0d"])
+            # Stale draft — do not append/chain. Caller keeps the TG text queued.
             return False
         r1 = subprocess.run(
             ["tmux", "send-keys", "-t", session_name, "-l", payload],
@@ -1381,13 +1387,16 @@ def inject_live_reply(session_name: str, text: str) -> bool:
             check=False,
             timeout=10,
         )
-        # Re-check: if typing opened/kept a follow-ups panel, Esc and fail so
-        # the message stays queued instead of chaining as a steer.
+        if r1.returncode != 0:
+            return False
+        # After typing, refuse Enter if a steer panel or activity HUD appeared.
         pane_mid = capture_pane(session_name)
-        if _FOLLOWUPS_PANEL_RE.search(pane_mid or "") or (
-            pane_mid.strip() and not pane_looks_idle_at_followup(pane_mid)
+        mid_nonempty = [ln for ln in (pane_mid or "").splitlines() if ln.strip()]
+        if _FOLLOWUPS_PANEL_RE.search(pane_mid or "") or _hud_looks_busy(
+            "\n".join(mid_nonempty[-14:])
         ):
             _dismiss_followups_panel(session_name)
+            clear_live_composer(session_name)
             return False
         r2 = subprocess.run(
             ["tmux", "send-keys", "-t", session_name, "-H", "0d"],
@@ -1396,7 +1405,7 @@ def inject_live_reply(session_name: str, text: str) -> bool:
             check=False,
             timeout=10,
         )
-        return r1.returncode == 0 and r2.returncode == 0
+        return r2.returncode == 0
     except Exception:
         return False
 
@@ -1509,13 +1518,13 @@ def _flush_pending_followup(session: str, sess_state: Dict[str, Any], sha: str =
         q.pop(0)
         _save_pending(session, sess_state)
         return False
-    # Never type into a busy / Running / follow-ups-panel pane — that chains
-    # Telegram text into Cursor's steer queue instead of a real user turn.
+    # Never type into a busy / soft tool-gap pane — that chains Telegram text
+    # into Cursor's steer queue instead of a real user turn.
     try:
         pane_txt = capture_pane(session)
     except Exception:
         pane_txt = ""
-    if pane_txt.strip() and not pane_looks_idle_at_followup(pane_txt):
+    if not composer_ready_for_inject(pane_txt):
         return False
     if not inject_live_reply(session, pending):
         return False
@@ -1632,7 +1641,7 @@ def handle_swipe_reply(session_name: str, sha: str, text: str, message_id: Optio
             pass
         _set_topic_phase(session_name, sess_state, "⏳", "Processing")
         pane_txt = capture_pane(session_name)
-        busy = bool(pane_txt.strip()) and not pane_looks_idle_at_followup(pane_txt)
+        busy = not composer_ready_for_inject(pane_txt)
         if busy:
             _queue_followup(sess_state, text, session=session_name)
             try:

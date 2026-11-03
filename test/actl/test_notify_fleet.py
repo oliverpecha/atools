@@ -1940,18 +1940,49 @@ def test_pane_running_hud_above_composer_is_not_idle(isolate_env):
   → Thanks. Although messages sent from telegram keep being chained
 """
     assert tg.pane_looks_idle_at_followup(pane) is False
+    assert tg.composer_ready_for_inject(pane) is False
     running_only = """
  ⠰⠳ Running  3.36k tokens
 
   → Add a follow-up
 """
     assert tg.pane_looks_idle_at_followup(running_only) is False
+    assert tg.composer_ready_for_inject(running_only) is False
     reading_hud = """
  ⠘⠆ Reading  1.56k tokens
 
   → U there?
 """
     assert tg.pane_looks_idle_at_followup(reading_hud) is False
+    grepping = """
+ ⠰⠳ Grepping  1.67k tokens
+
+  → I think responses from tg still being chained in the vps
+"""
+    assert tg.pane_looks_idle_at_followup(grepping) is False
+    assert tg.composer_ready_for_inject(grepping) is False
+
+
+def test_composer_ready_requires_empty_followup_placeholder(isolate_env):
+    tg = need("router.tg_daemon")
+    idle = """
+🤖 AGENT
+done.
+
+→ Add a follow-up                                             ctrl+c to stop
+  1 task
+"""
+    assert tg.pane_looks_idle_at_followup(idle) is True
+    assert tg.composer_ready_for_inject(idle) is True
+    # Soft tool-gap: empty-looking → but draft already typed — do not Enter-chain.
+    drafted = """
+🤖 AGENT
+done.
+
+→ please continue from telegram
+  1 task
+"""
+    assert tg.composer_ready_for_inject(drafted) is False
 
 
 def test_session_alive_for_inject_requires_agent_descendant(isolate_env, monkeypatch):
