@@ -8,6 +8,8 @@ echo "=== Installing atools Framework ==="
 mkdir -p "$HOME/.local/bin"
 ln -sf "$ROOT_DIR/bin/arouter" "$HOME/.local/bin/arouter"
 ln -sf "$ROOT_DIR/bin/abash" "$HOME/.local/bin/abash"
+ln -sf "$ROOT_DIR/bin/asessions" "$HOME/.local/bin/asessions"
+ln -sf "$ROOT_DIR/bin/actl" "$HOME/.local/bin/actl"
 chmod +x "$ROOT_DIR/bin/arouter" "$ROOT_DIR/bin/abash" "$ROOT_DIR"/engines/*.sh "$ROOT_DIR"/proof/*.sh "$ROOT_DIR"/audit/*.sh "$ROOT_DIR"/tests/bash/*.sh
 
 # 2. System Dispatchers in /usr/local/bin
@@ -19,6 +21,9 @@ fi
 echo "Deploying system dispatchers to /usr/local/bin..."
 $SUDO ln -sf "$ROOT_DIR/bin/arouter" /usr/local/bin/arouter
 $SUDO ln -sf "$ROOT_DIR/bin/abash" /usr/local/bin/abash
+$SUDO ln -sf "$ROOT_DIR/bin/asessions" /usr/local/bin/asessions
+$SUDO ln -sf "$ROOT_DIR/bin/actl" /usr/local/bin/actl
+mkdir -p "$HOME/.atools/logs" "$HOME/.atools/sessions"
 for tier in acheap abalanced asmart; do
     $SUDO tee "/usr/local/bin/$tier" >/dev/null <<EOF
 #!/usr/bin/env bash

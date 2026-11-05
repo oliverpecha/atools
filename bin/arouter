@@ -13,7 +13,7 @@ while [ -L "$SOURCE" ]; do
 done
 REPO_DIR="$(cd -P "$(dirname "$SOURCE")/.." >/dev/null 2>&1 && pwd)"
 ENGINES_DIR="$REPO_DIR/engines"
-CONFIG_FILE="$HOME/.cursor/arouter-config.json"
+CONFIG_FILE="${ATOOLS_CONFIG:-$HOME/.atools/arouter-config.json}"
 ENGINE="${ATOOLS_ENGINE:-cursor}"
 export ATOOLS_CONFIG="$CONFIG_FILE"
 export PYTHONPATH="$REPO_DIR/src:${PYTHONPATH:-}"
@@ -186,7 +186,7 @@ while [[ $# -gt 0 ]]; do
             SESSION_NAME="$2"
             shift 2
             ;;
-        --label=*|--name=*)
+        -l=*|--label=*|-n=*|--name=*)
             SESSION_NAME="${1#*=}"
             shift
             ;;
@@ -198,11 +198,11 @@ while [[ $# -gt 0 ]]; do
             WATCHDOG_TIMEOUT=$(parse_duration "${1#*=}")
             shift
             ;;
-        --engine)
+        -e|--engine)
             ENGINE="$2"
             shift 2
             ;;
-        --engine=*)
+        -e=*|--engine=*)
             ENGINE="${1#*=}"
             shift
             ;;
@@ -263,6 +263,7 @@ case "$ENGINE" in
     openai-codex|codex)   ENGINE_SCRIPT="$ENGINES_DIR/openai-codex.sh" ;;
     claude-code|claude)   ENGINE_SCRIPT="$ENGINES_DIR/claude-code.sh" ;;
     google-agy|agy)       ENGINE_SCRIPT="$ENGINES_DIR/google-agy.sh" ;;
+    goose)                ENGINE_SCRIPT="$ENGINES_DIR/goose.sh" ;;
     aider)                ENGINE_SCRIPT="$ENGINES_DIR/aider.sh" ;;
     mistral-vibe|vibe)    ENGINE_SCRIPT="$ENGINES_DIR/mistral-vibe.sh" ;;
     *) echo "🚨 [ERROR] Unknown engine adapter: '$ENGINE'" >&2; exit 1 ;;

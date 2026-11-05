@@ -17,7 +17,7 @@ def get_unique_session_files() -> List[str]:
     return list(seen.values())
 
 def _session_meta_dir() -> str:
-    return os.environ.get("ATOOLS_SESSION_DIR") or os.path.expanduser("~/.cursor/sessions")
+    return os.environ.get("ATOOLS_SESSION_DIR") or os.path.expanduser("~/.atools/sessions")
 
 def _first_user_query(fpath: str) -> str:
     from sessions.reader import clean_text
@@ -153,6 +153,65 @@ def resolve_session_path(target: str, name_only: bool = False) -> Tuple[Optional
     return resolve_session_by_name(clean, files=files)
 
 def delete_sessions(targets: List[str], dry_run: bool = False, force: bool = False) -> int:
+    # First check for standalone multi-engine artifacts in ~/.atools and legacy ~/.cursor
+    meta_dirs = [
+        Path(_session_meta_dir()),
+        Path.home() / ".atools" / "sessions",
+        Path.home() / ".cursor" / "sessions",
+    ]
+    log_dirs = [
+        Path.home() / ".atools" / "logs",
+        Path.home() / ".cursor" / "logs",
+    ]
+
+    matched_artifacts = []
+    for t in targets:
+        clean_t = str(t).strip()
+        if not clean_t:
+            continue
+        for md in meta_dirs:
+            if not md.is_dir():
+                continue
+            for f in md.glob(f"{clean_t}*"):
+                if f.name != "topics.json" and f not in matched_artifacts:
+                    matched_artifacts.append(f)
+        for ld in log_dirs:
+            if not ld.is_dir():
+                continue
+            for f in ld.glob(f"{clean_t}*"):
+                if f not in matched_artifacts:
+                    matched_artifacts.append(f)
+
+    # If targets correspond to multi-engine session artifacts, delete them directly
+    if matched_artifacts:
+        if not force:
+            print(f"Artifacts to delete ({len(matched_artifacts)}):")
+            for a in matched_artifacts:
+                print(f"  {a}")
+            try:
+                ans = input("Proceed? [y/N]: ").strip().lower()
+                if ans not in ("y", "yes"):
+                    print("Aborted.")
+                    return 0
+            except (KeyboardInterrupt, EOFError):
+                print("\nAborted.")
+                return 0
+        deleted_cnt = 0
+        for a in matched_artifacts:
+            if dry_run:
+                print(f"[DRY-RUN] Would remove: {a}")
+                deleted_cnt += 1
+            else:
+                try:
+                    if a.is_file() or a.is_symlink():
+                        a.unlink()
+                    elif a.is_dir():
+                        shutil.rmtree(a)
+                    deleted_cnt += 1
+                except Exception as e:
+                    print(f"Error deleting {a}: {e}")
+        print(f"✅ Removed {deleted_cnt} multi-engine session artifact(s).")
+
     """
     Deletes sessions matched by UUID prefix or row index.
     Removes transcript dirs, chat dirs, and store.db instances.
@@ -277,3 +336,46 @@ def _delete_arouter_metadata_names(names_to_drop: set) -> int:
             except Exception as e:
                 print(f"⚠️ Error deleting {path}: {e}")
     return removed
+
+
+# --- Engine-agnostic resolver wrapper ---
+_base_resolve_session_path = resolve_session_path
+
+def resolve_session_path(clean: str, name_only: bool = False) -> Tuple[Optional[str], Optional[str]]:
+    res = _base_resolve_session_path(clean, name_only=name_only)
+    if res and res[0] is not None:
+        return res
+
+    target = (clean or "").strip()
+    if not target:
+        return None, None
+
+    meta_dir = Path(_session_meta_dir())
+    candidate_dirs = [
+        meta_dir,
+        Path.home() / ".atools" / "sessions",
+        Path.home() / ".cursor" / "sessions",
+    ]
+    for cd in candidate_dirs:
+        if not cd.is_dir():
+            continue
+        for jf in cd.glob("*.json"):
+            if jf.name == "topics.json":
+                continue
+            stem = jf.stem
+            if stem == target or stem.startswith(target) or target.startswith(stem):
+                try:
+                    data = json.loads(jf.read_text(encoding="utf-8"))
+                    lpath = data.get("log_file") or str(cd.parent / "logs" / f"{stem}.log")
+                    if Path(lpath).is_file():
+                        return str(lpath), stem
+                    alt = Path.home() / ".atools" / "logs" / f"{stem}.log"
+                    if alt.is_file():
+                        return str(alt), stem
+                except Exception:
+                    pass
+        log_file = cd.parent / "logs" / f"{target}.log"
+        if log_file.is_file():
+            return str(log_file), target
+
+    return None, None

@@ -15,13 +15,13 @@ import time
 from pathlib import Path
 from typing import Any, Dict, List, Optional
 
-LOG_DIR = Path(os.environ.get("ATOOLS_LOG_DIR", "/root/.cursor/logs" if Path("/root/.cursor").exists() else Path.home() / ".cursor" / "logs"))
-METADATA_DIR = Path(os.environ.get("ATOOLS_SESSION_DIR", Path.home() / ".cursor" / "sessions"))
+LOG_DIR = Path(os.environ.get("ATOOLS_LOG_DIR", "/root/.atools/logs" if Path("/root/.cursor").exists() else Path.home() / ".atools" / "logs"))
+METADATA_DIR = Path(os.environ.get("ATOOLS_SESSION_DIR", Path.home() / ".atools" / "sessions"))
 
 
 def _resolve_metadata_dir() -> Path:
     env_dir = os.environ.get("ATOOLS_SESSION_DIR")
-    return Path(env_dir) if env_dir else (Path.home() / ".cursor" / "sessions")
+    return Path(env_dir) if env_dir else (Path.home() / ".atools" / "sessions")
 
 
 def _resolve_log_dir() -> Path:
@@ -29,11 +29,11 @@ def _resolve_log_dir() -> Path:
     if env_dir:
         return Path(env_dir)
     try:
-        if Path("/root/.cursor").exists():
-            return Path("/root/.cursor/logs")
+        if Path.home() / ".atools" / "logs" and not (Path.home() / ".atools" / "logs").exists():
+            pass
     except OSError:
         pass
-    return Path.home() / ".cursor" / "logs"
+    return Path.home() / ".atools" / "logs"
 
 
 def ensure_environment() -> None:

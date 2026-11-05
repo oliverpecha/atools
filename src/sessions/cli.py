@@ -157,71 +157,21 @@ def format_tool(name: str, args) -> str:
 
 DEFAULT_RESUME_LAST_TURNS = 3
 
+    # Render non-transcript log files directly (Goose, bash runners)
+    if not str(fpath).endswith(".jsonl"):
+        print(f"\n{C.BOLD}{'═' * 80}{C.RESET}")
+        print(f"  {C.BOLD}SESSION LOG:{C.RESET} {C.CYAN}{full_id}{C.RESET} ({fpath})")
+        print(f"{C.BOLD}{'═' * 80}{C.RESET}\n")
+        try:
+            with open(fpath, "r", encoding="utf-8", errors="replace") as f:
+                print(f.read())
+        except Exception as e:
+            print(f"Error reading log: {e}")
+        print(f"{C.BOLD}{'═' * 80}{C.RESET}\n")
+        return
 
-def parse_last_turns(raw: str) -> Optional[int]:
-    """Parse --last. None means open every user turn. 'all'/'full'/'*' also mean every turn."""
-    text = str(raw or "").strip().lower()
-    if text in ("all", "full", "*", "everything"):
-        return None
-    if not re.fullmatch(r"[0-9]+", text):
-        raise ValueError(f"invalid turn window '{raw}'")
-    return int(text)
-
-
-def user_turn_starts(dialogue: List[List[str]]) -> List[int]:
-    return [i for i, item in enumerate(dialogue) if item and item[0] == "USER"]
-
-
-def slice_last_user_turns(dialogue: List[List[str]], last_turns: Optional[int]) -> tuple:
-    """Return (slice, shown_user_turns, total_user_turns). last_turns None = all."""
-    starts = user_turn_starts(dialogue)
-    total = len(starts)
-    if last_turns is None:
-        return dialogue, total, total
-    n = max(0, int(last_turns))
-    if n == 0:
-        return [], 0, total
-    if n >= total:
-        return dialogue, total, total
-    return dialogue[starts[-n]:], n, total
-
-
-def opening_turns_banner(shown: int, total: int, resuming: bool = False) -> str:
-    verb = "Opening" if resuming else "Showing"
-    if total <= 0:
-        return f"{verb} 0 of 0 user turns."
-    if shown >= total:
-        return f"{verb} all {total} user turns."
-    return f"{verb} last {shown} of {total} user turns."
-
-
-def resume_cursor_session(
-    full_uuid: str,
-    detach: bool = False,
-    watchdog: str = "8h",
-    name_only: bool = False,
-    last_turns: Optional[int] = DEFAULT_RESUME_LAST_TURNS,
-) -> int:
-    """Resume a finished session as a tracked arouter tmux job (default 8h watchdog)."""
-    from router.process import resume_tracked_session
-
-    show_session(
-        full_uuid,
-        name_only=name_only,
-        last_turns=last_turns,
-        resuming=True,
-    )
-    return resume_tracked_session(
-        full_uuid,
-        watchdog=watchdog,
-        detach=detach,
-        name_only=name_only,
-        skip_history_replay=True,
-    )
-
-
-def _load_session_audit(fpath: str, full_id: str) -> Dict[str, Any]:
-    meta = enrich_meta_from_transcript(get_session_meta(full_id), fpath)
+    meta = get_session_meta(full_id)
+    meta = enrich_meta_from_transcript(meta, fpath)
 
     is_frontier = any(x in meta["model"].lower() for x in ("sonnet", "opus", "gpt-4", "o1", "o3"))
     in_rate = 3.00 if is_frontier else 0.75
@@ -466,11 +416,9 @@ def list_sessions() -> None:
                             break
         except Exception:
             pass
-        session_name = find_session_name(meta, query_full, session_records)
-        name_disp = pick_display_name(session_name, meta, uid)
-        label_disp, tier_disp = _label_and_tier(session_name, session_records)
-        model_disp = display_model(meta.get("model", "-"))
-        finished = " ".join(x for x in (clock_str, date_str) if x and x != "N/A") or "—"
+        session_name = find_session_name(meta, query_full, session_records, Path(p).parent.name)
+        name_disp = (session_name or uid)[:16]
+        model_disp = display_model(meta.get("model", "-"))[:14]
         print(
             f" {idx:<4} [{uid}]  {name_disp:<16} {label_disp:<14} {meta['duration']:<8} "
             f"{finished:<16} {tier_disp:<10} {model_disp:<14} {query}"
@@ -506,8 +454,7 @@ def get_all_history_records(limit: Optional[int] = None):
                             break
         except Exception:
             pass
-        session_name = find_session_name(meta, query, session_records)
-        label_disp, tier_disp = _label_and_tier(session_name, session_records)
+        session_name = find_session_name(meta, query, session_records, full_id)
         records.append({
             "idx": idx,
             "uuid": uid,
@@ -1138,6 +1085,150 @@ def interactive_explorer() -> int:
             except Exception:
                 pass
 
+
+
+
+# --- Unified multi-engine history discovery ---
+def get_all_history_records():
+    try:
+        from router.process import list_active_tmux_sessions
+        active_set = set(list_active_tmux_sessions().keys())
+    except Exception:
+        active_set = set()
+
+    files = get_unique_session_files()
+    records = []
+    session_records = load_all_session_names()
+    seen_sessions = set()
+
+    for p in files:
+        uid = Path(p).parent.name[:8]
+        full_id = Path(p).parent.name
+        meta = get_session_meta(uid)
+        meta = enrich_meta_from_transcript(meta, p)
+        created = meta.get("created_ms")
+        try:
+            file_mtime = os.path.getmtime(p)
+        except OSError:
+            file_mtime = (created / 1000.0) if created else 0.0
+        sort_ts = (created / 1000.0) if created else file_mtime
+        clock_str = format_table_clock(created) if created else "N/A"
+        date_str = format_table_utc(created) if created else "N/A"
+        query = "N/A"
+        try:
+            with open(p, "r", encoding="utf-8") as f:
+                for line in f:
+                    entry = json.loads(line)
+                    if entry.get("role") in ("user", "human"):
+                        cleaned = clean_text(entry.get("message", entry.get("content", {})))
+                        if cleaned:
+                            query = cleaned.replace("\n", " ").strip()
+                            break
+        except Exception:
+            pass
+        session_name = find_session_name(meta, query, session_records, full_id)
+        if session_name:
+            seen_sessions.add(session_name)
+        seen_sessions.add(full_id)
+        seen_sessions.add(uid)
+        records.append({
+            "idx": 0,
+            "uuid": uid,
+            "name": session_name or uid,
+            "full_id": full_id,
+            "clock": clock_str,
+            "date": date_str,
+            "model": display_model(meta.get("model", "-"))[:16],
+            "duration": meta.get("duration", "-"),
+            "query": query,
+            "sort_ts": float(sort_ts or 0.0),
+        })
+
+    meta_dir = Path(os.environ.get("ATOOLS_SESSION_DIR") or os.path.expanduser("~/.atools/sessions"))
+    for s in session_records:
+        if s.get("_from_topics"):
+            continue
+        s_name = str(s.get("session") or "").strip()
+        if not s_name or s_name in seen_sessions or s_name in active_set:
+            continue
+        if s_name.startswith("test-proof-"):
+            continue
+        chat_id = str(s.get("chat_id") or "").strip()
+        if chat_id and (chat_id in seen_sessions or chat_id[:8] in seen_sessions):
+            continue
+
+        start_ts = float(s.get("start_time") or 0.0)
+        log_f = Path(s.get("log_file") or (meta_dir.parent / "logs" / f"{s_name}.log"))
+        exit_f = meta_dir / f"{s_name}.exit"
+        end_ts = start_ts
+        if exit_f.is_file():
+            try:
+                end_ts = exit_f.stat().st_mtime
+            except OSError:
+                pass
+        elif log_f.is_file():
+            try:
+                end_ts = log_f.stat().st_mtime
+            except OSError:
+                pass
+
+        dur_sec = max(0, int(end_ts - start_ts)) if start_ts > 0 and end_ts >= start_ts else 0
+        dur_str = f"{dur_sec // 60}m {dur_sec % 60:02d}s" if dur_sec > 0 else "-"
+        created_ms = int(start_ts * 1000) if start_ts > 0 else None
+        clock_str = format_table_clock(created_ms) if created_ms else "N/A"
+        date_str = format_table_utc(created_ms) if created_ms else "N/A"
+        eng = s.get("engine") or "agent"
+        raw_mod = s.get("model") or "auto"
+        mod_disp = display_model(raw_mod if raw_mod != "auto" else eng)[:16]
+        seen_sessions.add(s_name)
+        records.append({
+            "idx": 0,
+            "uuid": s_name[:8],
+            "name": s.get("label") or s_name,
+            "full_id": s_name,
+            "clock": clock_str,
+            "date": date_str,
+            "model": mod_disp,
+            "duration": dur_str,
+            "query": (s.get("prompt") or "").replace("\n", " ").strip(),
+            "sort_ts": start_ts,
+        })
+
+    records.sort(key=lambda r: r.get("sort_ts", 0.0), reverse=True)
+    for idx, r in enumerate(records, 1):
+        r["idx"] = idx
+    return records
+
+
+def get_recent_history(limit: int = 5):
+    return get_all_history_records()[:limit]
+
+
+def list_sessions() -> None:
+    records = get_all_history_records()
+    if not records:
+        print("No agent sessions found.")
+        return
+    print("\n" + "=" * 130)
+    print(f" {'#':<4} {'SESSION ID':<10} {'NAME':<18} {'DURATION':<8} {'TIME':<6} {'DATE':<11} {'MODEL':<16} {'QUERY / INTENT'}")
+    print("=" * 130)
+    for r in records:
+        uid = r["uuid"][:8]
+        name_disp = r["name"][:16]
+        dur_disp = r["duration"][:8]
+        clock_str = r["clock"][:6]
+        date_str = r["date"][:11]
+        model_disp = r["model"][:14]
+        q_raw = r.get("query") or "N/A"
+        query = (q_raw[:38] + "..") if len(q_raw) > 38 else q_raw
+        print(
+            f" {r['idx']:<4} [{uid}]   {name_disp:<18} {dur_disp:<8} {clock_str:<6} "
+            f"{date_str:<11} {model_disp:<16} {query}"
+        )
+    print("=" * 130)
+    print("💡 Run 'asessions <id|name>' to view full execution transcript or log.")
+    print("💡 Run 'asessions <id|name> --summary' for metadata and token economics.")
+    print("💡 Run 'asessions rm <id...>' to delete test sessions.\n")
 
 def print_sessions_help() -> None:
     help_text = """
