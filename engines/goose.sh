@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
 set -euo pipefail
+export GOOSE_TELEMETRY=false
 
 if ! command -v goose >/dev/null 2>&1; then
     echo "🚨 [ERROR] 'goose' CLI not found in PATH." >&2
@@ -44,9 +45,11 @@ else
     PROMPT="$PIPED_INPUT"
 fi
 
-if [[ -z "$PROMPT" ]]; then
-    echo "🚨 [goose.sh] Error: No prompt provided." >&2
-    exit 1
+TURN_FLAGS=()
+if [[ -n "${ATOOLS_MAX_ACTIONS:-}" ]]; then
+    TURN_FLAGS+=(--max-turns "$ATOOLS_MAX_ACTIONS")
+elif [[ -n "${ATOOLS_MAX_TURNS:-}" ]]; then
+    TURN_FLAGS+=(--max-turns "$ATOOLS_MAX_TURNS")
 fi
 
 MAX_TURNS="${ATOOLS_MAX_TURNS:-25}"

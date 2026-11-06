@@ -1180,8 +1180,15 @@ def attach_session(
 
     active = list_active_tmux_sessions()
     if session_name not in active:
-        sys.stderr.write(f"🚨 [ERROR] No active tmux session found named '{session_name}'.\n")
-        return 1
+        # Give freshly spawned sessions a brief moment to register in tmux server
+        for _ in range(15):
+            time.sleep(0.1)
+            active = list_active_tmux_sessions()
+            if session_name in active:
+                break
+        else:
+            sys.stderr.write(f"🚨 [ERROR] No active tmux session found named '{session_name}'.\n")
+            return 1
     if force_tmux is None:
         force_tmux = not is_simple_tty()
     if force_tmux:
@@ -1343,6 +1350,7 @@ def create_runner_script(
 
     content = f"""#!/usr/bin/env bash
 set -uo pipefail
+export ATOOLS_SESSION_NAME={shlex.quote(session_name)}
 
 cleanup() {{
     local ec=$?
@@ -1512,6 +1520,17 @@ def spawn_detached_session(
         pass
 
     if auto_stream:
+        if engine == "goose" and prompt_text:
+            sys.stdout.write(f"⏳ [arouter] Initializing Goose & delivering prompt to '{session_name}'...\n")
+            sys.stdout.flush()
+            for _ in range(50):
+                time.sleep(0.2)
+                raw_pane = pane_snapshot_text(session_name)
+                # Attach once the prompt is visible or Goose starts generating
+                if any(k in raw_pane for k in ("extensions ready", "Ctrl+C to interrupt", prompt_text[:20])):
+                    time.sleep(0.3)
+                    break
+
         from core.terminal import is_simple_tty
 
         if is_simple_tty():

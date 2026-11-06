@@ -76,8 +76,10 @@ for arg in "$@"; do
 done
 
 if [[ $# -eq 0 ]]; then
-    exec python3 -m router.cli
+    show_help
+    exit 0
 fi
+
 
 case "${1:-}" in
     --help|-h)
@@ -114,7 +116,42 @@ case "${1:-}" in
         ;;
     config)
         shift
-        exec python3 -m router.config config "${1:-}"
+        ENGINE=""
+        while [[ $# -gt 0 ]]; do
+            case "$1" in
+                -e|--engine)
+                    ENGINE="${2:-}"
+                    shift 2 || shift
+                    ;;
+                -e=*)
+                    ENGINE="${1#*=}"
+                    shift
+                    ;;
+                --engine=*)
+                    ENGINE="${1#*=}"
+                    shift
+                    ;;
+                *)
+                    shift
+                    ;;
+            esac
+        done
+        if [[ -z "$ENGINE" ]]; then
+            echo "🚨 [ERROR] 'arouter config' requires an engine. Pass -e/--engine (e.g. arouter config -e goose)." >&2
+            exit 1
+        fi
+        case "$ENGINE" in
+            goose)
+                exec python3 -m router.cli config --engine goose
+                ;;
+            cursor)
+                exec python3 -m router.cli config --engine cursor
+                ;;
+            *)
+                echo "🚨 [ERROR] Unknown engine '$ENGINE'. Supported: goose, cursor." >&2
+                exit 1
+                ;;
+        esac
         ;;
     --show)
         shift
@@ -291,11 +328,15 @@ case "$ENGINE" in
     *) echo "🚨 [ERROR] Unknown engine adapter: '$ENGINE'" >&2; exit 1 ;;
 esac
 
-if [[ "$DETACH" -eq 1 || ( -t 1 && "$ENGINE" == "cursor" ) ]]; then
+if [[ "$DETACH" -eq 1 || -t 1 ]]; then
     if [[ -z "$SESSION_NAME" ]]; then
         SESSION_NAME="arun-${TARGET}-$(date +%s)"
     fi
     AUTO_STREAM=$(( 1 - DETACH ))
+    if [[ "$AUTO_STREAM" -eq 1 ]]; then
+        echo "🚀 [arouter] Starting attached tmux session '$SESSION_NAME'..."
+        echo -e "💡 [arouter] Running in tmux. Detach to background anytime: Ctrl+B then d\n"
+    fi
     SERIALIZED_ARGS=$(python3 -c "import json, sys; print(json.dumps(sys.argv[1:]))" "${DISPATCH_ARGS[@]}")
     python3 -c "
 import sys, json

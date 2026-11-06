@@ -1006,10 +1006,12 @@ cmd_std() {
       local remaining=$((total - idx))
       printf "${YELLOW}-- Hit [Enter] for next log (%d older remaining) | [q]uit: ${RESET}" "$remaining"
       local user_in
-      if ! IFS= read -r user_in; then
+      if ! IFS= read -rsn 1 user_in; then
         echo ""
         break
+        printf '\r\033[2K'
       fi
+      printf '\r\033[2K'
       printf "\033[1A\r\033[K"
       if [[ "$user_in" =~ ^[Qq] ]]; then
         break
