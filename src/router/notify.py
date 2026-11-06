@@ -3290,18 +3290,18 @@ def markdown_to_telegram_html(text: str) -> str:
 
     def bold_sub(match: re.Match[str]) -> str:
         inner = match.group(1) if match.group(1) is not None else match.group(2)
-        return stash(f"<b>{_html_esc(inner)}</b>")
+        return stash(f"<b>{inner}</b>")
 
     s = re.sub(r"\*\*(.+?)\*\*|__(.+?)__", bold_sub, s)
-    s = re.sub(r"~~(.+?)~~", lambda m: stash(f"<s>{_html_esc(m.group(1))}</s>"), s)
+    s = re.sub(r"~~(.+?)~~", lambda m: stash(f"<s>{m.group(1)}</s>"), s)
     s = re.sub(
         r"(?<!\*)\*(?!\s)(.+?)(?<!\s)\*(?!\*)",
-        lambda m: stash(f"<i>{_html_esc(m.group(1))}</i>"),
+        lambda m: stash(f"<i>{m.group(1)}</i>"),
         s,
     )
     s = re.sub(
         r"(?<![A-Za-z0-9_])_(?!_)(.+?)(?<!_)_(?![A-Za-z0-9_])",
-        lambda m: stash(f"<i>{_html_esc(m.group(1))}</i>"),
+        lambda m: stash(f"<i>{m.group(1)}</i>"),
         s,
     )
 
@@ -3311,11 +3311,15 @@ def markdown_to_telegram_html(text: str) -> str:
         ]
         inner = "\n".join(inner_lines)
         tag = "blockquote expandable" if len(inner) > 280 else "blockquote"
-        return stash(f"<{tag}>{_html_esc(inner)}</{tag.split()[0]}>")
+        return stash(f"<{tag}>{inner}</{tag.split()[0]}>")
 
     s = re.sub(r"(?:^>\s?.*(?:\n|$))+", blockquote_sub, s, flags=re.M)
     s = _html_esc(s)
-    for i, frag in enumerate(saved):
+    for i in range(len(saved) - 1, -1, -1):
+        frag = saved[i]
+        for j in range(i - 1, -1, -1):
+            if f"\x00PH{j}\x00" in frag:
+                frag = frag.replace(f"\x00PH{j}\x00", saved[j])
         s = s.replace(f"\x00PH{i}\x00", frag)
     return s
 

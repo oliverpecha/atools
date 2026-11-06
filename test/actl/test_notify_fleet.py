@@ -1526,6 +1526,8 @@ def test_markdown_to_telegram_html_and_legacy_strip(isolate_env):
     notify = need("router.notify")
     html = notify.markdown_to_telegram_html("**Headers:** and `code` and [docs](https://example.com)")
     assert "<b>Headers:</b>" in html
+    nested = notify.markdown_to_telegram_html("**`nested_code`**")
+    assert "<b><code>nested_code</code></b>" in nested
     assert "<code>code</code>" in html
     assert '<a href="https://example.com">docs</a>' in html
     stripped = notify._strip_legacy_turn_chrome(
