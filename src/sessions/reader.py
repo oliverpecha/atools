@@ -509,6 +509,7 @@ def _tool_call_id(block: Dict[str, Any]) -> str:
 
 
 def _permission_kind(block: Dict[str, Any], entry: Dict[str, Any]) -> Optional[str]:
+    """Classify a compact tool status, never a file dump that quotes these phrases."""
     text = " ".join(
         part
         for part in (
@@ -519,12 +520,20 @@ def _permission_kind(block: Dict[str, Any], entry: Dict[str, Any]) -> Optional[s
         )
         if part
     )
-    if _PERMISSION_REJECT_RE.search(text):
+    is_error = bool(
+        block.get("is_error")
+        or entry.get("is_error")
+        or str(block.get("type") or "").lower() == "error"
+    )
+    # Read/Grep of atools source includes "waiting for approval" in the body.
+    hay = text if len(text) <= 500 else (text[:400] if is_error else "")
+    if not hay:
+        return None
+    if _PERMISSION_REJECT_RE.search(hay):
         return "rejected"
-    if block.get("is_error") or entry.get("is_error") or str(block.get("type") or "").lower() == "error":
-        if _PERMISSION_REJECT_RE.search(text) or "reject" in text.lower() or "denied" in text.lower():
-            return "rejected"
-    if _PERMISSION_WAIT_RE.search(text):
+    if is_error and ("reject" in hay.lower() or "denied" in hay.lower()):
+        return "rejected"
+    if _PERMISSION_WAIT_RE.search(hay):
         return "waiting"
     return None
 

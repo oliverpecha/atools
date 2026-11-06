@@ -754,10 +754,10 @@ def stream_session(
     from core.terminal import SimpleStreamFilter, is_simple_tty
 
     simple_tty = is_simple_tty()
-    # Resume/attach: never replay TUI frames (they paint black-on-black and
-    # turn each composer redraw into a new line). Echo keys locally instead.
-    mute_tui = bool(start_at_end)
-    stream_filter = SimpleStreamFilter() if simple_tty and not mute_tui else None
+    # pipe-pane is the Agent TUI byte stream. Capable TTYs pass CUP/ED through
+    # so the composer paints in place. iSH linearizes. Never mute the stream:
+    # that left only arouter banners and hid Cursor entirely.
+    stream_filter = SimpleStreamFilter() if simple_tty else None
     echo_line: List[str] = []
 
     def set_title(title: str) -> None:
@@ -819,7 +819,8 @@ def stream_session(
                             stdout=subprocess.DEVNULL,
                             stderr=subprocess.DEVNULL,
                         )
-                    if mute_tui or stream_filter is not None:
+                    # iSH cannot paint the Agent composer; echo keys locally.
+                    if stream_filter is not None:
                         shown = echo_forwarded_keys(key_bytes, echo_line)
                         if shown:
                             sys.stdout.write(shown)
@@ -842,10 +843,21 @@ def stream_session(
         if wait_followup:
             wait_for_followup_prompt(session_name, on_tick=forward_keys)
         reset_stream_colors()
-        print_pane_snapshot(session_name)
-        reset_stream_colors()
-        print(f"{'─' * rule_w}")
-        print("⌨️  Follow-up is live. Type to continue. Ctrl+C opens the arouter menu.")
+        # Seek skips TUI history replay; seed the current Agent screen so the
+        # composer is visible immediately, then live pipe-pane continues it.
+        try:
+            cap = subprocess.run(
+                ["tmux", "capture-pane", "-e", "-p", "-J", "-t", session_name],
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+            seed = (cap.stdout or "") if cap.returncode == 0 else ""
+            if seed:
+                sys.stdout.write(seed if seed.endswith("\n") else seed + "\n")
+                sys.stdout.flush()
+        except Exception:
+            pass
 
     for _ in range(25):
         forward_keys()
@@ -873,10 +885,9 @@ def stream_session(
                         forward_keys()
                         chunk = f.read(4096)
                         if chunk:
-                            if not mute_tui:
-                                emit_stream(chunk)
+                            emit_stream(chunk)
                         else:
-                            if stream_filter is not None and not mute_tui:
+                            if stream_filter is not None:
                                 tail = stream_filter.flush_partial()
                                 if tail:
                                     sys.stdout.write(tail)
@@ -1015,6 +1026,8 @@ def stream_session(
         if sys.stdout.isatty():
             sys.stdout.write("\033[?1004l")
             sys.stdout.flush()
+
+
 def run_argv_filtered(argv: List[str]) -> int:
     """Run a TUI (Cursor Agent) on a PTY and print a linear log for iSH-class terminals."""
     import fcntl
@@ -1152,21 +1165,25 @@ def prepare_live_tmux(session_name: str) -> None:
 
 def attach_session(
     session_name: str,
-    force_tmux: bool = False,
+    force_tmux: Optional[bool] = None,
     start_at_end: bool = False,
     wait_followup: bool = False,
 ) -> int:
     """Attach to a live session.
 
-    Default is the stream proxy: Ctrl+C opens the manage menu (back to shell /
-    resume / kill / asessions). Ctrl+B is forwarded to Cursor (left/back), not
-    treated as a tmux prefix. Pass force_tmux=True for a raw tmux PTY (Cursor's
-    own Ctrl+C confirm applies there; nest-safe switch-client when already in tmux).
+    Default on a capable TTY is raw tmux (the real Cursor Agent composer).
+    iSH / tiny terminals use the stream proxy. Pass force_tmux=True/False to
+    override. Nested tmux uses switch-client. Stream path: Ctrl+C manage menu;
+    Ctrl+B is Cursor left, not a tmux prefix.
     """
+    from core.terminal import is_simple_tty
+
     active = list_active_tmux_sessions()
     if session_name not in active:
         sys.stderr.write(f"🚨 [ERROR] No active tmux session found named '{session_name}'.\n")
         return 1
+    if force_tmux is None:
+        force_tmux = not is_simple_tty()
     if force_tmux:
         prepare_live_tmux(session_name)
         if os.environ.get("TMUX"):
@@ -1480,14 +1497,32 @@ def spawn_detached_session(
         stderr=subprocess.DEVNULL,
     )
 
-    if auto_stream:
-        return stream_session(
+    try:
+        from router.notify import announce_session_started
+
+        extra_meta = extra or {}
+        origin = str(extra_meta.get("origin") or os.environ.get("ATOOLS_SESSION_ORIGIN") or "")
+        announce_session_started(
             session_name,
-            watchdog_timeout,
-            kill_grace,
-            start_at_end=start_at_end,
-            wait_followup=wait_followup,
+            str(extra_meta.get("prompt") or prompt_text or ""),
+            origin=origin,
+            resumed_from=str(extra_meta.get("resumed_from") or ""),
         )
+    except Exception:
+        pass
+
+    if auto_stream:
+        from core.terminal import is_simple_tty
+
+        if is_simple_tty():
+            return stream_session(
+                session_name,
+                watchdog_timeout,
+                kill_grace,
+                start_at_end=start_at_end,
+                wait_followup=wait_followup,
+            )
+        return attach_session(session_name, force_tmux=True)
 
     print(f"🚀 [arouter] Detached session '{session_name}' spawned.")
     print(f"📄 [arouter] Logs: {log_file}")
@@ -1558,6 +1593,7 @@ def resume_tracked_session(
     name_only: bool = False,
     cwd: Optional[str] = None,
     skip_history_replay: bool = True,
+    engine: Optional[str] = None,
 ) -> int:
     """Resume a finished/timed-out Cursor chat as a tracked arouter tmux session."""
     from sessions.storage import _first_user_query, resolve_session_path
@@ -1584,15 +1620,31 @@ def resume_tracked_session(
             print(f"ℹ️  [arouter] Session '{session_name}' is already running.")
             print(f"👉 [arouter] Attach with: arouter attach {session_name}")
             return 0
-        # Stream attach so Ctrl+C opens the manage menu (not Cursor's exit confirm).
-        return attach_session(session_name, force_tmux=False)
-
-    agent = shutil.which("agent")
-    if not agent:
-        sys.stderr.write("🚨 [ERROR] Cursor Agent CLI ('agent') not found in PATH.\n")
-        return 1
+        # Already running: attach the live Agent pane. Do not wait for idle —
+        # that hid the composer behind "Waiting for follow-up prompt".
+        return attach_session(session_name, wait_followup=False)
 
     old = load_session_metadata(session_name) or {}
+    resolved_engine = (engine or str(old.get("engine") or "cursor")).strip().lower()
+
+    if resolved_engine == "goose":
+        executable = "/root/atools/engines/goose.sh"
+        if not Path(executable).exists():
+            executable = shutil.which("goose")
+        if not executable:
+            sys.stderr.write("🚨 [ERROR] Goose CLI ('goose') not found in PATH.\n")
+            return 1
+    elif resolved_engine == "aider":
+        executable = shutil.which("aider")
+        if not executable:
+            sys.stderr.write("🚨 [ERROR] Aider CLI ('aider') not found in PATH.\n")
+            return 1
+    else:
+        executable = shutil.which("agent")
+        if not executable:
+            sys.stderr.write("🚨 [ERROR] Cursor Agent CLI ('agent') not found in PATH.\n")
+            return 1
+
     tier, model, pass_model = resume_tier_and_model(old)
     if not model:
         try:
@@ -1602,7 +1654,6 @@ def resume_tracked_session(
                 model = ""
         except Exception:
             model = model
-    engine = str(old.get("engine") or "cursor")
     orig_prompt = str(old.get("prompt") or query or "")
     orig_start = old.get("original_start_time") or old.get("start_time")
     work_dir = cwd or old.get("cwd") or os.getcwd()
@@ -1618,13 +1669,24 @@ def resume_tracked_session(
     except Exception:
         pass
 
-    dispatch_args = ["--auto-review", "--trust"]
-    if pass_model and model:
-        dispatch_args += ["--model", model]
-    dispatch_args += ["--resume", full_id]
     follow = (followup or "").strip()
-    if follow:
-        dispatch_args.append(follow)
+    if resolved_engine == "goose":
+        dispatch_args = [model or "gemini-3.8-flash"]
+        if follow:
+            dispatch_args.append(follow)
+    elif resolved_engine == "aider":
+        dispatch_args = ["--no-auto-commits", "--yes-always"]
+        if pass_model and model:
+            dispatch_args += ["--model", model]
+        if follow:
+            dispatch_args += ["--message", follow]
+    else:
+        dispatch_args = ["--auto-review", "--trust"]
+        if pass_model and model:
+            dispatch_args += ["--model", model]
+        dispatch_args += ["--resume", full_id]
+        if follow:
+            dispatch_args.append(follow)
 
     extra: Dict[str, Any] = {
         "prompt": orig_prompt,
@@ -1637,13 +1699,13 @@ def resume_tracked_session(
     if follow:
         extra["followup"] = follow
 
-    print(f"▶️  Resuming {full_id} as '{session_name}' (watchdog {watchdog})")
+    print(f"▶️  Resuming {full_id} as '{session_name}' (watchdog {watchdog}, engine {resolved_engine})")
     rc = spawn_detached_session(
         session_name=session_name,
         tier=tier,
         model=model,
-        engine=engine,
-        engine_script=agent,
+        engine=resolved_engine,
+        engine_script=executable,
         dispatch_args=dispatch_args,
         watchdog_timeout=watchdog,
         kill_grace=str(old.get("kill_grace") or "3s"),
@@ -1654,16 +1716,7 @@ def resume_tracked_session(
     )
     if rc != 0 or detach:
         return rc
-    if skip_history_replay:
+    if skip_history_replay and resolved_engine != "aider":
         wait_for_followup_prompt(session_name)
-        print(
-            "🔗 Live stream — type in the follow-up box. "
-            "Ctrl+C → back to shell / resume / kill / asessions"
-        )
-        return attach_session(
-            session_name,
-            force_tmux=False,
-            start_at_end=True,
-            wait_followup=False,
-        )
+        return attach_session(session_name, wait_followup=False)
     return stream_session(session_name)

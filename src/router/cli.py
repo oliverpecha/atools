@@ -27,8 +27,8 @@ AVAILABLE TIERS:
 
 PROCESS MANAGEMENT & PERSISTENCE:
   arouter ps | list       List running background agent sessions
-  arouter attach <label>  Stream-attach (Ctrl+C → shell / resume / kill / asessions)
-                          -t|--tmux for raw tmux PTY (Cursor owns Ctrl+C confirm)
+  arouter attach <label>  Attach live Cursor Agent (tmux PTY). --stream|-S for
+                          log proxy (Ctrl+C → shell / resume / kill / asessions)
   arouter logs <label> [-f] View or follow session log output
   arouter kill <label>    Terminate an active session and clean process tree
   arouter resume <id|label> Resume a finished/timed-out chat (default watchdog 8h)
@@ -118,14 +118,25 @@ def main() -> None:
         elif arg in ('ps', 'list'):
             sys.exit(print_sessions())
         elif arg == 'attach':
-            # Default: stream proxy with Ctrl+C manage menu. -t/--tmux = raw PTY.
-            force_tmux = any(a in ("-t", "--tmux") for a in sys.argv[2:])
+            # Default: real Cursor Agent tmux pane. --stream|-S = log proxy.
+            force_tmux = None
+            if any(a in ("--stream", "-S") for a in sys.argv[2:]):
+                force_tmux = False
+            if any(a in ("-t", "--tmux") for a in sys.argv[2:]):
+                force_tmux = True
             targets = [a for a in sys.argv[2:] if not a.startswith('-')]
             session = targets[0] if targets else ""
             if not session:
-                print("Usage: arouter attach <session> [-t|--tmux]", file=sys.stderr)
+                print("Usage: arouter attach <session> [--stream|-S] [-t|--tmux]", file=sys.stderr)
                 sys.exit(1)
-            sys.exit(attach_session(session, force_tmux=force_tmux))
+            sys.exit(
+                attach_session(
+                    session,
+                    force_tmux=force_tmux,
+                    start_at_end=force_tmux is False,
+                    wait_followup=False,
+                )
+            )
         elif arg == 'logs':
             if len(sys.argv) < 3:
                 print("Usage: arouter logs <session> [-f]", file=sys.stderr)

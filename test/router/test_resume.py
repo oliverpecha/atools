@@ -322,6 +322,7 @@ def test_spawn_keep_log_reuses_name(tmp_path, monkeypatch):
 
     monkeypatch.setattr(proc.subprocess, "run", fake_run)
     monkeypatch.setattr(proc.shutil, "which", lambda n: "/usr/bin/tmux" if n == "tmux" else None)
+    monkeypatch.setattr("router.notify.announce_session_started", lambda *a, **k: True)
 
     rc = proc.spawn_detached_session(
         session_name="Cursor-S12",
@@ -455,7 +456,7 @@ def test_resume_live_session_attaches(tmp_path, monkeypatch):
     monkeypatch.setattr(
         proc,
         "attach_session",
-        lambda n, **k: attached.append((n, bool(k.get("force_tmux")))) or 0,
+        lambda n, **k: attached.append((n, dict(k))) or 0,
     )
     monkeypatch.setattr(proc, "load_session_metadata", lambda n: {"session": n, "prompt": "x"})
     monkeypatch.setattr(
@@ -466,7 +467,9 @@ def test_resume_live_session_attaches(tmp_path, monkeypatch):
     monkeypatch.setattr(proc, "resolve_resume_session_name", lambda uid, query="": "Cursor-S12")
     rc = proc.resume_tracked_session("9c1dd10e")
     assert rc == 0
-    assert attached == [("Cursor-S12", False)]
+    assert attached[0][0] == "Cursor-S12"
+    assert attached[0][1].get("force_tmux") is None
+    assert attached[0][1].get("wait_followup") is not True
 
 
 def test_prepare_live_tmux_enables_mouse_scroll(monkeypatch):
@@ -484,20 +487,29 @@ def test_prepare_live_tmux_enables_mouse_scroll(monkeypatch):
     assert any("alternate-screen off" in j for j in joined)
 
 
-def test_attach_session_defaults_to_stream_and_tmux_switches_when_nested(monkeypatch):
+def test_attach_session_defaults_to_tmux_and_stream_is_opt_in(monkeypatch):
     calls = []
     streamed = []
+    monkeypatch.setenv("TMUX", "")
     monkeypatch.setattr(proc, "list_active_tmux_sessions", lambda: {"live-sess": 1.0})
     monkeypatch.setattr(proc, "prepare_live_tmux", lambda n: None)
     monkeypatch.setattr(proc, "stream_session", lambda n, **k: streamed.append(n) or 0)
+    monkeypatch.setattr(
+        "core.terminal.is_simple_tty",
+        lambda: False,
+    )
     monkeypatch.setattr(
         proc.subprocess,
         "run",
         lambda cmd, **k: calls.append(list(cmd)) or type("R", (), {"returncode": 0})(),
     )
     assert proc.attach_session("live-sess") == 0
+    assert streamed == []
+    assert calls and calls[0][:2] == ["tmux", "attach-session"]
+
+    calls.clear()
+    assert proc.attach_session("live-sess", force_tmux=False) == 0
     assert streamed == ["live-sess"]
-    assert calls == []
 
     streamed.clear()
     monkeypatch.setenv("TMUX", "/tmp/tmux-0/default,1,0")
@@ -506,7 +518,53 @@ def test_attach_session_defaults_to_stream_and_tmux_switches_when_nested(monkeyp
     assert calls and calls[0][:2] == ["tmux", "switch-client"]
     assert calls[0][-1] == "live-sess"
 
-    calls.clear()
-    monkeypatch.delenv("TMUX", raising=False)
-    assert proc.attach_session("live-sess", force_tmux=True) == 0
-    assert calls and calls[0][:2] == ["tmux", "attach-session"]
+
+def test_explorer_depth_filters_main_and_sub():
+    from sessions.cli import (
+        explorer_is_main_depth,
+        explorer_is_sub_depth,
+        filter_explorer_records,
+        take_recent_main_history,
+    )
+
+    untagged = {"label": "hotfix", "session": "hotfix"}
+    l0 = {"label": "fleet-upgrades-L0", "session": "fleet-upgrades-L0"}
+    l1 = {"label": "fleet-upgrades-L1", "session": "fleet-upgrades-L1"}
+    l2 = {"label": "worker-L2", "session": "worker-L2"}
+    l10 = {"label": "leaf-L10", "session": "leaf-L10"}
+    untitled = {"label": "—", "session": ""}
+    # Cursor NAME must not classify depth.
+    named_only = {"name": "spawn-L2", "label": "hotfix", "session": "hotfix"}
+
+    assert explorer_is_main_depth(untagged)
+    assert explorer_is_main_depth(l0)
+    assert explorer_is_main_depth(l1)
+    assert explorer_is_main_depth(untitled)
+    assert explorer_is_main_depth(named_only)
+    assert not explorer_is_sub_depth(named_only)
+    assert explorer_is_sub_depth(l2)
+    assert explorer_is_sub_depth(l10)
+    assert not explorer_is_main_depth(l2)
+
+    records = [l2, l1, untagged, l10, l0]
+    assert [r["label"] for r in filter_explorer_records(records, "main")] == [
+        "fleet-upgrades-L1", "hotfix", "fleet-upgrades-L0",
+    ]
+    assert [r["label"] for r in filter_explorer_records(records, "sub")] == [
+        "worker-L2", "leaf-L10",
+    ]
+    assert filter_explorer_records(records, "all") == records
+
+    hist = [
+        {"uuid": "11111111", "label": "a-L2"},
+        {"uuid": "22222222", "label": "b-L1"},
+        {"uuid": "33333333", "label": "c"},
+        {"uuid": "44444444", "label": "d-L3"},
+        {"uuid": "55555555", "label": "e-L0"},
+        {"uuid": "66666666", "label": "f-L1"},
+        {"uuid": "77777777", "label": "g-L1"},
+    ]
+    recent = take_recent_main_history(hist, active_keys={"22222222"}, limit=5)
+    assert [r["uuid"] for r in recent] == [
+        "33333333", "55555555", "66666666", "77777777",
+    ]

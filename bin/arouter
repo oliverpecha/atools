@@ -112,6 +112,10 @@ case "${1:-}" in
         shift
         exec python3 -m router.cli notify "$@"
         ;;
+    config)
+        shift
+        exec python3 -m router.config config "${1:-}"
+        ;;
     --show)
         shift
         exec python3 -m router.cli --show "$@"
@@ -200,10 +204,22 @@ while [[ $# -gt 0 ]]; do
             ;;
         -e|--engine)
             ENGINE="$2"
+            EXPLICIT_ENGINE="$2"
             shift 2
             ;;
         -e=*|--engine=*)
             ENGINE="${1#*=}"
+            EXPLICIT_ENGINE="${1#*=}"
+            shift
+            ;;
+        -a|--actions|--max-actions)
+            ACTIONS="$2"
+            export ATOOLS_MAX_ACTIONS="$ACTIONS"
+            shift 2
+            ;;
+        -a=*|--actions=*|--max-actions=*)
+            ACTIONS="${1#*=}"
+            export ATOOLS_MAX_ACTIONS="$ACTIONS"
             shift
             ;;
         *)
@@ -212,6 +228,18 @@ while [[ $# -gt 0 ]]; do
             ;;
     esac
 done
+
+[[ -n "${TURNS:-}" ]] && export ATOOLS_MAX_TURNS="$TURNS"
+[[ -n "${ACTIONS:-}" ]] && export ATOOLS_MAX_ACTIONS="$ACTIONS"
+
+if [[ ${#FILTERED_ARGS[@]} -gt 0 && "${FILTERED_ARGS[0]}" == "config" ]]; then
+    exec python3 -m router.config config "${EXPLICIT_ENGINE:-${FILTERED_ARGS[1]:-}}"
+fi
+
+if [[ -z "$ENGINE" ]]; then
+    echo "🚨 [ERROR] No engine specified. Pass -e or --engine (e.g. arouter -e goose cheap 'prompt' or arouter -e cursor cheap 'prompt')." >&2
+    exit 1
+fi
 
 if [[ ${#FILTERED_ARGS[@]} -gt 0 && "${FILTERED_ARGS[0]}" == "run" ]]; then
     FILTERED_ARGS=("${FILTERED_ARGS[@]:1}")
@@ -228,14 +256,8 @@ case "${FILTERED_ARGS[0]:-}" in
         ;;
 esac
 
-# Resolve tier model via arouter --get
-MODEL=$(arouter --get "$TARGET" 2>/dev/null || python3 -c "import json, os
-path = os.path.expanduser('$CONFIG_FILE')
-try:
-    with open(path) as f: cfg = json.load(f)
-    print(cfg.get('$TARGET', '$TARGET'))
-except Exception:
-    print('$TARGET')")
+# Resolve tier model via router.config (engine-scoped)
+MODEL=$(python3 -m router.config resolve "$TARGET" "$ENGINE" 2>/dev/null || echo "$TARGET")
 
 PIPED_INPUT=""
 if [[ ! -t 0 ]]; then

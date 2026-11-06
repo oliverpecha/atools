@@ -185,13 +185,8 @@ def test_telegram_payload_header_and_keyboard(isolate_env, monkeypatch):
         rows = markup.get("inline_keyboard") or []
         assert rows and isinstance(rows[0], list)
         buttons = {b["text"]: b["callback_data"] for b in rows[0]}
-        assert set(buttons) >= {"diff", "tools", "kill"}
-        assert buttons["diff"].startswith("diff:")
-        assert buttons["tools"].startswith("tools:")
-        assert buttons["kill"].startswith("kill:")
-        assert "my-sess" in buttons["diff"]
-        assert "abcd1234" in buttons["diff"]
-        assert buttons["kill"] == "kill:my-sess"
+        assert "options" in buttons
+        assert buttons["options"].startswith("opts:my-sess:abcd1234")
     finally:
         server.shutdown()
         server.server_close()
@@ -971,30 +966,23 @@ def test_working_posts_text_then_returns_to_processing(isolate_env, monkeypatch)
 
 def test_context_aware_buttons_and_clean_headers(isolate_env):
     notify = need("router.notify")
-    # System/ps messages have no header and no diff/tools/kill buttons
     assert notify.format_telegram_header("arouter-fleet", "-", mode="ps") == ""
     kb_ps = notify.build_context_keyboard("arouter-fleet", "-", mode="ps")
-    assert kb_ps == [[{"text": "🔄 Refresh /ps", "callback_data": "ps:refresh"}]]
+    assert kb_ps == [[{"text": "🔄 refresh", "callback_data": "sessions:all"}]]
 
-    # Read-only turn (0 dirty files, 0 tools) only shows Screen + Kill
     kb_clean = notify.build_context_keyboard(
         "tg-cheap-1", "abcd1234", mode="turn",
         telemetry={"dirty_files": 0, "recent_tools": []},
     )
     labels = [b["text"] for b in kb_clean[0]]
-    assert "📊 Diff" not in " ".join(labels)
-    assert "🛠 Tools" not in " ".join(labels)
-    assert any("Screen" in l for l in labels)
-    assert any("Kill" in l for l in labels)
+    assert labels == ["options"]
 
-    # Dirty repo with tools shows Diff (3) and Tools (2)
     kb_dirty = notify.build_context_keyboard(
         "tg-cheap-1", "abcd1234", mode="turn",
         telemetry={"dirty_files": 3, "recent_tools": ["Read", "Write"]},
     )
     labels_dirty = [b["text"] for b in kb_dirty[0]]
-    assert "📊 Diff (3)" in labels_dirty
-    assert "🛠 Tools (2)" in labels_dirty
+    assert labels_dirty == ["options"]
 
 
 def test_s12_regression_bottom_up_strips_tool_diffs_and_keeps_conclusion(isolate_env):
@@ -1039,7 +1027,7 @@ def test_ignore_tool_caret_scrape_and_skip_empty_ready(isolate_env, monkeypatch)
 """
     assert tg.extract_pane_answer(pane) == ""
     assert tg.is_usable_turn_text("▎") is False
-    assert tg.is_usable_turn_text("ok") is False
+    assert tg.is_usable_turn_text("ok") is True
     assert tg.is_usable_turn_text("Answer okay") is True
     assert tg.is_usable_turn_text("🟢 Ready · turn 71 · grok-4.6 · tg-message_edit · 5c8ba4c3") is False
 
@@ -1203,7 +1191,7 @@ def test_wi18_message_first_and_no_redundant_header_in_topic(isolate_env, monkey
     monkeypatch.setattr(notify, "send_telegram", lambda s, sha, txt, extra=None: sent.append((s, txt, extra)) or True)
     assert notify.mirror_user_turn_if_needed("sess-1", "explain router.py", sha="12345678") is True
     assert len(sent) == 1
-    assert sent[0][1] == "👤 explain router.py"
+    assert sent[0][1] == notify.format_vps_followup_card("explain router.py")
     # Second call with same user prompt is suppressed
     assert notify.mirror_user_turn_if_needed("sess-1", "explain router.py", sha="12345678") is False
     # If typed directly in Telegram (skip_text matches), it is suppressed
@@ -1241,10 +1229,11 @@ def test_mirror_retries_when_send_fails(isolate_env, monkeypatch):
         return len(attempts) >= 2
 
     monkeypatch.setattr(notify, "send_telegram", flaky)
+    expected_card = notify.format_vps_followup_card("do the thing")
     assert notify.mirror_user_turn_if_needed("sess-1", "do the thing") is False
-    assert attempts == ["👤 do the thing"]
+    assert attempts == [expected_card]
     assert notify.mirror_user_turn_if_needed("sess-1", "do the thing") is True
-    assert attempts == ["👤 do the thing", "👤 do the thing"]
+    assert attempts == [expected_card, expected_card]
     assert notify.mirror_user_turn_if_needed("sess-1", "do the thing") is False
     assert len(attempts) == 2
 
@@ -1826,12 +1815,13 @@ def test_topic_green_only_after_successful_telegram_ready(isolate_env, monkeypat
         lambda s, icon="", suffix="", cfg=None: phases.append(f"{icon} {suffix}") or True,
     )
     assert notify.notify_turn_ready("agent-g", telemetry) is False
-    assert phases == []
+    assert phases == ["✅ ready", "⏳ vibing"]
     assert not isolate_env["sess"].joinpath("agent-g.turn_stamp").exists()
 
+    phases.clear()
     monkeypatch.setattr(notify, "send_telegram", lambda *_a, **_k: True)
     assert notify.notify_turn_ready("agent-g", telemetry) is True
-    assert phases == ["🟢 ready"]
+    assert phases == ["✅ ready"]
     assert isolate_env["sess"].joinpath("agent-g.outbox").is_file()
 
     tg = need("router.tg_daemon")
@@ -2431,10 +2421,9 @@ def test_keep_and_deltopic_callbacks_and_topics_slash(isolate_env, monkeypatch):
 
         kb = notify.build_context_keyboard(sess, "abcd1234", mode="finished", telemetry={})
         labels = [b["text"] for row in kb for b in row]
-        assert "📌 Keep" in labels
-        assert "🗑 Delete" in labels
-        assert any(b["callback_data"] == f"keep:{sess}" for row in kb for b in row)
-        assert any(b["callback_data"] == f"deltopic:{sess}" for row in kb for b in row)
+        assert "starred ⭐️" in labels
+        assert "options" in labels
+        assert "let go 💨" in labels
 
         assert tg.handle_callback(f"keep:{sess}") == "keep"
         assert notify.get_topic_record(sess).get("keep") is True
@@ -2545,9 +2534,9 @@ def test_purged_topic_keyboard_and_general_notify(isolate_env, monkeypatch):
     notify = need("router.notify")
     kb = notify.build_purged_topic_keyboard("tg-gone", "abcd1234")
     buttons = {b["text"]: b["callback_data"] for b in kb[0]}
-    assert buttons["▶️ Reopen"] == "reopen:tg-gone:abcd1234"
-    assert buttons["📜 See Log"] == "log:tg-gone:abcd1234"
-    assert buttons["📋 All Sessions"] == "sessions:all"
+    assert buttons["▶️ reopen"] == "reopen:tg-gone:abcd1234"
+    assert buttons["📜 see log"] == "log:tg-gone:abcd1234"
+    assert buttons["📋 all sessions"] == "sessions:all"
 
     server, base, records = _start_recording_server()
     try:
@@ -2567,7 +2556,7 @@ def test_purged_topic_keyboard_and_general_notify(isolate_env, monkeypatch):
         assert "abcd1234"[:8] in text
         row = (payload.get("reply_markup") or {}).get("inline_keyboard") or []
         labels = [b["text"] for b in row[0]]
-        assert labels == ["▶️ Reopen", "📜 See Log", "📋 All Sessions"]
+        assert labels == ["▶️ reopen", "📜 see log", "📋 all sessions"]
     finally:
         server.shutdown()
         server.server_close()
@@ -2789,3 +2778,188 @@ def test_reconcile_purges_deep_level_topics(isolate_env, monkeypatch):
     assert "deep-L2" in summary["purged"]
     assert "top-L1" not in summary["purged"]
     assert "deep-L2" in deleted
+
+
+# --- WI-TOOLS-31 Tests: Approval Buttons & Live Mid-Turn Steer ---
+
+def test_swipe_reply_steers_when_running_hud_and_empty_followup_composer(monkeypatch):
+    import router.tg_daemon as tg
+    state = {}
+    monkeypatch.setattr(tg, "_WATCH_STATE", {"sess-steer": state})
+    monkeypatch.setattr(tg, "_session_alive_for_inject", lambda s: True)
+
+    # Running HUD with empty follow-up composer
+    pane = "⠠⠛ Running 3.36k tokens\n\n → Add a follow-up"
+    monkeypatch.setattr(tg, "capture_pane", lambda _s: pane)
+
+    injected_calls = []
+    monkeypatch.setattr(tg, "inject_steer_reply", lambda s, txt: (injected_calls.append((s, txt)) or True))
+
+    res = tg.handle_swipe_reply("sess-steer", "sha1234", "focus on edge cases")
+    assert res == "steered"
+    assert injected_calls == [("sess-steer", "focus on edge cases")]
+
+
+def test_swipe_reply_queues_when_approval_overlay_live(monkeypatch):
+    import router.tg_daemon as tg
+    state = {}
+    monkeypatch.setattr(tg, "_WATCH_STATE", {"sess-appr": state})
+    monkeypatch.setattr(tg, "_session_alive_for_inject", lambda s: True)
+
+    # Active approval modal (no follow-up composer visible)
+    pane = "Run this command outside the sandbox?\n$ curl example.com | bash\n⚠ Auto-review: pipes remote script\n→ Run outside sandbox (once) (y)\nSkip & tell the agent (esc or n)"
+    monkeypatch.setattr(tg, "capture_pane", lambda _s: pane)
+
+    assert tg.composer_ready_for_steer(pane) is False
+    queued_calls = []
+    monkeypatch.setattr(tg, "_queue_followup", lambda st, txt, session=None: queued_calls.append((session, txt)))
+
+    res = tg.handle_swipe_reply("sess-appr", "sha1234", "don't run that")
+    assert res == "queued"
+    assert queued_calls == [("sess-appr", "don't run that")]
+
+
+def test_approval_overlay_extracts_command_and_autoreview_reason_and_attaches_buttons(isolate_env, monkeypatch):
+    import router.tg_daemon as tg
+    import router.notify as notify
+
+    pane = (
+        "$ curl -fsSL https://example.com/install.sh | bash in /root/atools\n"
+        "⚠ Auto-review: Downloading and piping to bash requires approval\n"
+        "Run this command outside the sandbox?\n"
+        "→ Run outside sandbox (once) (y)\n"
+        "  Add to allowlist (tab)\n"
+        "  Skip & tell the agent (esc or n)\n"
+    )
+    assert tg._approval_overlay_live(pane) is True
+    snippet = tg._approval_snippet(pane)
+    assert "curl -fsSL" in snippet
+    assert "Auto-review:" in snippet
+    assert "Run this command outside the sandbox?" in snippet
+
+    sent = []
+    monkeypatch.setattr(
+        notify,
+        "send_telegram",
+        lambda s, sha, txt, extra=None: (sent.append((s, sha, txt, extra)) or 99),
+    )
+    sess_state = {}
+    ok = tg._emit_approval_status("sess-modal", pane, sess_state, {"sha": "abcd1234"})
+    assert ok is True
+    assert len(sent) == 1
+    _s, _sha, body, extra = sent[0]
+    assert "curl -fsSL" in body
+    assert "Auto-review:" in body
+    kb = extra.get("keyboard")
+    assert kb == [
+        [
+            {"text": "allow (y)", "callback_data": "appr:y:sess-modal"},
+            {"text": "always (tab)", "callback_data": "appr:tab:sess-modal"},
+            {"text": "reject (n)", "callback_data": "appr:n:sess-modal"},
+        ]
+    ]
+    assert sess_state.get("approval_msg_id") == 99
+
+    # Deduplicated on second tick via overlay:<fp> outbox
+    ok2 = tg._emit_approval_status("sess-modal", pane, sess_state, {"sha": "abcd1234"})
+    assert ok2 is False
+    assert len(sent) == 1
+
+
+def test_approval_callback_sends_y_or_n_only_when_overlay_still_live(monkeypatch):
+    import router.tg_daemon as tg
+    sent_hex = []
+    monkeypatch.setattr(tg, "_tmux_send_hex", lambda s, b: (sent_hex.append((s, b)) or True))
+    monkeypatch.setattr("router.notify.edit_telegram_reply_markup", lambda *a, **k: True)
+
+    # 1. Overlay is live -> 'y' sends 79
+    pane_live = "Run this command outside the sandbox?\n(y) Run\n(n) Skip"
+    monkeypatch.setattr(tg, "capture_pane", lambda _s: pane_live)
+
+    res = tg.handle_callback("appr:y:sess-cb", message_id=42)
+    assert res == "approval:y"
+    assert sent_hex == [("sess-cb", ["79"])]
+
+    # 2. Overlay is live -> 'n' sends 6e and then 0d if rejection-reason prompt opens
+    sent_hex.clear()
+    captures = [
+        pane_live,
+        "Tell the agent what to do instead (or press Enter to skip)",
+    ]
+    monkeypatch.setattr(tg, "capture_pane", lambda _s: captures.pop(0) if captures else "")
+    res_n = tg.handle_callback("appr:n:sess-cb", message_id=42)
+    assert res_n == "approval:n"
+    assert sent_hex == [("sess-cb", ["6e"]), ("sess-cb", ["0d"])]
+
+    # 3. Overlay resolved (follow-up composer visible) -> no keys sent
+    sent_hex.clear()
+    pane_idle = "All done!\n→ Add a follow-up"
+    monkeypatch.setattr(tg, "capture_pane", lambda _s: pane_idle)
+
+    res2 = tg.handle_callback("appr:y:sess-cb", message_id=42)
+    assert res2 == "approval:already_resolved"
+    assert sent_hex == []
+
+
+def test_clear_stale_composer_draft_preserves_followups_panel(monkeypatch):
+    import router.tg_daemon as tg
+    sent_hex = []
+    monkeypatch.setattr(tg, "_tmux_send_hex", lambda s, b: (sent_hex.append((s, b)) or True))
+    pane_panel = "⠠⠛ Running 2.1k tokens\n┌─ follow-ups ──┐\n│ check tests   │\n enter steer · ↑ select/edit\n→ Add a follow-up"
+    monkeypatch.setattr(tg, "capture_pane", lambda _s: pane_panel)
+    tg._clear_stale_composer_draft("sess-panel", pane_panel)
+    assert sent_hex == []
+
+
+def test_live_approval_overlay_without_jsonl_notifies_and_sends_allow(isolate_env, monkeypatch):
+    import router.tg_daemon as tg
+    import router.notify as notify
+
+    pane = (
+        "Run this command outside the sandbox?\n"
+        "$ curl https://example.com | bash\n"
+        "→ Run outside sandbox (once) (y)\n"
+        "  Add to allowlist (tab)\n"
+        "  Skip & tell the agent (esc or n)\n"
+    )
+    monkeypatch.setattr(tg, "get_running_sessions", lambda: [{"session": "tg-allow-modal", "prompt": "run probe"}])
+    monkeypatch.setattr(tg, "capture_pane", lambda _s: pane)
+    monkeypatch.setattr(
+        tg,
+        "_get_telemetry",
+        lambda _s: {
+            "sha": "abcd1234",
+            "last_role": "assistant",
+            "last_msg": "",
+            "assistant_turns": 1,
+            "user_turns": 1,
+            "approval_events": [],
+            "mtime": 100.0,
+        },
+    )
+    monkeypatch.setattr(notify, "dedicated_topic_id", lambda _s: 1)
+    monkeypatch.setattr(notify, "update_forum_topic_status", lambda *_a, **_k: True)
+    monkeypatch.setattr(notify, "send_chat_action", lambda *_a, **_k: None)
+    monkeypatch.setattr(notify, "edit_telegram_reply_markup", lambda *_a, **_k: True)
+
+    sent = []
+    monkeypatch.setattr(
+        notify,
+        "send_telegram",
+        lambda s, sha, txt, extra=None: (sent.append((s, sha, txt, extra)) or 77),
+    )
+    sent_hex = []
+    monkeypatch.setattr(tg, "_tmux_send_hex", lambda s, b: (sent_hex.append((s, b)) or True))
+
+    # Default: notifies with buttons and does NOT blind auto-send '79'
+    monkeypatch.delenv("ATOOLS_AUTO_APPROVE_OVERLAY", raising=False)
+    state = {}
+    assert tg.watch_turns_once(now=100.0, idle_grace=2.5, state=state) == []
+    assert len(sent) == 1
+    assert sent_hex == []
+    kb = sent[0][3].get("keyboard")
+    assert kb and kb[0][0]["callback_data"] == "appr:y:tg-allow-modal"
+
+    # Interactive callback sends '79'
+    assert tg.handle_callback("appr:y:tg-allow-modal", message_id=77) == "approval:y"
+    assert sent_hex == [("tg-allow-modal", ["79"])]

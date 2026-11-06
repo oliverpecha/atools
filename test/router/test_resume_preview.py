@@ -5,6 +5,7 @@ import pytest
 from sessions.cli import (
     DEFAULT_RESUME_LAST_TURNS,
     _run_resume_command,
+    format_session_markdown,
     opening_turns_banner,
     parse_last_turns,
     slice_last_user_turns,
@@ -121,6 +122,56 @@ def test_show_session_depth_and_last(tmp_path, monkeypatch, capsys):
     assert "user 5" in preview
     assert "history replay is skipped" in preview.lower()
 
+    show_session("11111111", markdown=True)
+    md = capsys.readouterr().out
+    assert md.startswith("# 11111111")
+    assert "Telegram" not in md
+    assert "## 👤 User" in md
+    assert "> user 1" in md
+    assert "## ✅ Ready" in md
+    assert "agent 5" in md
+    assert "SESSION AUDIT" not in md
+    assert "═" not in md
+
+
+def test_format_session_markdown_quotes_user_and_fences_shell():
+    md = format_session_markdown(
+        {
+            "full_id": "abcd1234-ffff",
+            "label": "hotfix",
+            "meta": {
+                "title": "Telegram Topic Stuck",
+                "model": "grok",
+                "created_utc": "now",
+                "updated_utc": "later",
+                "duration": "1m",
+                "cwd": "/tmp",
+            },
+            "user_turns": 1,
+            "agent_turns": 1,
+            "tool_calls": 1,
+            "realized_cost": 0.12,
+            "dialogue": [
+                ["USER", "please attach this"],
+                ["THOUGHT", "**plan**\nthinking"],
+                ["DRAFT", "partial"],
+                ["TOOL", "ignored tty", "Shell", {"command": "ls -l\necho hi", "description": "list"}],
+                ["AGENT", "Done.\n\n- item one"],
+            ],
+        }
+    )
+    assert md.startswith("# hotfix")
+    assert "Telegram Topic" not in md
+    assert "## 👤 User" in md
+    assert "📱" not in md
+    assert "## 🧠 Mulling:" in md
+    assert "## ✍️ Draft" in md
+    assert "> please attach this" in md
+    assert "```bash" in md
+    assert "ls -l" in md
+    assert "## ✅ Ready" in md
+    assert "- item one" in md
+
 
 def test_resume_tracked_skips_history_replay(tmp_path, monkeypatch):
     from router import process as proc
@@ -156,7 +207,7 @@ def test_resume_tracked_skips_history_replay(tmp_path, monkeypatch):
     )
     assert proc.resume_tracked_session("deadbeef") == 0
     assert captured["auto_stream"] is False
-    assert attached == [False]
+    assert attached == [None]
 
 
 def test_show_session_missing_ok_does_not_exit(monkeypatch):

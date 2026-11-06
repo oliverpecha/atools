@@ -57,10 +57,10 @@ Resume of a **cheap/acheap** (or balanced/smart) run after kill or timeout **kee
 ## 5. Commands agents should prefer
 
 - Inspect running jobs: `arouter ps` (columns: **LABEL**, TIER, MODEL, ELAPSED).
-- Attach: `arouter attach <label>` (stream proxy). **Ctrl+C** opens the manage menu: back to shell / resume stream / kill / asessions. Enter or `b` leaves the agent running. Ctrl+B is Cursor “left”, not a detach key. Raw tmux PTY: `arouter attach <label> -t` (then Cursor’s own Ctrl+C confirm applies; nest-safe `switch-client` if already in tmux).
+- Attach: `arouter attach <label>` (stream proxy at the live Cursor composer; does not replay TUI/log frames). VPS keys go into that box; Telegram injects only when it is idle and empty. **Ctrl+C** opens the manage menu: back to shell / resume stream / kill / asessions. Enter or `b` leaves the agent running. Ctrl+B is Cursor “left”, not a detach key. Raw tmux PTY: `arouter attach <label> -t` (then Cursor’s own Ctrl+C confirm applies; nest-safe `switch-client` if already in tmux).
 - Kill: `arouter kill <label>`, or `k` / second Ctrl+C from the stream manage menu.
-- Resume finished/timed-out chat: `arouter resume <uuid|label>` (or `asessions --resume`). asessions prints the audit + last 3 turns, then attaches (stream by default via resume path may force tmux for the live TUI).
-- Telegram fleet: `arouter fleet start|stop|status`. `start` installs a systemd user unit (`Restart=always`) that runs the daemon; crash/exit lines go to `~/.cursor/logs/arouter-fleet.log`. If systemd is unavailable it falls back to a tmux restart loop. **Topic reply while the VPS session is dead:** fleet resumes the Cursor chat id from the topic registry, injects your text, and continues (🔥). Live-but-busy sessions queue (⚡) and flush when the follow-up box is idle.
+- Resume finished/timed-out chat: `arouter resume <uuid|label>` (or `asessions --resume`). asessions prints the audit + last 3 turns, then attaches the live follow-up box on the stream path.
+- Telegram fleet: `arouter fleet start|stop|status`. `start` installs a systemd user unit (`Restart=always`) that runs the daemon; crash/exit lines go to `~/.cursor/logs/arouter-fleet.log`. If systemd is unavailable it falls back to a tmux restart loop. **Topic reply while the VPS session is dead:** fleet resumes the Cursor chat id from the topic registry, injects your text, and continues (🔥). Live-but-busy sessions queue (⚡) and flush when the follow-up box is idle. Slash commands (all listed by `/help`): `/cheap`, `/balanced`, `/smart`, `/sessions` (`/ps`, `/topics`), `/clear`, `/kill`, `/gc` (`/gctopics`), `/help` (`/start`). Any other `/text` inside a topic is a follow-up. `/clear` in a topic deletes tracked messages in that tab; in General it deletes tracked General messages only. Telegram bots cannot list old history, so `/clear` cannot wipe messages from before fleet started tracking IDs. Ready turns attach local files named in the reply; the Telegram caption is the absolute VPS path. Inbound files land in `/home/syncer/Sync/fleet` and the follow-up text is that absolute path. The topic **log** button attaches `asessions <label> --markdown` (headings / quotes / fenced commands) to the requesting topic, then deletes the temp file. The TTY `asessions` dump is unchanged.
 - Tier map: `arouter --show` / `arouter --show cheap`
 - This file: `arouter --guide`
 - Maintainer contract: `arouter --readme`
@@ -76,9 +76,9 @@ Labels mark arouter-owned jobs. Telegram does **not** encode labels: the arouter
 
 When an arouter session **spawns** further asessions, finish every **arouter label** with a depth suffix `-L{n}` where `n >= 1`. Fleet keys Telegram off that label string only:
 
-| Arouter label | Role | Telegram Forum Topic |
-|---|---|---|
-| `…-L1` (or no `-Ln` suffix, including bare sha / `arun-*`) | Orchestrator / top-level | **Yes** — create topic and post Ready/Finished |
-| `…-L2`, `…-L3`, … | Leaf / deeper workers | **No** — never create a topic; fleet swipes any existing `-L{n}` tab with `n > 1` |
+| Arouter label | Role | Telegram Forum Topic | asessions explorer |
+|---|---|---|---|
+| no `-Ln`, `…-L0`, or `…-L1` (including bare sha / `arun-*`) | Orchestrator / top-level | **Yes** — create topic and post Ready/Finished | **ACTIVE MAIN** / Last Main 5 / `[h]` |
+| `…-L2`, `…-L3`, … | Leaf / deeper workers | **No** — never create a topic; fleet swipes any existing `-L{n}` tab with `n > 1` | **ACTIVE SUB**; `[h]` then `→` |
 
 Examples: `label-example-L1` is transmitted; `one-level-L3` and `ps53-r11w2-r1f-L2` are not. Spawned workers must bump the digit (`L1` → `-L2`, `L2` → `-L3`).

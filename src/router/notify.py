@@ -6,13 +6,15 @@ WI-TOOLS-18 UX Features:
 - Markdown → Telegram HTML so bold/code/links render on the phone.
 - Full User + Assistant Turn Mirroring: mirrors CLI/SSH user prompts ('👤 ...') into the session's topic thread.
 - Auto-Chunking: splits long responses (>3600 chars) into sequential messages instead of truncating the middle.
-- Dynamic Forum Topic Status Icons: updates topic name between ⏳ (working), 🟢 (ready), and 🏁/🚨 (finished).
+- Dynamic Forum Topic Status Icons: chip uses sticker glyphs; title is
+  `{name} · {status}` with no emoji in the name (vibing, ready, Finished).
 """
 
 from __future__ import annotations
 
 import hashlib
 import json
+import mimetypes
 import os
 import re
 import subprocess
@@ -21,14 +23,419 @@ import time
 import urllib.error
 import urllib.request
 from pathlib import Path
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List, Optional, Set, Tuple
 
 from core.config import ROUTER_CONFIG_PATH
 
 # Depth is encoded only in the arouter label (session id / -l). Telegram has no
-# separate label field. -L{n} with n > 1 stays off Telegram; -L1 and labels
+# separate label field. -L{n} with n > 1 stays off Telegram; -L0, -L1, and labels
 # without the suffix (including default sha / arun-*) still transmit.
 _LABEL_DEPTH_RE = re.compile(r"-L(\d+)$")
+# Visible titles/headers drop -Ln and a trailing Ln segment (html2L2 → html2).
+_LEVEL_DISPLAY_RE = re.compile(r"(?:-L\d+|L\d+)$")
+
+# Forum list chip must be a getForumTopicIconStickers glyph. Telegram has no
+# ⏳/🔐/👤/🔄 stickers, so those statuses use the closest chip in the set.
+_FORUM_ICON_STICKER_EMOJI = {
+    "✅": "✅",
+    "🧠": "🧠",
+    "✍️": "✍️",
+    "💻": "💻",
+    "🏁": "🏁",
+    "‼️": "‼️",
+    "❗️": "❗️",
+    "⏳": "☕️",  # Processing (hourglass is not a forum sticker)
+    "🔐": "🪪",  # Approval (lock is not a forum sticker)
+    "👤": "🗣",  # VPS / CLI user turn
+    "📱": "📱",  # Phone / Telegram user turn
+    "🔄": "📣",  # Reopened
+    "⚡️": "⚡️",  # Started / launch chip
+    "💡": "🪪",  # old Approval callers
+    "🟢": "✅",
+    "💭": "🧠",
+    "🖥": "💻",
+    "🚨": "‼️",
+    "⚠️": "❗️",
+    "🛑": "‼️",  # Killed
+    "🚀": "🚀",  # Launch
+    "🏴‍☠️": "🏴‍☠️",  # Hijacked / watchdog timeout
+    "📍": "⭐️",  # starred (no 📌/📍 forum sticker)
+    "📌": "⭐️",
+    "⭐️": "⭐️",
+    "⭐": "⭐️",
+}
+_FORUM_ICON_COLOR_GREEN = 9367192  # 0x8EEE98
+_forum_icon_id_cache: Optional[Dict[str, str]] = None
+
+
+def _forum_topic_icon_ids(cfg: Optional[Dict[str, Any]] = None) -> Dict[str, str]:
+    """emoji → custom_emoji_id for forum topic chips (cached)."""
+    global _forum_icon_id_cache
+    if _forum_icon_id_cache is not None:
+        return _forum_icon_id_cache
+    out: Dict[str, str] = {}
+    if cfg is None:
+        cfg = _load_notify_cfg()
+    token, _chat = _telegram_creds(cfg)
+    if not token:
+        _forum_icon_id_cache = out
+        return out
+    url = f"https://api.telegram.org/bot{token}/getForumTopicIconStickers"
+    try:
+        raw = _post(url, b"{}", {"Content-Type": "application/json; charset=utf-8"}, timeout=5.0)
+        data = json.loads(raw.decode("utf-8", errors="replace"))
+        for sticker in data.get("result") or []:
+            if not isinstance(sticker, dict):
+                continue
+            em = str(sticker.get("emoji") or "")
+            cid = str(sticker.get("custom_emoji_id") or "")
+            if em and cid and em not in out:
+                out[em] = cid
+    except Exception:
+        pass
+    _forum_icon_id_cache = out
+    return out
+
+
+def _forum_icon_custom_emoji_id(status_icon: str, cfg: Optional[Dict[str, Any]] = None) -> Optional[str]:
+    sticker_emoji = _FORUM_ICON_STICKER_EMOJI.get(status_icon) or status_icon
+    ids = _forum_topic_icon_ids(cfg)
+    return ids.get(sticker_emoji) or ids.get(status_icon)
+
+
+def launch_forum_icon_and_suffix(origin: str = "") -> Tuple[str, str]:
+    """Chip prefers ⚡️ when Telegram exposes it; tab suffix stays Phone/VPS."""
+    phone = str(origin or "").strip().lower() == "telegram"
+    suffix = "Phone" if phone else "VPS"
+    fallback = "📱" if phone else "👤"
+    if _forum_icon_custom_emoji_id("⚡️"):
+        return "⚡️", suffix
+    if _forum_icon_custom_emoji_id("🚀"):
+        return "🚀", suffix
+    return fallback, suffix
+
+
+def format_launch_header(session_name: str, source: str = "vps") -> str:
+    shown = display_session_label(session_name)
+    phone = str(source or "").strip().lower() == "phone"
+    origin_bit = "Phone📱" if phone else "VPS ☁️"
+    return f"{origin_bit}\n{shown} • started ⚡️"
+
+
+def format_launch_prompt_body(prompt: str) -> str:
+    inner = _strip_wrapping_quotes(prompt)
+    quoted = f"“{inner}”" if inner else ""
+    if quoted:
+        return f"👤\n{quoted}"
+    return "👤"
+
+
+def format_launch_card(session_name: str, prompt: str, source: str = "vps") -> str:
+    head = format_launch_header(session_name, source)
+    body = format_launch_prompt_body(prompt)
+    return f"{head}\n──────\n{body}".strip()
+
+
+def format_vps_followup_card(prompt: str) -> str:
+    inner = _strip_wrapping_quotes(prompt)
+    quoted = f'"{inner}"' if inner else '""'
+    return f"VPS ☁️\n──────\n👤\n{quoted}"
+
+
+def session_run_seconds(session_name: str) -> float:
+    try:
+        from router.process import load_session_metadata
+
+        meta = load_session_metadata(session_name) or {}
+        start = float(meta.get("start_time") or 0.0)
+        if start > 0:
+            return max(0.0, time.time() - start)
+    except Exception:
+        pass
+    return 0.0
+
+
+def format_session_debrief(session_name: str, sha: str = "-") -> str:
+    """Technical session card for options → tools (asessions + runner + Cursor meta)."""
+    from core.duration import duration_to_seconds, format_pretty_span
+
+    run: Dict[str, Any] = {}
+    try:
+        from router.process import load_session_metadata
+
+        run = load_session_metadata(session_name) or {}
+    except Exception:
+        run = {}
+    tel: Dict[str, Any] = {}
+    try:
+        from sessions.reader import get_session_turn_telemetry
+
+        tel = get_session_turn_telemetry(session_name) or {}
+        if not tel.get("sha") and sha and sha not in ("-", ""):
+            tel = get_session_turn_telemetry(sha) or tel
+    except Exception:
+        tel = {}
+
+    name = str(run.get("session") or session_name or "").strip() or "—"
+    sha_s = str(tel.get("sha") or sha or run.get("sha") or "").strip()
+    if sha_s in ("-",):
+        sha_s = ""
+    sha_s = sha_s[:8]
+    full_id = str(tel.get("full_id") or "").strip()
+    model = str(tel.get("model") or run.get("model") or "").strip()
+    tier = str(run.get("tier") or "").strip()
+    origin = ""
+    try:
+        origin = get_session_origin(session_name)
+    except Exception:
+        origin = str(run.get("origin") or "").strip()
+    cwd = str(tel.get("cwd") or run.get("cwd") or "").strip()
+    approval = ""
+    title = ""
+    created_utc = ""
+    updated_utc = ""
+    try:
+        from sessions.reader import get_session_meta
+
+        sm = get_session_meta(sha_s or full_id or name) or {}
+        approval = str(sm.get("approval_mode") or "").strip()
+        title = str(sm.get("title") or "").strip()
+        created_utc = str(sm.get("created_utc") or "").strip()
+        updated_utc = str(sm.get("updated_utc") or "").strip()
+        if not cwd or cwd == "unknown":
+            cwd = str(sm.get("cwd") or cwd).strip()
+        if (not model or model == "gemini-3.8-flash") and sm.get("model"):
+            model = str(sm.get("model") or model)
+    except Exception:
+        pass
+
+    elapsed_s = session_run_seconds(session_name)
+    if elapsed_s <= 0:
+        try:
+            start = float(run.get("start_time") or 0.0)
+            mtime = float(tel.get("mtime") or 0.0)
+            if start > 0 and mtime > start:
+                elapsed_s = mtime - start
+            else:
+                elapsed_s = 0.0
+        except (TypeError, ValueError):
+            elapsed_s = 0.0
+    elapsed_bit = format_pretty_span(elapsed_s) if elapsed_s > 0 else "—"
+
+    wd = str(run.get("watchdog") or "").strip()
+    cap = duration_to_seconds(wd) if wd else None
+    try:
+        start = float(run.get("start_time") or 0.0)
+    except (TypeError, ValueError):
+        start = 0.0
+    if cap and start > 0:
+        left = max(0.0, (start + cap) - time.time())
+        if left <= 0:
+            timeout_bit = f"expired ({wd})"
+        else:
+            timeout_bit = f"{format_pretty_span(left)} left of {wd}"
+    elif wd in ("", "0", "off"):
+        timeout_bit = "off"
+    else:
+        timeout_bit = wd or "off"
+
+    carried = "—"
+    cache_bit = ""
+    fresh_bit = ""
+    out_bit = ""
+    wire_bit = ""
+    cost_bit = ""
+    user_n = tel.get("user_turns")
+    agent_n = tel.get("assistant_turns")
+    tool_n = 0
+    dialogue: List[Any] = []
+    try:
+        from sessions.cli import (
+            COMPACTION_START_TURN,
+            CONTEXT_PLATEAU_FLOOR,
+            CONTEXT_PLATEAU_PEAK,
+            _load_session_audit,
+        )
+        from sessions.reader import _resolve_session_transcript
+
+        fpath, fid = _resolve_session_transcript(session_name)
+        if (not fpath or not fid) and sha_s:
+            fpath, fid = _resolve_session_transcript(sha_s)
+        if fpath and fid:
+            audit = _load_session_audit(fpath, fid) or {}
+            if not full_id:
+                full_id = str(audit.get("full_id") or fid or "")
+            carried_n = int(audit.get("total_in") or 0)
+            cached_n = int(audit.get("cum_cached") or 0)
+            fresh_n = int(audit.get("cum_fresh") or 0)
+            out_n = int(audit.get("cum_out") or 0)
+            wire_n = int(audit.get("total_tokens") or 0)
+            tool_n = int(audit.get("tool_calls") or 0)
+            if carried_n:
+                carried = f"~{carried_n:,}"
+            if cached_n:
+                pct = float(audit.get("cache_pct") or 0.0)
+                cache_bit = f"~{cached_n:,} ({pct:.0f}%)"
+            if fresh_n:
+                fresh_bit = f"~{fresh_n:,}"
+            if out_n:
+                out_bit = f"~{out_n:,}"
+            if wire_n:
+                wire_bit = f"~{wire_n:,}"
+            try:
+                cost = float(audit.get("realized_cost") or 0.0)
+                if cost > 0:
+                    cost_bit = f"~${cost:.2f} heuristic"
+            except (TypeError, ValueError):
+                cost_bit = ""
+            if audit.get("user_turns") is not None:
+                user_n = audit.get("user_turns")
+            if audit.get("agent_turns") is not None:
+                agent_n = audit.get("agent_turns")
+            dialogue = list(audit.get("dialogue") or [])
+            ameta = audit.get("meta") or {}
+            if isinstance(ameta, dict):
+                title = title or str(ameta.get("title") or "")
+                created_utc = created_utc or str(ameta.get("created_utc") or "")
+                updated_utc = updated_utc or str(ameta.get("updated_utc") or "")
+        else:
+            from sessions.cli import COMPACTION_START_TURN, CONTEXT_PLATEAU_FLOOR, CONTEXT_PLATEAU_PEAK
+    except Exception:
+        COMPACTION_START_TURN = 32
+        CONTEXT_PLATEAU_FLOOR = 62000
+        CONTEXT_PLATEAU_PEAK = 86000
+
+    tools = tel.get("recent_tools") or []
+    if isinstance(tools, list) and tools:
+        tools_s = ", ".join(f"`{t}`" for t in tools)
+    else:
+        tools_s = "_none this turn_"
+
+    dirty = _git_dirty_count(cwd if cwd and cwd not in ("unknown", "") else None)
+    last_user = str(tel.get("last_user_msg") or "").strip()
+    resumed = str(run.get("resumed_from") or "").strip()
+    exit_code = run.get("exit_code")
+    try:
+        from router.process import read_exit_code
+
+        got = read_exit_code(session_name)
+        if got is not None:
+            exit_code = got
+    except Exception:
+        pass
+
+    def _sec(title_s: str, emoji: str) -> List[str]:
+        return ["", "────────", f"{emoji} **{title_s}**", ""]
+
+    lines: List[str] = ["🛠 **debrief**"]
+    lines.extend(_sec("identity", "🪪"))
+    lines.append(f"session  `{name}`")
+    if title and title not in ("N/A", name):
+        lines.append(f"title  _{title}_")
+    lines.append(f"sha  `{sha_s or '—'}`")
+    if full_id:
+        lines.append(f"uuid  `{full_id}`")
+    model_line = f"model  `{model or '—'}`"
+    if tier:
+        model_line += f"  ·  {tier}"
+    lines.append(model_line)
+    if origin:
+        lines.append(f"origin  {origin}")
+
+    lines.extend(_sec("clock", "⏱"))
+    lines.append(f"elapsed  **{elapsed_bit}**")
+    lines.append(f"timeout  **{timeout_bit}**")
+    if created_utc and created_utc != "N/A":
+        lines.append(f"started  {created_utc}")
+    if updated_utc and updated_utc != "N/A":
+        lines.append(f"updated  {updated_utc}")
+
+    lines.extend(_sec("tokens", "🎟"))
+    lines.append(f"carried  **{carried}**")
+    if cache_bit:
+        lines.append(f"cache  {cache_bit}")
+    if fresh_bit:
+        lines.append(f"fresh  {fresh_bit}")
+    if out_bit:
+        lines.append(f"output  {out_bit}")
+    if wire_bit:
+        lines.append(f"wire  {wire_bit}")
+    if cost_bit:
+        lines.append(f"est.  {cost_bit}")
+    lines.append(
+        f"compaction  peak `{CONTEXT_PLATEAU_PEAK:,}`  ·  floor `{CONTEXT_PLATEAU_FLOOR:,}`  ·  after turn {COMPACTION_START_TURN}"
+    )
+
+    lines.extend(_sec("run", "📂"))
+    if cwd and cwd not in ("unknown",):
+        lines.append(f"cwd  `{cwd}`")
+    if dirty:
+        lines.append(f"dirty  **{dirty}** files")
+    turn_bits = []
+    if user_n not in (None, "", 0):
+        turn_bits.append(f"{user_n} user")
+    if agent_n not in (None, "", 0):
+        turn_bits.append(f"{agent_n} agent")
+    if tool_n:
+        turn_bits.append(f"{tool_n} tool calls")
+    if turn_bits:
+        lines.append("turns  " + " · ".join(str(x) for x in turn_bits))
+    if approval:
+        lines.append(f"approval  {approval}")
+    if exit_code is not None and str(exit_code) != "":
+        lines.append(f"exit  `{exit_code}`")
+    if resumed:
+        lines.append(f"resumed from  `{resumed}`")
+    open_id = full_id or sha_s or name
+    lines.append(f"open  `asessions {open_id}`")
+
+    lines.extend(_sec("tools", "🔧"))
+    lines.append(tools_s)
+
+    if last_user:
+        lines.extend(_sec("last prompt", "👤"))
+        lines.append(_md_quote_block(_excerpt(_strip_wrapping_quotes(last_user), limit=600)))
+
+    tail: List[str] = []
+    for item in dialogue[-4:]:
+        if isinstance(item, (list, tuple)) and len(item) >= 2:
+            role, text = str(item[0]), str(item[1] or "")
+        elif isinstance(item, dict):
+            role, text = str(item.get("role") or ""), str(item.get("text") or "")
+        else:
+            continue
+        role_l = role.lower()
+        if role_l in ("user",):
+            tag = "👤"
+        elif role_l in ("agent", "assistant"):
+            tag = "🤖"
+        elif role_l in ("thought",):
+            tag = "💭"
+        elif role_l in ("tool",):
+            tag = "🔧"
+        else:
+            tag = "•"
+        clip = _excerpt(text, limit=280)
+        if clip:
+            tail.append(f"{tag} {clip}")
+    if tail:
+        lines.extend(_sec("transcript tail", "📜"))
+        lines.extend(tail)
+        lines.append("")
+        lines.append(f"_full dump:_ `asessions {open_id}`")
+
+    return "\n".join(lines).strip()
+
+
+def format_hijacked_card(session_name: str, elapsed_s: float = 0.0) -> str:
+    from core.duration import format_pretty_span
+
+    shown = display_session_label(session_name)
+    span = format_pretty_span(elapsed_s) if elapsed_s > 0 else "its watchdog"
+    return (
+        f"🏴‍☠️ **{shown}** was hijacked at the end of **{span}**.\n\n"
+        "Resume by sending a follow-up message."
+    )
 
 
 def label_depth_level(session_name: str) -> Optional[int]:
@@ -40,9 +447,69 @@ def label_depth_level(session_name: str) -> Optional[int]:
 
 
 def telegram_transmit_allowed(session_name: str) -> bool:
-    """Gate Forum Topics / TG posts by arouter label. -L{n} with n > 1 → False."""
+    """Gate Forum Topics / TG posts by arouter label. -L{n} with n > 1 → False; -L0/-L1/untagged transmit."""
     level = label_depth_level(session_name)
     return level is None or level <= 1
+
+
+def display_session_label(session_name: str) -> str:
+    """User-facing session name without arouter level tags (-L1, L2, …)."""
+    raw = str(session_name or "").strip()
+    if not raw:
+        return ""
+    stripped = _LEVEL_DISPLAY_RE.sub("", raw).rstrip("-_")
+    return stripped or raw
+
+
+def forum_topic_title(session_name: str, icon: str = "", suffix: str = "") -> str:
+    """Forum tab text: `{name} · {status}`. Chip emoji is `icon_custom_emoji_id` only."""
+    _ = icon
+    name = display_session_label(session_name)
+    su = (suffix or "").strip()
+    if name and su:
+        title = f"{name} · {su}"
+    else:
+        title = name or su
+    return title[:120]
+
+
+def initial_vps_prompt_to_mirror(
+    *,
+    origin: str = "",
+    resumed_from: str = "",
+    launch_prompt: str = "",
+    last_user_msg: str = "",
+    user_turns: int = 0,
+    last_role: str = "",
+    last_assistant_msg: str = "",
+    assistant_turns: int = 0,
+) -> str:
+    """Launch query for a brand-new VPS session, else empty (fleet restart baseline).
+
+    Still returns the launch text when the assistant already started answering.
+    Fleet restart of later turns is skipped via user_turns > 1; duplicates are
+    skipped by ``_user_prompt_recorded``. Telegram-origin and resume stay empty.
+    """
+    _ = last_role
+    _ = last_assistant_msg
+    _ = assistant_turns
+    if str(origin or "").strip().lower() == "telegram":
+        return ""
+    if str(resumed_from or "").strip():
+        return ""
+    try:
+        turns = int(user_turns or 0)
+    except (TypeError, ValueError):
+        turns = 0
+    if turns > 1:
+        return ""
+    launch = str(launch_prompt or "").strip()
+    last = str(last_user_msg or "").strip()
+    if not launch and not last:
+        return ""
+    if last and launch and not _prompts_match(last, launch):
+        return ""
+    return last or launch
 
 
 def _load_notify_cfg() -> Dict[str, Any]:
@@ -140,6 +607,76 @@ def _session_meta_dir() -> Path:
 
 def _turn_stamp_path(session_name: str) -> Path:
     return _session_meta_dir() / f"{session_name}.turn_stamp"
+
+
+def _origin_path(session_name: str) -> Path:
+    return _session_meta_dir() / f"{session_name}.origin"
+
+
+def _killed_path(session_name: str) -> Path:
+    return _session_meta_dir() / f"{session_name}.killed"
+
+
+KILL_AUTOCLOSE_S = 5.0
+SESSION_PANEL_TTL_S = 60.0
+SESSION_PANEL_SAFETY_S = 2.0
+REACTION_DELAY_S = 1.0
+_AUTOCLOSE_PENDING_STATES = ("killed", "letting_go")
+
+
+def set_session_origin(session_name: str, origin: str) -> None:
+    raw = str(origin or "").strip().lower()
+    if not session_name or not raw:
+        return
+    path = _origin_path(session_name)
+    try:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(raw + "\n", encoding="utf-8")
+    except Exception:
+        pass
+
+
+def get_session_origin(session_name: str) -> str:
+    if session_name:
+        try:
+            path = _origin_path(session_name)
+            if path.is_file():
+                return path.read_text(encoding="utf-8").strip().lower()
+        except Exception:
+            pass
+    return str(os.environ.get("ATOOLS_SESSION_ORIGIN") or "").strip().lower()
+
+
+def is_session_killed(session_name: str) -> bool:
+    if not session_name:
+        return False
+    rec = get_topic_record(session_name) or {}
+    if str(rec.get("state") or "") == "killed":
+        return True
+    try:
+        return _killed_path(session_name).is_file()
+    except Exception:
+        return False
+
+
+def mark_session_killed(session_name: str) -> None:
+    if not session_name:
+        return
+    path = _killed_path(session_name)
+    try:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text("1\n", encoding="utf-8")
+    except Exception:
+        pass
+
+
+def clear_session_killed(session_name: str) -> None:
+    if not session_name:
+        return
+    try:
+        _killed_path(session_name).unlink()
+    except Exception:
+        pass
 
 
 def _user_stamp_path(session_name: str) -> Path:
@@ -414,7 +951,8 @@ def _aliases_for_thread(thread_id: int) -> List[str]:
 
 
 def _user_prompt_hash(text: str) -> str:
-    return hashlib.sha256((text or "").strip().encode("utf-8")).hexdigest()[:16]
+    norm = re.sub(r"\s+", " ", (text or "").strip())
+    return hashlib.sha256(norm.encode("utf-8")).hexdigest()[:16]
 
 
 def _outbox_path(session_name: str) -> Path:
@@ -538,13 +1076,73 @@ def remember_user_prompt(session_name: str, user_text: str) -> bool:
         return False
 
 
+def launch_prompt_already_mirrored(session_name: str) -> bool:
+    """True when this session already posted its VPS launch prompt."""
+    if not session_name:
+        return False
+    try:
+        return _user_stamp_path(session_name).is_file()
+    except Exception:
+        return False
+
+
+def _user_turn_claim_path(session_name: str, user_text: str) -> Path:
+    return _session_meta_dir() / f"{session_name}.user_turn.{_user_prompt_hash(user_text)}"
+
+
+def claim_user_prompt(session_name: str, user_text: str) -> bool:
+    """Atomically claim a VPS prompt so spawn and fleet cannot both post it."""
+    clean_u = (user_text or "").strip()
+    if not session_name or not clean_u:
+        return False
+    if _user_prompt_recorded(session_name, clean_u):
+        return False
+    marker = _user_turn_claim_path(session_name, clean_u)
+    try:
+        marker.parent.mkdir(parents=True, exist_ok=True)
+        fd = os.open(str(marker), os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o644)
+        os.write(fd, b"1\n")
+        os.close(fd)
+    except FileExistsError:
+        return False
+    except Exception:
+        return False
+    remember_user_prompt(session_name, clean_u)
+    return True
+
+
+def release_user_prompt(session_name: str, user_text: str) -> None:
+    """Drop a failed claim so a later tick can post the same VPS prompt."""
+    clean_u = (user_text or "").strip()
+    if not session_name or not clean_u:
+        return
+    try:
+        _user_turn_claim_path(session_name, clean_u).unlink()
+    except Exception:
+        pass
+    ustamp = _user_stamp_path(session_name)
+    try:
+        if ustamp.is_file() and ustamp.read_text(encoding="utf-8").strip() == _user_prompt_hash(clean_u):
+            ustamp.unlink()
+    except Exception:
+        pass
+
+
 def _user_prompt_recorded(session_name: str, user_text: str) -> bool:
     clean_u = (user_text or "").strip()
     if not clean_u:
         return True
-    ustamp = _user_stamp_path(session_name)
+    if launch_prompt_already_mirrored(session_name):
+        ustamp = _user_stamp_path(session_name)
+        try:
+            stored = ustamp.read_text(encoding="utf-8").strip()
+        except Exception:
+            stored = ""
+        if stored == _user_prompt_hash(clean_u):
+            return True
+        # Different later VPS turn — fall through to hash marker.
     try:
-        return ustamp.is_file() and ustamp.read_text(encoding="utf-8").strip() == _user_prompt_hash(clean_u)
+        return _user_turn_claim_path(session_name, clean_u).is_file()
     except Exception:
         return False
 
@@ -654,12 +1252,798 @@ def _chunk_text(text: str, max_chars: int = 3600) -> List[str]:
     return chunks
 
 
+def _notify_fail(msg: str) -> None:
+    line = f"{time.strftime('%Y-%m-%dT%H:%M:%SZ', time.gmtime())} {msg}\n"
+    env = (os.environ.get("ATOOLS_LOG_DIR") or "").strip()
+    path = Path(env) / "arouter-fleet.log" if env else Path("/root/.cursor/logs/arouter-fleet.log")
+    try:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        with path.open("a", encoding="utf-8") as fp:
+            fp.write(line)
+    except Exception:
+        pass
+
+
 def _post(url: str, body: bytes, headers: Dict[str, str], timeout: float = 8.0) -> bytes:
     req = urllib.request.Request(url, data=body, method="POST")
     for k, v in headers.items():
         req.add_header(k, v)
     with urllib.request.urlopen(req, timeout=timeout) as resp:
+        raw = resp.read()
+    try:
+        data = json.loads(raw.decode("utf-8", errors="replace"))
+    except Exception:
+        return raw
+    if isinstance(data, dict) and data.get("ok") is False:
+        desc = str(data.get("description") or "telegram ok=false")
+        raise urllib.error.URLError(desc)
+    return raw
+
+
+def _telegram_message_id(raw: bytes) -> Optional[int]:
+    try:
+        data = json.loads(raw.decode("utf-8", errors="replace"))
+        mid = (data.get("result") or {}).get("message_id")
+        return int(mid) if mid else None
+    except Exception:
+        return None
+
+
+def edit_telegram_reply_markup(
+    message_id: int,
+    keyboard: Optional[List[List[Dict[str, str]]]] = None,
+    cfg: Optional[Dict[str, Any]] = None,
+) -> bool:
+    try:
+        mid = int(message_id)
+    except (TypeError, ValueError):
+        mid = 0
+    if mid <= 0:
+        return False
+    if cfg is None:
+        cfg = _load_notify_cfg()
+    token, chat_id = _telegram_creds(cfg)
+    if not token or not chat_id:
+        return False
+    url = f"https://api.telegram.org/bot{token}/editMessageReplyMarkup"
+    payload: Dict[str, Any] = {"chat_id": chat_id, "message_id": mid}
+    if keyboard:
+        payload["reply_markup"] = {"inline_keyboard": keyboard}
+    try:
+        _post(
+            url,
+            json.dumps(payload).encode("utf-8"),
+            {"Content-Type": "application/json; charset=utf-8"},
+            timeout=5.0,
+        )
+        return True
+    except Exception:
+        return False
+
+
+def delete_telegram_message(message_id: int, cfg: Optional[Dict[str, Any]] = None) -> bool:
+    try:
+        mid = int(message_id)
+    except (TypeError, ValueError):
+        return False
+    if mid <= 0:
+        return False
+    if cfg is None:
+        cfg = _load_notify_cfg()
+    token, chat_id = _telegram_creds(cfg)
+    if not token or not chat_id:
+        return False
+    url = f"https://api.telegram.org/bot{token}/deleteMessage"
+    payload = {"chat_id": chat_id, "message_id": mid}
+    try:
+        _post(url, json.dumps(payload).encode("utf-8"), {"Content-Type": "application/json; charset=utf-8"}, timeout=5.0)
+        return True
+    except Exception:
+        return False
+
+
+_MAX_TOPIC_MSG_IDS = 4000
+_MAX_TG_ATTACH_BYTES = 49 * 1024 * 1024
+_MAX_TG_ATTACH_COUNT = 8
+_MD_LINK_RE = re.compile(r"\[[^\]]*\]\(([^)]+)\)")
+_BACKTICK_RE = re.compile(r"`([^`]+)`")
+_ABS_PATH_RE = re.compile(r"(/(?:[^\s`'\"<>]+)+)")
+
+
+def _topic_msgs_path(session_name: str) -> Path:
+    return _session_meta_dir() / f"{session_name}.tg_msgs"
+
+
+def load_topic_message_records(session_name: str) -> List[Dict[str, int]]:
+    if not session_name:
+        return []
+    try:
+        data = json.loads(_topic_msgs_path(session_name).read_text(encoding="utf-8"))
+    except Exception:
+        return []
+    rows: List[Any]
+    if isinstance(data, dict) and isinstance(data.get("messages"), list):
+        rows = data["messages"]
+    elif isinstance(data, dict) and isinstance(data.get("ids"), list):
+        threads = data.get("threads") if isinstance(data.get("threads"), dict) else {}
+        rows = [{"id": item, "thread": threads.get(str(item), 0)} for item in data["ids"]]
+    elif isinstance(data, list):
+        rows = data
+    else:
+        return []
+    out: List[Dict[str, int]] = []
+    seen: Set[int] = set()
+    for item in rows:
+        if isinstance(item, dict):
+            try:
+                mid = int(item.get("id") or 0)
+                thread = int(item.get("thread") or 0)
+            except (TypeError, ValueError):
+                continue
+        else:
+            try:
+                mid = int(item)
+            except (TypeError, ValueError):
+                continue
+            thread = 0
+        if mid > 0 and mid not in seen:
+            seen.add(mid)
+            out.append({"id": mid, "thread": thread if thread > 0 else 0})
+    return out
+
+
+def load_topic_message_ids(session_name: str) -> List[int]:
+    return [row["id"] for row in load_topic_message_records(session_name)]
+
+
+def save_topic_message_records(session_name: str, rows: List[Dict[str, int]]) -> None:
+    if not session_name:
+        return
+    uniq: List[Dict[str, int]] = []
+    seen: Set[int] = set()
+    for item in rows or []:
+        try:
+            mid = int(item.get("id") or 0)
+            thread = int(item.get("thread") or 0)
+        except (TypeError, ValueError, AttributeError):
+            continue
+        if mid > 0 and mid not in seen:
+            seen.add(mid)
+            uniq.append({"id": mid, "thread": thread if thread > 0 else 0})
+    if len(uniq) > _MAX_TOPIC_MSG_IDS:
+        uniq = uniq[-_MAX_TOPIC_MSG_IDS:]
+    try:
+        path = _topic_msgs_path(session_name)
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(json.dumps({"messages": uniq}) + "\n", encoding="utf-8")
+    except Exception:
+        pass
+
+
+def save_topic_message_ids(session_name: str, ids: List[int]) -> None:
+    existing = {row["id"]: row.get("thread", 0) for row in load_topic_message_records(session_name)}
+    rows = [{"id": int(mid), "thread": int(existing.get(int(mid), 0) or 0)} for mid in ids]
+    save_topic_message_records(session_name, rows)
+
+
+def remember_topic_message(
+    session_name: str,
+    message_id: int,
+    thread_id: Optional[int] = None,
+) -> None:
+    try:
+        mid = int(message_id)
+    except (TypeError, ValueError):
+        return
+    if not session_name or mid <= 0:
+        return
+    thread = 0
+    if thread_id is not None:
+        try:
+            thread = int(thread_id)
+        except (TypeError, ValueError):
+            thread = 0
+        if thread < 0:
+            thread = 0
+    rows = load_topic_message_records(session_name)
+    for row in rows:
+        if row["id"] == mid:
+            if thread_id is not None:
+                row["thread"] = thread
+                save_topic_message_records(session_name, rows)
+            return
+    rows.append({"id": mid, "thread": thread})
+    save_topic_message_records(session_name, rows)
+
+
+def delete_telegram_messages(
+    message_ids: List[int],
+    cfg: Optional[Dict[str, Any]] = None,
+) -> int:
+    """Batch-delete Telegram messages; returns how many deletes succeeded."""
+    cleaned: List[int] = []
+    seen: Set[int] = set()
+    for item in message_ids or []:
+        try:
+            mid = int(item)
+        except (TypeError, ValueError):
+            continue
+        if mid > 0 and mid not in seen:
+            seen.add(mid)
+            cleaned.append(mid)
+    if not cleaned:
+        return 0
+    if cfg is None:
+        cfg = _load_notify_cfg()
+    token, chat_id = _telegram_creds(cfg)
+    if not token or not chat_id:
+        return 0
+    deleted = 0
+    headers = {"Content-Type": "application/json; charset=utf-8"}
+    for i in range(0, len(cleaned), 100):
+        chunk = cleaned[i : i + 100]
+        url = f"https://api.telegram.org/bot{token}/deleteMessages"
+        payload = {"chat_id": chat_id, "message_ids": chunk}
+        try:
+            _post(url, json.dumps(payload).encode("utf-8"), headers, timeout=8.0)
+            deleted += len(chunk)
+            continue
+        except Exception:
+            pass
+        for mid in chunk:
+            if delete_telegram_message(mid, cfg=cfg):
+                deleted += 1
+    return deleted
+
+
+def _topic_owned_message_ids() -> Set[int]:
+    owned: Set[int] = set()
+    meta = _session_meta_dir()
+    names: Set[str] = set()
+    if meta.is_dir():
+        for path in meta.glob("*.tg_msgs"):
+            name = path.name[: -len(".tg_msgs")]
+            if name and name not in ("arouter-fleet", "notify-test", "fleet"):
+                names.add(name)
+    for name in names:
+        try:
+            skip = int(dedicated_topic_id(name) or 0)
+        except (TypeError, ValueError):
+            skip = 0
+        if skip > 0:
+            owned.add(skip)
+        for row in load_topic_message_records(name):
+            owned.add(int(row["id"]))
+    return owned
+
+
+def clear_forum_topic_messages(
+    session_name: str,
+    extra_ids: Optional[List[int]] = None,
+    cfg: Optional[Dict[str, Any]] = None,
+) -> int:
+    """Delete tracked messages in a Forum Topic tab; keep the topic itself."""
+    if not session_name:
+        return 0
+    if cfg is None:
+        cfg = _load_notify_cfg()
+    extras: List[int] = []
+    for extra in extra_ids or []:
+        try:
+            mid = int(extra)
+        except (TypeError, ValueError):
+            continue
+        if mid > 0:
+            extras.append(mid)
+    general = session_name in ("arouter-fleet", "notify-test", "fleet")
+    if general:
+        skip_owned = _topic_owned_message_ids()
+        wipe: List[int] = []
+        seen: Set[int] = set()
+        for row in load_topic_message_records(session_name):
+            mid = int(row["id"])
+            thread = int(row.get("thread") or 0)
+            if mid in skip_owned or thread > 1:
+                continue
+            if mid not in seen:
+                seen.add(mid)
+                wipe.append(mid)
+        for row in _load_ephemeral_messages():
+            try:
+                mid = int(row.get("id") or 0)
+            except (TypeError, ValueError):
+                continue
+            if mid > 0 and mid not in skip_owned and mid not in seen:
+                seen.add(mid)
+                wipe.append(mid)
+        for mid in extras:
+            if mid not in skip_owned and mid not in seen:
+                seen.add(mid)
+                wipe.append(mid)
+        deleted = delete_telegram_messages(wipe, cfg=cfg)
+        remaining = [row for row in load_topic_message_records(session_name) if row["id"] not in seen]
+        save_topic_message_records(session_name, remaining)
+        if deleted:
+            keep_eph = []
+            wiped = set(wipe)
+            for row in _load_ephemeral_messages():
+                if int(row.get("id") or 0) not in wiped:
+                    keep_eph.append(row)
+            _save_ephemeral_messages(keep_eph)
+        return deleted
+    skip = 0
+    try:
+        skip = int(dedicated_topic_id(session_name) or 0)
+    except (TypeError, ValueError):
+        skip = 0
+    recs = load_topic_message_records(session_name)
+    have = {row["id"] for row in recs}
+    for mid in extras:
+        if mid not in have:
+            recs.append({"id": mid, "thread": skip})
+            have.add(mid)
+    wipe = [row["id"] for row in recs if row["id"] != skip]
+    deleted = delete_telegram_messages(wipe, cfg=cfg)
+    wiped = set(wipe) if deleted >= len(wipe) else set()
+    remaining = [row for row in recs if row["id"] not in wiped]
+    save_topic_message_records(session_name, remaining)
+    return deleted
+
+
+def _tg_attach_path(session_name: str) -> Path:
+    return _session_meta_dir() / f"{session_name}.tg_attach"
+
+
+def _session_cwd(session_name: str) -> str:
+    meta = _session_meta_dir() / f"{session_name}.json"
+    try:
+        data = json.loads(meta.read_text(encoding="utf-8"))
+        cwd = str((data or {}).get("cwd") or "").strip()
+        if cwd and os.path.isdir(cwd):
+            return cwd
+    except Exception:
+        pass
+    return os.getcwd()
+
+
+def _safe_attach_file(path: Path) -> Optional[Path]:
+    try:
+        resolved = path.expanduser().resolve()
+    except Exception:
+        return None
+    if not resolved.is_file() or resolved.is_symlink():
+        try:
+            if not resolved.is_file():
+                return None
+        except Exception:
+            return None
+    parts = {p.lower() for p in resolved.parts}
+    if parts & {"proc", "sys", "dev"}:
+        return None
+    try:
+        size = resolved.stat().st_size
+    except Exception:
+        return None
+    if size <= 0 or size > _MAX_TG_ATTACH_BYTES:
+        return None
+    return resolved
+
+
+def _consume_attach_sidecar(session_name: str) -> List[Path]:
+    path = _tg_attach_path(session_name)
+    if not path.is_file():
+        return []
+    try:
+        raw = path.read_text(encoding="utf-8")
+    except Exception:
+        return []
+    try:
+        path.unlink()
+    except Exception:
+        pass
+    out: List[Path] = []
+    for line in raw.splitlines():
+        line = line.strip()
+        if not line or line.startswith("#"):
+            continue
+        found = _safe_attach_file(Path(line))
+        if found:
+            out.append(found)
+    return out
+
+
+def extract_attachment_paths(text: str, cwd: Optional[str] = None) -> List[Path]:
+    """Local files mentioned in assistant text (markdown, backticks, absolute paths)."""
+    blob = str(text or "")
+    if not blob.strip():
+        return []
+    base = Path(cwd) if cwd and os.path.isdir(cwd) else Path.cwd()
+    candidates: List[str] = []
+    for match in _MD_LINK_RE.finditer(blob):
+        candidates.append(match.group(1).strip())
+    for match in _BACKTICK_RE.finditer(blob):
+        candidates.append(match.group(1).strip())
+    for match in _ABS_PATH_RE.finditer(blob):
+        candidates.append(match.group(1).strip())
+    out: List[Path] = []
+    seen: Set[str] = set()
+    for raw in candidates:
+        token = raw.split()[0] if raw else ""
+        if not token or "://" in token or token.startswith("mailto:"):
+            continue
+        token = token.strip(".,);]\"'")
+        path = Path(token)
+        if not path.is_absolute():
+            path = base / token
+        found = _safe_attach_file(path)
+        if not found:
+            continue
+        key = str(found)
+        if key in seen:
+            continue
+        seen.add(key)
+        out.append(found)
+        if len(out) >= _MAX_TG_ATTACH_COUNT:
+            break
+    return out
+
+
+def collect_turn_attachments(session_name: str, text: str) -> List[Path]:
+    files = _consume_attach_sidecar(session_name)
+    seen = {str(p) for p in files}
+    for path in extract_attachment_paths(text, cwd=_session_cwd(session_name)):
+        key = str(path)
+        if key in seen:
+            continue
+        seen.add(key)
+        files.append(path)
+        if len(files) >= _MAX_TG_ATTACH_COUNT:
+            break
+    return files[:_MAX_TG_ATTACH_COUNT]
+
+
+def _encode_multipart(
+    fields: Dict[str, str],
+    filename: str,
+    data: bytes,
+    content_type: str,
+    field: str = "document",
+) -> Tuple[bytes, str]:
+    boundary = f"----atools{os.urandom(8).hex()}"
+    chunks: List[bytes] = []
+    for name, value in fields.items():
+        chunks.append(f"--{boundary}\r\n".encode("utf-8"))
+        chunks.append(
+            f'Content-Disposition: form-data; name="{name}"\r\n\r\n'.encode("utf-8")
+        )
+        chunks.append(str(value).encode("utf-8") + b"\r\n")
+    safe_name = filename.replace('"', "_").replace("\r", "_").replace("\n", "_")
+    chunks.append(f"--{boundary}\r\n".encode("utf-8"))
+    chunks.append(
+        (
+            f'Content-Disposition: form-data; name="{field}"; filename="{safe_name}"\r\n'
+            f"Content-Type: {content_type}\r\n\r\n"
+        ).encode("utf-8")
+    )
+    chunks.append(data)
+    chunks.append(b"\r\n")
+    chunks.append(f"--{boundary}--\r\n".encode("utf-8"))
+    return b"".join(chunks), f"multipart/form-data; boundary={boundary}"
+
+
+def send_telegram_document(
+    session_name: str,
+    path: Path,
+    caption: str = "",
+    extra: Optional[Dict[str, Any]] = None,
+) -> bool:
+    cfg = _load_notify_cfg()
+    token, chat_id = _telegram_creds(cfg)
+    if not token or not chat_id:
+        return False
+    extra = extra or {}
+    mode = str(extra.get("mode") or "turn")
+    skip_topic = mode in ("system", "ps") or session_name in (
+        "arouter-fleet",
+        "notify-test",
+        "fleet",
+    )
+    if not skip_topic and not telegram_transmit_allowed(session_name):
+        return False
+    thread_id = extra.get("message_thread_id")
+    if thread_id is None and not skip_topic:
+        thread_id = get_or_create_forum_topic(session_name, cfg=cfg)
+    if not skip_topic and not thread_id:
+        return False
+    found = _safe_attach_file(Path(path))
+    if not found:
+        return False
+    try:
+        data = found.read_bytes()
+    except Exception:
+        return False
+    ctype = mimetypes.guess_type(found.name)[0] or "application/octet-stream"
+    fields: Dict[str, str] = {"chat_id": str(chat_id)}
+    if thread_id:
+        fields["message_thread_id"] = str(int(thread_id))
+    cap = str(caption or found)[:1024]
+    if cap:
+        fields["caption"] = cap
+    body, content_type = _encode_multipart(fields, found.name, data, ctype)
+    url = f"https://api.telegram.org/bot{token}/sendDocument"
+    try:
+        raw = _post(url, body, {"Content-Type": content_type}, timeout=60.0)
+    except Exception as exc:
+        _notify_fail(f"sendDocument failed session={session_name} err={exc}")
+        return False
+    mid = _telegram_message_id(raw)
+    if mid:
+        remember_topic_message(session_name, mid, thread_id=thread_id)
+    return True
+
+
+def send_telegram_documents(
+    session_name: str,
+    sha: str,
+    paths: List[Path],
+    extra: Optional[Dict[str, Any]] = None,
+) -> int:
+    sent = 0
+    extra = extra or {}
+    for path in paths:
+        resolved = _safe_attach_file(Path(path)) or Path(path)
+        cap = str(resolved)
+        if send_telegram_document(session_name, path, caption=cap, extra=extra):
+            sent += 1
+    return sent
+
+
+def _get_bytes(url: str, timeout: float = 20.0) -> bytes:
+    req = urllib.request.Request(url, method="GET")
+    with urllib.request.urlopen(req, timeout=timeout) as resp:
         return resp.read()
+
+
+def save_inbound_telegram_file(
+    file_id: str,
+    dest_name: str,
+    session_name: str,
+    cfg: Optional[Dict[str, Any]] = None,
+) -> Optional[Path]:
+    """Download a Telegram file into the session inbox; return local path."""
+    file_id = str(file_id or "").strip()
+    if not file_id:
+        return None
+    if cfg is None:
+        cfg = _load_notify_cfg()
+    token, _chat = _telegram_creds(cfg)
+    if not token:
+        return None
+    url = f"https://api.telegram.org/bot{token}/getFile"
+    headers = {"Content-Type": "application/json; charset=utf-8"}
+    try:
+        raw = _post(url, json.dumps({"file_id": file_id}).encode("utf-8"), headers, timeout=12.0)
+        data = json.loads(raw.decode("utf-8", errors="replace"))
+        file_path = str(((data.get("result") or {}).get("file_path") or "")).strip()
+    except Exception:
+        return None
+    if not file_path:
+        return None
+    safe = os.path.basename(dest_name or file_path) or "attachment"
+    safe = re.sub(r"[^A-Za-z0-9._-]+", "_", safe)[:120]
+    folder = telegram_inbound_dir()
+    try:
+        folder.mkdir(parents=True, exist_ok=True)
+        dest = folder / safe
+        if dest.exists():
+            stem, suffix = dest.stem, dest.suffix
+            dest = folder / f"{stem}_{session_name or 'general'}_{int(time.time())}{suffix}"
+        blob = _get_bytes(f"https://api.telegram.org/file/bot{token}/{file_path}")
+        dest.write_bytes(blob)
+        return dest.resolve()
+    except Exception:
+        return None
+
+
+def telegram_inbound_dir() -> Path:
+    env = (os.environ.get("ATOOLS_TG_INBOX") or "").strip()
+    if env:
+        return Path(env)
+    return Path("/home/syncer/Sync/fleet")
+
+
+def ingest_telegram_media(message: Dict[str, Any], session_name: str) -> str:
+    """Persist inbound Telegram files and return text to inject, or empty."""
+    if not isinstance(message, dict):
+        return ""
+    session = session_name or "arouter-fleet"
+    items: List[Tuple[str, str]] = []
+    doc = message.get("document")
+    if isinstance(doc, dict) and doc.get("file_id"):
+        items.append((str(doc.get("file_id")), str(doc.get("file_name") or "document")))
+    photos = message.get("photo")
+    if isinstance(photos, list) and photos:
+        best = photos[-1] if isinstance(photos[-1], dict) else {}
+        if best.get("file_id"):
+            items.append((str(best.get("file_id")), "photo.jpg"))
+    for key, default in (
+        ("video", "video.mp4"),
+        ("audio", "audio"),
+        ("voice", "voice.ogg"),
+        ("animation", "animation.gif"),
+    ):
+        blob = message.get(key)
+        if isinstance(blob, dict) and blob.get("file_id"):
+            items.append((str(blob.get("file_id")), str(blob.get("file_name") or default)))
+    if not items:
+        return ""
+    lines: List[str] = []
+    for file_id, name in items[:_MAX_TG_ATTACH_COUNT]:
+        saved = save_inbound_telegram_file(file_id, name, session)
+        if saved:
+            lines.append(str(Path(saved).resolve()))
+    if not lines:
+        return ""
+    joined = "\n".join(lines)
+    return f"[Telegram attachment]\n{joined}"
+
+
+def _ephemeral_messages_path() -> Path:
+    return _session_meta_dir() / "tg_ephemeral.json"
+
+
+def _load_ephemeral_messages() -> List[Dict[str, Any]]:
+    path = _ephemeral_messages_path()
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+    except Exception:
+        return []
+    rows = data.get("messages") if isinstance(data, dict) else data
+    if not isinstance(rows, list):
+        return []
+    out: List[Dict[str, Any]] = []
+    for row in rows:
+        if not isinstance(row, dict):
+            continue
+        try:
+            mid = int(row.get("id") or 0)
+            delete_at = float(row.get("delete_at") or 0.0)
+        except (TypeError, ValueError):
+            continue
+        if mid > 0:
+            item = {
+                "id": mid,
+                "delete_at": delete_at,
+                "kind": str(row.get("kind") or "panel"),
+            }
+            if row.get("emoji"):
+                item["emoji"] = str(row.get("emoji"))
+            out.append(item)
+    return out
+
+
+def _save_ephemeral_messages(rows: List[Dict[str, Any]]) -> None:
+    path = _ephemeral_messages_path()
+    try:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(json.dumps({"messages": rows}, indent=2) + "\n", encoding="utf-8")
+    except Exception:
+        pass
+
+
+def schedule_telegram_message_delete(
+    message_id: int,
+    delay_s: float,
+    *,
+    kind: str = "panel",
+    now: Optional[float] = None,
+) -> None:
+    try:
+        mid = int(message_id)
+    except (TypeError, ValueError):
+        return
+    if mid <= 0:
+        return
+    ts = time.time() if now is None else float(now)
+    delete_at = ts + max(0.0, float(delay_s))
+    rows = _load_ephemeral_messages()
+    found = False
+    want_kind = str(kind or "panel")
+    for row in rows:
+        if int(row.get("id") or 0) != mid:
+            continue
+        if str(row.get("kind") or "panel") != want_kind:
+            continue
+        found = True
+        prev = float(row.get("delete_at") or 0.0)
+        row["delete_at"] = delete_at if prev <= 0 else min(prev, delete_at)
+        row["kind"] = want_kind
+    if not found:
+        rows.append({"id": mid, "delete_at": delete_at, "kind": want_kind})
+    _save_ephemeral_messages(rows)
+
+
+def schedule_telegram_reaction(
+    message_id: int,
+    emoji: str = "⚡",
+    delay_s: Optional[float] = None,
+    *,
+    now: Optional[float] = None,
+) -> None:
+    try:
+        mid = int(message_id)
+    except (TypeError, ValueError):
+        return
+    if mid <= 0:
+        return
+    ts = time.time() if now is None else float(now)
+    delay = REACTION_DELAY_S if delay_s is None else float(delay_s)
+    fire_at = ts + max(0.0, delay)
+    want = str(emoji or "⚡").replace("\uFE0F", "") or "⚡"
+    rows = _load_ephemeral_messages()
+    found = False
+    for row in rows:
+        if int(row.get("id") or 0) != mid:
+            continue
+        if str(row.get("kind") or "") != "react":
+            continue
+        found = True
+        row["emoji"] = want
+        prev = float(row.get("delete_at") or 0.0)
+        if prev <= 0:
+            row["delete_at"] = fire_at
+    if not found:
+        rows.append({"id": mid, "delete_at": fire_at, "kind": "react", "emoji": want})
+    _save_ephemeral_messages(rows)
+
+
+def note_sessions_panel(message_id: int, ttl_s: Optional[float] = None, now: Optional[float] = None) -> None:
+    delay = SESSION_PANEL_TTL_S if ttl_s is None else float(ttl_s)
+    schedule_telegram_message_delete(message_id, delay, kind="panel", now=now)
+
+
+def retire_sessions_panels(delay_s: Optional[float] = None, now: Optional[float] = None) -> None:
+    delay = SESSION_PANEL_SAFETY_S if delay_s is None else float(delay_s)
+    ts = time.time() if now is None else float(now)
+    rows = _load_ephemeral_messages()
+    if not rows:
+        return
+    for row in rows:
+        if str(row.get("kind") or "panel") != "panel":
+            continue
+        prev = float(row.get("delete_at") or 0.0)
+        soon = ts + max(0.0, delay)
+        row["delete_at"] = soon if prev <= 0 else min(prev, soon)
+    _save_ephemeral_messages(rows)
+
+
+def finalize_ephemeral_messages(now: Optional[float] = None) -> List[int]:
+    ts = time.time() if now is None else float(now)
+    rows = _load_ephemeral_messages()
+    keep: List[Dict[str, Any]] = []
+    gone: List[int] = []
+    for row in rows:
+        try:
+            mid = int(row.get("id") or 0)
+            delete_at = float(row.get("delete_at") or 0.0)
+        except (TypeError, ValueError):
+            continue
+        if mid <= 0:
+            continue
+        if delete_at > 0 and ts >= delete_at:
+            kind = str(row.get("kind") or "panel")
+            try:
+                if kind == "react":
+                    react_to_message(mid, emoji=str(row.get("emoji") or "⚡"))
+                else:
+                    delete_telegram_message(mid)
+            except Exception:
+                pass
+            gone.append(mid)
+        else:
+            keep.append(row)
+    _save_ephemeral_messages(keep)
+    return gone
 
 
 def _git_dirty_count(cwd: Optional[str] = None) -> int:
@@ -682,7 +2066,13 @@ def _git_dirty_count(cwd: Optional[str] = None) -> int:
         return 0
 
 
-def get_or_create_forum_topic(session_name: str, cfg: Optional[Dict[str, Any]] = None) -> Optional[int]:
+def get_or_create_forum_topic(
+    session_name: str,
+    cfg: Optional[Dict[str, Any]] = None,
+    *,
+    icon: str = "⏳",
+    suffix: str = "vibing",
+) -> Optional[int]:
     if not session_name or session_name in ("arouter-fleet", "notify-test", "fleet"):
         return None
     if not telegram_transmit_allowed(session_name):
@@ -730,11 +2120,14 @@ def get_or_create_forum_topic(session_name: str, cfg: Optional[Dict[str, Any]] =
         return None
 
     url = f"https://api.telegram.org/bot{token}/createForumTopic"
-    payload = {
+    payload: Dict[str, Any] = {
         "chat_id": chat_id,
-        "name": f"⏳ {session_name}"[:120],
-        "icon_color": 9367192,
+        "name": forum_topic_title(session_name, icon, suffix),
+        "icon_color": _FORUM_ICON_COLOR_GREEN,
     }
+    custom = _forum_icon_custom_emoji_id(icon, cfg)
+    if custom:
+        payload["icon_custom_emoji_id"] = custom
     try:
         raw = _post(url, json.dumps(payload).encode("utf-8"), {"Content-Type": "application/json; charset=utf-8"})
         data = json.loads(raw.decode("utf-8", errors="replace"))
@@ -755,8 +2148,52 @@ def get_or_create_forum_topic(session_name: str, cfg: Optional[Dict[str, Any]] =
     return None
 
 
-def update_forum_topic_status(session_name: str, icon: str = "🟢", suffix: str = "", cfg: Optional[Dict[str, Any]] = None) -> bool:
-    """Update the Forum Topic tab title to reflect live state (⏳ working, 🟢 ready, 🏁 finished)."""
+def announce_session_started(
+    session_name: str,
+    prompt: str = "",
+    *,
+    origin: str = "",
+    resumed_from: str = "",
+) -> bool:
+    """Create the Forum Topic and post the VPS launch prompt as soon as arouter spawns."""
+    if not session_name or session_name in ("arouter-fleet", "notify-test", "fleet"):
+        return False
+    if not telegram_transmit_allowed(session_name):
+        return False
+    rf = str(resumed_from or "").strip()
+    if rf:
+        try:
+            bind_resumed_topic(session_name, rf)
+        except Exception:
+            pass
+    origin_s = str(origin or "").strip().lower() or get_session_origin(session_name)
+    if origin_s:
+        set_session_origin(session_name, origin_s)
+    clean = str(prompt or "").strip()
+    tg_origin = origin_s == "telegram"
+    if clean and not rf:
+        icon, suffix = launch_forum_icon_and_suffix(origin_s)
+        source = "phone" if tg_origin else "vps"
+    else:
+        icon, suffix = ("⏳", "vibing")
+        source = "vps"
+    tid = get_or_create_forum_topic(session_name, icon=icon, suffix=suffix)
+    if not tid:
+        _notify_fail(f"announce_session_started no forum thread session={session_name}")
+        return False
+    if rf:
+        return True
+    if not clean:
+        return True
+    return bool(
+        mirror_user_turn_if_needed(
+            session_name, clean, set_status=False, source=source, launch=True
+        )
+    )
+
+
+def update_forum_topic_status(session_name: str, icon: str = "✅", suffix: str = "", cfg: Optional[Dict[str, Any]] = None) -> bool:
+    """Update Forum Topic title (text only) and chip (sticker emoji)."""
     thread_id = dedicated_topic_id(session_name)
     if not thread_id:
         tpath = _topic_path(session_name)
@@ -773,19 +2210,42 @@ def update_forum_topic_status(session_name: str, icon: str = "🟢", suffix: str
     token, chat_id = _telegram_creds(cfg)
     if not token or not chat_id:
         return False
-    label = f"{icon} {session_name}" + (f" · {suffix}" if suffix else "")
+    label = forum_topic_title(session_name, icon, suffix)
     url = f"https://api.telegram.org/bot{token}/editForumTopic"
-    payload = {"chat_id": chat_id, "message_thread_id": thread_id, "name": label[:120]}
-    try:
-        _post(url, json.dumps(payload).encode("utf-8"), {"Content-Type": "application/json; charset=utf-8"}, timeout=5.0)
+    payload: Dict[str, Any] = {
+        "chat_id": chat_id,
+        "message_thread_id": thread_id,
+        "name": label[:120],
+    }
+    custom = _forum_icon_custom_emoji_id(icon, cfg)
+    if custom:
+        payload["icon_custom_emoji_id"] = custom
+
+    def _record_state() -> None:
         rec = get_topic_record(session_name) or {}
         state = rec.get("state") or "working"
-        if icon == "🟢":
+        if icon in ("✅", "🟢"):
             state = "ready"
-        elif icon in ("⏳", "💭", "✍️", "🖥", "🔐") and state in ("closed", "purged", None, ""):
+        elif icon in ("⏳", "⚡️", "🧠", "✍️", "💻", "🔐", "💡", "👤", "📱", "🔄", "💭", "🖥", "🚀"):
             state = "working"
+        elif icon in ("🏁", "‼️", "❗️", "🚨", "⚠️", "🛑", "🏴‍☠️"):
+            state = "closed" if state != "purged" else state
         upsert_topic_record(session_name, thread_id=thread_id, last_active_at=time.time(), state=state)
+
+    try:
+        _post(url, json.dumps(payload).encode("utf-8"), {"Content-Type": "application/json; charset=utf-8"}, timeout=5.0)
+        _record_state()
         return True
+    except urllib.error.HTTPError as exc:
+        # Same title already set — still sync local registry.
+        try:
+            err_body = exc.read().decode("utf-8", "replace")
+        except Exception:
+            err_body = ""
+        if exc.code == 400 and "TOPIC_NOT_MODIFIED" in err_body:
+            _record_state()
+            return True
+        return False
     except Exception:
         return False
 
@@ -807,32 +2267,102 @@ def send_chat_action(session_name: str, action: str = "typing", cfg: Optional[Di
     }
     url = f"https://api.telegram.org/bot{token}/sendChatAction"
     try:
-        _post(url, json.dumps(payload).encode("utf-8"), {"Content-Type": "application/json; charset=utf-8"}, timeout=4.0)
+        # Keep short: fleet may refresh typing every ~4s while busy.
+        _post(url, json.dumps(payload).encode("utf-8"), {"Content-Type": "application/json; charset=utf-8"}, timeout=2.0)
         return True
     except Exception:
         return False
 
 
+# Telegram only accepts this closed reaction set. ⚡ must be U+26A1 (no VS16).
+_REACTION_EMOJI = ("⚡", "🔥", "👍", "👀", "❤", "🎉")
+
+
 def react_to_message(message_id: int, emoji: str = "⚡", cfg: Optional[Dict[str, Any]] = None) -> bool:
-    """Place a native emoji reaction on a user's Telegram message instead of a noisy confirmation bubble."""
-    if not message_id:
+    """Place a native emoji reaction on an incoming prompt (user / VPS / phone)."""
+    try:
+        mid = int(message_id)
+    except (TypeError, ValueError):
+        mid = 0
+    if mid <= 0:
         return False
     if cfg is None:
         cfg = _load_notify_cfg()
     token, chat_id = _telegram_creds(cfg)
     if not token or not chat_id:
         return False
-    url = f"https://api.telegram.org/bot{token}/setMessageReaction"
+    wanted = str(emoji or "⚡").replace("\uFE0F", "")
+    tried: List[str] = []
+    for cand in (wanted, *_REACTION_EMOJI):
+        if not cand or cand in tried:
+            continue
+        tried.append(cand)
+        url = f"https://api.telegram.org/bot{token}/setMessageReaction"
+        payload = {
+            "chat_id": chat_id,
+            "message_id": mid,
+            "reaction": [{"type": "emoji", "emoji": cand}],
+        }
+        try:
+            _post(
+                url,
+                json.dumps(payload).encode("utf-8"),
+                {"Content-Type": "application/json; charset=utf-8"},
+                timeout=5.0,
+            )
+            return True
+        except Exception:
+            continue
+    return False
+
+
+def pin_telegram_message(message_id: int, cfg: Optional[Dict[str, Any]] = None) -> bool:
+    """Pin an incoming prompt in its Forum Topic (disable_notification to skip pin spam)."""
+    try:
+        mid = int(message_id)
+    except (TypeError, ValueError):
+        mid = 0
+    if mid <= 0:
+        return False
+    if cfg is None:
+        cfg = _load_notify_cfg()
+    token, chat_id = _telegram_creds(cfg)
+    if not token or not chat_id:
+        return False
+    url = f"https://api.telegram.org/bot{token}/pinChatMessage"
     payload = {
         "chat_id": chat_id,
-        "message_id": int(message_id),
-        "reaction": [{"type": "emoji", "emoji": emoji}],
+        "message_id": mid,
+        "disable_notification": True,
     }
     try:
-        _post(url, json.dumps(payload).encode("utf-8"), {"Content-Type": "application/json; charset=utf-8"}, timeout=5.0)
+        _post(
+            url,
+            json.dumps(payload).encode("utf-8"),
+            {"Content-Type": "application/json; charset=utf-8"},
+            timeout=5.0,
+        )
         return True
     except Exception:
         return False
+
+
+def acknowledge_incoming_message(
+    message_id: int,
+    emoji: str = "⚡",
+    cfg: Optional[Dict[str, Any]] = None,
+) -> bool:
+    """Pin now; react after REACTION_DELAY_S so the ack doesn't land instantly."""
+    del cfg
+    try:
+        mid = int(message_id)
+    except (TypeError, ValueError):
+        mid = 0
+    if mid <= 0:
+        return False
+    pin_telegram_message(mid)
+    schedule_telegram_reaction(mid, emoji=emoji)
+    return True
 
 
 def close_forum_topic(session_name: str, icon: str = "🏁", cfg: Optional[Dict[str, Any]] = None) -> bool:
@@ -871,8 +2401,8 @@ def close_forum_topic(session_name: str, icon: str = "🏁", cfg: Optional[Dict[
 
 def reopen_forum_topic(
     session_name: str,
-    icon: str = "⏳",
-    suffix: str = "Processing",
+    icon: str = "🔄",
+    suffix: str = "Reopened",
     cfg: Optional[Dict[str, Any]] = None,
 ) -> bool:
     if not telegram_transmit_allowed(session_name):
@@ -994,6 +2524,39 @@ def purge_deep_level_topics(cfg: Optional[Dict[str, Any]] = None) -> List[str]:
     return purged
 
 
+def _exit_code_int(rec: Optional[Dict[str, Any]]) -> Optional[int]:
+    raw = (rec or {}).get("exit_code")
+    try:
+        if raw is None or raw == "":
+            return None
+        return int(raw)
+    except (TypeError, ValueError):
+        return None
+
+
+def topic_tab_icon_suffix(
+    rec: Optional[Dict[str, Any]] = None,
+    *,
+    keep: Optional[bool] = None,
+) -> Tuple[str, str]:
+    """Chip + tab suffix. Starred topics are ⭐️ starred — Hijacked/Finished drop off."""
+    rec = rec or {}
+    state = str(rec.get("state") or "closed")
+    kept = bool(rec.get("keep") if keep is None else keep)
+    code = _exit_code_int(rec)
+    if state == "working":
+        icon, base = "⏳", "vibing"
+    elif state == "ready":
+        icon, base = "✅", "ready"
+    elif code in (124, 137):
+        icon, base = "🏴‍☠️", "Hijacked"
+    else:
+        icon, base = "🏁", "Finished"
+    if kept:
+        return "⭐️", "starred"
+    return icon, base
+
+
 def set_topic_keep(
     session_name: str,
     keep: Optional[bool] = None,
@@ -1008,6 +2571,20 @@ def set_topic_keep(
             thread_id = None
     if rec is None and not thread_id:
         return False
+    if str((rec or {}).get("state") or "") == "letting_go":
+        cancel_let_go_autoclose(session_name)
+        rec = get_topic_record(session_name) or rec
+    if rec is not None and _exit_code_int(rec) is None:
+        try:
+            from router.process import read_exit_code
+
+            code = read_exit_code(session_name)
+        except Exception:
+            code = None
+        if code is not None:
+            upsert_topic_record(session_name, exit_code=code)
+            rec = dict(rec)
+            rec["exit_code"] = code
     current = bool((rec or {}).get("keep"))
     new_keep = (not current) if keep is None else bool(keep)
     names = _aliases_for_thread(thread_id) if thread_id else [session_name]
@@ -1019,19 +2596,7 @@ def set_topic_keep(
             fields["thread_id"] = thread_id
         upsert_topic_record(name, **fields)
     rec = get_topic_record(session_name) or {}
-    state = rec.get("state") or "closed"
-    if new_keep:
-        suffix = "📌 saved"
-        icon = "📌"
-        if state == "working":
-            icon = "⏳"
-        elif state == "ready":
-            icon = "🟢"
-        elif state == "closed":
-            icon = "🏁"
-    else:
-        suffix = "ready" if state == "ready" else ("Processing" if state == "working" else "")
-        icon = "🟢" if state == "ready" else ("⏳" if state == "working" else "🏁")
+    icon, suffix = topic_tab_icon_suffix(rec, keep=new_keep)
     update_forum_topic_status(session_name, icon=icon, suffix=suffix, cfg=cfg)
     return True
 
@@ -1147,11 +2712,313 @@ def build_purged_topic_keyboard(session_name: str, sha: str = "-") -> List[List[
     sha_s = sha or "-"
     return [
         [
-            {"text": "▶️ Reopen", "callback_data": f"reopen:{session_name}:{sha_s}"[:64]},
-            {"text": "📜 See Log", "callback_data": f"log:{session_name}:{sha_s}"[:64]},
-            {"text": "📋 All Sessions", "callback_data": "sessions:all"},
+            {"text": "▶️ reopen", "callback_data": f"reopen:{session_name}:{sha_s}"[:64]},
+            {"text": "📜 see log", "callback_data": f"log:{session_name}:{sha_s}"[:64]},
+            {"text": "📋 all sessions", "callback_data": "sessions:all"},
         ]
     ]
+
+
+def build_kill_autoclose_keyboard(session_name: str, sha: str = "-") -> List[List[Dict[str, str]]]:
+    sha_s = sha or "-"
+    return [[{"text": "▶️ reopen", "callback_data": f"reopen:{session_name}:{sha_s}"[:64]}]]
+
+
+def build_let_go_autoclose_keyboard(session_name: str) -> List[List[Dict[str, str]]]:
+    return [[{"text": "✋ abort", "callback_data": f"abort:{session_name}"[:64]}]]
+
+
+def session_user_and_ready_excerpts(session_name: str) -> Tuple[str, str]:
+    user = ""
+    ready = ""
+    try:
+        from sessions.reader import get_session_turn_telemetry
+
+        tel = get_session_turn_telemetry(session_name) or {}
+        user = str(tel.get("last_user_msg") or "").strip()
+        if str(tel.get("last_role") or "").strip() == "assistant":
+            ready = _strip_legacy_turn_chrome(str(tel.get("last_msg") or "")).strip()
+    except Exception:
+        tel = {}
+    if not user:
+        try:
+            from router.process import load_session_metadata
+
+            meta = load_session_metadata(session_name) or {}
+            user = str(meta.get("prompt") or meta.get("followup") or "").strip()
+        except Exception:
+            pass
+    return user, ready
+
+
+_WRAP_QUOTES_RE = re.compile(
+    r"^[\s]*[\"“”«»„‟](.+?)[\"“”«»„‟][\s]*$",
+    re.S,
+)
+
+
+def _strip_wrapping_quotes(text: str) -> str:
+    raw = (text or "").strip()
+    if not raw:
+        return ""
+    m = _WRAP_QUOTES_RE.match(raw)
+    return (m.group(1).strip() if m else raw).strip()
+
+
+def _md_quote_block(text: str) -> str:
+    lines = (text or "—").splitlines() or ["—"]
+    return "\n".join(f"> {ln}" if ln.strip() else ">" for ln in lines)
+
+
+def format_kill_autoclose_card() -> str:
+    secs = int(KILL_AUTOCLOSE_S)
+    return (
+        f"⏱ **Auto-close in {secs}s**\n"
+        "This topic will be deleted unless you reopen it."
+    )
+
+
+def format_let_go_autoclose_card() -> str:
+    secs = int(KILL_AUTOCLOSE_S)
+    return (
+        f"💨 **Letting go in {secs}s**\n"
+        "This topic will be removed unless you abort."
+    )
+
+
+def format_killed_topic_closed_card(
+    session_name: str,
+    user: str = "",
+    ready: str = "",
+) -> str:
+    shown = display_session_label(session_name)
+    user_bit = _strip_wrapping_quotes(_excerpt(user, limit=800)) if user else ""
+    ready_bit = _excerpt(strip_tui_chrome_lines(ready or ""), limit=1200) if ready else ""
+    if not ready_bit and ready:
+        ready_bit = _excerpt(ready, limit=1200)
+    parts = [
+        f"`{shown}` • removed after kill 🪦",
+        "",
+        "👤 last request",
+        _md_quote_block(user_bit or "—"),
+        "",
+        "✅ last ready",
+        _md_quote_block(ready_bit or "—"),
+    ]
+    return "\n".join(parts).strip()
+
+
+def format_let_go_topic_closed_card(
+    session_name: str,
+    user: str = "",
+    ready: str = "",
+) -> str:
+    shown = display_session_label(session_name)
+    user_bit = _strip_wrapping_quotes(_excerpt(user, limit=800)) if user else ""
+    ready_bit = _excerpt(strip_tui_chrome_lines(ready or ""), limit=1200) if ready else ""
+    if not ready_bit and ready:
+        ready_bit = _excerpt(ready, limit=1200)
+    parts = [
+        f"`{shown}` • let go 💨",
+        "",
+        "👤 last request",
+        _md_quote_block(user_bit or "—"),
+        "",
+        "✅ last ready",
+        _md_quote_block(ready_bit or "—"),
+    ]
+    return "\n".join(parts).strip()
+
+
+def begin_telegram_kill(session_name: str, sha: str = "-") -> bool:
+    """Rename to Killed, post a 5s auto-close warning in-topic, and skip Finished."""
+    if not session_name:
+        return False
+    mark_session_killed(session_name)
+    sha_s = str(sha or "-")
+    if sha_s in ("", "-"):
+        try:
+            from sessions.reader import get_session_turn_telemetry
+
+            tel = get_session_turn_telemetry(session_name) or {}
+            sha_s = str(tel.get("sha") or "-")
+        except Exception:
+            sha_s = "-"
+    upsert_topic_record(
+        session_name,
+        state="killed",
+        close_kind="kill",
+        kill_close_at=time.time() + KILL_AUTOCLOSE_S,
+        closed_at=time.time(),
+        last_active_at=time.time(),
+    )
+    update_forum_topic_status(session_name, icon="‼️", suffix="Killed")
+    upsert_topic_record(
+        session_name,
+        state="killed",
+        close_kind="kill",
+        kill_close_at=time.time() + KILL_AUTOCLOSE_S,
+    )
+    shown = display_session_label(session_name)
+    return bool(
+        send_telegram(
+            session_name,
+            sha_s,
+            format_kill_autoclose_card(),
+            extra={
+                "mode": "status",
+                "footer": f"Killed ‼️ · {shown}",
+                "keyboard": build_kill_autoclose_keyboard(session_name, sha_s),
+            },
+        )
+    )
+
+
+def cancel_kill_autoclose(session_name: str) -> None:
+    clear_session_killed(session_name)
+    upsert_topic_record(
+        session_name,
+        state="working",
+        close_kind=None,
+        kill_close_at=None,
+        closed_at=None,
+        last_active_at=time.time(),
+    )
+
+
+def cancel_let_go_autoclose(session_name: str) -> None:
+    rec = get_topic_record(session_name) or {}
+    prev = str(rec.get("resume_state") or "closed")
+    if prev in _AUTOCLOSE_PENDING_STATES:
+        prev = "closed"
+    upsert_topic_record(
+        session_name,
+        state=prev,
+        close_kind=None,
+        kill_close_at=None,
+        last_active_at=time.time(),
+    )
+
+
+def begin_telegram_let_go(session_name: str, sha: str = "-") -> bool:
+    """5s abort window, then delete the Forum Topic and recap in General."""
+    if not session_name:
+        return False
+    rec = get_topic_record(session_name) or {}
+    prev = str(rec.get("state") or "closed")
+    if prev in _AUTOCLOSE_PENDING_STATES:
+        prev = str(rec.get("resume_state") or "closed")
+        if prev in _AUTOCLOSE_PENDING_STATES:
+            prev = "closed"
+    sha_s = str(sha or rec.get("sha") or "-")
+    if sha_s in ("", "-"):
+        try:
+            from sessions.reader import get_session_turn_telemetry
+
+            tel = get_session_turn_telemetry(session_name) or {}
+            sha_s = str(tel.get("sha") or "-")
+        except Exception:
+            sha_s = "-"
+    upsert_topic_record(
+        session_name,
+        state="letting_go",
+        close_kind="letgo",
+        resume_state=prev,
+        kill_close_at=time.time() + KILL_AUTOCLOSE_S,
+        last_active_at=time.time(),
+        sha=sha_s if sha_s not in ("", "-") else rec.get("sha") or "",
+    )
+    shown = display_session_label(session_name)
+    return bool(
+        send_telegram(
+            session_name,
+            sha_s,
+            format_let_go_autoclose_card(),
+            extra={
+                "mode": "status",
+                "footer": f"Letting go 💨 · {shown}",
+                "keyboard": build_let_go_autoclose_keyboard(session_name),
+            },
+        )
+    )
+
+
+def notify_topic_closed_from_kill(
+    session_name: str,
+    sha: str = "-",
+) -> bool:
+    """General card after a killed topic is deleted: last user + last ready + reopen."""
+    user, ready = session_user_and_ready_excerpts(session_name)
+    sha_s = str(sha or "-")
+    return bool(
+        send_telegram(
+            "arouter-fleet",
+            sha_s,
+            format_killed_topic_closed_card(session_name, user=user, ready=ready),
+            extra={
+                "mode": "system",
+                "keyboard": build_purged_topic_keyboard(session_name, sha_s),
+            },
+        )
+    )
+
+
+def notify_topic_closed_from_let_go(
+    session_name: str,
+    sha: str = "-",
+) -> bool:
+    """General card after a let-go topic is deleted: last user + last ready + reopen."""
+    user, ready = session_user_and_ready_excerpts(session_name)
+    sha_s = str(sha or "-")
+    return bool(
+        send_telegram(
+            "arouter-fleet",
+            sha_s,
+            format_let_go_topic_closed_card(session_name, user=user, ready=ready),
+            extra={
+                "mode": "system",
+                "keyboard": build_purged_topic_keyboard(session_name, sha_s),
+            },
+        )
+    )
+
+
+def finalize_killed_topics(now: Optional[float] = None) -> List[str]:
+    """Delete kill/let-go topics whose abort window elapsed; card General after delete."""
+    ts = time.time() if now is None else float(now)
+    deleted: List[str] = []
+    data = load_topics_registry()
+    topics = data.get("topics") or {}
+    for name, rec in list(topics.items()):
+        if not isinstance(rec, dict):
+            continue
+        session = str(rec.get("session") or name)
+        state = str(rec.get("state") or "")
+        kind = str(rec.get("close_kind") or "")
+        if state not in _AUTOCLOSE_PENDING_STATES and kind not in ("kill", "letgo"):
+            continue
+        try:
+            close_at = float(rec.get("kill_close_at") or 0.0)
+        except (TypeError, ValueError):
+            close_at = 0.0
+        if close_at <= 0 or ts < close_at:
+            continue
+        sha = str(rec.get("sha") or "-")
+        ok = False
+        try:
+            ok = bool(delete_forum_topic(session))
+        except Exception:
+            ok = False
+        if ok:
+            try:
+                if state == "letting_go" or kind == "letgo":
+                    notify_topic_closed_from_let_go(session, sha=sha)
+                else:
+                    notify_topic_closed_from_kill(session, sha=sha)
+            except Exception:
+                pass
+            deleted.append(session)
+    return deleted
 
 
 def notify_topic_purged(
@@ -1165,7 +3032,10 @@ def notify_topic_purged(
     hours = max(0.0, float(inactive_seconds or 0.0)) / 3600.0
     sha_s = str(sha or "-")
     sha_bit = f" · `{sha_s[:8]}`" if sha_s and sha_s not in ("-", "") else ""
-    text = f"🧹 Deleted inactive topic `{session_name}`{sha_bit} (idle {hours:.1f}h)."
+    text = (
+        f"🧹 Deleted inactive topic `{display_session_label(session_name)}`"
+        f"{sha_bit} (idle {hours:.1f}h)."
+    )
     return send_telegram(
         "arouter-fleet",
         sha_s or "-",
@@ -1177,6 +3047,21 @@ def notify_topic_purged(
     )
 
 
+def build_ready_options_menu(
+    session_name: str,
+    sha: str = "-",
+) -> List[List[Dict[str, str]]]:
+    sha_s = str(sha or "-")
+    return [
+        [
+            {"text": "log", "callback_data": f"log:{session_name}:{sha_s}"[:64]},
+            {"text": "tools", "callback_data": f"tools:{session_name}:{sha_s}"[:64]},
+            {"text": "kill", "callback_data": f"kill:{session_name}"},
+            {"text": "star", "callback_data": f"star:{session_name}"},
+        ]
+    ]
+
+
 def build_context_keyboard(
     session_name: str,
     sha: str,
@@ -1185,46 +3070,34 @@ def build_context_keyboard(
 ) -> List[List[Dict[str, str]]]:
     if mode in ("system", "none", "status", "user_turn") or session_name == "arouter-fleet":
         if mode == "ps":
-            return [[{"text": "🔄 Refresh /ps", "callback_data": "ps:refresh"}]]
+            return [[{"text": "🔄 refresh", "callback_data": "sessions:all"}]]
         return []
 
     sha_s = str(sha or "-")
-    if telemetry is None and mode == "turn":
+    if mode == "spawn":
+        return [[{"text": "🛑 kill", "callback_data": f"kill:{session_name}"}]]
+
+    if mode == "finished":
         return [
             [
-                {"text": "diff", "callback_data": f"diff:{session_name}:{sha_s}"},
-                {"text": "tools", "callback_data": f"tools:{session_name}:{sha_s}"},
-                {"text": "kill", "callback_data": f"kill:{session_name}"},
+                {"text": "starred ⭐️", "callback_data": f"star:{session_name}"},
+                {
+                    "text": "options",
+                    "callback_data": f"opts:{session_name}:{sha_s}"[:64],
+                },
+                {"text": "let go 💨", "callback_data": f"letgo:{session_name}"},
             ]
         ]
 
-    tel = telemetry or {}
-    cwd = tel.get("cwd") or "/root/atools"
-    dirty = tel.get("dirty_files")
-    if dirty is None:
-        dirty = _git_dirty_count(cwd)
-    tools = tel.get("recent_tools") or []
-    row: List[Dict[str, str]] = []
-
-    if mode == "spawn":
-        row.append({"text": "📺 Screen", "callback_data": f"screen:{session_name}:{sha_s}"})
-        row.append({"text": "🛑 Kill", "callback_data": f"kill:{session_name}"})
-        return [row]
-
-    if dirty and int(dirty) > 0:
-        row.append({"text": f"📊 Diff ({dirty})", "callback_data": f"diff:{session_name}:{sha_s}"})
-    if tools:
-        row.append({"text": f"🛠 Tools ({len(tools)})", "callback_data": f"tools:{session_name}:{sha_s}"})
-
-    if mode == "finished":
-        row.append({"text": "📜 Log", "callback_data": f"screen:{session_name}:{sha_s}"})
-        row.append({"text": "📌 Keep", "callback_data": f"keep:{session_name}"})
-        row.append({"text": "🗑 Delete", "callback_data": f"deltopic:{session_name}"})
-        return [row] if row else []
-
-    row.append({"text": "📺 Screen", "callback_data": f"screen:{session_name}:{sha_s}"})
-    row.append({"text": "🛑 Kill", "callback_data": f"kill:{session_name}"})
-    return [row]
+    del telemetry
+    return [
+        [
+            {
+                "text": "options",
+                "callback_data": f"opts:{session_name}:{sha_s}"[:64],
+            }
+        ]
+    ]
 
 
 def format_telegram_header(session_name: str, sha: str, mode: str = "turn", in_topic: bool = False) -> str:
@@ -1237,16 +3110,17 @@ def format_turn_message_first(
     status_footer: str,
     header: str = "",
 ) -> str:
-    """Place the actual message/answer FIRST, followed by the compact status footer at the bottom."""
+    """Message body with optional header (above) and/or compact status footer (below)."""
     core = _strip_legacy_turn_chrome(answer_text or "")
     footer = (status_footer or "").strip()
+    head = (header or "").strip()
     parts: List[str] = []
-    if header:
-        parts.append(header)
+    if head:
+        parts.append(f"{head}\n──────")
     if core:
         parts.append(core)
     if footer:
-        parts.append(f"────────────────────\n{footer}")
+        parts.append(f"──────\n{footer}")
     return "\n\n".join(parts).strip()
 
 
@@ -1295,7 +3169,7 @@ _TOOL_PAYLOAD_RE = re.compile(
     re.I,
 )
 _READY_FOOTER_LINE_RE = re.compile(
-    r"^🟢\s*Ready\b.*·",
+    r"^(?:🟢|✅)\s*Ready\b.*·",
     re.I,
 )
 
@@ -1337,12 +3211,15 @@ def strip_tui_chrome_lines(text: str) -> str:
 
 
 def is_usable_turn_text(text: str) -> bool:
-    """False for empty, tool-diff chrome (▎), Ready-footer echoes, or TUI noise."""
+    """False only for empty leftovers after TUI chrome is stripped.
+
+    Length is not a signal: ``2``, ``ok``, and ``**2026.**`` are real answers.
+    Carets, HUD, tool dumps, and Ready-footer echoes are dropped first.
+    """
     body = strip_tui_chrome_lines(text)
-    if not body or _READY_FOOTER_LINE_RE.match(body.splitlines()[0].strip()):
+    if not body:
         return False
-    alnum = re.sub(r"[^0-9A-Za-z\u00c0-\u024f]+", "", body)
-    return len(alnum) >= 8
+    return not bool(_READY_FOOTER_LINE_RE.match(body.splitlines()[0].strip()))
 
 
 def _strip_legacy_turn_chrome(text: str) -> str:
@@ -1413,6 +3290,16 @@ def markdown_to_telegram_html(text: str) -> str:
         lambda m: stash(f"<i>{_html_esc(m.group(1))}</i>"),
         s,
     )
+
+    def blockquote_sub(match: re.Match[str]) -> str:
+        inner_lines = [
+            re.sub(r"^>\s?", "", ln) for ln in match.group(0).rstrip("\n").splitlines()
+        ]
+        inner = "\n".join(inner_lines)
+        tag = "blockquote expandable" if len(inner) > 280 else "blockquote"
+        return stash(f"<{tag}>{_html_esc(inner)}</{tag.split()[0]}>")
+
+    s = re.sub(r"(?:^>\s?.*(?:\n|$))+", blockquote_sub, s, flags=re.M)
     s = _html_esc(s)
     for i, frag in enumerate(saved):
         s = s.replace(f"\x00PH{i}\x00", frag)
@@ -1505,9 +3392,11 @@ def send_telegram(
     if thread_id is None and not skip_topic:
         thread_id = get_or_create_forum_topic(session_name, cfg=cfg)
     if not skip_topic and not thread_id:
+        _notify_fail(f"send_telegram no forum thread session={session_name}")
         return False
 
     footer = str(extra.get("footer") or "").strip()
+    header = str(extra.get("header") or "").strip()
     body_text = _strip_legacy_turn_chrome(text or "")
     chunks = _chunk_text(body_text, max_chars=3600)
     keyboard = extra.get("keyboard")
@@ -1518,11 +3407,16 @@ def send_telegram(
     url = f"https://api.telegram.org/bot{token}/sendMessage"
     headers = {"Content-Type": "application/json; charset=utf-8"}
     ok = False
+    last_mid: Optional[int] = None
     for idx, chunk in enumerate(chunks):
         is_last = idx == len(chunks) - 1
-        plain = chunk
-        if is_last and footer:
-            plain = format_turn_message_first(chunk, footer, header="")
+        use_header = header if idx == 0 else ""
+        use_footer = footer if is_last else ""
+        plain = (
+            format_turn_message_first(chunk, use_footer, header=use_header)
+            if (use_header or use_footer)
+            else chunk
+        )
         html_body = markdown_to_telegram_html(plain)
         use_html = bool(html_body) and _utf16_len(html_body) <= 4096
         if forced_parse and forced_parse != "HTML":
@@ -1548,21 +3442,46 @@ def send_telegram(
         if send_mode:
             payload["parse_mode"] = send_mode
         try:
-            _post(url, json.dumps(payload).encode("utf-8"), headers)
+            raw = _post(url, json.dumps(payload).encode("utf-8"), headers)
             ok = True
-        except urllib.error.HTTPError:
-            if send_mode:
-                payload.pop("parse_mode", None)
-                payload["text"] = plain
+            mid = _telegram_message_id(raw)
+            if mid:
+                last_mid = mid
+                remember_topic_message(session_name, mid, thread_id=thread_id)
+        except (urllib.error.HTTPError, urllib.error.URLError, TimeoutError, OSError, ValueError) as exc:
+            # Telegram often returns HTTP 200 + ok:false (URLError from _post),
+            # not HTTP 400. Retry plain text without HTML/keyboard or Ready is lost.
+            err = str(getattr(exc, "reason", "") or exc)
+            err_body = ""
+            if isinstance(exc, urllib.error.HTTPError):
                 try:
-                    _post(url, json.dumps(payload).encode("utf-8"), headers)
-                    ok = True
-                    continue
-                except (urllib.error.URLError, urllib.error.HTTPError, TimeoutError, OSError, ValueError):
-                    return False
-            return False
-        except (urllib.error.URLError, TimeoutError, OSError, ValueError):
-            return False
+                    err_body = exc.read().decode("utf-8", "replace") if exc.fp else ""
+                except Exception:
+                    err_body = ""
+            payload.pop("parse_mode", None)
+            payload.pop("reply_markup", None)
+            payload["text"] = plain
+            try:
+                raw = _post(url, json.dumps(payload).encode("utf-8"), headers)
+                ok = True
+                mid = _telegram_message_id(raw)
+                if mid:
+                    last_mid = mid
+                    remember_topic_message(session_name, mid, thread_id=thread_id)
+                continue
+            except (urllib.error.URLError, urllib.error.HTTPError, TimeoutError, OSError, ValueError) as exc2:
+                _notify_fail(
+                    f"sendMessage failed session={session_name} thread={thread_id} "
+                    f"err={err} body={err_body[:180]!r} retry={exc2}"
+                )
+                return False
+    if last_mid and mode == "user_turn":
+        try:
+            acknowledge_incoming_message(last_mid, emoji="⚡", cfg=cfg)
+        except Exception:
+            pass
+    if last_mid:
+        return last_mid
     return ok
 
 
@@ -1571,8 +3490,11 @@ def mirror_user_turn_if_needed(
     user_text: str,
     sha: str = "",
     skip_text: Optional[str] = None,
+    set_status: bool = True,
+    source: str = "vps",
+    launch: bool = False,
 ) -> bool:
-    """Mirror a user prompt (from CLI/SSH/initial launch) into the Telegram thread once per turn."""
+    """Mirror a user prompt (from CLI/SSH/Phone) into the Telegram thread once per turn."""
     clean_u = (user_text or "").strip()
     if not clean_u:
         return False
@@ -1580,18 +3502,40 @@ def mirror_user_turn_if_needed(
     if skip_text and _prompts_match(clean_u, skip_text):
         remember_user_prompt(session_name, clean_u)
         return False
-    if _user_prompt_recorded(session_name, clean_u):
+    if not claim_user_prompt(session_name, clean_u):
         return False
 
+    sha_s = str(sha or "").strip()
+    phone = str(source or "vps").strip().lower() == "phone"
+    header = ""
+    if phone:
+        header = f"📱 Phone · {display_session_label(session_name)}"
+        icon, suffix = "📱", "Phone"
+        body = clean_u
+    else:
+        icon, suffix = "👤", "VPS"
+        body = format_vps_followup_card(clean_u)
+    if launch:
+        header = ""
+        body = format_launch_card(
+            session_name, clean_u, source="phone" if phone else "vps"
+        )
+        icon, suffix = launch_forum_icon_and_suffix("telegram" if phone else "")
+    if set_status:
+        update_forum_topic_status(session_name, icon=icon, suffix=suffix)
+    extra: Dict[str, Any] = {"mode": "user_turn"}
+    if header:
+        extra["header"] = header
     ok = send_telegram(
         session_name,
-        sha,
-        f"👤 {clean_u}",
-        extra={"mode": "user_turn"},
+        sha_s or "-",
+        body,
+        extra=extra,
     )
-    if ok:
-        remember_user_prompt(session_name, clean_u)
-    return ok
+    if ok is False:
+        release_user_prompt(session_name, clean_u)
+        return False
+    return True
 
 
 def notify_turn_ready(session_name: str, telemetry: Dict[str, Any]) -> bool:
@@ -1623,27 +3567,42 @@ def notify_turn_ready(session_name: str, telemetry: Dict[str, Any]) -> bool:
         return False
 
     sha = str(telemetry.get("sha") or "")
-    turns = telemetry.get("assistant_turns") or 1
-    model = telemetry.get("model") or ""
-    meta_bits = [f"🟢 Ready · turn {turns}"]
-    if model and model != "N/A":
-        meta_bits.append(str(model))
-    meta_bits.append(session_name)
-    if sha:
-        meta_bits.append(sha[:8])
-    footer = " · ".join(meta_bits)
+    try:
+        turns = int(telemetry.get("user_turns") or 0)
+    except (TypeError, ValueError):
+        turns = 0
+    if turns <= 0:
+        turns = telemetry.get("assistant_turns") or 1
+    footer = f"Ready ✅ · turn {turns}"
 
     token, chat_id = _telegram_creds(cfg)
     telegram_ok = False
     tg_allowed = telegram_transmit_allowed(session_name)
     if token and chat_id and tg_allowed:
+        # Topic tab flips to Ready *before* the Ready body posts.
+        update_forum_topic_status(session_name, icon="✅", suffix="ready", cfg=cfg)
+        extra_turn = {"mode": "turn", "telemetry": telemetry, "footer": footer}
         if not send_telegram(
             session_name,
             sha,
             raw_msg,
-            extra={"mode": "turn", "telemetry": telemetry, "footer": footer},
+            extra=extra_turn,
         ):
+            # Roll back the tab if the body never left, so TG isn't stuck on Ready.
+            _notify_fail(
+                f"ready send false session={session_name} thread={dedicated_topic_id(session_name)}"
+            )
+            update_forum_topic_status(session_name, icon="⏳", suffix="vibing", cfg=cfg)
             return False
+        try:
+            send_telegram_documents(
+                session_name,
+                sha,
+                collect_turn_attachments(session_name, raw_msg),
+                extra={"mode": "turn"},
+            )
+        except Exception:
+            pass
         telegram_ok = True
 
     try:
@@ -1652,9 +3611,6 @@ def notify_turn_ready(session_name: str, telemetry: Dict[str, Any]) -> bool:
     except Exception:
         pass
     outbox_record(session_name, event_id)
-
-    if telegram_ok:
-        update_forum_topic_status(session_name, icon="🟢", suffix="ready", cfg=cfg)
     send_bark(
         f"arouter turn: {session_name}",
         _excerpt(raw_msg, limit=500),
@@ -1671,6 +3627,8 @@ def notify_turn_ready(session_name: str, telemetry: Dict[str, Any]) -> bool:
 
 def notify_session_finished(session_name: str, exit_code: Optional[int] = None) -> bool:
     """Idempotent: one push per session after the runner writes .exit. Message first, status footer after."""
+    if is_session_killed(session_name):
+        return False
     cfg = _load_notify_cfg()
     if not _configured(cfg):
         return False
@@ -1717,38 +3675,49 @@ def notify_session_finished(session_name: str, exit_code: Optional[int] = None) 
 
     target = sha or session_name
     sha_s = str(sha or "")[:8]
-    if exit_code in (124, 137):
-        status = "TIMED OUT"
-        topic_icon = "🚨"
-        footer = f"🚨 Timed out (exit {exit_code}) · {session_name} · {sha_s or target}"
+    shown = display_session_label(session_name)
+    hijacked = exit_code in (124, 137)
+    if hijacked:
+        elapsed = session_run_seconds(session_name)
+        status = "HIJACKED"
+        footer = ""
+        topic_icon, topic_suffix = "🏴‍☠️", "Hijacked"
+        message_first_body = format_hijacked_card(session_name, elapsed)
     elif exit_code not in (None, 0):
         status = f"exited {exit_code}"
-        topic_icon = "⚠️"
-        footer = f"⚠️ Exited ({exit_code}) · {session_name} · {sha_s or target}"
+        footer = f"Exited ({exit_code}) · {shown} · {sha_s or target}"
+        topic_icon, topic_suffix = "🏁", "Finished"
+        message_first_body = ""
     else:
         status = "finished"
-        topic_icon = "🏁"
-        footer = f"🏁 Finished · {session_name} · {sha_s or target}"
+        footer = f"Finished 🏁 · {shown} · {sha_s or target}"
+        topic_icon, topic_suffix = "🏁", "Finished"
+        message_first_body = ""
 
     turn_stamp = _turn_stamp_path(session_name)
-    if exit_code in (None, 0) and turn_stamp.exists() and telemetry.get("last_msg"):
+    if (not hijacked) and exit_code in (None, 0) and turn_stamp.exists() and telemetry.get("last_msg"):
         try:
             if turn_stamp.read_text(encoding="utf-8").strip() == _turn_fingerprint(telemetry):
-                close_forum_topic(session_name, icon=topic_icon, cfg=cfg)
+                # Already posted the final turn — leave topic open; icon only.
+                update_forum_topic_status(session_name, icon=topic_icon, suffix=topic_suffix, cfg=cfg)
                 return True
         except Exception:
             pass
 
     last_u = telemetry.get("last_user_msg") or ""
     tg_allowed = telegram_transmit_allowed(session_name)
-    if last_u and tg_allowed:
+    if last_u and tg_allowed and not hijacked:
         mirror_user_turn_if_needed(session_name, str(last_u), sha=str(sha or ""))
 
     title = f"arouter {status}: {session_name}"
-    message_first_body = _strip_legacy_turn_chrome(str(final_msg or "")) or (
-        f"Session {session_name} {status}.\nOpen with: asessions {target}"
-    )
+    if not message_first_body:
+        message_first_body = _strip_legacy_turn_chrome(str(final_msg or "")) or (
+            f"Session {session_name} {status}.\nOpen with: asessions {target}"
+        )
 
+    # Open/delete lifecycle: never close/collapse. Rename tab before the body.
+    if tg_allowed or dedicated_topic_id(session_name) or get_topic_record(session_name):
+        update_forum_topic_status(session_name, icon=topic_icon, suffix=topic_suffix, cfg=cfg)
     ok = False
     if tg_allowed and send_telegram(
         session_name,
@@ -1757,6 +3726,15 @@ def notify_session_finished(session_name: str, exit_code: Optional[int] = None) 
         extra={"mode": "finished", "telemetry": telemetry, "footer": footer},
     ):
         ok = True
+        try:
+            send_telegram_documents(
+                session_name,
+                str(sha or ""),
+                collect_turn_attachments(session_name, message_first_body),
+                extra={"mode": "finished"},
+            )
+        except Exception:
+            pass
     if send_bark(
         title,
         _excerpt(message_first_body, limit=500),
@@ -1770,10 +3748,6 @@ def notify_session_finished(session_name: str, exit_code: Optional[int] = None) 
             extra={"tags": "white_check_mark" if exit_code in (None, 0) else "warning", "session": session_name},
         ):
             ok = True
-    if tg_allowed:
-        close_forum_topic(session_name, icon=topic_icon, cfg=cfg)
-    elif dedicated_topic_id(session_name) or get_topic_record(session_name):
-        delete_forum_topic(session_name, cfg=cfg)
     return ok
 
 

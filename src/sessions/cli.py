@@ -244,7 +244,7 @@ DEFAULT_RESUME_LAST_TURNS = 3
                             tool_calls += 1
                             t_name = b.get("name", "Tool")
                             t_in = b.get("input", b.get("arguments", {}))
-                            dialogue.append(["TOOL", format_tool(t_name, t_in)])
+                            dialogue.append(["TOOL", format_tool(t_name, t_in), t_name, t_in])
                             current_context = min(active_ceiling, current_context + ESTIMATED_TOOL_RETURN_TOKENS)
 
             elif "tool" in role:
@@ -315,6 +315,163 @@ def _print_audit_header(audit: Dict[str, Any]) -> None:
     print(C.BOLD + "═" * 80 + C.RESET + "\n")
 
 
+def _md_fence(code: str, lang: str = "") -> str:
+    body = str(code or "").rstrip("\n")
+    ticks = "```"
+    while ticks in body:
+        ticks += "`"
+    return f"{ticks}{lang}\n{body}\n{ticks}"
+
+
+def _md_blockquote(text: str) -> List[str]:
+    raw = str(text or "").rstrip("\n")
+    if not raw.strip():
+        return [">"]
+    return [f"> {line}" if line else ">" for line in raw.splitlines()]
+
+
+def format_tool_markdown(name: str, args) -> str:
+    label = str(name or "Tool")
+    if not isinstance(args, dict):
+        return f"- **{label}**\n\n{_md_fence(str(args))}"
+    if label == "Shell" or "command" in args:
+        cmd = str(args.get("command") or "")
+        desc = str(args.get("description") or "").strip()
+        head = f"- **Shell**" + (f" — {desc}" if desc else "")
+        return f"{head}\n\n{_md_fence(cmd, 'bash')}" if cmd else head
+    if label == "Read" or ("path" in args and label not in ("Write", "StrReplace")):
+        path = str(args.get("path") or "")
+        spec = ""
+        if "start_line" in args or "end_line" in args:
+            start = args.get("start_line", 1)
+            end = args.get("end_line", "")
+            spec = f" (lines {start}-{end})" if end else f" (line {start}+)"
+        return f"- **Read** `{path}`{spec}"
+    if label == "Write":
+        path = str(args.get("path") or "")
+        content = args.get("contents", args.get("content", ""))
+        n = len(str(content).splitlines()) if content else 0
+        extra = f" (+{n} lines)" if n else ""
+        return f"- **Write** `{path}`{extra}"
+    if label == "StrReplace":
+        path = str(args.get("path") or "")
+        old_n = len(str(args.get("old_string", args.get("old_str", ""))).splitlines())
+        new_n = len(str(args.get("new_string", args.get("new_str", ""))).splitlines())
+        return f"- **Edit** `{path}` (+{new_n} −{old_n})"
+    if label == "Glob":
+        return f"- **Glob** `{args.get('glob_pattern', args.get('pattern', ''))}`"
+    if label == "Grep":
+        return f"- **Grep** `{args.get('pattern', '')}`"
+    skip = {"contents", "new_string", "old_string", "content", "old_str"}
+    bits = [f"{k}={v!r}"[:80] for k, v in args.items() if k not in skip]
+    detail = ", ".join(bits)
+    return f"- **{label}**" + (f" — {detail}" if detail else "")
+
+
+_UUIDISH_RE = re.compile(
+    r"^[0-9a-fA-F]{8}(?:-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}$|^[0-9a-fA-F]{8}$"
+)
+
+
+def _markdown_session_label(target: str, full_id: str) -> str:
+    """Arouter label for the markdown H1 — never the Cursor chat title."""
+    raw = str(target or "").strip()
+    if raw and not _UUIDISH_RE.match(raw):
+        return raw
+    fid = str(full_id or raw or "").strip()
+    try:
+        records = load_all_session_names()
+    except Exception:
+        records = []
+    for rec in records or []:
+        sess = str(rec.get("session") or "").strip()
+        cid = str(rec.get("chat_id") or rec.get("resumed_from") or "").strip()
+        if not sess:
+            continue
+        if cid and (fid.startswith(cid) or cid.startswith(fid[:8])):
+            return sess
+        if fid.startswith(sess) or sess.startswith(fid[:8]):
+            return sess
+    return (fid or raw or "session")[:8]
+
+
+def format_session_markdown(audit: Dict[str, Any]) -> str:
+    """Phone-readable markdown for a session audit (not the TTY dump)."""
+    meta = audit.get("meta") or {}
+    full_id = str(audit.get("full_id") or "")
+    title = _markdown_session_label(str(audit.get("label") or ""), full_id)
+    lines: List[str] = [
+        f"# {title}",
+        "",
+        f"`{full_id}` · {meta.get('model', '-')} · {meta.get('duration', '-')}",
+        "",
+        f"- **Started:** {meta.get('created_utc', '-')}",
+        f"- **Ended:** {meta.get('updated_utc', '-')}",
+        f"- **Workspace:** `{meta.get('cwd', '-')}`",
+        (
+            f"- **Turns:** {audit.get('user_turns', 0)} user · "
+            f"{audit.get('agent_turns', 0)} agent · {audit.get('tool_calls', 0)} tools"
+        ),
+        f"- **Est. cost:** ~${float(audit.get('realized_cost') or 0):.2f}",
+        "",
+        "---",
+        "",
+    ]
+    for item in audit.get("dialogue") or []:
+        if not item:
+            continue
+        role = item[0]
+        text = item[1] if len(item) > 1 else ""
+        if role == "USER":
+            heading = "## ⚡ Harness" if is_harness_prompt(str(text)) else "## 👤 User"
+            lines.append(heading)
+            lines.append("")
+            lines.extend(_md_blockquote(str(text)))
+            lines.append("")
+        elif role == "THOUGHT":
+            raw_lines = str(text).splitlines()
+            thought_title = raw_lines[0].replace("**", "").strip() if raw_lines else "mulling"
+            body = "\n".join(raw_lines[1:]).strip() if len(raw_lines) > 1 else ""
+            lines.append(f"## 🧠 Mulling: {thought_title}")
+            lines.append("")
+            if body:
+                lines.extend(_md_blockquote(body))
+                lines.append("")
+        elif role == "DRAFT":
+            lines.append("## ✍️ Draft")
+            lines.append("")
+            lines.append(str(text).rstrip())
+            lines.append("")
+        elif role == "AGENT":
+            lines.append("## ✅ Ready")
+            lines.append("")
+            lines.append(str(text).rstrip())
+            lines.append("")
+        elif role == "TOOL":
+            t_name = item[2] if len(item) > 2 else "Tool"
+            t_args = item[3] if len(item) > 3 else {}
+            lines.append(format_tool_markdown(str(t_name), t_args))
+            lines.append("")
+    return "\n".join(lines).strip() + "\n"
+
+
+def session_markdown_dump(
+    target: str,
+    last_turns: Optional[int] = None,
+    name_only: bool = False,
+) -> str:
+    """Return markdown for `asessions <target>` (full dump unless last_turns is set)."""
+    fpath, full_id = resolve_session_path(target, name_only=name_only)
+    if not fpath:
+        return ""
+    audit = _load_session_audit(fpath, full_id)
+    shown, _n, _total = slice_last_user_turns(audit["dialogue"], last_turns)
+    sliced = dict(audit)
+    sliced["dialogue"] = shown
+    sliced["label"] = target
+    return format_session_markdown(sliced)
+
+
 def _print_dialogue(dialogue: List[List[str]]) -> None:
     for item in dialogue:
         role, text = item[0], item[1]
@@ -347,6 +504,7 @@ def show_session(
     depth_only: bool = False,
     resuming: bool = False,
     missing_ok: bool = False,
+    markdown: bool = False,
 ) -> bool:
     fpath, full_id = resolve_session_path(target_uuid, name_only=name_only)
     if not fpath:
@@ -366,12 +524,19 @@ def show_session(
         )
         return True
 
+    shown_dialogue, shown, total = slice_last_user_turns(audit["dialogue"], last_turns)
+    if markdown:
+        md_audit = dict(audit)
+        md_audit["dialogue"] = shown_dialogue
+        md_audit["label"] = target_uuid
+        print(format_session_markdown(md_audit), end="")
+        return True
+
     _print_audit_header(audit)
 
     if summary_only:
         return True
 
-    shown_dialogue, shown, total = slice_last_user_turns(audit["dialogue"], last_turns)
     if last_turns is not None or resuming:
         print(f"{C.BOLD}{opening_turns_banner(shown, total, resuming=resuming)}{C.RESET}")
         if resuming:
@@ -494,6 +659,58 @@ def _label_and_tier(session_name: str, records: list) -> tuple:
     except Exception:
         shown = tier or "—"
     return (label or "—"), shown
+
+
+def explorer_record_label(rec: Dict[str, Any]) -> str:
+    """Arouter label for depth tags. Cursor NAME is not a depth key."""
+    for key in ("label", "session"):
+        val = str(rec.get(key) or "").strip()
+        if val and val not in ("—", "-", "N/A"):
+            return val
+    return ""
+
+
+def explorer_depth_level(rec: Dict[str, Any]) -> Optional[int]:
+    from router.notify import label_depth_level
+    return label_depth_level(explorer_record_label(rec))
+
+
+def explorer_is_main_depth(rec: Dict[str, Any]) -> bool:
+    """Untagged, -L0, or -L1 (same gate as fleet Telegram transmit)."""
+    level = explorer_depth_level(rec)
+    return level is None or level <= 1
+
+
+def explorer_is_sub_depth(rec: Dict[str, Any]) -> bool:
+    """-L2 and deeper worker labels."""
+    level = explorer_depth_level(rec)
+    return level is not None and level >= 2
+
+
+def filter_explorer_records(records: List[Dict[str, Any]], mode: str) -> List[Dict[str, Any]]:
+    if mode == "sub":
+        return [r for r in records or [] if explorer_is_sub_depth(r)]
+    if mode == "all":
+        return list(records or [])
+    return [r for r in records or [] if explorer_is_main_depth(r)]
+
+
+def take_recent_main_history(
+    records: List[Dict[str, Any]],
+    active_keys: set,
+    limit: int = 5,
+) -> List[Dict[str, Any]]:
+    recent: List[Dict[str, Any]] = []
+    for r in records or []:
+        uid8 = str(r.get("uuid") or r.get("full_id") or "")[:8].lower()
+        if uid8 and uid8 in active_keys:
+            continue
+        if not explorer_is_main_depth(r):
+            continue
+        recent.append(r)
+        if len(recent) >= limit:
+            break
+    return recent
 
 
 def _row_gutter(selected: bool) -> str:
@@ -692,6 +909,7 @@ def interactive_explorer() -> int:
 
     fd = sys.stdin.fileno()
     view_mode = "main"
+    history_filter = "main"
     selected_idx = 0
     scroll_offset = 0
     prev_lines = 0
@@ -712,11 +930,12 @@ def interactive_explorer() -> int:
                     history_cache = get_all_history_records()
                     history_cache_full = True
                 return history_cache
-            return history_cache[:limit]
+            if history_cache_full or len(history_cache) >= limit:
+                return history_cache[:limit]
         records = get_all_history_records(limit=limit)
         history_cache = records
         history_cache_full = limit is None
-        return records
+        return records if limit is None else records[:limit]
 
     def confirm_delete_prompt(session_id: str, query: str = "", active: bool = False) -> bool:
         sys.stdout.write(_delete_confirm_message(session_id, query, active=active))
@@ -799,23 +1018,19 @@ def interactive_explorer() -> int:
 
             if view_mode == "main":
                 active = tick_session_clocks(get_running_sessions())
-                recent_raw = history(limit=8)
+                active_main = [a for a in active if explorer_is_main_depth(a)]
+                active_sub = [a for a in active if explorer_is_sub_depth(a)]
                 active_keys = set()
                 for a in active:
                     active_keys.add(str(a.get("session") or "")[:8].lower())
                     cid = str(a.get("chat_id") or "")
                     if cid:
                         active_keys.add(cid[:8].lower())
-                recent = []
-                for r in recent_raw:
-                    uid8 = str(r.get("uuid") or r.get("full_id") or "")[:8].lower()
-                    if uid8 and uid8 in active_keys:
-                        continue
-                    recent.append(r)
-                    if len(recent) >= 5:
-                        break
+                recent = take_recent_main_history(history(limit=64), active_keys, limit=5)
 
-                for a in active:
+                for a in active_main:
+                    items.append({"type": "active", "id": a["session"], "data": a})
+                for a in active_sub:
                     items.append({"type": "active", "id": a["session"], "data": a})
                 for r in recent:
                     items.append({"type": "history", "id": r["uuid"], "data": r})
@@ -828,33 +1043,53 @@ def interactive_explorer() -> int:
                 buf.append(f" {C.BOLD}⚡ AROUTER & ASESSIONS WORKSPACE EXPLORER{C.RESET}")
                 buf.append(f"{C.BOLD}{'=' * rule_w}{C.RESET}")
 
-                buf.append(f" {C.BOLD}[● ACTIVE SESSIONS]{C.RESET}")
-                buf.append(_active_header())
-                if not active:
-                    buf.append(f"   {C.GRAY}(No active background sessions running){C.RESET}")
-                else:
-                    for idx, a in enumerate(active):
-                        selected = idx == selected_idx
+                def _paint_active_block(
+                    title: str,
+                    rows: List[Dict[str, Any]],
+                    start_idx: int,
+                    empty: str,
+                ) -> None:
+                    buf.append(f" {C.BOLD}{title}{C.RESET}")
+                    buf.append(_active_header())
+                    if not rows:
+                        buf.append(f"   {C.GRAY}{empty}{C.RESET}")
+                        return
+                    for idx, a in enumerate(rows):
+                        selected = (start_idx + idx) == selected_idx
                         buf.append(_active_row(a, selected))
                         if selected:
                             buf.extend(_query_follow_lines(_active_query_text(a), rule_w))
 
+                _paint_active_block(
+                    "[● ACTIVE MAIN SESSIONS]",
+                    active_main,
+                    0,
+                    "(No active main sessions running)",
+                )
                 buf.append("")
-                buf.append(f" {C.BOLD}[○ RECENT HISTORY (Last 5)]{C.RESET}")
+                _paint_active_block(
+                    "[● ACTIVE SUB-SESSIONS]",
+                    active_sub,
+                    len(active_main),
+                    "(No active sub-sessions running)",
+                )
+
+                buf.append("")
+                buf.append(f" {C.BOLD}[○ RELEVANT HISTORY (Last Main 5)]{C.RESET}")
                 buf.append(_history_header())
                 if not recent:
                     buf.append(f"   {C.GRAY}(No recent session history){C.RESET}")
                 else:
+                    hist_start = len(active_main) + len(active_sub)
                     for idx, r in enumerate(recent):
-                        item_idx = len(active) + idx
-                        selected = item_idx == selected_idx
+                        selected = (hist_start + idx) == selected_idx
                         buf.append(_history_row(r, selected))
                         if selected:
                             buf.extend(_query_follow_lines(r.get("query", ""), rule_w))
 
                 buf.append("")
                 buf.append(f" {C.BOLD}[OPTIONS & BUTTONS]{C.RESET}")
-                btn_start = len(active) + len(recent)
+                btn_start = len(active_main) + len(active_sub) + len(recent)
                 for idx in range(btn_start, len(items)):
                     is_sel = (idx == selected_idx)
                     prefix = f" {C.CYAN}❯{C.RESET} " if is_sel else "   "
@@ -862,11 +1097,11 @@ def interactive_explorer() -> int:
                     buf.append(f"{prefix}{color}{items[idx]['label']}{C.RESET}")
 
                 buf.append(f"{C.GRAY}{'─' * rule_w}{C.RESET}")
-                buf.append(f" {C.BOLD}Keys:{C.RESET} [↑/↓] Nav  [Enter/r] Resume (last 3)  [o] Full log  [d] Del  [k] Kill  [q] Quit")
+                buf.append(f" {C.BOLD}Keys:{C.RESET} [↑/↓] Nav  [Enter/r] Resume  [o] Full log  [d] Del  [k] Kill  [q] Quit")
                 buf.append(f"{C.BOLD}{'=' * rule_w}{C.RESET}")
 
             else:  # view_mode == "full"
-                all_records = history()
+                all_records = filter_explorer_records(history(), history_filter)
                 for r in all_records:
                     items.append({"type": "full_history", "id": r["uuid"], "data": r})
                 items.append({"type": "switch_main", "id": "main", "label": "[b] Back to main explorer"})
@@ -885,8 +1120,15 @@ def interactive_explorer() -> int:
                 else:
                     scroll_offset = max(0, rec_count - max_visible)
 
+                if history_filter == "sub":
+                    full_title = f"PAST SUB-SESSIONS ({rec_count})"
+                elif history_filter == "all":
+                    full_title = f"ALL PAST SESSIONS ({rec_count} total)"
+                else:
+                    full_title = f"PAST MAIN SESSIONS ({rec_count})"
+
                 buf.append(f"{C.BOLD}{'=' * rule_w}{C.RESET}")
-                buf.append(f" {C.BOLD}⚡ AROUTER & ASESSIONS — ALL PAST SESSIONS ({rec_count} total){C.RESET}")
+                buf.append(f" {C.BOLD}⚡ AROUTER & ASESSIONS — {full_title}{C.RESET}")
                 buf.append(f"{C.BOLD}{'=' * rule_w}{C.RESET}")
                 buf.append(_history_header())
 
@@ -911,7 +1153,7 @@ def interactive_explorer() -> int:
                     buf.append(f"{prefix}{color}{items[idx]['label']}{C.RESET}")
 
                 buf.append(f"{C.GRAY}{'─' * rule_w}{C.RESET}")
-                buf.append(f" {C.BOLD}Keys:{C.RESET} [↑/↓] Nav  [Enter/r] Resume (last 3)  [o] Full log  [d] Del  [b] Back  [q] Quit")
+                buf.append(f" {C.BOLD}Keys:{C.RESET} [↑/↓] Nav  [←] All  [→] Sub  [Enter/r] Resume  [o] Full log  [d] Del  [b] Back  [q] Quit")
                 buf.append(f"{C.BOLD}{'=' * rule_w}{C.RESET}")
 
             # Clip to terminal width so wrapped rows cannot desync the CUP rewind.
@@ -960,8 +1202,7 @@ def interactive_explorer() -> int:
                     )
                 _clear_frame()
                 _restore_explorer_tty()
-                print("🔗 Live stream — type in the follow-up box. Ctrl+C → shell / resume / kill / asessions")
-                sys.exit(attach_session(sel["id"], force_tmux=False))
+                sys.exit(attach_session(sel["id"], wait_followup=False))
                 return "quit"
 
             def _open_transcript(sel: Dict[str, Any]) -> None:
@@ -1009,11 +1250,13 @@ def interactive_explorer() -> int:
                     continue
                 elif sel_item["type"] == "switch_full":
                     view_mode = "full"
+                    history_filter = "main"
                     selected_idx = 0
                     scroll_offset = 0
                     continue
                 elif sel_item["type"] == "switch_main":
                     view_mode = "main"
+                    history_filter = "main"
                     selected_idx = 0
                     scroll_offset = 0
                     continue
@@ -1059,14 +1302,27 @@ def interactive_explorer() -> int:
                     time.sleep(0.3)
                     continue
             elif k in ("h", "H"):
-                if view_mode != "full":
-                    view_mode = "full"
+                view_mode = "full"
+                history_filter = "main"
+                selected_idx = 0
+                scroll_offset = 0
+                continue
+            elif k == "\x1b[C":
+                if view_mode == "full":
+                    history_filter = "sub"
+                    selected_idx = 0
+                    scroll_offset = 0
+                continue
+            elif k == "\x1b[D":
+                if view_mode == "full":
+                    history_filter = "all"
                     selected_idx = 0
                     scroll_offset = 0
                 continue
             elif k in ("b", "B", "\x1b"):
                 if view_mode != "main":
                     view_mode = "main"
+                    history_filter = "main"
                     selected_idx = 0
                     scroll_offset = 0
                 continue
@@ -1235,7 +1491,7 @@ def print_sessions_help() -> None:
 CURSOR AGENT SESSIONS (asessions) - Help & Telemetry Reference
 ======================================================================
 Usage: asessions [options]
-       asessions <session_id | label | row_#> [--summary] [--last N]
+       asessions <session_id | label | row_#> [--summary] [--last N] [--markdown]
        asessions --label <label> [--summary]
        asessions --resume <session_id | label> [--last N] [-d] [-t dur]
        asessions <session_id> --depth
@@ -1245,6 +1501,7 @@ Commands & Modes:
   asessions                     Launch interactive workspace explorer
   asessions --list, -l          Display static session history table
   asessions <id | label | #>    View full formatted dialogue & tool calls
+  asessions <id> --markdown     Phone-readable markdown transcript (Telegram log attach)
   asessions --label <label>     View transcript by arouter label (not Cursor title)
   asessions <id | #> --summary  View metadata, duration, and token economics
   asessions <id> --depth        Print user/agent/tool turn totals only (not --timeout)
@@ -1260,9 +1517,10 @@ Identity:
   TIER    cheap|balanced|smart|auto, agent (live), or none (resumed agent)
 
 Interactive Explorer Controls:
-  [Enter] / [r]                 Resume (audit + last 3 turns, then live Agent TUI) / attach active TUI
+  [Enter] / [r]                 Resume (audit + last 3 turns, then live Agent) / attach active
   [o]                           Open full session transcript without resuming
-  [h]                           Toggle full past-session table
+  [h]                           Past main sessions table (unlabeled / L0 / L1)
+  [→] / [←]                     Full table: sub-sessions (L2+) / all sessions together
   [d]                           Delete highlighted session (with confirmation)
   [k]                           Kill highlighted active session
   [q] / [Ctrl+C]                Quit explorer and return to shell prompt
@@ -1278,6 +1536,7 @@ Options:
   --label <tag>                 Resolve by arouter label (skip UUID match)
   -L, --last N                  Limit printed user turns (view default: all)
   --depth                       Turn totals only
+  --markdown, --md              Print markdown instead of the TTY dump
   -f, --force                   Bypass confirmation prompt on delete
   --dry-run                     Preview files to be deleted without removing (rm only)
                                 (asessions rm -n is dry-run, not label)
@@ -1434,6 +1693,7 @@ def main() -> None:
 
         summary_flag = False
         depth_only = False
+        markdown = False
         last_turns = None
         name_only = False
         name_target = None
@@ -1443,6 +1703,10 @@ def main() -> None:
             a = args[i]
             if a in ("--summary", "-s", "summary"):
                 summary_flag = True
+                i += 1
+                continue
+            if a in ("--markdown", "--md", "markdown"):
+                markdown = True
                 i += 1
                 continue
             if a in ("--depth", "depth"):
@@ -1495,6 +1759,7 @@ def main() -> None:
             name_only=name_only,
             last_turns=last_turns,
             depth_only=depth_only,
+            markdown=markdown,
         )
     except KeyboardInterrupt:
         sys.exit(0)

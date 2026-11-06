@@ -4,6 +4,7 @@ import re
 import shutil
 import textwrap
 import unicodedata
+from collections import deque
 
 USE_COLOR = os.environ.get("NO_COLOR") is None and "--no-color" not in sys.argv
 
@@ -64,8 +65,9 @@ def wrap_indent(text: str, prefix: str = "    │ ", first_prefix: str = None) -
     return "\n".join(out)
 
 
-# iSH / tiny SSH clients ignore CUP/EL and leak 256-color backgrounds as black bars.
-_SIMPLE_TERMS = frozenset({"", "dumb", "cons25", "linux", "unknown", "vt100", "vt102", "vt220", "xterm"})
+# Only terminals that truly cannot CUP/ED. Do not treat xterm/linux/vt100 as
+# "simple" — that linearized a live Agent TUI into repeating lines on SSH.
+_SIMPLE_TERMS = frozenset({"", "dumb", "unknown"})
 _ANSI_ALL_RE = re.compile(
     r"\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)"
     r"|\x1b\[[0-9:;<=>?]*[@-~]"
@@ -208,11 +210,12 @@ def _is_chrome_line(line: str) -> bool:
 class SimpleStreamFilter:
     """Turn Cursor Agent TUI frames into a linear log for limited terminals."""
 
-    def __init__(self):
+    def __init__(self, recent: int = 80):
         self.raw_hold = ""
         self.line_hold = ""
         self.last_out = None
         self.blank_run = 0
+        self.recent = deque(maxlen=max(8, int(recent)))
 
     def feed(self, chunk: str) -> str:
         if not chunk:
@@ -252,8 +255,9 @@ class SimpleStreamFilter:
                 self.last_out = ""
                 continue
             self.blank_run = 0
-            if stripped == self.last_out:
+            if stripped == self.last_out or stripped in self.recent:
                 continue
             self.last_out = stripped
+            self.recent.append(stripped)
             out.append(stripped + ("\n" if add_nl else ""))
         return "".join(out)

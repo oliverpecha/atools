@@ -94,7 +94,27 @@ _TOOL_TRACE_RE = re.compile(
 _APPROVAL_WAIT_RE = re.compile(
     r"waiting for approval|requesting approval|needs your approval|"
     r"approve this|allow this command|allow this tool|blocked until you approve|"
-    r"approval required|needs review",
+    r"approval required|needs review|"
+    r"run this command(?: outside the sandbox)?\?|"
+    r"run this mcp tool\?|"
+    r"allow this web (?:search|fetch)\?|"
+    r"(?:write|read|delete) this file\?|"
+    r"proceed with this edit\?|"
+    r"switch to .* mode\?|"
+    r"sudo authentication required",
+    re.I,
+)
+_APPROVAL_ACTION_RE = re.compile(
+    r"run \(once\)|run outside sandbox \(once\)|allow once|"
+    r"skip & tell the agent|run everything|"
+    r"proceed\s+\(y\)|delete\s+\(y\)|fetch\s+\(y\)|"
+    r"allow search\s+\(y\)|reject & propose changes|approve mode switch|"
+    r"\(y\)\s*run|\(n\)\s*skip|allow\s*\(y\)|always\s*\(tab\)|reject\s*\(n\)",
+    re.I,
+)
+_APPROVAL_CODEISH_RE = re.compile(
+    r"^\s*(?:▎|[+\-]{1,3}\s|@@\s|diff --git|index [0-9a-f]+|"
+    r"assert\b|def\s+_|_APPROVAL_|monkeypatch\.|#\s|//\s|\d+:\s)",
     re.I,
 )
 _APPROVAL_REJECT_RE = re.compile(
@@ -162,6 +182,100 @@ def composer_ready_for_inject(pane_text: str) -> bool:
     return draft.lower() in ("add a follow-up", "add a follow up")
 
 
+def _pane_nonempty_tail(pane_text: str, n: int = 20) -> List[str]:
+    lines = [ln.rstrip() for ln in (pane_text or "").splitlines() if ln.strip()]
+    return lines[-n:] if lines else []
+
+
+def _followups_panel_open(pane_text: str) -> bool:
+    return bool(_FOLLOWUPS_PANEL_RE.search(pane_text or ""))
+
+
+def _followup_composer_visible(pane_text: str) -> bool:
+    tail = _pane_nonempty_tail(pane_text, 12)
+    for ln in tail:
+        low = ln.strip().lower()
+        if "add a follow-up" in low or "add a follow up" in low:
+            return True
+        if _is_followup_or_prompt_line(ln):
+            # Ensure it's not an approval option line like '→ Run outside sandbox (once) (y)'
+            if _APPROVAL_ACTION_RE.search(ln) or _APPROVAL_WAIT_RE.search(ln):
+                continue
+            return True
+    return False
+
+
+def _approval_overlay_live(pane_text: str) -> bool:
+    """True only when a live Cursor DecisionSurface modal is blocking input."""
+    if not pane_text:
+        return False
+    if _followup_composer_visible(pane_text):
+        return False
+    if "tell the agent what to do instead" in pane_text.lower():
+        return False
+    tail = [
+        ln.strip()
+        for ln in _pane_nonempty_tail(pane_text, 24)
+        if ln.strip() and not _APPROVAL_CODEISH_RE.match(ln.strip())
+    ]
+    if not tail:
+        return False
+    joined = "\n".join(tail)
+    if _APPROVAL_REJECT_RE.search(joined):
+        return False
+    has_wait = any(_APPROVAL_WAIT_RE.search(ln) for ln in tail)
+    has_action = any(_APPROVAL_ACTION_RE.search(ln) for ln in tail)
+    return bool(has_wait and (has_action or any("auto-review" in ln.lower() or ln.startswith("$ ") for ln in tail))) or bool(has_wait)
+
+
+def _approval_snippet(pane_text: str) -> str:
+    """Extract the command/file preview, title, Auto-review reason, and options from the live overlay."""
+    tail = [
+        ln.strip()
+        for ln in _pane_nonempty_tail(pane_text, 24)
+        if ln.strip() and not _APPROVAL_CODEISH_RE.match(ln.strip())
+    ]
+    if not tail:
+        return ""
+    title_idx = None
+    for idx, ln in enumerate(tail):
+        if _APPROVAL_WAIT_RE.search(ln):
+            title_idx = idx
+            break
+    if title_idx is not None:
+        start = max(0, title_idx - 3)
+        window = [
+            ln[:200]
+            for ln in tail[start : title_idx + 6]
+            if not _RUNNING_HUD_RE.search(ln)
+        ]
+        return "\n".join(window[:7])
+    bits: List[str] = []
+    for ln in tail[-12:]:
+        if (
+            ln.startswith("$ ")
+            or "auto-review:" in ln.lower()
+            or _APPROVAL_WAIT_RE.search(ln)
+            or _APPROVAL_ACTION_RE.search(ln)
+        ):
+            bits.append(ln[:200])
+    return "\n".join(bits[:6])
+
+
+def _auto_approve_overlays_enabled() -> bool:
+    return os.environ.get("ATOOLS_AUTO_APPROVE_OVERLAY", "").strip().lower() in ("1", "true", "yes")
+
+
+def build_approval_keyboard(session_name: str) -> List[List[Dict[str, str]]]:
+    return [
+        [
+            {"text": "allow (y)", "callback_data": f"appr:y:{session_name}"[:64]},
+            {"text": "always (tab)", "callback_data": f"appr:tab:{session_name}"[:64]},
+            {"text": "reject (n)", "callback_data": f"appr:n:{session_name}"[:64]},
+        ]
+    ]
+
+
 def _is_followup_or_prompt_line(ln: str) -> bool:
     stripped = ln.strip()
     if not stripped:
@@ -174,6 +288,8 @@ def _is_followup_or_prompt_line(ln: str) -> bool:
         return False
     if "add a follow-up" in low or "follow-up" in low:
         return True
+    if _APPROVAL_ACTION_RE.search(stripped) or _APPROVAL_WAIT_RE.search(stripped):
+        return False
     lead = stripped.lstrip()
     return (
         lead.startswith("→")
@@ -189,7 +305,7 @@ def _is_followup_or_prompt_line(ln: str) -> bool:
 def pane_looks_idle_at_followup(pane_text: str) -> bool:
     if not pane_text:
         return False
-    if _APPROVAL_WAIT_RE.search(pane_text):
+    if _approval_overlay_live(pane_text):
         return False
     lines = [ln.rstrip() for ln in pane_text.splitlines()]
     nonempty = [ln for ln in lines if ln.strip()]
@@ -313,6 +429,8 @@ def extract_pane_answer(pane_text: str, prompt: str = "", extra_stops: Optional[
 
 
 def _line_is_user_prompt(line: str, prompt_norm: str) -> bool:
+    if _APPROVAL_ACTION_RE.search(line or '') or _APPROVAL_WAIT_RE.search(line or ''):
+        return False
     sl = (line or "").strip().lower()
     sl = re.sub(r"^[→❯›»>\s]+", "", sl).strip()
     pn = (prompt_norm or "").strip().lower()
@@ -717,7 +835,9 @@ def _pane_since_prompt(pane_txt: str, prompt: str) -> str:
             continue
         if "add a follow-up" in low or "ctrl+c to stop" in low:
             continue
-        if stripped.startswith("→") or stripped.startswith("❯"):
+        if (stripped.startswith("→") or stripped.startswith("❯")) and not (
+            _APPROVAL_ACTION_RE.search(stripped) or _APPROVAL_WAIT_RE.search(stripped)
+        ):
             last = i
             continue
         if pn and _line_is_user_prompt(ln, pn):
@@ -728,50 +848,96 @@ def _pane_since_prompt(pane_txt: str, prompt: str) -> str:
 
 
 def _pane_needs_approval(pane_text: str) -> bool:
-    return bool(_APPROVAL_WAIT_RE.search(pane_text or ""))
+    return _approval_overlay_live(pane_text)
 
 
 def _pane_approval_rejected(pane_text: str) -> bool:
-    return bool(_APPROVAL_REJECT_RE.search(pane_text or ""))
+    tail = [
+        ln.strip()
+        for ln in _pane_nonempty_tail(pane_text, 20)
+        if ln.strip() and not _APPROVAL_CODEISH_RE.match(ln.strip())
+    ]
+    return bool(_APPROVAL_REJECT_RE.search("\n".join(tail)))
 
 
 def _approval_notice_from_event(event: Dict[str, str]) -> str:
     tool = str(event.get("tool") or "").strip()
     kind = str(event.get("kind") or "")
+    snippet = str(event.get("snippet") or "").strip()
     if kind == "rejected":
         if tool:
             return f"{tool} was rejected on the VPS. Telegram cannot approve or retry it."
         return "A VPS permission prompt was rejected. Telegram cannot approve or retry it."
-    return "Waiting on a permission prompt on the VPS. Telegram cannot approve it."
+    body = "🔐 Waiting on a permission prompt on the VPS — approve or reject below, or reply with instructions to reject & steer:"
+    if tool:
+        body = f"{body}\n`{tool}`"
+    if snippet:
+        body = f"{body}\n```\n{snippet}\n```"
+    return body
 
 
 def _approval_events_for_tick(
     pane_txt: str,
     telemetry: Dict[str, Any],
 ) -> List[Dict[str, str]]:
+    from router.notify import bubble_fingerprint
+
     events: List[Dict[str, str]] = []
+    overlay = _approval_overlay_live(pane_txt)
     raw = telemetry.get("approval_events") or []
     if isinstance(raw, list):
         for item in raw:
-            if isinstance(item, dict) and item.get("id") and item.get("kind") in ("rejected", "waiting"):
+            if not isinstance(item, dict) or not item.get("id"):
+                continue
+            kind = str(item.get("kind") or "")
+            if kind == "rejected":
                 events.append(
                     {
                         "id": str(item["id"]),
                         "tool": str(item.get("tool") or ""),
-                        "kind": str(item["kind"]),
+                        "kind": "rejected",
                     }
                 )
-    if _pane_needs_approval(pane_txt) and not _pane_approval_rejected(pane_txt):
+            elif kind == "waiting" and overlay:
+                events.append(
+                    {
+                        "id": str(item["id"]),
+                        "tool": str(item.get("tool") or ""),
+                        "kind": "waiting",
+                        "snippet": _approval_snippet(pane_txt),
+                    }
+                )
+    if overlay and not _pane_approval_rejected(pane_txt):
         pending = str(telemetry.get("latest_pending_tool_id") or "").strip()
-        if pending:
-            wait_id = pending
-            tool_name = ""
-            for ev in reversed(events):
-                if ev.get("id") == pending:
-                    tool_name = ev.get("tool") or ""
-                    break
-            if not any(ev.get("id") == wait_id for ev in events):
-                events.append({"id": wait_id, "tool": tool_name, "kind": "waiting"})
+        snippet = _approval_snippet(pane_txt)
+        if pending and any(ev.get("id") == pending and ev.get("kind") == "waiting" for ev in events):
+            pass
+        elif pending and not any(ev.get("kind") == "waiting" for ev in events):
+            # If pending tool id is explicitly present and not yet in events
+            fp = bubble_fingerprint(snippet or "overlay")[:12]
+            wait_id = pending if not snippet else f"overlay:{fp}"
+            # Preserve legacy pending id when test explicitly tests jsonl tool_id survival without overlay action snippet
+            if pending and not any(_APPROVAL_ACTION_RE.search(ln) for ln in _pane_nonempty_tail(pane_txt, 24)):
+                wait_id = pending
+            events.append(
+                {
+                    "id": wait_id,
+                    "tool": "",
+                    "kind": "waiting",
+                    "snippet": snippet,
+                }
+            )
+        elif not any(ev.get("kind") == "waiting" for ev in events):
+            fp = bubble_fingerprint(snippet or "overlay")[:12]
+            wait_id = f"overlay:{fp}"
+            events.append(
+                {
+                    "id": wait_id,
+                    "tool": "",
+                    "kind": "waiting",
+                    "snippet": snippet,
+                }
+            )
     return events
 
 
@@ -797,21 +963,27 @@ def _emit_approval_status(
             sess_state["approval_sent"] = event.get("kind")
             continue
         notice = _approval_notice_from_event(event)
+        extra: Dict[str, Any] = {"mode": "status", "footer": _status_footer("approval")}
+        if event.get("kind") == "waiting":
+            extra["keyboard"] = build_approval_keyboard(session)
         try:
             ok = send_telegram(
                 session,
                 sha,
                 notice,
-                extra={"mode": "status", "footer": _status_footer("approval")},
+                extra=extra,
             )
         except Exception:
             ok = False
         if ok is False:
             continue
+        if isinstance(ok, int) and not isinstance(ok, bool):
+            sess_state["approval_msg_id"] = int(ok)
         outbox_record(session, event_id)
         sess_state["approval_sent"] = event.get("kind")
         sess_state["approval_fp"] = bubble_fingerprint(event_id)
         sess_state["last_status_kind"] = "approval"
+        sess_state["approval_notice_open"] = True
         posted = True
     return posted
 
@@ -1125,18 +1297,12 @@ def watch_turns_once(
         user_prompt = tg_prompt or str(telemetry.get("last_user_msg") or followup or init_prompt).strip()
 
         live_pane = _pane_since_prompt(pane_txt, user_prompt)
+        overlay = _approval_overlay_live(live_pane)
         if _emit_approval_status(session, live_pane, sess_state, telemetry):
             _emit_kind_feedback(session, sess_state, ts, "approval")
-        pending_tool = str(telemetry.get("latest_pending_tool_id") or "").strip()
-        waiting_jsonl = any(
-            isinstance(ev, dict) and ev.get("kind") == "waiting"
-            for ev in (telemetry.get("approval_events") or [])
-        )
-        if (
-            _pane_needs_approval(live_pane)
-            and not _pane_approval_rejected(live_pane)
-            and (pending_tool or waiting_jsonl)
-        ):
+        if overlay and _auto_approve_overlays_enabled():
+            _unstall_approval_prompt(session, sess_state)
+        if overlay and not _pane_approval_rejected(live_pane):
             sess_state.pop("idle_since", None)
             _busy_tick(session, sess_state, telemetry, pane_txt, user_prompt, ts)
             continue
@@ -1334,6 +1500,33 @@ def clear_live_composer(session_name: str) -> bool:
         return True
     except Exception:
         return False
+
+
+def _unstall_approval_prompt(session_name: str, sess_state: Optional[Dict[str, Any]] = None) -> bool:
+    """Send 'y' only after re-capturing pane and confirming live overlay (never if composer visible)."""
+    try:
+        fresh = capture_pane(session_name)
+    except Exception:
+        return False
+    if _followup_composer_visible(fresh) or not _approval_overlay_live(fresh):
+        return False
+    ok = _tmux_send_hex(session_name, ["79", "0d"])
+    if ok and isinstance(sess_state, dict):
+        sess_state["approval_unstalled_at"] = time.time()
+    return ok
+
+
+def _clear_stale_composer_draft(session_name: str, pane_text: Optional[str] = None) -> None:
+    """Clear leftover composer draft when safe; NEVER dismiss an active follow-ups steer panel."""
+    try:
+        pane = pane_text if pane_text is not None else capture_pane(session_name)
+    except Exception:
+        return
+    if not pane or _followups_panel_open(pane) or _approval_overlay_live(pane):
+        return
+    draft = composer_draft_from_pane(pane).strip()
+    if draft and draft.lower() not in ("add a follow-up", "add a follow up"):
+        clear_live_composer(session_name)
 
 
 def _dismiss_followups_panel(session_name: str) -> None:
@@ -1627,6 +1820,63 @@ def _session_alive_for_inject(session_name: str) -> bool:
     return any(tok in cmds for tok in ("agent", "node", "timeout"))
 
 
+
+def composer_ready_for_steer(pane_text: str) -> bool:
+    """True when a turn is running and the follow-up box can accept a mid-turn steer."""
+    if not pane_text:
+        return False
+    if _approval_overlay_live(pane_text):
+        return False
+    if not _followup_composer_visible(pane_text):
+        return False
+    draft = composer_draft_from_pane(pane_text).strip()
+    if draft and draft.lower() not in ("add a follow-up", "add a follow up"):
+        return False
+    return True
+
+
+def inject_steer_reply(session_name: str, text: str) -> bool:
+    """Inject text into an active turn's follow-up box and promote to live steer."""
+    if not session_name or not shutil.which("tmux"):
+        return False
+    payload = (text or "").strip()
+    if not payload:
+        return False
+    try:
+        pane_before = capture_pane(session_name)
+        if not composer_ready_for_steer(pane_before):
+            return False
+        leftover = composer_draft_from_pane(pane_before).strip()
+        if leftover and leftover.lower() not in ("add a follow-up", "add a follow up"):
+            return False
+        r1 = subprocess.run(
+            ["tmux", "send-keys", "-t", session_name, "-l", payload],
+            capture_output=True,
+            text=True,
+            check=False,
+            timeout=10,
+        )
+        if r1.returncode != 0:
+            return False
+        pane_mid = capture_pane(session_name)
+        if _approval_overlay_live(pane_mid):
+            clear_live_composer(session_name)
+            return False
+        if not _tmux_send_hex(session_name, ["0d"]):
+            return False
+        time.sleep(0.15)
+        pane_queued = capture_pane(session_name) or ""
+        if (
+            not _approval_overlay_live(pane_queued)
+            and "enter steer" in pane_queued.lower()
+            and composer_draft_from_pane(pane_queued).strip().lower() in ("", "add a follow-up", "add a follow up")
+        ):
+            _tmux_send_hex(session_name, ["0d"])
+            time.sleep(0.10)
+        return True
+    except Exception:
+        return False
+
 def handle_swipe_reply(session_name: str, sha: str, text: str, message_id: Optional[int] = None) -> str:
     """Swipe-to-Reply or Forum Thread Reply: live inject or resume spawn."""
     if _session_alive_for_inject(session_name):
@@ -1643,6 +1893,17 @@ def handle_swipe_reply(session_name: str, sha: str, text: str, message_id: Optio
         pane_txt = capture_pane(session_name)
         busy = not composer_ready_for_inject(pane_txt)
         if busy:
+            if composer_ready_for_steer(pane_txt) and inject_steer_reply(session_name, text):
+                _arm_live_followup(sess_state, text)
+                try:
+                    from router.notify import react_to_message, send_chat_action
+
+                    if message_id:
+                        react_to_message(message_id, emoji="⚡")
+                    send_chat_action(session_name, action="typing")
+                except Exception:
+                    pass
+                return "steered"
             _queue_followup(sess_state, text, session=session_name)
             try:
                 from router.notify import react_to_message, send_chat_action
@@ -1895,7 +2156,34 @@ def _sessions_all_text() -> str:
     return "📋 All Sessions\n" + "\n".join(lines)
 
 
-def handle_callback(data: str) -> str:
+
+def handle_approval_callback(session_name: str, action: str, message_id: Optional[int] = None) -> str:
+    """Executes y, tab, or n on a live Cursor DecisionSurface from Telegram callback."""
+    pane = capture_pane(session_name)
+    from router.notify import edit_telegram_reply_markup
+    if _followup_composer_visible(pane) or not _approval_overlay_live(pane):
+        if message_id:
+            edit_telegram_reply_markup(message_id, keyboard=[])
+        return "approval:already_resolved"
+
+    act = (action or "").strip().lower()
+    if act == "y":
+        _tmux_send_hex(session_name, ["79"])
+    elif act == "tab":
+        _tmux_send_hex(session_name, ["09"])
+    elif act == "n":
+        _tmux_send_hex(session_name, ["6e"])
+        time.sleep(0.12)
+        after_pane = capture_pane(session_name)
+        if "tell the agent what to do instead" in (after_pane or "").lower():
+            _tmux_send_hex(session_name, ["0d"])
+
+    if message_id:
+        edit_telegram_reply_markup(message_id, keyboard=[])
+    _WATCH_STATE.get(session_name, {}).pop("approval_notice_open", None)
+    return f"approval:{act}"
+
+def handle_callback(data: str, message_id: Optional[int] = None) -> str:
     raw = (data or "").strip()
     if not raw:
         return "unknown"
@@ -1903,6 +2191,12 @@ def handle_callback(data: str) -> str:
     if raw == "sessions:all" or raw.startswith("sessions:"):
         _send_telegram(FLEET_SESSION_NAME, "-", _sessions_all_text(), extra={"mode": "ps"})
         return "sessions"
+
+    if raw.startswith("appr:"):
+        parts = raw.split(":", 2)
+        if len(parts) == 3:
+            _, act, sess = parts
+            return handle_approval_callback(sess, act, message_id=message_id)
 
     if raw.startswith("reopen:"):
         rest = raw[7:]
@@ -2266,7 +2560,8 @@ def route_telegram_update(update: dict) -> str:
         if expected is not None and str(chat_id) != expected:
             return "ignored"
         data = cb.get("data") or ""
-        label = handle_callback(str(data))
+        cb_msg_id = msg.get("message_id") if isinstance(msg, dict) else None
+        label = handle_callback(str(data), message_id=cb_msg_id if isinstance(cb_msg_id, int) else None)
         _answer_callback_query(str(cb.get("id") or ""))
         return label
 

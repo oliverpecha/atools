@@ -45,7 +45,7 @@ Resume reuses an existing label when metadata `chat_id` / `resumed_from` matches
    - arouter tiers `cheap|balanced|smart|auto` (and `acheap` aliases) → keep tier, pass `--model`.
    - otherwise → stored/listed tier `none`, do **not** pass `--model`.
 4. Dispatch: `agent --auto-review --trust [--model <m>] --resume <uuid>` inside tmux + watchdog (default 8h).
-5. Same Cursor thread. New tmux wrapper only. Attach defaults to the stream proxy: Ctrl+C opens shell / resume / kill / asessions (Ctrl+B is Cursor left, not tmux). `-t/--tmux` is raw PTY (Cursor Ctrl+C confirm; nest-safe `switch-client`). `asessions --resume` prints the audit header and last 3 user turns first.
+5. Same Cursor thread. New tmux wrapper only. Attach defaults to the stream proxy at the live follow-up box (no TUI replay): Ctrl+C opens shell / resume / kill / asessions (Ctrl+B is Cursor left, not tmux). `-t/--tmux` is raw PTY (Cursor Ctrl+C confirm; nest-safe `switch-client`). `asessions --resume` prints the audit header and last 3 user turns first.
 
 Live untracked `agent` stays listed as tier `agent` (`source=agent`). After asessions resume it is tmux-tracked with tier `none`.
 
@@ -79,4 +79,4 @@ When help text changes, update `bin/arouter` `show_help`, `router.cli.print_help
 
 Ephemeral labels (`none-*`, default `arun-*` without a user `--label`) may later be garbage-collected by age. Durable user labels must be kept. Filtering must key off **label**, never Cursor title.
 
-Depth suffix is on the **arouter label** (session id), not a Telegram field. Labels ending `-L{n}` with `n > 1` must not create Forum Topics or post Ready/Finished (`telegram_transmit_allowed` / `purge_deep_level_topics` in `src/router/notify.py`). `-L1` and labels without the suffix (including default sha/`arun-*`) still transmit.
+Depth suffix is on the **arouter label** (session id), not a Telegram field. Labels ending `-L{n}` with `n > 1` must not create Forum Topics or post Ready/Finished (`telegram_transmit_allowed` / `purge_deep_level_topics` in `src/router/notify.py`). `-L0`, `-L1`, and labels without the suffix (including default sha/`arun-*`) still transmit. `asessions` uses the same split: unlabeled/`-L0`/`-L1` are main; `-L2`+ are sub.

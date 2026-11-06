@@ -89,6 +89,21 @@ def format_compact_duration(seconds: float) -> str:
     return f"{a} {b}".strip()
 
 
+def format_pretty_span(seconds: float) -> str:
+    """Human span: 45s, 1m 30s, 1h 20m, 2d 3h. Never 80m."""
+    secs = int(max(0, float(seconds or 0)))
+    days, rem = divmod(secs, 86400)
+    hours, rem = divmod(rem, 3600)
+    minutes, s = divmod(rem, 60)
+    if days:
+        return f"{days}d {hours}h" if hours else f"{days}d"
+    if hours:
+        return f"{hours}h {minutes}m" if minutes else f"{hours}h"
+    if minutes:
+        return f"{minutes}m {s}s" if s else f"{minutes}m"
+    return f"{secs}s"
+
+
 def format_live_duration(seconds: float) -> str:
     """Active elapsed/left: two units, fixed columns."""
     return format_two_col_duration(seconds)
