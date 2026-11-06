@@ -552,13 +552,12 @@ def show_session(
     return True
 
 def list_sessions() -> None:
-    files = get_unique_session_files()
-    if not files:
-        print("No Cursor Agent sessions found.")
+    records = get_all_history_records()
+    if not records:
+        print("No agent sessions found.")
         return
-    session_records = load_all_session_names()
     print("\n" + "=" * 130)
-    print(f" {'#':<4} {'ID':<10} {'NAME':<16} {'LABEL':<14} {'ELAPSED':<8} {'FINISHED':<16} {'TIER':<10} {'MODEL':<14} QUERY")
+    print(f" {'#':<4} {'ID':<10} {'NAME':<16} {'LABEL':<14} {'ELAPSED':<8} {'FINISHED':<12} {'ENGINE':<7} {'TIER':<8} {'MODEL':<14} QUERY")
     print("=" * 130)
     for idx, p in enumerate(files, 1):
         uid = Path(p).parent.name[:8]
@@ -585,26 +584,27 @@ def list_sessions() -> None:
         name_disp = (session_name or uid)[:16]
         model_disp = display_model(meta.get("model", "-"))[:14]
         print(
-            f" {idx:<4} [{uid}]  {name_disp:<16} {label_disp:<14} {meta['duration']:<8} "
-            f"{finished:<16} {tier_disp:<10} {model_disp:<14} {query}"
+            f" {idx:<4} {id_cell:<10} {name_disp:<16} {label_disp:<14} {dur:<8} "
+            f"{finished:<12} {eng:<7} {tier_disp:<8} {model_disp:<14} {query}"
         )
     print("=" * 130)
-    print("💡 Run 'asessions <uuid>' to view full execution transcript.")
-    print("💡 Run 'asessions <uuid> --summary' for metadata and token economics.")
-    print("💡 Run 'asessions rm <uuid...>' to delete test sessions.\n")
+    print("💡 Run 'asessions <id|label|#>' to view full execution transcript.")
+    print("💡 Run 'asessions <id|label|#> --summary' for metadata and token economics.")
+    print("💡 Run 'asessions rm <id|label|#...>' to delete test sessions.\n")
+
 
 def get_all_history_records(limit: Optional[int] = None):
+    from sessions.reader import get_goose_sessions
     files = get_unique_session_files()
-    if limit is not None:
-        files = files[: max(0, int(limit))]
-    records = []
     session_records = load_all_session_names()
-    for idx, p in enumerate(files, 1):
+    combined = []
+
+    for p in files:
         uid = Path(p).parent.name[:8]
         full_id = Path(p).parent.name
         meta = get_session_meta(uid)
         meta = enrich_meta_from_transcript(meta, p)
-        ended = meta.get("updated_ms") or meta.get("created_ms")
+        ended = meta.get("updated_ms") or meta.get("created_ms") or 0
         clock_str = format_table_clock(ended) if ended else "N/A"
         date_str = format_table_utc(ended) if ended else "N/A"
         query = "N/A"
@@ -731,7 +731,7 @@ def _header_indent() -> str:
 
 _EXPLORER_GAP = "  "
 _ELAPSED_W = DURATION_CELL_W
-_FOURTH_W = 16
+_FOURTH_W = 12
 
 
 def _explorer_header(fourth: str) -> str:
@@ -739,7 +739,8 @@ def _explorer_header(fourth: str) -> str:
         f"{_header_indent()}{C.GRAY}"
         f"{pad_visible('NAME', 16)}{_EXPLORER_GAP}{pad_visible('LABEL', 14)}{_EXPLORER_GAP}"
         f"{pad_visible('ELAPSED', _ELAPSED_W)}{_EXPLORER_GAP}{pad_visible(fourth, _FOURTH_W)}{_EXPLORER_GAP}"
-        f"{pad_visible('TIER', 10)}{_EXPLORER_GAP}{pad_visible('MODEL', 14)}{C.RESET}"
+        f"{pad_visible('ENGINE', 7)}{_EXPLORER_GAP}"
+        f"{pad_visible('TIER', 8)}{_EXPLORER_GAP}{pad_visible('MODEL', 14)}{C.RESET}"
     )
 
 
@@ -781,14 +782,18 @@ def _explorer_row(
     name_tag = pad_visible(rec.get("name") or rec.get("session") or rec.get("uuid") or "-", 16)
     label_tag = pad_visible(rec.get("label") or rec.get("session") or "—", 14)
     elapsed_str = format_duration_cell(rec.get("elapsed") or rec.get("duration") or "")
-    tier_str = pad_visible(rec.get("tier") or "-", 10)
+    engine_val = rec.get("engine") or ("goose" if "goose" in str(rec.get("model", "")).lower() or "goose" in str(rec.get("uuid", "")).lower() else "cursor")
+    engine_str = pad_visible(engine_val, 7)
+    tier_str = pad_visible(rec.get("tier") or "-", 8)
     model_str = pad_visible(display_model(str(rec.get("model") or "-")), 14)
     yellow = C.BOLD_YELLOW if selected else C.YELLOW
     blue = C.BOLD_BLUE if selected else C.BLUE
+    cyan = C.CYAN
     return (
         f"{_table_indent(selected, glyph)}"
         f"{name_color}{name_tag}{_EXPLORER_GAP}{label_tag}{_EXPLORER_GAP}{elapsed_str}{C.RESET}{_EXPLORER_GAP}"
         f"{_fourth_cell(rec, left_hot, selected)}{_EXPLORER_GAP}"
+        f"{cyan}{engine_str}{C.RESET}{_EXPLORER_GAP}"
         f"{yellow}{tier_str}{C.RESET}{_EXPLORER_GAP}"
         f"{blue}{model_str}{C.RESET}"
     )
@@ -1043,36 +1048,28 @@ def interactive_explorer() -> int:
                 buf.append(f" {C.BOLD}⚡ AROUTER & ASESSIONS WORKSPACE EXPLORER{C.RESET}")
                 buf.append(f"{C.BOLD}{'=' * rule_w}{C.RESET}")
 
-                def _paint_active_block(
-                    title: str,
-                    rows: List[Dict[str, Any]],
-                    start_idx: int,
-                    empty: str,
-                ) -> None:
-                    buf.append(f" {C.BOLD}{title}{C.RESET}")
-                    buf.append(_active_header())
-                    if not rows:
-                        buf.append(f"   {C.GRAY}{empty}{C.RESET}")
-                        return
-                    for idx, a in enumerate(rows):
-                        selected = (start_idx + idx) == selected_idx
-                        buf.append(_active_row(a, selected))
-                        if selected:
-                            buf.extend(_query_follow_lines(_active_query_text(a), rule_w))
-
-                _paint_active_block(
-                    "[● ACTIVE MAIN SESSIONS]",
-                    active_main,
-                    0,
-                    "(No active main sessions running)",
-                )
-                buf.append("")
-                _paint_active_block(
-                    "[● ACTIVE SUB-SESSIONS]",
-                    active_sub,
-                    len(active_main),
-                    "(No active sub-sessions running)",
-                )
+                if not active_main and not active_sub:
+                    buf.append(f" {C.GRAY}(No active sessions running){C.RESET}")
+                else:
+                    if active_main:
+                        buf.append(f" {C.BOLD}[● ACTIVE MAIN SESSIONS]{C.RESET}")
+                        buf.append(_active_header())
+                        for idx, a in enumerate(active_main):
+                            selected = idx == selected_idx
+                            buf.append(_active_row(a, selected))
+                            if selected:
+                                buf.extend(_query_follow_lines(_active_query_text(a), rule_w))
+                        if active_sub:
+                            buf.append("")
+                    if active_sub:
+                        buf.append(f" {C.BOLD}[● ACTIVE SUB-SESSIONS]{C.RESET}")
+                        buf.append(_active_header())
+                        start_sub = len(active_main)
+                        for idx, a in enumerate(active_sub):
+                            selected = (start_sub + idx) == selected_idx
+                            buf.append(_active_row(a, selected))
+                            if selected:
+                                buf.extend(_query_follow_lines(_active_query_text(a), rule_w))
 
                 buf.append("")
                 buf.append(f" {C.BOLD}[○ RELEVANT HISTORY (Last Main 5)]{C.RESET}")
@@ -1761,7 +1758,12 @@ def main() -> None:
             depth_only=depth_only,
             markdown=markdown,
         )
-    except KeyboardInterrupt:
+    except (KeyboardInterrupt, BrokenPipeError):
+        # Prevent Python stack trace when piping into head / less
+        try:
+            sys.stdout.flush()
+        except Exception:
+            pass
         sys.exit(0)
 
 

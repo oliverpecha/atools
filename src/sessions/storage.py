@@ -1,3 +1,4 @@
+import datetime
 import os
 import re
 import glob
@@ -342,6 +343,36 @@ def _delete_arouter_metadata_names(names_to_drop: set) -> int:
 _base_resolve_session_path = resolve_session_path
 
 def resolve_session_path(clean: str, name_only: bool = False) -> Tuple[Optional[str], Optional[str]]:
+    from sessions.reader import match_goose_session_for_arouter, get_goose_sessions
+    target = (clean or "").strip()
+    if not target:
+        return None, None
+
+    all_files = get_all_engine_session_files()
+    if not name_only and target.isdigit():
+        idx = int(target)
+        if 1 <= idx <= len(all_files):
+            chosen = all_files[idx - 1]
+            if chosen.startswith("goose:"):
+                gid = chosen.split(":", 1)[1]
+                return chosen, gid
+            return chosen, Path(chosen).parent.name
+
+    if not name_only and target.lower() in ("latest", "last") and all_files:
+        chosen = all_files[0]
+        if chosen.startswith("goose:"):
+            return chosen, chosen.split(":", 1)[1]
+        return chosen, Path(chosen).parent.name
+
+    # Check direct, yearless (e.g. 1106_7), or label-matched Goose session
+    g_target = target
+    if re.fullmatch(r"\d{4}_\d+", target):
+        # yearless MMDD_N format: prefix current year
+        current_year = datetime.datetime.now(datetime.timezone.utc).strftime("%Y")
+        g_target = f"{current_year}{target}"
+    g_match = match_goose_session_for_arouter(g_target) or match_goose_session_for_arouter(target)
+    if g_match:
+        return f"goose:{g_match['id']}", g_match["id"]
     res = _base_resolve_session_path(clean, name_only=name_only)
     if res and res[0] is not None:
         return res
@@ -379,3 +410,20 @@ def resolve_session_path(clean: str, name_only: bool = False) -> Tuple[Optional[
             return str(log_file), target
 
     return None, None
+
+
+def get_all_engine_session_files() -> List[str]:
+    """Return combined list of Cursor transcript paths and Goose virtual paths ('goose:<id>'), sorted newest first."""
+    from sessions.reader import get_goose_sessions
+    cursor_files = get_unique_session_files()
+    items: List[Tuple[float, str]] = []
+    for cf in cursor_files:
+        try:
+            items.append((os.path.getmtime(cf), cf))
+        except Exception:
+            items.append((0.0, cf))
+    for gs in get_goose_sessions():
+        ts = (gs.get("updated_ms") or gs.get("created_ms") or 0) / 1000.0
+        items.append((ts, f"goose:{gs['id']}"))
+    items.sort(key=lambda x: x[0], reverse=True)
+    return [x[1] for x in items]

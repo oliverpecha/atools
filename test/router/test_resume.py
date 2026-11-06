@@ -39,7 +39,7 @@ def test_explorer_headers_align_with_rows():
     assert col(ah, "TIER") == col(ar, "balanced")
     assert col(ah, "MODEL") == col(ar, "composer-1")
     assert col(hh, "NAME") == col(hr, "Cursor Brief")
-    assert col(hh, "FINISHED") == col(hr, "12:00 Nov 02 '26")
+    assert col(hh, "FINISHED") == col(hr, "12:00 Nov 02")
     assert col(hh, "TIER") == col(hr, "none")
     if C.BOLD_RED:
         assert C.BOLD_RED in ar
