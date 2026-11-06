@@ -2302,7 +2302,7 @@ def test_topic_reconciler_closes_exited_session_and_records_closed_at(isolate_en
         assert rec.get("state") == "closed"
         assert rec.get("closed_at")
         assert rec.get("exit_code") == 0
-        assert "closeForumTopic" in _tg_methods(records)
+        assert "closeForumTopic" not in _tg_methods(records)  # Neutralized by design
     finally:
         server.shutdown()
         server.server_close()

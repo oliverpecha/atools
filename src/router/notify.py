@@ -602,7 +602,12 @@ def _stamp_path(session_name: str) -> Path:
 
 def _session_meta_dir() -> Path:
     env_dir = os.environ.get("ATOOLS_SESSION_DIR")
-    return Path(env_dir) if env_dir else (Path.home() / ".cursor" / "sessions")
+    if env_dir:
+        return Path(env_dir)
+    atools_dir = Path.home() / ".atools" / "sessions"
+    if atools_dir.is_dir() or not (Path.home() / ".cursor" / "sessions").is_dir():
+        return atools_dir
+    return Path.home() / ".cursor" / "sessions"
 
 
 def _turn_stamp_path(session_name: str) -> Path:
@@ -1255,7 +1260,7 @@ def _chunk_text(text: str, max_chars: int = 3600) -> List[str]:
 def _notify_fail(msg: str) -> None:
     line = f"{time.strftime('%Y-%m-%dT%H:%M:%SZ', time.gmtime())} {msg}\n"
     env = (os.environ.get("ATOOLS_LOG_DIR") or "").strip()
-    path = Path(env) / "arouter-fleet.log" if env else Path("/root/.cursor/logs/arouter-fleet.log")
+    path = Path(env) / "arouter-fleet.log" if env else (Path.home() / ".atools" / "logs" / "arouter-fleet.log")
     try:
         path.parent.mkdir(parents=True, exist_ok=True)
         with path.open("a", encoding="utf-8") as fp:
@@ -2185,11 +2190,18 @@ def announce_session_started(
         return True
     if not clean:
         return True
-    return bool(
-        mirror_user_turn_if_needed(
-            session_name, clean, set_status=False, source=source, launch=True
-        )
-    )
+    # Write topic ID file immediately so mirror_user_turn_if_needed finds it without delay
+    _sync_tg_topic_file(session_name, tid)
+    _ensure_topic_registry(session_name, tid, state="working")
+    if not claim_user_prompt(session_name, clean):
+        return True
+    # Post initial launch card
+    card = format_launch_card(session_name, clean, source=source)
+    ok = send_telegram(session_name, "-", card, extra={"mode": "user_turn"})
+    if not ok:
+        release_user_prompt(session_name, clean)
+        return False
+    return True
 
 
 def update_forum_topic_status(session_name: str, icon: str = "✅", suffix: str = "", cfg: Optional[Dict[str, Any]] = None) -> bool:
@@ -2366,6 +2378,8 @@ def acknowledge_incoming_message(
 
 
 def close_forum_topic(session_name: str, icon: str = "🏁", cfg: Optional[Dict[str, Any]] = None) -> bool:
+    # TOPIC CLOSING IS PERMANENTLY DISABLED BY DESIGN
+    return False
     thread_id = dedicated_topic_id(session_name)
     if thread_id is None:
         rec = get_topic_record(session_name)

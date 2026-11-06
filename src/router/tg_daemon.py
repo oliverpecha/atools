@@ -165,6 +165,37 @@ def _hud_looks_busy(text: str) -> bool:
     return False
 
 
+
+def _session_engine(session_name: str) -> str:
+    try:
+        from router.process import load_session_metadata
+        meta = load_session_metadata(session_name) or {}
+        eng = str(meta.get("engine") or "").strip().lower()
+        if eng:
+            return eng
+    except Exception:
+        pass
+    try:
+        from router.notify import _session_meta_dir
+        p = _session_meta_dir() / f"{session_name}.json"
+        if p.is_file():
+            data = json.loads(p.read_text(encoding="utf-8"))
+            if isinstance(data, dict):
+                return str(data.get("engine") or "").strip().lower()
+    except Exception:
+        pass
+    return ""
+
+
+def _is_goose_session(session_name: str, pane_text: str = "") -> bool:
+    eng = _session_engine(session_name)
+    if eng == "goose":
+        return True
+    if "G O O S E" in (pane_text or "") or "( O)> " in (pane_text or ""):
+        return True
+    return False
+
+
 def composer_ready_for_inject(pane_text: str) -> bool:
     """True only for a truly idle empty follow-up box (no steer / no draft / no HUD).
 
@@ -296,6 +327,8 @@ def _is_followup_or_prompt_line(ln: str) -> bool:
         or lead.startswith("❯")
         or lead.startswith("›")
         or lead.startswith("»")
+        or lead.startswith("( O)>")
+        or lead.startswith("(O)>")
         or lead == ">"
         or lead.startswith("> ")
         or bool(re.match(r"^>\s*$", stripped))
@@ -1143,10 +1176,7 @@ def reconcile_forum_topics(now: Optional[float] = None, state: Optional[dict] = 
             notify_session_finished(session, exit_code=code)
         except Exception:
             pass
-        try:
-            close_forum_topic(session)
-        except Exception:
-            pass
+        pass  # close_forum_topic permanently disabled
         rec = get_topic_record(session) or {}
         activity = session_last_activity_ts(session)
         closed_at = rec.get("closed_at")
@@ -1206,10 +1236,7 @@ def reconcile_forum_topics(now: Optional[float] = None, state: Optional[dict] = 
                         kill_session(session)
                 except Exception:
                     pass
-                try:
-                    close_forum_topic(session)
-                except Exception:
-                    pass
+                pass  # close_forum_topic permanently disabled
             elif state_name != "closed":
                 continue
             deleted = False
@@ -1557,6 +1584,25 @@ def inject_live_reply(session_name: str, text: str) -> bool:
         return False
     try:
         pane_before = capture_pane(session_name)
+        if _is_goose_session(session_name, pane_before):
+            r1 = subprocess.run(
+                ["tmux", "send-keys", "-t", session_name, "-l", payload],
+                capture_output=True,
+                text=True,
+                check=False,
+                timeout=10,
+            )
+            if r1.returncode != 0:
+                return False
+            time.sleep(0.08)
+            r2 = subprocess.run(
+                ["tmux", "send-keys", "-t", session_name, "C-m"],
+                capture_output=True,
+                text=True,
+                check=False,
+                timeout=10,
+            )
+            return r2.returncode == 0
         # Mid-turn / soft tool-gap inject becomes Cursor "follow-ups" chaining.
         if not composer_ready_for_inject(pane_before):
             _dismiss_followups_panel(session_name)
@@ -1648,7 +1694,7 @@ def _arm_live_followup(sess_state: Dict[str, Any], text: str) -> None:
 
 def _pending_path(session: str) -> Path:
     env_dir = os.environ.get("ATOOLS_SESSION_DIR")
-    base = Path(env_dir) if env_dir else (Path.home() / ".cursor" / "sessions")
+    base = Path(env_dir) if env_dir else (Path.home() / ".atools" / "sessions")
     return base / f"{session}.pending_followups"
 
 
@@ -1717,7 +1763,7 @@ def _flush_pending_followup(session: str, sess_state: Dict[str, Any], sha: str =
         pane_txt = capture_pane(session)
     except Exception:
         pane_txt = ""
-    if not composer_ready_for_inject(pane_txt):
+    if not (composer_ready_for_inject(pane_txt) or (_is_goose_session(session, pane_txt) and pane_looks_idle_at_followup(pane_txt))):
         return False
     if not inject_live_reply(session, pending):
         return False
@@ -1817,7 +1863,7 @@ def _session_alive_for_inject(session_name: str) -> bool:
         except ValueError:
             continue
     # timeout wraps agent; node is the Cursor agent runtime.
-    return any(tok in cmds for tok in ("agent", "node", "timeout"))
+    return any(tok in cmds for tok in ("agent", "node", "goose", "timeout"))
 
 
 
@@ -1891,7 +1937,10 @@ def handle_swipe_reply(session_name: str, sha: str, text: str, message_id: Optio
             pass
         _set_topic_phase(session_name, sess_state, "⏳", "Processing")
         pane_txt = capture_pane(session_name)
-        busy = not composer_ready_for_inject(pane_txt)
+        if _is_goose_session(session_name, pane_txt):
+            busy = not pane_looks_idle_at_followup(pane_txt)
+        else:
+            busy = not composer_ready_for_inject(pane_txt)
         if busy:
             if composer_ready_for_steer(pane_txt) and inject_steer_reply(session_name, text):
                 _arm_live_followup(sess_state, text)
@@ -2308,7 +2357,7 @@ def handle_callback(data: str, message_id: Optional[int] = None) -> str:
             try:
                 kill_session(session)
                 from router.notify import close_forum_topic
-                close_forum_topic(session, icon="🛑")
+                # close_forum_topic permanently disabled
                 _send_telegram(FLEET_SESSION_NAME, "-", f"🛑 Terminated session `{session}`.", extra={"mode": "system"})
             except Exception:
                 pass
@@ -2492,7 +2541,7 @@ def handle_slash(command: str, args: str) -> str:
         try:
             code = kill_session(session)
             from router.notify import close_forum_topic
-            close_forum_topic(session, icon="🛑")
+            # close_forum_topic permanently disabled
         except Exception as exc:
             return f"kill failed: {exc}"
         msg = f"🛑 Killed `{session}`" if code == 0 else f"⚠️ Kill status {code}: `{session}`"
@@ -2607,7 +2656,7 @@ def _tg_offset_path():
     from pathlib import Path
 
     env_dir = os.environ.get("ATOOLS_SESSION_DIR")
-    base = Path(env_dir) if env_dir else (Path.home() / ".cursor" / "sessions")
+    base = Path(env_dir) if env_dir else (Path.home() / ".atools" / "sessions")
     return base / "arouter-fleet.tg_offset"
 
 
@@ -2709,7 +2758,7 @@ def main() -> None:
 
 def _fleet_log_path() -> Path:
     env_dir = os.environ.get("ATOOLS_LOG_DIR")
-    base = Path(env_dir) if env_dir else (Path.home() / ".cursor" / "logs")
+    base = Path(env_dir) if env_dir else (Path.home() / ".atools" / "logs")
     return base / "arouter-fleet.log"
 
 
