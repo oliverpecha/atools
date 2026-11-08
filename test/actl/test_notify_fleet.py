@@ -2965,3 +2965,80 @@ def test_live_approval_overlay_without_jsonl_notifies_and_sends_allow(isolate_en
     # Interactive callback sends '79'
     assert tg.handle_callback("appr:y:tg-allow-modal", message_id=77) == "approval:y"
     assert sent_hex == [("tg-allow-modal", ["79"])]
+
+
+def test_watch_turns_mirrors_vps_user_prompts(isolate_env, monkeypatch):
+    tg = need("router.tg_daemon")
+    notify = need("router.notify")
+
+    mirrored = []
+    monkeypatch.setattr(
+        tg,
+        "_mirror_user_prompt",
+        lambda session, user_text, sha="", skip_text=None, **k: mirrored.append((session, user_text, skip_text)),
+    )
+    monkeypatch.setattr(tg, "capture_pane", lambda _s: "thinking")
+    monkeypatch.setattr(notify, "dedicated_topic_id", lambda _s: 1)
+    monkeypatch.setattr(notify, "update_forum_topic_status", lambda *_a, **_k: True)
+
+    tel = {
+        "sha": "beef1234",
+        "last_role": "user",
+        "last_msg": "",
+        "assistant_turns": 1,
+        "user_turns": 1,
+        "last_user_msg": "vps prompt 1",
+        "mtime": 100.0,
+    }
+    monkeypatch.setattr(tg, "_get_telemetry", lambda _s: dict(tel))
+
+    # Case 1: Session spawned with prompt "vps prompt 1" -> initial turn not mirrored by tg_daemon
+    monkeypatch.setattr(
+        tg,
+        "get_running_sessions",
+        lambda: [{"session": "sess-vps", "prompt": "vps prompt 1"}],
+    )
+    state = {}
+    tg.watch_turns_once(now=100.0, idle_grace=2.5, state=state)
+    assert mirrored == []
+
+    # Case 2: User types turn 2 follow-up in VPS tmux -> mirrored!
+    tel["user_turns"] = 2
+    tel["last_user_msg"] = "vps prompt 2"
+    tg.watch_turns_once(now=101.0, idle_grace=2.5, state=state)
+    assert len(mirrored) == 1
+    assert mirrored[0] == ("sess-vps", "vps prompt 2", "")
+
+    # Case 3: Same tick without turn change -> no double mirror
+    tg.watch_turns_once(now=102.0, idle_grace=2.5, state=state)
+    assert len(mirrored) == 1
+
+    # Case 4: Turn 3 typed in Telegram -> skip_text passed so mirror suppresses it
+    state["sess-vps"]["last_tg_user_prompt"] = "telegram prompt 3"
+    tel["user_turns"] = 3
+    tel["last_user_msg"] = "telegram prompt 3"
+    tg.watch_turns_once(now=103.0, idle_grace=2.5, state=state)
+    assert len(mirrored) == 2
+    assert mirrored[1] == ("sess-vps", "telegram prompt 3", "telegram prompt 3")
+
+    # Case 5: Interactive session with empty init_prompt -> turn 1 IS mirrored
+    mirrored.clear()
+    state_interactive = {}
+    tel_interactive = {
+        "sha": "cafe5678",
+        "last_role": "user",
+        "last_msg": "",
+        "assistant_turns": 0,
+        "user_turns": 1,
+        "last_user_msg": "interactive prompt 1",
+        "mtime": 100.0,
+    }
+    monkeypatch.setattr(tg, "_get_telemetry", lambda _s: dict(tel_interactive))
+    monkeypatch.setattr(
+        tg,
+        "get_running_sessions",
+        lambda: [{"session": "sess-interactive", "prompt": ""}],
+    )
+    tg.watch_turns_once(now=104.0, idle_grace=2.5, state=state_interactive)
+    assert len(mirrored) == 1
+    assert mirrored[0] == ("sess-interactive", "interactive prompt 1", "")

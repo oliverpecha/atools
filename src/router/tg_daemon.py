@@ -562,13 +562,28 @@ def _notify_turn(session: str, telemetry: Dict[str, Any]) -> bool:
         return False
 
 
-def _mirror_user_prompt(session: str, user_text: str, sha: str = "", skip_text: Optional[str] = None) -> None:
+def _mirror_user_prompt(
+    session: str,
+    user_text: str,
+    sha: str = "",
+    skip_text: Optional[str] = None,
+    launch: Optional[bool] = None,
+) -> bool:
     try:
-        from router.notify import mirror_user_turn_if_needed
+        from router.notify import launch_prompt_already_mirrored, mirror_user_turn_if_needed
 
-        mirror_user_turn_if_needed(session, user_text, sha=sha, skip_text=skip_text)
+        is_launch = launch if launch is not None else (not launch_prompt_already_mirrored(session))
+        return bool(
+            mirror_user_turn_if_needed(
+                session,
+                user_text,
+                sha=sha,
+                skip_text=skip_text,
+                launch=bool(is_launch),
+            )
+        )
     except Exception:
-        pass
+        return False
 
 
 def _pane_progress_line(pane_text: str) -> str:
@@ -1322,6 +1337,26 @@ def watch_turns_once(
             telemetry["last_msg"] = bubbles[-1]
         tg_prompt = str(sess_state.get("last_tg_user_prompt") or "").strip()
         user_prompt = tg_prompt or str(telemetry.get("last_user_msg") or followup or init_prompt).strip()
+
+        # Mirror VPS user prompts into the session Telegram topic for follow-up turns
+        # (initial launch prompt with non-empty entry.prompt is announced at spawn).
+        prev_mirrored_turns = sess_state.get("last_mirrored_user_turns")
+        sha = str(telemetry.get("sha") or "")
+        last_u = str(telemetry.get("last_user_msg") or "").strip()
+        if prev_mirrored_turns is None:
+            # First tick for this session in this daemon run
+            if cur_user_turns > 1 or resumed_from:
+                sess_state["last_mirrored_user_turns"] = cur_user_turns
+            elif cur_user_turns == 1 and not init_prompt and last_u:
+                _mirror_user_prompt(session, last_u, sha=sha, skip_text=tg_prompt)
+                sess_state["last_mirrored_user_turns"] = 1
+            else:
+                sess_state["last_mirrored_user_turns"] = 1 if init_prompt else 0
+        elif cur_user_turns > prev_mirrored_turns:
+            is_vps_turn = (cur_user_turns > 1) or (cur_user_turns == 1 and not init_prompt)
+            if is_vps_turn and last_u and not (resumed_from and last_u in (init_prompt, followup)):
+                _mirror_user_prompt(session, last_u, sha=sha, skip_text=tg_prompt)
+            sess_state["last_mirrored_user_turns"] = cur_user_turns
 
         live_pane = _pane_since_prompt(pane_txt, user_prompt)
         overlay = _approval_overlay_live(live_pane)
