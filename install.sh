@@ -12,6 +12,30 @@ ln -sf "$ROOT_DIR/bin/asessions" "$HOME/.local/bin/asessions"
 ln -sf "$ROOT_DIR/bin/actl" "$HOME/.local/bin/actl"
 chmod +x "$ROOT_DIR/bin/arouter" "$ROOT_DIR/bin/abash" "$ROOT_DIR"/engines/*.sh "$ROOT_DIR"/proof/*.sh "$ROOT_DIR"/audit/*.sh "$ROOT_DIR"/tests/bash/*.sh
 
+# 1b. Deploy Engine Libexec Helpers, Recipes, and Pod Roots
+echo "Deploying engine helpers, recipes, and sandbox directories..."
+$SUDO mkdir -p /usr/local/libexec/atools /root/.config/goose/recipes
+$SUDO mkdir -p /var/lib/atools/pods /var/lib/atools/retrievers /var/log/atools/authoritative
+$SUDO chown root:root /var/lib/atools /var/lib/atools/pods /var/lib/atools/retrievers /var/log/atools/authoritative
+$SUDO chmod 0755 /var/lib/atools /var/lib/atools/pods /var/lib/atools/retrievers
+$SUDO chmod 0700 /var/log/atools/authoritative
+
+if ! getent group atools_worker >/dev/null 2>&1; then
+    $SUDO groupadd -r atools_worker
+fi
+if ! getent passwd atools_worker >/dev/null 2>&1; then
+    $SUDO useradd -r -g atools_worker -s /usr/sbin/nologin -d /nonexistent -c "Pacer Worker" atools_worker
+fi
+
+if [[ -d "$ROOT_DIR/engines/libexec" ]]; then
+    $SUDO cp -pf "$ROOT_DIR/engines/libexec"/* /usr/local/libexec/atools/
+    $SUDO chmod 0755 /usr/local/libexec/atools/*
+fi
+if [[ -d "$ROOT_DIR/engines/recipes" ]]; then
+    $SUDO cp -pf "$ROOT_DIR/engines/recipes"/* /root/.config/goose/recipes/
+    $SUDO chmod 0644 /root/.config/goose/recipes/*
+fi
+
 # 2. System Dispatchers in /usr/local/bin
 SUDO=""
 if [[ $(id -u) -ne 0 ]] && command -v sudo >/dev/null 2>&1; then
