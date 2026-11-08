@@ -58,7 +58,7 @@ IDENTITY:
   TIER    cheap|balanced|smart|auto, or agent (live), or none (resumed agent)
 
 DEVICE NOTIFICATIONS:
-  When a run writes ~/.cursor/sessions/<name>.exit, arouter can POST the
+  When a run writes ~/.atools/arouter/sessions/<name>.exit, arouter can POST the
   title plus the final agent excerpt to a phone/desktop topic:
     export ATOOLS_NOTIFY_URL=https://ntfy.sh/<your-secret-topic>
     # or set "notify": {"url": "https://ntfy.sh/<topic>"} in arouter-config.json

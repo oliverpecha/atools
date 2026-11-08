@@ -55,7 +55,7 @@ Configuration Commands:
   -h, --help            Show this help message
 
 Device notifications (optional):
-  Set ATOOLS_NOTIFY_URL or notify.url in ~/.cursor/arouter-config.json
+  Set ATOOLS_NOTIFY_URL or notify.url in ~/.atools/arouter/config.json
   (ntfy topic URL). The runner posts title + final result when .exit is written.
 ======================================================================
 EOF
