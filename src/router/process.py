@@ -1571,6 +1571,8 @@ def resolve_resume_session_name(full_uuid: str, query: str = "") -> str:
     name = find_session_name({}, query, records)
     if name:
         return name
+    if re.fullmatch(r"\d{8}_\d+", full_uuid) or len(full_uuid) <= 16:
+        return f"none-{full_uuid}"
     return f"none-{full_uuid[:8]}"
 
 
@@ -1643,11 +1645,17 @@ def resume_tracked_session(
         # that hid the composer behind "Waiting for follow-up prompt".
         return attach_session(session_name, wait_followup=False)
 
-    old = load_session_metadata(session_name) or {}
-    resolved_engine = (engine or str(old.get("engine") or "cursor")).strip().lower()
+    old = load_session_metadata(target) or load_session_metadata(full_id) or load_session_metadata(session_name) or {}
+    default_engine = (
+        "goose"
+        if (fpath and str(fpath).startswith("goose:")) or (full_id and re.fullmatch(r"\d{8}_\d+", full_id))
+        else str(old.get("engine") or "cursor")
+    )
+    resolved_engine = (engine or default_engine).strip().lower()
 
     if resolved_engine == "goose":
-        executable = "/root/atools/engines/goose.sh"
+        repo_engine = Path(__file__).resolve().parents[2] / "engines" / "goose.sh"
+        executable = str(repo_engine) if repo_engine.exists() else "/root/atools/engines/goose.sh"
         if not Path(executable).exists():
             executable = shutil.which("goose")
         if not executable:
@@ -1665,6 +1673,14 @@ def resume_tracked_session(
             return 1
 
     tier, model, pass_model = resume_tier_and_model(old)
+    if not model and resolved_engine == "goose":
+        try:
+            from sessions.reader import match_goose_session_for_arouter
+            gmeta = match_goose_session_for_arouter(full_id)
+            if gmeta and gmeta.get("model"):
+                model = gmeta["model"]
+        except Exception:
+            pass
     if not model:
         try:
             from sessions.reader import display_model, get_session_meta
@@ -1675,7 +1691,15 @@ def resume_tracked_session(
             model = model
     orig_prompt = str(old.get("prompt") or query or "")
     orig_start = old.get("original_start_time") or old.get("start_time")
-    work_dir = cwd or old.get("cwd") or os.getcwd()
+    work_dir = cwd or old.get("cwd")
+    if not work_dir and resolved_engine == "goose":
+        try:
+            from sessions.reader import match_goose_session_for_arouter
+            gmeta = match_goose_session_for_arouter(full_id)
+            if gmeta and gmeta.get("cwd"):
+                work_dir = gmeta["cwd"]
+        except Exception:
+            pass
     if isinstance(work_dir, str):
         work_dir = work_dir.strip() or os.getcwd()
     else:
@@ -1690,7 +1714,7 @@ def resume_tracked_session(
 
     follow = (followup or "").strip()
     if resolved_engine == "goose":
-        dispatch_args = [model or "gemini-3.8-flash"]
+        dispatch_args = [model or "gemini-3.8-flash", "--resume", full_id]
         if follow:
             dispatch_args.append(follow)
     elif resolved_engine == "aider":
@@ -1736,6 +1760,15 @@ def resume_tracked_session(
     if rc != 0 or detach:
         return rc
     if skip_history_replay and resolved_engine != "aider":
-        wait_for_followup_prompt(session_name)
+        ready = wait_for_followup_prompt(session_name)
+        if not ready and session_name not in list_active_tmux_sessions():
+            sys.stderr.write(f"🚨 [ERROR] Session '{session_name}' exited unexpectedly.\n")
+            log_path = get_log_path(session_name)
+            if log_path.is_file():
+                err_content = log_path.read_text(errors="replace").strip()
+                if err_content:
+                    last_lines = "\n".join(err_content.splitlines()[-10:])
+                    sys.stderr.write(f"   Last log lines:\n{last_lines}\n")
+            return 1
         return attach_session(session_name, wait_followup=False)
     return stream_session(session_name)

@@ -1181,7 +1181,7 @@ def interactive_explorer() -> int:
                 full_id = sel["data"].get("full_id") or sel["id"]
                 _clear_frame()
                 _restore_explorer_tty()
-                sys.exit(resume_cursor_session(full_id, last_turns=DEFAULT_RESUME_LAST_TURNS))
+                sys.exit(resume_cursor_session(full_id, show_preview=False))
 
             def _attach_or_explain_active(sel: Dict[str, Any]) -> str:
                 data = sel.get("data") or {}

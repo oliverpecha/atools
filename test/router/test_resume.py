@@ -568,3 +568,46 @@ def test_explorer_depth_filters_main_and_sub():
     assert [r["uuid"] for r in recent] == [
         "33333333", "55555555", "66666666", "77777777",
     ]
+
+
+def test_resume_goose_session(tmp_path, monkeypatch):
+    monkeypatch.setenv("ATOOLS_SESSION_DIR", str(tmp_path / "sess"))
+    monkeypatch.setenv("ATOOLS_LOG_DIR", str(tmp_path / "logs"))
+    (tmp_path / "sess").mkdir()
+    captured = {}
+
+    def fake_spawn(**kwargs):
+        captured.update(kwargs)
+        return 0
+
+    monkeypatch.setattr(proc, "list_active_tmux_sessions", lambda: {})
+    monkeypatch.setattr(proc, "spawn_detached_session", fake_spawn)
+    monkeypatch.setattr(proc, "wait_for_followup_prompt", lambda *a, **k: True)
+    monkeypatch.setattr(proc, "attach_session", lambda n, **k: 0)
+    monkeypatch.setattr(proc.shutil, "which", lambda n: "/bin/goose" if n == "goose" else None)
+    monkeypatch.setattr(
+        "sessions.storage.resolve_session_path",
+        lambda target, name_only=False: ("goose:20261106_26", "20261106_26"),
+    )
+    monkeypatch.setattr("sessions.storage._first_user_query", lambda p: "goose prompt")
+    monkeypatch.setattr(proc, "load_session_metadata", lambda n: None)
+
+    rc = proc.resume_tracked_session("20261106_26")
+    assert rc == 0
+    assert captured["engine"] == "goose"
+    assert captured["session_name"] == "none-20261106_26"
+    assert "--resume" in captured["dispatch_args"]
+    assert "20261106_26" in captured["dispatch_args"]
+
+
+def test_resume_cursor_session_show_preview_false(monkeypatch):
+    from sessions.cli import resume_cursor_session
+
+    shown = []
+    resumed = []
+    monkeypatch.setattr("sessions.cli.show_session", lambda *a, **k: shown.append(a))
+    monkeypatch.setattr("router.process.resume_tracked_session", lambda *a, **k: resumed.append(a) or 0)
+
+    resume_cursor_session("dummy_id", show_preview=False)
+    assert shown == []
+    assert len(resumed) == 1
