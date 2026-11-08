@@ -1,4 +1,4 @@
-version: 4.0.10
+version: 5.0.0
 title: Pacer (L1 Sprint Orchestrator)
 description: Plans bounded domain work and consumes host-verified pod digests.
 instructions: |

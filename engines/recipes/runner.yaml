@@ -1,4 +1,4 @@
-version: 4.0.10
+version: 5.0.0
 title: Runner (L2 Isolated Domain Pod)
 description: Per-slot unprivileged systemd service with host-enforced FILES allowlist and independent VERIFY execution.
 instructions: |

@@ -73,7 +73,7 @@ while (($#)); do
   case "$1" in
     --resume)
       RESUME_FLAGS+=(--resume); shift
-      if (($#)) && [[ "$1" != --* ]]; then RESUME_FLAGS+=(--session-id "$1"); shift; fi ;;
+      if (($#)) && [[ "$1" != --* && "$1" =~ ^[A-Za-z0-9._-]{1,64}$ && "$1" != FILES:* ]]; then RESUME_FLAGS+=(--session-id "$1"); shift; fi ;;
     --session-id)
       if (($# > 1)); then RESUME_FLAGS+=(--resume --session-id "$2"); shift 2; else shift; fi ;;
     *) if [[ -z "$RAW_MODEL" ]]; then RAW_MODEL="$1"; else PROMPT_PARTS+=("$1"); fi; shift ;;
@@ -345,6 +345,10 @@ exit 77
 SHIM
 cat > "${POD_RUNTIME_BIN}/goose" <<'SHIM'
 #!/usr/bin/env bash
+if [[ "${ATOOLS_GOOSE_INNER:-0}" == "1" && -x "${ATOOLS_REAL_GOOSE_MOUNT:-/usr/local/libexec/atools/goose.real}" ]]; then
+  unset ATOOLS_GOOSE_INNER
+  exec "${ATOOLS_REAL_GOOSE_MOUNT:-/usr/local/libexec/atools/goose.real}" "$@"
+fi
 echo "Recursive Goose CLI invocation denied by Runner policy (77)." >&2
 exit 77
 SHIM
