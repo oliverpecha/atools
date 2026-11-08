@@ -17,8 +17,11 @@ def redact(data):
     return "\n".join(s.splitlines()[-120:])[-8192:]
 
 def validate(text, allowed):
-    # Ensure STATUS: starts on a fresh line even if glued to previous tool output (e.g. EXIT: 0STATUS: or (no output)STATUS:)
-    text = re.sub(r"(?:\x60{3}[a-zA-Z]*|[^\n])\s*(STATUS:\s*(?:COMPLETED|BLOCKED|HIT_MAX_TURNS|FAILED_TESTS|CRASHED))", r"\n\1", text)
+    # Strip ANSI and normalize linebreaks
+    text = re.sub(r"\x1b(?:[@-Z\\-_]|\[[0-?]*[ -/]*[@-~])", "", text).replace("\r", "")
+    # Find any line containing STATUS: <ALLOWED> and split it to its own line
+    text = re.sub(r"(?i)(?:.*?[^\n\w])?(STATUS:\s*(?:COMPLETED|BLOCKED|HIT_MAX_TURNS|FAILED_TESTS|CRASHED|DIGEST_ERROR|RETRIEVER_FALLBACK))", r"\n\1", text)
+    
     lines = [line.strip() for line in text.splitlines() if line.strip()]
     start = max(0, len(lines) - 400)
     for i in range(len(lines) - 5, start - 1, -1):
@@ -28,16 +31,20 @@ def validate(text, allowed):
         vals = []
         ok = True
         for line, key in zip(block, KEYS):
-            if not line.startswith(key + ":") or len(line) > 500:
+            # Allow key anywhere in line if model prepended asterisks or backticks
+            cleaned = re.sub(r"^[`*#>\s]+|[`*#>\s]+$", "", line)
+            if not cleaned.startswith(key + ":"):
                 ok = False
                 break
-            val = line.split(":", 1)[1].strip()
-            if not val or "[" in val or "]" in val:
+            val = cleaned.split(":", 1)[1].strip()
+            # Clean brackets
+            if val.startswith("[") and val.endswith("]"):
+                val = val[1:-1].strip()
+            if not val or len(val) > 1000:
                 ok = False
                 break
             vals.append(val)
         if ok and vals[0] in allowed:
-            # Normalize canonical 5 lines
             return "\n".join(f"{k}: {v}" for k, v in zip(KEYS, vals))
     return ""
 

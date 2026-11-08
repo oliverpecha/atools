@@ -90,6 +90,25 @@ fi
 PROMPT_BYTES="$(printf '%s' "$PROMPT" | wc -c)"
 if (( PROMPT_BYTES > 65536 )); then echo "prompt exceeds 65536-byte limit" >&2; exit 65; fi
 
+# Ensure provider credential and keyring suppression are available for L1 interactive sessions
+if [[ -z "${GOOGLE_API_KEY:-}" && -f /root/.env ]]; then
+  GOOGLE_API_KEY="$(python3 - /root/.env <<'PY'
+import sys
+for raw in open(sys.argv[1], encoding="utf-8", errors="replace"):
+    s = raw.strip()
+    s = s[7:].lstrip() if s.startswith("export ") else s
+    if "=" not in s: continue
+    k, v = s.split("=", 1)
+    if k.strip() in ("GOOGLE_API_KEY", "GEMINI_API_KEY"):
+        v = v.strip()
+        if len(v) >= 2 and v[0] == v[-1] and v[0] in "\"'": v = v[1:-1]
+        print(v); break
+PY
+)"
+  export GOOGLE_API_KEY
+fi
+export GOOSE_DISABLE_KEYRING=1
+
 # L1: Pacer remains interactive and does not use the L2 sandbox.
 if [[ "$IS_SUBWORKER" != true ]]; then
   SYS_PROMPT="$(load_recipe "$RECIPE_DIR/pacer.yaml" "$SESSION_LABEL" "$MAX_TURNS_VAL" 0 || true)"
