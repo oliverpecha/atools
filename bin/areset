@@ -1,0 +1,143 @@
+#!/usr/bin/env python3
+import sys
+import os
+import argparse
+
+SCRIPT_DIR = os.path.dirname(os.path.realpath(__file__))
+REPO_ROOT = os.path.abspath(os.path.join(SCRIPT_DIR, ".."))
+SRC_DIR = os.path.join(REPO_ROOT, "src")
+if SRC_DIR not in sys.path:
+    sys.path.insert(0, SRC_DIR)
+
+from areset import core
+
+MAIN_EPILOG = """examples:
+  areset
+      View schedule (auto-refreshes every 1s when run interactively in terminal).
+
+  areset -w / areset --watch
+      Force continuous live updates.
+
+  areset --once
+      Print table once and exit immediately.
+
+  areset edit June-G -n June-Pro
+      Rename account nickname to June-Pro.
+
+  areset edit June-G -i 3
+      Change reset interval for June-G to 3 hours.
+
+  areset edit June-G -r 16:48 -u @newhandle
+      Update reset anchor time and handle.
+
+  areset add -p Gemini -n gem-work -u @mochi -r 04:48 -i 5
+      Track a Gemini account with handle @mochi resetting at 04:48 with 5h cadence.
+
+  areset add -p Anthropic -n claude-team -u team@corp.com -r 18:00 -i 8
+      Track an Anthropic account with email handle and 8h cadence.
+
+  areset tz Europe/Madrid
+      Switch display timezone to Madrid (handles CET/CEST daylight saving).
+
+  areset rm gem-work
+      Remove an account by nickname.
+"""
+
+EDIT_EPILOG = """examples:
+  areset edit June-G -i 3
+  areset edit June-G -r 16:48
+  areset edit June-G -u @newhandle
+  areset edit June-G -p Anthropic -i 8
+  areset edit June-G --rename June-Pro
+"""
+
+ADD_EPILOG = """examples:
+  areset add -p Gemini -n gem-work -u @mochi -r 04:48 -i 5
+  areset add -p Anthropic -n claude-team -u team@corp.com -r 18:00 -i 8
+"""
+
+def main():
+    parser = argparse.ArgumentParser(
+        prog="areset",
+        description="Track rate limit reset schedules across multiple AI providers.",
+        epilog=MAIN_EPILOG,
+        formatter_class=argparse.RawDescriptionHelpFormatter
+    )
+    parser.add_argument("-w", "--watch", action="store_true", help="Continuously update display every second")
+    parser.add_argument("--once", action="store_true", help="Print table once and exit")
+    subparsers = parser.add_subparsers(dest="command", help="Sub-commands", metavar="<command>")
+
+    # edit / update / set
+    edit_p = subparsers.add_parser(
+        "edit",
+        aliases=["update", "set"],
+        help="Edit an existing account schedule",
+        description="Update one or more parameters of an existing account (interval, reset, handle, provider).",
+        epilog=EDIT_EPILOG,
+        formatter_class=argparse.RawDescriptionHelpFormatter
+    )
+    edit_p.add_argument("nickname", help="Account nickname to edit")
+    edit_p.add_argument("-n", "--name", "--rename", dest="rename", help="New nickname for the account")
+    edit_p.add_argument("-p", "--provider", help="New provider name")
+    edit_p.add_argument("-u", "--handle", help="New account handle")
+    edit_p.add_argument("-r", "--reset", help="New known next reset time (e.g. 16:48 or 'YYYY-MM-DD HH:MM')")
+    edit_p.add_argument("-i", "--interval", type=float, help="New reset interval in hours (e.g. 3 or 5.0)")
+
+    # add
+    add_p = subparsers.add_parser(
+        "add",
+        help="Add or update an account schedule",
+        epilog=ADD_EPILOG,
+        formatter_class=argparse.RawDescriptionHelpFormatter
+    )
+    add_p.add_argument("--provider", "-p", required=True, help="Provider name (e.g. Gemini, OpenAI, Claude)")
+    add_p.add_argument("--nickname", "-n", required=True, help="Account Nickname")
+    add_p.add_argument("--handle", "-u", default="-", help="Account handle or username (e.g. @juneserrag)")
+    add_p.add_argument("--reset", "-r", required=True, help="Known reset time (e.g. 16:48 or 'YYYY-MM-DD HH:MM')")
+    add_p.add_argument("--interval", "-i", type=float, default=5.0, help="Reset interval in hours (default: 5.0)")
+
+    # timezone / tz
+    tz_p = subparsers.add_parser("timezone", aliases=["tz"], help="View or set current timezone")
+    tz_p.add_argument("zone", nargs="?", help="New IANA timezone (e.g. Europe/Madrid)")
+
+    # rm
+    rm_p = subparsers.add_parser("rm", aliases=["remove", "delete"], help="Remove an account")
+    rm_p.add_argument("nickname", help="Account nickname to remove")
+
+    args = parser.parse_args()
+
+    if args.command in ("edit", "update", "set"):
+        core.cmd_edit(
+            nickname=args.nickname,
+            provider=args.provider,
+            handle=args.handle,
+            reset_time_str=args.reset,
+            interval_hours=args.interval,
+            new_nickname=args.rename
+        )
+        print()
+        core.print_table()
+    elif args.command == "add":
+        core.cmd_add(args.provider, args.nickname, args.handle, args.reset, args.interval)
+        print()
+        core.print_table()
+    elif args.command in ("timezone", "tz"):
+        if args.zone:
+            core.cmd_set_timezone(args.zone)
+            print()
+            core.print_table()
+        else:
+            cfg = core.get_config()
+            print(f"Current timezone: {cfg.get('timezone', core.DEFAULT_TIMEZONE)}")
+    elif args.command in ("rm", "remove", "delete"):
+        core.cmd_remove(args.nickname)
+        print()
+        core.print_table()
+    else:
+        if args.watch or (sys.stdout.isatty() and not args.once):
+            core.live_watch()
+        else:
+            core.print_table()
+
+if __name__ == "__main__":
+    main()
