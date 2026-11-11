@@ -70,9 +70,10 @@ def copy_tree_no_links(src, dst):
         for name in list(dirs):
             q = bp / name
             if q.is_symlink(): fail(f"directory symlink rejected: {q}")
-        dirs[:] = [d for d in dirs if d != ".git"]
+        dirs[:] = [d for d in dirs if d not in (".git", "__pycache__")]
         target = dst / rel; target.mkdir(parents=True, exist_ok=True)
         for name in files:
+            if name.endswith((".pyc", ".pyo")): continue
             q = bp / name
             if q.is_symlink() or not stat.S_ISREG(os.lstat(q).st_mode):
                 fail(f"symlink/special file rejected: {q}")
@@ -82,12 +83,14 @@ def secure_owner_modes(root, uid, gid):
     root = pathlib.Path(root)
     for base, dirs, files in os.walk(root, topdown=True, followlinks=False):
         bp = pathlib.Path(base)
+        dirs[:] = [d for d in dirs if d not in (".git", "__pycache__")]
         os.chown(bp, uid, gid, follow_symlinks=False); os.chmod(bp, 0o700)
         for name in list(dirs):
             p = bp / name
             if p.is_symlink() or not stat.S_ISDIR(os.lstat(p).st_mode): fail(f"unsafe workspace directory: {p}")
             os.chown(p, uid, gid, follow_symlinks=False); os.chmod(p, 0o700)
         for name in files:
+            if name.endswith((".pyc", ".pyo")): continue
             p = bp / name; st = os.lstat(p)
             if stat.S_ISLNK(st.st_mode) or not stat.S_ISREG(st.st_mode): fail(f"unsafe workspace file: {p}")
             os.chown(p, uid, gid, follow_symlinks=False)
@@ -101,10 +104,14 @@ def scan(root):
             p = bp / name
             if name == ".git": fail(f"worker-created .git path is forbidden: {p}")
             if p.is_symlink() or not stat.S_ISDIR(os.lstat(p).st_mode): fail(f"worker created unsafe directory: {p}")
+        dirs[:] = [d for d in dirs if d not in (".git", "__pycache__")]
         for name in files:
             p = bp / name; st = os.lstat(p)
             rel = p.relative_to(root).as_posix()
             if ".git" in pathlib.PurePosixPath(rel).parts: fail(f"worker-created .git path is forbidden: {p}")
+            # Ignore ephemeral python bytecode artifacts
+            if "__pycache__" in pathlib.PurePosixPath(rel).parts or rel.endswith((".pyc", ".pyo")):
+                continue
             if stat.S_ISLNK(st.st_mode) or not stat.S_ISREG(st.st_mode): fail(f"worker created unsafe file: {p}")
             h = hashlib.sha256()
             with p.open("rb") as f:
@@ -131,8 +138,9 @@ def scan_allowed(root, allow):
                     q = cur / name
                     if q.is_symlink() or not stat.S_ISDIR(os.lstat(q).st_mode):
                         fail(f"source directory symlink/special file rejected: {q}")
-                    if name == ".git": dirs.remove(name)
+                dirs[:] = [d for d in dirs if d not in (".git", "__pycache__")]
                 for name in files:
+                    if name.endswith((".pyc", ".pyo")): continue
                     q = cur / name
                     st = os.lstat(q)
                     if stat.S_ISLNK(st.st_mode) or not stat.S_ISREG(st.st_mode):
@@ -157,7 +165,10 @@ def fsync_parent(path):
 
 def authorized(rel, allow):
     p = pathlib.PurePosixPath(rel)
+    # Strictly forbid .git from ever being authorized
     if ".git" in p.parts: return False
+    # Ephemeral pycache artifacts never count as unauthorized published files
+    if "__pycache__" in p.parts or rel.endswith((".pyc", ".pyo")): return False
     for item, kind in allow.items():
         if rel == item: return True
         if kind == "dir" and rel.startswith(item.rstrip("/") + "/"): return True
@@ -203,9 +214,6 @@ def cmd_prepare(a):
         try: st = os.lstat(src); exists = True
         except FileNotFoundError: st = None; exists = False
         if a.resume:
-            # Scope types are immutable across resume. The host source may now
-            # lack an allowlisted target because an earlier wave intentionally
-            # deleted it (including an entire allowed directory).
             prior_allow = previous.get("allow", {})
             if rel not in prior_allow or prior_allow[rel] not in ("file", "dir"):
                 fail(f"resume snapshot has no valid scope entry for {rel!r}", 64)
@@ -215,17 +223,12 @@ def cmd_prepare(a):
         dst = ws / rel
         if a.resume:
             if dst.is_symlink(): fail(f"resume workspace symlink rejected: {dst}")
-            # The workspace is the durable in-flight state. An absent target
-            # may be an intentional deletion from the previous wave; never
-            # silently resurrect it from the host source on resume.
             continue
         if exists: copy_tree_no_links(src, dst)
         else: dst.parent.mkdir(parents=True, exist_ok=True)
     secure_owner_modes(ws, a.uid, a.gid)
     meta.mkdir(parents=True, exist_ok=True); os.chown(meta, 0, 0); os.chmod(meta, 0o700)
     workspace_before = scan(ws)
-    # Never let stale/unlisted files from a crashed prior wave enter a resumed
-    # Runner or its host verifier, even if they are not eventually publishable.
     unlisted = sorted(rel for rel in workspace_before if not authorized(rel, allow))
     if unlisted:
         fail("workspace contains files outside the immutable FILES allowlist: " + ", ".join(unlisted[:40]), 2)
@@ -238,9 +241,6 @@ def cmd_prepare(a):
             fail("warm resume must use exactly the original FILES allowlist; start a new label to change scope", 64)
         if previous.get("source_before", {}) != source_before:
             fail("host source changed since the previous wave; refusing stale-workspace overwrite", 3)
-        # Keep the last host-published baseline, not the current workspace state.
-        # Otherwise edits made by a Runner that crashed before publication would
-        # silently become the baseline and disappear from the next host publish.
         baseline_before = previous.get("before")
         if not isinstance(baseline_before, dict):
             fail("trusted resume snapshot has no valid publication baseline", 64)
@@ -266,7 +266,6 @@ def cmd_publish(a):
     bad = [p for p in changed + deleted if not authorized(p, allow)]
     if bad: fail("unlisted workspace changes rejected: " + ", ".join(bad), 2)
 
-    # Optimistic concurrency check: never overwrite a host-side edit made after staging.
     source_now = scan_allowed(source, allow)
     source_before = rec.get("source_before", {})
     if source_before != source_now:
@@ -287,8 +286,6 @@ def cmd_publish(a):
                 old = backup / rel; old.parent.mkdir(parents=True, exist_ok=True)
                 shutil.copy2(target, old, follow_symlinks=False)
                 old_mode, old_uid, old_gid = stat.S_IMODE(st.st_mode), st.st_uid, st.st_gid
-                # Workspace staging preserves only the executable bit. Retain
-                # host read/write permissions while applying an intentional chmod.
                 publish_mode = (old_mode & ~0o111) | (workspace_mode & 0o111)
             else:
                 old_mode = 0o644
@@ -343,9 +340,6 @@ def cmd_verify_copy(a):
     allow = rec.get("allow")
     if not isinstance(allow, dict) or not allow:
         fail("trusted snapshot has no valid FILES allowlist", 64)
-    # Validate the entire Runner workspace before any host-controlled command
-    # consumes it. Unlisted files are not merely withheld from publication:
-    # they are excluded from the verifier's view and cause a fail-closed error.
     observed = scan(src)
     unlisted = sorted(rel for rel in observed if not authorized(rel, allow))
     if unlisted:
@@ -356,7 +350,7 @@ def cmd_verify_copy(a):
         source_path = src / rel
         reject_symlink_components(src, rel, allow_missing=True)
         if not source_path.exists():
-            continue  # allowed deletion remains absent in the verifier clone
+            continue
         st = os.lstat(source_path)
         if kind == "dir":
             if not stat.S_ISDIR(st.st_mode): fail(f"allowed directory changed type: {rel}")
@@ -366,12 +360,13 @@ def cmd_verify_copy(a):
     secure_owner_modes(dst, a.uid, a.gid)
     scan(dst)
 
-
 def main():
-    p=argparse.ArgumentParser(); s=p.add_subparsers(dest="cmd", required=True)
-    q=s.add_parser("prepare"); q.add_argument("--source",required=True); q.add_argument("--workspace",required=True); q.add_argument("--meta",required=True); q.add_argument("--prompt",required=True); q.add_argument("--uid",type=int,required=True); q.add_argument("--gid",type=int,required=True); q.add_argument("--resume",action="store_true"); q.set_defaults(fn=cmd_prepare)
-    q=s.add_parser("verify"); q.add_argument("--meta",required=True); q.set_defaults(fn=cmd_verify)
-    q=s.add_parser("publish"); q.add_argument("--workspace",required=True); q.add_argument("--meta",required=True); q.set_defaults(fn=cmd_publish)
-    q=s.add_parser("verify-copy"); q.add_argument("--source",required=True); q.add_argument("--destination",required=True); q.add_argument("--meta",required=True); q.add_argument("--uid",type=int,required=True); q.add_argument("--gid",type=int,required=True); q.set_defaults(fn=cmd_verify_copy)
-    a=p.parse_args(); a.fn(a)
+    p = argparse.ArgumentParser()
+    s = p.add_subparsers(dest="cmd", required=True)
+    q = s.add_parser("prepare"); q.add_argument("--source", required=True); q.add_argument("--workspace", required=True); q.add_argument("--meta", required=True); q.add_argument("--prompt", required=True); q.add_argument("--uid", type=int, required=True); q.add_argument("--gid", type=int, required=True); q.add_argument("--resume", action="store_true"); q.set_defaults(fn=cmd_prepare)
+    q = s.add_parser("verify"); q.add_argument("--meta", required=True); q.set_defaults(fn=cmd_verify)
+    q = s.add_parser("publish"); q.add_argument("--workspace", required=True); q.add_argument("--meta", required=True); q.set_defaults(fn=cmd_publish)
+    q = s.add_parser("verify-copy"); q.add_argument("--source", required=True); q.add_argument("--destination", required=True); q.add_argument("--meta", required=True); q.add_argument("--uid", type=int, required=True); q.add_argument("--gid", type=int, required=True); q.set_defaults(fn=cmd_verify_copy)
+    a = p.parse_args(); a.fn(a)
+
 if __name__ == "__main__": main()

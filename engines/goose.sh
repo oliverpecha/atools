@@ -8,10 +8,11 @@ ATOOLS_ROOT="${ROOT_HOME}/.atools"
 DIGEST_DIR="${ATOOLS_ROOT}/arouter/digests"
 LOCK_DIR="${ATOOLS_ROOT}/arouter/locks"
 RECIPE_DIR="${ROOT_HOME}/.config/goose/recipes"
-PODS_ROOT=/var/lib/atools/pods
-RETRIEVER_ROOT=/var/lib/atools/retrievers
+PODS_ROOT="${ATOOLS_PODS_ROOT:-/var/lib/atools/pods}"
+RETRIEVER_ROOT="${ATOOLS_RETRIEVER_ROOT:-/var/lib/atools/retrievers}"
 LIBEXEC=/usr/local/libexec/atools
-AUTH_LOG_DIR=/var/log/atools/authoritative
+AUTH_LOG_DIR="${ATOOLS_AUTH_LOG_DIR:-/var/log/atools/authoritative}"
+export PYTHONPATH="/root/atools/src:${PYTHONPATH:-}"
 MODEL_DEFAULT="${ATOOLS_MODEL:-gemini-3.8-flash}"
 MAX_INPUT_BYTES="${ATOOLS_MAX_PIPED_BYTES:-32768}"
 [[ "$MAX_INPUT_BYTES" =~ ^[1-9][0-9]{0,5}$ ]] && (( 10#$MAX_INPUT_BYTES <= 262144 )) || { echo "invalid ATOOLS_MAX_PIPED_BYTES (1..262144)" >&2; exit 65; }
@@ -38,26 +39,32 @@ if [[ "${ATOOLS_SUBWORKER_ACTIVE:-0}" == 1 && "$IS_SUBWORKER" == true ]]; then
   echo "nested Runner dispatch rejected (77)" >&2; exit 77
 fi
 
-if [[ -z "${GOOGLE_API_KEY:-}" ]]; then
-    if [[ -n "${GEMINI_API_KEY:-}" ]]; then
-        export GOOGLE_API_KEY="$GEMINI_API_KEY"
-    elif [[ -f "$HOME/.env" ]]; then
-        ENV_VAL=$(grep -E '^[[:space:]]*GOOGLE_API_KEY=' "$HOME/.env" | head -n 1 | cut -d= -f2- | sed -e 's/^["\x27]//' -e 's/["\x27]$//')
-        if [[ -z "$ENV_VAL" ]]; then
-            ENV_VAL=$(grep -E '^[[:space:]]*GEMINI_API_KEY=' "$HOME/.env" | head -n 1 | cut -d= -f2- | sed -e 's/^["\x27]//' -e 's/["\x27]$//')
-        fi
-        export GOOGLE_API_KEY="$ENV_VAL"
-    fi
+RAW_TURNS="${ATOOLS_MAX_ACTIONS:-${ATOOLS_MAX_TURNS:-15}}"
+[[ "$RAW_TURNS" =~ ^[1-9][0-9]{0,8}$ ]] || { echo "invalid turn budget" >&2; exit 65; }
+(( 10#$RAW_TURNS > 25 )) && MAX_TURNS_VAL=25 || MAX_TURNS_VAL=$((10#$RAW_TURNS))
+RAW_CONC="${ATOOLS_MAX_CONCURRENT_PODS:-3}"
+[[ "$RAW_CONC" =~ ^[1-9][0-9]{0,8}$ ]] || { echo "invalid concurrency limit" >&2; exit 66; }
+(( 10#$RAW_CONC > 3 )) && MAX_CONCURRENT_PODS=3 || MAX_CONCURRENT_PODS=$((10#$RAW_CONC))
+if [[ "${ATOOLS_DRY_RUN_FLAGS:-0}" == 1 ]]; then
+  printf 'MAX_TURNS_VAL=%s MAX_CONCURRENT_PODS=%s IS_SUBWORKER=%s SESSION_LABEL=%s\n' "$MAX_TURNS_VAL" "$MAX_CONCURRENT_PODS" "$IS_SUBWORKER" "$SESSION_LABEL"
+  exit 0
 fi
 
-RAW_MODEL="${1:-default}"
-shift || true
-
-case "$RAW_MODEL" in
-    cheap|balanced|auto|default) MODEL="gemini-3.8-flash" ;;
-    smart)                      MODEL="gemini-3.8-pro" ;;
-    *)                          MODEL="$RAW_MODEL" ;;
-esac
+load_recipe() {
+  local file="$1" label="$2" turns="$3" exit_code="$4"
+  [[ -f "$file" ]] || return 1
+  python3 - "$file" "$label" "$turns" "$exit_code" <<'PY'
+import re,sys
+path,label,turns,code=sys.argv[1:]
+active=False; out=[]
+for line in open(path,encoding="utf-8"):
+    if re.match(r"^instructions:\s*\|",line): active=True; continue
+    if active and re.match(r"^[A-Za-z0-9_-]+:",line): break
+    if active: out.append(re.sub(r"^  ","",line))
+s="".join(out).replace("{{SESSION_LABEL}}",label).replace("{{MAX_TURNS_VAL}}",turns).replace("{{EXIT_CODE}}",code)
+sys.stdout.write(s)
+PY
+}
 
 PIPED_INPUT=""
 if [[ ! -t 0 ]]; then
@@ -69,13 +76,47 @@ if [[ ! -t 0 ]]; then
   else PIPED_INPUT="$RAW_PIPED"; fi
 fi
 RAW_MODEL=""; RESUME_FLAGS=(); PROMPT_PARTS=()
+has_res=false; has_sid=false
 while (($#)); do
   case "$1" in
     --resume)
-      RESUME_FLAGS+=(--resume); shift
-      if (($#)) && [[ "$1" != --* && "$1" =~ ^[A-Za-z0-9._-]{1,64}$ && "$1" != FILES:* ]]; then RESUME_FLAGS+=(--session-id "$1"); shift; fi ;;
+      shift
+      if [[ "$has_res" == false ]]; then
+        RESUME_FLAGS+=(--resume)
+        has_res=true
+      fi
+      if (($#)) && [[ "$1" == "--session-id" ]]; then
+        shift
+        if (($#)) && [[ "$1" != --* && "$1" != FILES:* ]]; then
+          if [[ "$has_sid" == false ]]; then
+            RESUME_FLAGS+=(--session-id "$1")
+            has_sid=true
+          fi
+          shift
+        fi
+      elif (($#)) && [[ "$1" != --* && "$1" =~ ^[A-Za-z0-9._-]{1,64}$ && "$1" != FILES:* ]]; then
+        if [[ "$has_sid" == false ]]; then
+          RESUME_FLAGS+=(--session-id "$1")
+          has_sid=true
+        fi
+        shift
+      fi ;;
+    --history)
+      shift
+      RESUME_FLAGS+=(--history) ;;
     --session-id)
-      if (($# > 1)); then RESUME_FLAGS+=(--resume --session-id "$2"); shift 2; else shift; fi ;;
+      shift
+      if [[ "$has_res" == false ]]; then
+        RESUME_FLAGS+=(--resume)
+        has_res=true
+      fi
+      if (($#)) && [[ "$1" != --* && "$1" != FILES:* ]]; then
+        if [[ "$has_sid" == false ]]; then
+          RESUME_FLAGS+=(--session-id "$1")
+          has_sid=true
+        fi
+        shift
+      fi ;;
     *) if [[ -z "$RAW_MODEL" ]]; then RAW_MODEL="$1"; else PROMPT_PARTS+=("$1"); fi; shift ;;
   esac
 done
@@ -111,6 +152,71 @@ export GOOSE_DISABLE_KEYRING=1
 
 # L1: Pacer remains interactive and does not use the L2 sandbox.
 if [[ "$IS_SUBWORKER" != true ]]; then
+  if [[ "${ATOOLS_TEST_MODE:-0}" == "1" && -n "${ATOOLS_TEST_GOOSE_BIN:-}" ]]; then
+    [[ -x "$ATOOLS_TEST_GOOSE_BIN" && -O "$ATOOLS_TEST_GOOSE_BIN" ]] || { echo "invalid ATOOLS_TEST_GOOSE_BIN: $ATOOLS_TEST_GOOSE_BIN" >&2; exit 78; }
+    GOOSE_BIN="$ATOOLS_TEST_GOOSE_BIN"
+  fi
+  L1_NAME_FLAGS=()
+  POLLER_PID=""
+  SPAWN_EPOCH="$(date -u +%s)"
+  CUR_CWD="$(pwd -P)"
+  DB_PATH="${GOOSE_SESSIONS_DB:-${ROOT_HOME}/.local/share/goose/sessions/sessions.db}"
+  if [[ -n "$SESSION_LABEL" ]]; then
+    EXPLICIT_SID=""
+    for ((i=0; i<${#RESUME_FLAGS[@]}; i++)); do
+      if [[ "${RESUME_FLAGS[$i]}" == "--session-id" && $((i+1)) -lt ${#RESUME_FLAGS[@]} ]]; then
+        EXPLICIT_SID="${RESUME_FLAGS[$((i+1))]}"
+      fi
+    done
+    INIT_ARGS=(init-session --label "$SESSION_LABEL" --engine goose --model "$MODEL" --cwd "$CUR_CWD")
+    [[ -n "${ATOOLS_CANONICAL_ID:-}" ]] && INIT_ARGS+=(--canonical-id "$ATOOLS_CANONICAL_ID")
+    if (( ${#RESUME_FLAGS[@]} > 0 )); then
+      if [[ -z "$EXPLICIT_SID" ]]; then
+        SESSION_UUID="$(python3 -m sessions.storage "${INIT_ARGS[@]}")"
+        echo "L1 resume failed closed: missing explicit --session-id." >&2
+        python3 -m sessions.storage record-exit --canonical-id "$SESSION_UUID" --exit-code 64 >/dev/null 2>&1 || true
+        exit 64
+      fi
+      INIT_ARGS+=(--engine-session-id "$EXPLICIT_SID" --resume)
+      SESSION_UUID="$(python3 -m sessions.storage "${INIT_ARGS[@]}")"
+      if [[ ! -f "$DB_PATH" || ! -r "$DB_PATH" ]]; then
+        echo "L1 resume failed closed: Goose database '${DB_PATH}' is missing or unreadable." >&2
+        python3 -m sessions.storage record-exit --canonical-id "$SESSION_UUID" --exit-code 64 >/dev/null 2>&1 || true
+        exit 64
+      fi
+      if ! python3 -m sessions.storage poll-l1-native-id \
+        --canonical-id "$SESSION_UUID" \
+        --db-path "$DB_PATH" \
+        --cwd "$CUR_CWD" \
+        --spawn-epoch "$SPAWN_EPOCH" \
+        --explicit-sid "$EXPLICIT_SID" >/dev/null 2>&1; then
+        echo "L1 resume failed closed: native session '${EXPLICIT_SID}' not found in ${DB_PATH}." >&2
+        python3 -m sessions.storage record-exit --canonical-id "$SESSION_UUID" --exit-code 64 >/dev/null 2>&1 || true
+        exit 64
+      fi
+    else
+      SESSION_UUID="$(python3 -m sessions.storage "${INIT_ARGS[@]}")"
+      L1_NAME_FLAGS=(--name "$SESSION_UUID")
+    fi
+    export ATOOLS_CANONICAL_ID="$SESSION_UUID"
+    (
+      for _ in $(seq 1 50); do
+        if [[ -f "$DB_PATH" && -r "$DB_PATH" ]]; then
+          if python3 -m sessions.storage poll-l1-native-id \
+            --canonical-id "$SESSION_UUID" \
+            --db-path "$DB_PATH" \
+            --cwd "$CUR_CWD" \
+            --spawn-epoch "$SPAWN_EPOCH" \
+            --explicit-sid "$EXPLICIT_SID" >/dev/null 2>&1; then
+            exit 0
+          fi
+        fi
+        sleep 0.1
+      done
+      exit 1
+    ) &
+    POLLER_PID=$!
+  fi
   SYS_PROMPT="$(load_recipe "$RECIPE_DIR/pacer.yaml" "$SESSION_LABEL" "$MAX_TURNS_VAL" 0 || true)"
   SYS_FLAGS=(); [[ -n "$SYS_PROMPT" ]] && SYS_FLAGS+=(--system "$SYS_PROMPT")
   if [[ -n "$PROMPT" ]]; then
@@ -140,13 +246,50 @@ if [[ "$IS_SUBWORKER" != true ]]; then
       echo "WARNING: no tmux pane target available; interactive prompt was not injected." >&2
     fi
   fi
-  exec "$GOOSE_BIN" session "${RESUME_FLAGS[@]}" "${SYS_FLAGS[@]}" --provider google --model "$MODEL" --max-turns "$MAX_TURNS_VAL"
+  set +e
+  "$GOOSE_BIN" session "${L1_NAME_FLAGS[@]}" "${RESUME_FLAGS[@]}" "${SYS_FLAGS[@]}" --provider google --model "$MODEL" --max-turns "$MAX_TURNS_VAL"
+  L1_EC=$?
+  set -e
+  if [[ -n "${SESSION_UUID:-}" ]]; then
+    if [[ -n "${POLLER_PID:-}" ]]; then
+      kill "$POLLER_PID" 2>/dev/null || true
+      wait "$POLLER_PID" 2>/dev/null || true
+    fi
+    if ! python3 -m sessions.storage verify-native-bound --canonical-id "$SESSION_UUID" >/dev/null 2>&1; then
+      python3 -m sessions.storage poll-l1-native-id \
+        --canonical-id "$SESSION_UUID" \
+        --db-path "$DB_PATH" \
+        --cwd "$CUR_CWD" \
+        --spawn-epoch "$SPAWN_EPOCH" \
+        --explicit-sid "${EXPLICIT_SID:-}" >/dev/null 2>&1 || true
+    fi
+    if ! python3 -m sessions.storage verify-native-bound --canonical-id "$SESSION_UUID" >/dev/null 2>&1; then
+      if [[ "${ATOOLS_TEST_MODE:-0}" == "1" && "${ATOOLS_REQUIRE_L1_BINDING:-0}" != "1" ]]; then
+        python3 -m sessions.storage record-exit --canonical-id "$SESSION_UUID" --exit-code "$L1_EC" >/dev/null 2>&1 || true
+        exit "$L1_EC"
+      fi
+      echo "L1 session failed closed: native Goose session ID could not be bound." >&2
+      FAIL_BIND_EC="$L1_EC"
+      (( FAIL_BIND_EC == 0 )) && FAIL_BIND_EC=78
+      python3 -m sessions.storage record-binding-incomplete --canonical-id "$SESSION_UUID" --exit-code "$FAIL_BIND_EC" >/dev/null 2>&1 || true
+      exit "$FAIL_BIND_EC"
+    fi
+    python3 -m sessions.storage record-exit --canonical-id "$SESSION_UUID" --exit-code "$L1_EC" >/dev/null 2>&1 || true
+  fi
+  exit "$L1_EC"
 fi
 
 # L2: trusted supervisor. All following filesystem, process and digest work is
 # performed as root; only the Goose/verify/Retriever commands enter services.
 [[ "$EUID" -eq 0 ]] || { echo "L2 supervisor must be root" >&2; exit 77; }
 [[ -n "$SESSION_LABEL" ]] || { echo "L2 session label required" >&2; exit 64; }
+
+# Write spawn-time canonical metadata via shared Python storage API (zero legacy writes)
+L2_INIT_ARGS=(init-session --label "$SESSION_LABEL" --engine goose --model "$MODEL" --cwd "$(pwd -P)")
+[[ -n "${ATOOLS_CANONICAL_ID:-}" ]] && L2_INIT_ARGS+=(--canonical-id "$ATOOLS_CANONICAL_ID")
+((${#RESUME_FLAGS[@]})) && L2_INIT_ARGS+=(--resume)
+L2_SESSION_UUID="$(python3 -m sessions.storage "${L2_INIT_ARGS[@]}")"
+export ATOOLS_CANONICAL_ID="$L2_SESSION_UUID"
 mkdir -p "$DIGEST_DIR" "$LOCK_DIR" "$AUTH_LOG_DIR" "$PODS_ROOT" "$RETRIEVER_ROOT"
 chmod 0700 "$DIGEST_DIR" "$LOCK_DIR" "$AUTH_LOG_DIR"
 
@@ -414,5 +557,389 @@ printf '%s' "$API_KEY" > "$CRED_FILE"; chown root:root "$CRED_FILE"; chmod 0600 
 unset API_KEY GOOGLE_API_KEY GEMINI_API_KEY || true
 trap cleanup_wrapper_resources EXIT
 
-MAX_TURNS="${ATOOLS_MAX_TURNS:-25}"
-exec goose run --provider google --model "$MODEL" --max-turns "$MAX_TURNS" --text "$PROMPT"
+# Build workspace from FILES only. A missing file is allowed as a new target.
+RESUME_MODE=0; ((${#RESUME_FLAGS[@]})) && RESUME_MODE=1
+PREP=(prepare --source "$(pwd -P)" --workspace "$POD_WORKSPACE" --meta "$POD_META" --prompt "$PROMPT" --uid "$POD_UID" --gid "$POD_GID")
+(( RESUME_MODE == 1 )) && PREP+=(--resume)
+if ! python3 "$LIBEXEC/pod_fs.py" "${PREP[@]}" > "${POD_META}/allowlist.txt"; then
+  rm -f "$CRED_FILE"; echo "FILES/VERIFY contract rejected; no Runner launched." >&2; exit 64
+fi
+chown root:root "${POD_META}/allowlist.txt"; chmod 0600 "${POD_META}/allowlist.txt"
+VERIFY_CMD="$(python3 "$LIBEXEC/pod_fs.py" verify --meta "$POD_META")"
+SYS_PROMPT="$(load_recipe "$RECIPE_DIR/runner.yaml" "$SESSION_LABEL" "$MAX_TURNS_VAL" 0 || true)"
+if [[ -z "${SYS_PROMPT//[[:space:]]/}" ]]; then
+  tmp_recipe="${DIGEST_FILE}.${BASHPID}.tmp"
+  printf '%s\n' 'STATUS: BLOCKED' 'FILES_TOUCHED: none' 'VERIFICATION: runner_recipe_missing_or_empty (exit_code=78)' \
+    'KEY_INSIGHT_OR_BLOCKER: The trusted Runner recipe was unavailable; no Goose process was launched.' \
+    'NEXT_FOR_L1: Restore the root-owned runner.yaml recipe and redispatch.' \
+    '# RUNNER_EXIT_CODE: 78' '# VERIFIER_EXIT_CODE: NOT_RUN' '# DIGEST_SOURCE: GATE_ERROR_RECIPE' '# TRUST_BOUNDARY: HOST_SUPERVISOR_ONLY' > "$tmp_recipe"
+  chmod 0600 "$tmp_recipe"; mv -f "$tmp_recipe" "$DIGEST_FILE"
+  rm -f "$CRED_FILE"
+  exit 78
+fi
+SYS_FLAGS=(--system "$SYS_PROMPT")
+if ((${#RESUME_FLAGS[@]})); then
+  POD_DB="${POD_STATE}/sessions/sessions.db"
+  EXPLICIT_POD_SID=""
+  for ((i=0; i<${#RESUME_FLAGS[@]}; i++)); do
+    if [[ "${RESUME_FLAGS[$i]}" == "--session-id" && $((i+1)) -lt ${#RESUME_FLAGS[@]} ]]; then
+      EXPLICIT_POD_SID="${RESUME_FLAGS[$((i+1))]}"
+    fi
+  done
+  POD_SID=""
+  POD_RESOLVE_RC=0
+  POD_SID="$(python3 -m sessions.storage resolve-pod-sid \
+    --db-path "$POD_DB" \
+    --label "$SESSION_LABEL" \
+    --explicit-sid "$EXPLICIT_POD_SID" \
+    --canonical-id "$L2_SESSION_UUID" 2>/dev/null)" || POD_RESOLVE_RC=$?
+  if (( POD_RESOLVE_RC != 0 )) || [[ -z "$POD_SID" ]]; then
+    rm -f "$CRED_FILE"
+    echo "L2 resume failed closed (rc=${POD_RESOLVE_RC}): requested session '${EXPLICIT_POD_SID:-$SESSION_LABEL}' not uniquely resolved in pod DB." >&2
+    python3 -m sessions.storage record-exit --canonical-id "$L2_SESSION_UUID" --exit-code 64 >/dev/null 2>&1 || true
+    exit 64
+  fi
+  SESS_ARGS=(--resume --session-id "$POD_SID")
+else
+  SESS_ARGS=(--name "$L2_SESSION_UUID")
+fi
+
+RUNNER_LOG="${AUTH_LOG_DIR}/${SESSION_LABEL}.runner.log"
+VERIFY_LOG="${AUTH_LOG_DIR}/${SESSION_LABEL}.verify.log"
+: > "$RUNNER_LOG"; : > "$VERIFY_LOG"
+chown root:root "$RUNNER_LOG" "$VERIFY_LOG"; chmod 0600 "$RUNNER_LOG" "$VERIFY_LOG"
+SET_EXIT=0; VERIFIER_EXIT=125; VERIFIER_RAN=0; PUBLISH_OK=0; PUBLISHED_FILES=none; FINAL_EXIT=0
+VERIFY_UNIT="atools-verify-${SESSION_LABEL}-$$"
+RETRIEVER_UNIT="atools-retriever-${SESSION_LABEL}-$$"
+ACTIVE_UNIT=""; CONTROL_PID=""; SIGNALLED=0
+
+service_base_props() {
+  local uid="$1" gid="$2" workdir="$3" rw_paths="$4" extra_inaccessible="${5:-}"
+  local -a inaccessible_paths=()
+  local candidate
+  for candidate in /etc/shadow /etc/gshadow /run/dbus/system_bus_socket /run/systemd/private /run/docker.sock /var/run/docker.sock; do
+    [[ -e "$candidate" || -L "$candidate" ]] && inaccessible_paths+=("$candidate")
+  done
+  [[ -n "$AROUTER_BIN" && "$AROUTER_BIN" != /root/* && "$AROUTER_BIN" != /home/* && ( -e "$AROUTER_BIN" || -L "$AROUTER_BIN" ) ]] && inaccessible_paths+=("$AROUTER_BIN")
+  [[ -n "$AROUTER_REAL" && "$AROUTER_REAL" != "$AROUTER_BIN" && "$AROUTER_REAL" != /root/* && "$AROUTER_REAL" != /home/* && ( -e "$AROUTER_REAL" || -L "$AROUTER_REAL" ) ]] && inaccessible_paths+=("$AROUTER_REAL")
+  if [[ -n "$extra_inaccessible" ]]; then
+    local -a extras=(); read -r -a extras <<< "$extra_inaccessible"
+    for candidate in "${extras[@]}"; do [[ -e "$candidate" || -L "$candidate" ]] && inaccessible_paths+=("$candidate"); done
+  fi
+  local inaccessible="${inaccessible_paths[*]}"
+  SERVICE_PROPS=(
+    -p "User=${uid}" -p "Group=${gid}" -p "SupplementaryGroups=" -p "WorkingDirectory=${workdir}"
+    -p ProtectSystem=strict -p ProtectHome=yes -p PrivateTmp=yes -p PrivateDevices=yes -p PrivateIPC=yes
+    -p NoNewPrivileges=yes -p CapabilityBoundingSet= -p AmbientCapabilities=
+    -p ProtectKernelTunables=yes -p ProtectKernelModules=yes -p ProtectControlGroups=yes
+    -p ProtectKernelLogs=yes -p ProtectClock=yes -p ProtectHostname=yes
+    -p LockPersonality=yes -p RestrictSUIDSGID=yes -p RestrictNamespaces=yes
+    -p RestrictRealtime=yes -p SystemCallArchitectures=native
+    -p "RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6"
+    # Hide other users' process details without removing /proc system metadata
+    # some CLI/runtime libraries expect to read.
+    -p ProtectProc=invisible
+    -p KillMode=control-group -p TimeoutStopSec=3s -p SendSIGKILL=yes -p RuntimeMaxSec=900
+    -p TasksMax=128 -p MemoryMax=2G -p UMask=0077
+    -p "ReadWritePaths=${rw_paths}" -p "InaccessiblePaths=${inaccessible}"
+  )
+}
+
+run_sandbox_preflight() {
+  service_base_props "$POD_USER" atools_worker "$POD_WORKSPACE" \
+    "$POD_WORKSPACE $POD_STATE $POD_CACHE $POD_XDG_STATE $POD_TMP"
+  SERVICE_PROPS+=( -p "LoadCredential=google_api_key:${CRED_FILE}" )
+  local unit="atools-preflight-${SESSION_LABEL}-$$" rc=0
+  if env -u GOOGLE_API_KEY -u GEMINI_API_KEY systemd-run --unit="$unit" --wait --pipe --collect \
+    "${SERVICE_PROPS[@]}" --setenv="HOME=${POD_HOME}" --setenv="TMPDIR=${POD_TMP}" -- \
+    /bin/bash -c 'test -x "$1" && test -r "$CREDENTIALS_DIRECTORY/google_api_key" && test "$(id -u)" = "$2" && test "$(awk "/^CapEff:/{print \$2}" /proc/self/status)" = 0000000000000000' _ "$GOOSE_BIN" "$POD_UID" >/dev/null; then
+    return 0
+  else
+    rc=$?
+    echo "SANDBOX_PREFLIGHT_FAILED unit=${unit} rc=${rc} goose=${GOOSE_BIN} uid=${POD_UID}" >&2
+    if command -v journalctl >/dev/null 2>&1; then
+      journalctl -u "${unit}.service" --no-pager -n 30 >&2 || true
+    fi
+    return "$rc"
+  fi
+}
+
+run_runner_service() {
+  service_base_props "$POD_USER" atools_worker "$POD_WORKSPACE" \
+    "$POD_WORKSPACE $POD_STATE $POD_CACHE $POD_XDG_STATE $POD_TMP"
+  SERVICE_PROPS+=(
+    -p "LoadCredential=google_api_key:${CRED_FILE}"
+    -p "BindReadOnlyPaths=${GOOSE_BIN}:/usr/local/libexec/atools/goose.real"
+    -p "BindReadOnlyPaths=${POD_RUNTIME_BIN}/goose:${GOOSE_BIN}"
+  )
+  local pod_path="${POD_RUNTIME_BIN}:/usr/local/bin:/usr/bin:/bin"
+  env -u GOOGLE_API_KEY -u GEMINI_API_KEY systemd-run --unit="$RUNNER_UNIT" --wait --pipe --collect --quiet \
+    "${SERVICE_PROPS[@]}" \
+    --setenv="HOME=${POD_HOME}" --setenv="XDG_CONFIG_HOME=${POD_CONFIG_HOME}" \
+    --setenv="XDG_DATA_HOME=${POD_HOME}/.local/share" --setenv="XDG_CACHE_HOME=${POD_HOME}/.cache" \
+    --setenv="XDG_STATE_HOME=${POD_HOME}/.local/state" --setenv="TMPDIR=${POD_TMP}" \
+    --setenv="PATH=${pod_path}" --setenv="GOOSE_PROVIDER=google" --setenv="GOOSE_MODEL=${MODEL}" \
+    --setenv="GOOSE_DISABLE_KEYRING=1" --setenv="GOOSE_TELEMETRY=false" --setenv="GOOSE_TELEMETRY_ENABLED=false" \
+    --setenv="GOOSE_AUTO_COMPACT_THRESHOLD=${GOOSE_AUTO_COMPACT_THRESHOLD:-0.50}" \
+    --setenv="GOOSE_CONTEXT_STRATEGY=${GOOSE_CONTEXT_STRATEGY:-summarize}" \
+    --setenv="GOOSE_MAX_TOKENS=${GOOSE_MAX_TOKENS:-4096}" --setenv="ATOOLS_SUBWORKER_ACTIVE=1" \
+    --setenv="ATOOLS_NOTIFY_DISABLE=1" --setenv="ATOOLS_SESSION_NAME=${SESSION_LABEL}" \
+    --setenv="ATOOLS_SLOT_ID=${SLOT}" --setenv="ATOOLS_POD_CONFIG=${POD_CONFIG_DIR}/config.yaml" -- \
+    "${LIBEXEC}/credential_exec.sh" -- "$GOOSE_BIN" run "${SESS_ARGS[@]}" "${SYS_FLAGS[@]}" \
+    --provider google --model "$MODEL" --max-turns "$MAX_TURNS_VAL" --text "$PROMPT"
+}
+
+run_verify_service() {
+  service_base_props "$POD_USER" atools_worker "$POD_VERIFY_WORKSPACE" "$POD_VERIFY_WORKSPACE $POD_TMP"
+  SERVICE_PROPS+=( -p PrivateNetwork=yes -p "RestrictAddressFamilies=AF_UNIX" )
+  env -u GOOGLE_API_KEY -u GEMINI_API_KEY systemd-run --unit="$VERIFY_UNIT" --wait --pipe --collect --quiet \
+    "${SERVICE_PROPS[@]}" --setenv="HOME=${POD_HOME}" --setenv="TMPDIR=${POD_TMP}" \
+    --setenv="PATH=/usr/local/bin:/usr/bin:/bin" --setenv="ATOOLS_SUBWORKER_ACTIVE=1" -- \
+    /bin/bash --noprofile --norc -euo pipefail -c "$VERIFY_CMD"
+}
+
+run_retriever_service() {
+  local system_prompt="$1" input="$2" ret_user ret_uid gid ret_dir ret_home ret_cfg ret_state ret_cache ret_tmp ret_out="" ret_rc=0
+  if [[ -z "${system_prompt//[[:space:]]/}" ]]; then
+    echo "trusted Retriever recipe is missing or empty; refusing an unprompted Retriever invocation" >&2
+    return 78
+  fi
+  ret_user="atools_ret_$(printf '%s:%s' "$SESSION_LABEL" "$$" | sha256sum | cut -c1-12)"
+  if getent passwd "$ret_user" >/dev/null 2>&1; then
+    echo "transient Retriever identity collision" >&2; return 78
+  fi
+  useradd --system --no-create-home --home-dir /nonexistent --shell /usr/sbin/nologin --gid atools_worker     --comment "Ephemeral Pacer Retriever ${SESSION_LABEL}" "$ret_user"
+  ret_uid="$(id -u "$ret_user")"; gid="$POD_GID"
+  ret_dir="${RETRIEVER_ROOT}/${SESSION_LABEL}_$$"
+  ret_home="${ret_dir}/home"; ret_cfg="${ret_home}/.config/goose"; ret_state="${ret_home}/.local/share/goose"
+  ret_cache="${ret_home}/.cache"; ret_tmp="${ret_dir}/tmp"
+  if ! mkdir -p "$ret_cfg" "$ret_state" "$ret_cache" "$ret_tmp"; then
+    userdel "$ret_user" >/dev/null 2>&1 || true; return 78
+  fi
+  chown root:root "$ret_dir" "$ret_home" "${ret_home}/.config" "$ret_cfg" "${ret_home}/.local" "${ret_home}/.local/share"
+  chmod 0711 "$ret_dir" "$ret_home" "${ret_home}/.local" "${ret_home}/.local/share"
+  chmod 0555 "${ret_home}/.config" "$ret_cfg"
+  chown "$ret_uid:$gid" "$ret_state" "$ret_cache" "$ret_tmp"; chmod 0700 "$ret_state" "$ret_cache" "$ret_tmp"
+  cat > "${ret_cfg}/config.yaml" <<CFG
+active_provider: google
+providers:
+  google:
+    enabled: true
+    model: ${MODEL}
+    configured: true
+extensions: {}
+telemetry: false
+GOOSE_TELEMETRY_ENABLED: false
+CFG
+  chown root:root "${ret_cfg}/config.yaml"; chmod 0444 "${ret_cfg}/config.yaml"
+  service_base_props "$ret_user" atools_worker "$ret_dir" "$ret_state $ret_cache $ret_tmp" "$POD_DIR $AUTH_LOG_DIR $DIGEST_DIR $LOCK_DIR"
+  SERVICE_PROPS+=( -p "LoadCredential=google_api_key:${CRED_FILE}" )
+  local -a ret_sys_flags=()
+  [[ -n "$system_prompt" ]] && ret_sys_flags+=(--system "$system_prompt")
+  if [[ "${ATOOLS_FORCE_RETRIEVER_FAIL:-0}" != 1 ]]; then
+    if ret_out="$(timeout 42s env -u GOOGLE_API_KEY -u GEMINI_API_KEY systemd-run --unit="$RETRIEVER_UNIT" --wait --pipe --collect --quiet \
+      "${SERVICE_PROPS[@]}" -p RuntimeMaxSec=35s --setenv="HOME=${ret_home}" --setenv="XDG_CONFIG_HOME=${ret_home}/.config" \
+      --setenv="XDG_DATA_HOME=${ret_home}/.local/share" --setenv="XDG_CACHE_HOME=${ret_cache}" \
+      --setenv="TMPDIR=${ret_tmp}" --setenv="PATH=/usr/local/bin:/usr/bin:/bin" \
+      --setenv="GOOSE_DISABLE_KEYRING=1" --setenv="GOOSE_TELEMETRY=false" -- \
+      "${LIBEXEC}/credential_exec.sh" -- "$GOOSE_BIN" run --no-session "${ret_sys_flags[@]}" --provider google --model "$MODEL" --max-turns 1 --text "$input" 2>/dev/null)"; then
+      ret_rc=0
+    else ret_rc=$?; fi
+  else ret_rc=1; fi
+  # A timed-out systemd-run client can leave its transient service behind.
+  # Stop the cgroup before removing the Retriever's HOME or UID. Use the same
+  # canonical unit variable used at creation (RETRIEVER_UNIT).
+  if systemctl is-active --quiet "${RETRIEVER_UNIT}.service" 2>/dev/null; then
+    timeout 5s systemctl stop "${RETRIEVER_UNIT}.service" >/dev/null 2>&1 || true
+    systemctl kill --signal=SIGKILL "${RETRIEVER_UNIT}.service" >/dev/null 2>&1 || true
+  fi
+  rm -rf "$ret_dir"
+  userdel "$ret_user" >/dev/null 2>&1 || true
+  printf '%s' "$ret_out"
+  return "$ret_rc"
+}
+
+replace_touched_field() {
+  local block="$1" touched="$2"
+  printf '%s\n' "$block" | python3 -c 'import sys; lines=sys.stdin.read().splitlines(); touched=sys.argv[1];
+if len(lines)==5: lines[1]="FILES_TOUCHED: "+touched
+print("\n".join(lines))' "$touched"
+}
+
+write_digest() {
+  local tmp="${DIGEST_FILE}.${BASHPID}.tmp" clean_runner="" clean_verify="" block="" retr_prompt="" retr_input="" retr_raw="" allowed=""
+  if (( SIGNALLED == 1 )); then
+    cat > "$tmp" <<EOF
+STATUS: CRASHED
+FILES_TOUCHED: none
+VERIFICATION: interrupted (runner_exit=${SET_EXIT})
+KEY_INSIGHT_OR_BLOCKER: Runner service was interrupted; systemd cgroup stop was requested.
+NEXT_FOR_L1: Inspect private pod workspace and resume after confirming service termination.
+# RUNNER_EXIT_CODE: ${SET_EXIT}
+# VERIFIER_EXIT_CODE: ${VERIFIER_EXIT}
+# DIGEST_SOURCE: GATE_SIGNAL_RECOVERY
+# TRUST_BOUNDARY: HOST_SUPERVISOR_ONLY
+EOF
+  elif [[ ! -s "$RUNNER_LOG" ]]; then
+    cat > "$tmp" <<EOF
+STATUS: DIGEST_ERROR
+FILES_TOUCHED: none
+VERIFICATION: authoritative_runner_log_missing (runner_exit=${SET_EXIT})
+KEY_INSIGHT_OR_BLOCKER: Host supervisor did not receive Runner stdout/stderr.
+NEXT_FOR_L1: Inspect transient service startup and parent log capture.
+# RUNNER_EXIT_CODE: ${SET_EXIT}
+# VERIFIER_EXIT_CODE: ${VERIFIER_EXIT}
+# DIGEST_SOURCE: GATE_ERROR_NO_LOG
+# TRUST_BOUNDARY: HOST_SUPERVISOR_ONLY
+EOF
+  elif (( SET_EXIT == 78 )); then
+    cat > "$tmp" <<EOF
+STATUS: BLOCKED
+FILES_TOUCHED: none
+VERIFICATION: sandbox_or_credential_initialization_failed (exit_code=78)
+KEY_INSIGHT_OR_BLOCKER: Runner was not executed outside the required systemd service.
+NEXT_FOR_L1: Inspect systemd sandbox and credential setup before retrying.
+# RUNNER_EXIT_CODE: 78
+# VERIFIER_EXIT_CODE: ${VERIFIER_EXIT}
+# DIGEST_SOURCE: GATE_ERROR_SANDBOX
+# TRUST_BOUNDARY: HOST_SUPERVISOR_ONLY
+EOF
+  else
+    clean_runner="$(tail -c 65536 "$RUNNER_LOG" | python3 "$LIBEXEC/digest_tool.py" redact || true)"
+    clean_verify="$(tail -c 16384 "$VERIFY_LOG" | python3 "$LIBEXEC/digest_tool.py" redact || true)"
+    if (( SET_EXIT == 0 && VERIFIER_EXIT == 0 )) && ! grep -qiE 'max.*turns|turn limit|maximum number of actions' <<<"$clean_runner"; then
+      block="$(printf '%s\n' "$clean_runner" | python3 "$LIBEXEC/digest_tool.py" validate 'COMPLETED|BLOCKED' 2>/dev/null || true)"
+    fi
+    if [[ -n "$block" && "$block" == STATUS:\ COMPLETED* && "$PUBLISH_OK" == 1 ]]; then
+      block="$(replace_touched_field "$block" "$PUBLISHED_FILES")"
+      cat > "$tmp" <<EOF
+${block}
+# RUNNER_EXIT_CODE: ${SET_EXIT}
+# VERIFIER_EXIT_CODE: ${VERIFIER_EXIT}
+# FILES_TOUCHED_SOURCE: HOST_ALLOWLIST_DIFF
+# DIGEST_SOURCE: GATE_1_HOST_VERIFIED
+# TRUST_BOUNDARY: HOST_VERIFIED
+EOF
+    else
+      retr_prompt="$(load_recipe "$RECIPE_DIR/retriever.yaml" "$SESSION_LABEL" "$MAX_TURNS_VAL" "$SET_EXIT" || true)"
+      retr_input="Session: ${SESSION_LABEL}; actual Runner exit code: ${SET_EXIT}; verifier exit code: ${VERIFIER_EXIT}."$'\n\n--- BEGIN UNTRUSTED RUNNER LOG DATA ---\n'"${clean_runner}"$'\n\n--- BEGIN HOST VERIFICATION LOG DATA ---\n'"${clean_verify}"
+      if (( SET_EXIT == 0 && VERIFIER_RAN == 1 && VERIFIER_EXIT == 0 && PUBLISH_OK == 1 )); then
+        allowed='HIT_MAX_TURNS|FAILED_TESTS|CRASHED|BLOCKED|COMPLETED'
+      else
+        allowed='HIT_MAX_TURNS|FAILED_TESTS|CRASHED|BLOCKED'
+      fi
+      ACTIVE_UNIT="$RETRIEVER_UNIT"
+      retr_rc=0
+      if retr_raw="$(run_retriever_service "$retr_prompt" "$retr_input" 2>>"$VERIFY_LOG")"; then retr_rc=0; else retr_rc=$?; fi
+      ACTIVE_UNIT=""
+      if (( retr_rc != 0 )); then retr_raw=""; fi
+      block="$(printf '%s\n' "$retr_raw" | python3 "$LIBEXEC/digest_tool.py" validate "$allowed" 2>/dev/null || true)"
+      if [[ -n "$block" ]]; then
+        block="$(replace_touched_field "$block" "$PUBLISHED_FILES")"
+        cat > "$tmp" <<EOF
+${block}
+# RUNNER_EXIT_CODE: ${SET_EXIT}
+# VERIFIER_EXIT_CODE: ${VERIFIER_EXIT}
+# FILES_TOUCHED_SOURCE: HOST_ALLOWLIST_DIFF
+# DIGEST_SOURCE: GATE_2_RETRIEVER
+# TRUST_BOUNDARY: HOST_SUPERVISED_UNVERIFIED
+EOF
+      else
+        last_error="$(tail -n 8 "$RUNNER_LOG" | sed -E 's/(AIza[0-9A-Za-z_-]{20,}|sk-[A-Za-z0-9_-]{20,})/[REDACTED_SECRET]/g' | tail -n 1 | cut -c1-200)"
+        cat > "$tmp" <<EOF
+STATUS: RETRIEVER_FALLBACK
+FILES_TOUCHED: ${PUBLISHED_FILES}
+VERIFICATION: unavailable (runner_exit=${SET_EXIT}, verifier_exit=${VERIFIER_EXIT})
+KEY_INSIGHT_OR_BLOCKER: Retriever failed or returned invalid schema. Last Runner log line: ${last_error:-unknown}
+NEXT_FOR_L1: Inspect provider and sandbox diagnostics; do not assume completion.
+# RUNNER_EXIT_CODE: ${SET_EXIT}
+# VERIFIER_EXIT_CODE: ${VERIFIER_EXIT}
+# DIGEST_SOURCE: GATE_2_FALLBACK
+# TRUST_BOUNDARY: HOST_SUPERVISED_UNVERIFIED
+EOF
+      fi
+    fi
+  fi
+  chmod 0600 "$tmp"
+  python3 - "$tmp" <<'PY'
+import os,sys
+fd=os.open(sys.argv[1],os.O_RDONLY); os.fsync(fd); os.close(fd)
+PY
+  mv -f "$tmp" "$DIGEST_FILE"
+  local -a pub_extra=()
+  if [[ "${ATOOLS_TEST_MODE:-0}" == "1" && "${ATOOLS_REQUIRE_L2_NATIVE_ID:-0}" != "1" ]]; then
+    pub_extra+=(--allow-mock-unmapped)
+  fi
+  python3 -m sessions.storage publish-l2 \
+    --canonical-id "$L2_SESSION_UUID" \
+    --label "$SESSION_LABEL" \
+    --runner-exit "$SET_EXIT" \
+    --verifier-exit "$VERIFIER_EXIT" \
+    --final-exit "${FINAL_EXIT:-$SET_EXIT}" \
+    --digest-file "$DIGEST_FILE" \
+    --runner-log "$RUNNER_LOG" \
+    --verify-log "$VERIFY_LOG" \
+    --pod-db "${POD_STATE}/sessions/sessions.db" \
+    "${pub_extra[@]}"
+}
+
+on_signal() {
+  trap - TERM INT HUP
+  SIGNALLED=1; SET_EXIT=143
+  if [[ -n "$ACTIVE_UNIT" ]]; then timeout 5s systemctl stop "${ACTIVE_UNIT}.service" >/dev/null 2>&1 || true; fi
+  if [[ -n "$CONTROL_PID" ]]; then wait "$CONTROL_PID" 2>/dev/null || true; fi
+  rm -f "$CRED_FILE"
+  write_digest
+  exit 143
+}
+trap 'on_signal' TERM INT HUP
+
+# Verify systemd can actually create the exact restricted service and deliver
+# the provider credential before launching any Goose process. Failure is 78;
+# there is deliberately no unsandboxed fallback.
+ACTIVE_UNIT="atools-preflight-${SESSION_LABEL}-$$"
+if run_sandbox_preflight > "$RUNNER_LOG" 2>&1 9>&- 10>&- 11>&- 12>&-; then
+  ACTIVE_UNIT=""
+else
+  SET_EXIT=78
+  printf '\nSandbox preflight failed; Goose was not invoked.\n' >> "$RUNNER_LOG"
+  ACTIVE_UNIT=""
+fi
+
+# Run Goose via a background systemd-run client so Bash can execute its signal
+# trap while waiting. The unit's cgroup, not its process group, is authoritative.
+if (( SET_EXIT != 78 )); then
+  ACTIVE_UNIT="$RUNNER_UNIT"
+  run_runner_service > "$RUNNER_LOG" 2>&1 9>&- 10>&- 11>&- 12>&- &
+  CONTROL_PID=$!
+  if wait "$CONTROL_PID"; then SET_EXIT=0; else SET_EXIT=$?; fi
+  CONTROL_PID=""; ACTIVE_UNIT=""
+fi
+
+# The host independently executes VERIFY inside an equally restricted service.
+RUNNER_BLOCK="$(tail -c 65536 "$RUNNER_LOG" | python3 "$LIBEXEC/digest_tool.py" redact | python3 "$LIBEXEC/digest_tool.py" validate 'COMPLETED|BLOCKED' 2>/dev/null || true)"
+if (( SET_EXIT == 0 )) && [[ "$RUNNER_BLOCK" == STATUS:\ COMPLETED* ]]; then
+  VERIFIER_RAN=1
+  if python3 "$LIBEXEC/pod_fs.py" verify-copy --source "$POD_WORKSPACE" --destination "$POD_VERIFY_WORKSPACE" --meta "$POD_META" --uid "$POD_UID" --gid "$POD_GID" 2>>"$VERIFY_LOG"; then
+    ACTIVE_UNIT="$VERIFY_UNIT"
+    run_verify_service > "$VERIFY_LOG" 2>&1 9>&- 10>&- 11>&- 12>&- &
+    CONTROL_PID=$!
+    if wait "$CONTROL_PID"; then VERIFIER_EXIT=0; else VERIFIER_EXIT=$?; fi
+    CONTROL_PID=""; ACTIVE_UNIT=""
+  else
+    VERIFIER_EXIT=65
+    printf 'Host verifier workspace validation failed; verifier was not launched.\n' >> "$VERIFY_LOG"
+  fi
+  if (( VERIFIER_EXIT == 0 )); then
+    if PUBLISHED_FILES="$(python3 "$LIBEXEC/pod_fs.py" publish --workspace "$POD_WORKSPACE" --meta "$POD_META" 2>>"$VERIFY_LOG")"; then PUBLISH_OK=1
+    else VERIFIER_EXIT=$?; PUBLISHED_FILES="none (host publish/allowlist validation failed)"; fi
+  else PUBLISHED_FILES="none (host VERIFY failed or verifier workspace rejected)"; fi
+  if (( VERIFIER_EXIT != 0 )); then FINAL_EXIT="$VERIFIER_EXIT"; fi
+else
+  VERIFIER_EXIT=125
+  PUBLISHED_FILES="none (Runner did not exit 0 with a valid COMPLETED block)"
+fi
+if (( SET_EXIT != 0 )); then FINAL_EXIT="$SET_EXIT"; fi
+write_digest
+rm -f "$CRED_FILE"
+exit "$FINAL_EXIT"

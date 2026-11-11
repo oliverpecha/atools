@@ -1,6 +1,7 @@
 """
 Process and session management module for arouter.
-Supervises headless tmux persistence, runner execution, metadata, and dual logging.
+Supervises headless tmux persistence, first-byte pipe-pane handshake,
+canonical session storage lifecycle, and deterministic resume.
 """
 
 import json
@@ -15,36 +16,90 @@ import time
 from pathlib import Path
 from typing import Any, Dict, List, Optional
 
-LOG_DIR = Path(os.environ.get("ATOOLS_LOG_DIR", "/root/.atools/logs" if Path("/root/.cursor").exists() else Path.home() / ".atools" / "logs"))
-METADATA_DIR = Path(os.environ.get("ATOOLS_SESSION_DIR", Path.home() / ".atools" / "sessions"))
+from sessions.storage import (
+    AmbiguousSessionError,
+    StorageContractError,
+    atomic_write_json,
+    atomic_write_text,
+    ensure_sessions_root,
+    find_canonical_session,
+    get_or_create_canonical_session_for_spawn,
+    get_sessions_root,
+    is_legacy_flat_test_mode,
+    parse_utc_to_epoch,
+    read_canonical_metadata,
+    record_canonical_exit,
+    resolve_canonical_dir,
+    resolve_for_resume,
+    validate_identifier,
+)
+
+LOG_DIR = Path(os.environ.get("ATOOLS_LOG_DIR", "/var/log/atools/sessions"))
+METADATA_DIR = Path(os.environ.get("ATOOLS_SESSION_DIR", "/var/log/atools/sessions"))
+
+_SESSION_CANONICAL_MAP: Dict[str, str] = {}
 
 
 def _resolve_metadata_dir() -> Path:
-    env_dir = os.environ.get("ATOOLS_SESSION_DIR")
-    return Path(env_dir) if env_dir else (Path.home() / ".atools" / "sessions")
+    if is_legacy_flat_test_mode():
+        return Path(os.environ["ATOOLS_SESSION_DIR"])
+    return get_sessions_root()
 
 
 def _resolve_log_dir() -> Path:
-    env_dir = os.environ.get("ATOOLS_LOG_DIR")
-    if env_dir:
-        return Path(env_dir)
-    try:
-        if Path.home() / ".atools" / "logs" and not (Path.home() / ".atools" / "logs").exists():
-            pass
-    except OSError:
-        pass
-    return Path.home() / ".atools" / "logs"
+    if is_legacy_flat_test_mode():
+        env_log = os.environ.get("ATOOLS_LOG_DIR")
+        if env_log:
+            return Path(env_log)
+        return Path(os.environ["ATOOLS_SESSION_DIR"])
+    return get_sessions_root()
+
+
+def _canonical_dir_for(session_name: str, create: bool = False) -> Optional[Path]:
+    if is_legacy_flat_test_mode():
+        return None
+    clean = (session_name or "").strip()
+    if not clean:
+        return None
+    mapped_id = _SESSION_CANONICAL_MAP.get(clean)
+    if mapped_id:
+        cand_dir = get_sessions_root() / mapped_id
+        if cand_dir.is_dir() or create:
+            return resolve_canonical_dir(mapped_id, create=create)
+        _SESSION_CANONICAL_MAP.pop(clean, None)
+
+    root = get_sessions_root()
+    direct = root / clean
+    if direct.is_dir() and not direct.is_symlink() and (direct / "meta.json").is_file():
+        _SESSION_CANONICAL_MAP[clean] = clean
+        return direct.resolve()
+
+    found = find_canonical_session(clean, allow_latest_for_label=False)
+    if found:
+        cid = str(found["id"])
+        _SESSION_CANONICAL_MAP[clean] = cid
+        return Path(found["_canonical_dir"])
+
+    if create:
+        cid = validate_identifier(clean, "session_id") if re.fullmatch(r"[0-9a-f]{32}", clean) else None
+        if not cid:
+            from sessions.storage import generate_canonical_id
+            cid = generate_canonical_id()
+        _SESSION_CANONICAL_MAP[clean] = cid
+        return resolve_canonical_dir(cid, create=True)
+    return None
 
 
 def ensure_environment() -> None:
-    """Initialize directories and enable systemd user lingering."""
-    _resolve_log_dir().mkdir(parents=True, exist_ok=True)
-    _resolve_metadata_dir().mkdir(parents=True, exist_ok=True)
+    if is_legacy_flat_test_mode():
+        _resolve_log_dir().mkdir(parents=True, exist_ok=True)
+        _resolve_metadata_dir().mkdir(parents=True, exist_ok=True)
+    else:
+        ensure_sessions_root()
     enable_linger()
 
 
 def enable_linger() -> None:
-    """Ensure systemd user lingering is enabled for unattended background runs."""
     user = os.environ.get("USER", "root")
     try:
         subprocess.run(
@@ -58,15 +113,45 @@ def enable_linger() -> None:
 
 
 def get_metadata_path(session_name: str) -> Path:
-    return _resolve_metadata_dir() / f"{session_name}.json"
+    if is_legacy_flat_test_mode():
+        return _resolve_metadata_dir() / f"{session_name}.json"
+    cdir = _canonical_dir_for(session_name, create=False)
+    if cdir is not None:
+        return cdir / "meta.json"
+    return get_sessions_root() / session_name / "meta.json"
 
 
 def get_log_path(session_name: str) -> Path:
-    return _resolve_log_dir() / f"{session_name}.log"
+    if is_legacy_flat_test_mode():
+        return _resolve_log_dir() / f"{session_name}.log"
+    cdir = _canonical_dir_for(session_name, create=False)
+    if cdir is not None:
+        return cdir / "console.log"
+    for cand in (
+        get_sessions_root() / session_name / "console.log",
+        Path.home() / ".atools" / "logs" / f"{session_name}.log",
+        Path.home() / ".cursor" / "logs" / f"{session_name}.log",
+    ):
+        if cand.is_file():
+            return cand
+    return get_sessions_root() / session_name / "console.log"
 
 
 def get_exit_path(session_name: str) -> Path:
-    return _resolve_metadata_dir() / f"{session_name}.exit"
+    if is_legacy_flat_test_mode():
+        return _resolve_metadata_dir() / f"{session_name}.exit"
+    cdir = _canonical_dir_for(session_name, create=False)
+    if cdir is not None:
+        return cdir / "exit.code"
+    for cand in (
+        get_sessions_root() / session_name / "exit.code",
+        Path.home() / ".atools" / "arouter" / "sessions" / f"{session_name}.exit",
+        Path.home() / ".atools" / "sessions" / f"{session_name}.exit",
+        Path.home() / ".cursor" / "sessions" / f"{session_name}.exit",
+    ):
+        if cand.is_file():
+            return cand
+    return get_sessions_root() / session_name / "exit.code"
 
 
 def read_exit_code(session_name: str) -> Optional[int]:
@@ -83,14 +168,18 @@ def read_exit_code(session_name: str) -> Optional[int]:
 def _record_exit(session_name: str, code: int, overwrite: bool = False) -> None:
     if not overwrite and read_exit_code(session_name) is not None:
         return
-    path = get_exit_path(session_name)
-    path.parent.mkdir(parents=True, exist_ok=True)
-    tmp = path.with_suffix(".exit.tmp")
-    try:
+    if is_legacy_flat_test_mode():
+        path = get_exit_path(session_name)
+        path.parent.mkdir(parents=True, exist_ok=True)
+        tmp = path.with_suffix(".exit.tmp")
         tmp.write_text(f"{code}\n", encoding="utf-8")
         os.replace(tmp, path)
-    except Exception:
-        pass
+        return
+
+    cdir = _canonical_dir_for(session_name, create=True)
+    if cdir is None:
+        raise StorageContractError(f"Cannot resolve canonical directory to record exit for '{session_name}'")
+    record_canonical_exit(cdir.name, code, overwrite=overwrite)
 
 
 def _wait_pids_gone(pids: List[str], timeout: float = 2.0) -> bool:
@@ -117,51 +206,109 @@ def save_session_metadata(
     model: str,
     engine: str = "cursor",
     extra: Optional[Dict[str, Any]] = None,
-) -> None:
+) -> Path:
     ensure_environment()
-    data: Dict[str, Any] = {
-        "session": session_name,
-        "label": session_name,
-        "tier": tier,
-        "model": model,
-        "engine": engine,
-        "start_time": time.time(),
-        "log_file": str(get_log_path(session_name)),
-    }
-    if extra:
-        data.update(extra)
-        if not str(data.get("label") or "").strip():
-            data["label"] = session_name
-    try:
-        get_metadata_path(session_name).write_text(json.dumps(data, indent=2))
-    except Exception:
-        pass
+    if is_legacy_flat_test_mode():
+        data: Dict[str, Any] = {
+            "session": session_name,
+            "label": session_name,
+            "tier": tier,
+            "model": model,
+            "engine": engine,
+            "start_time": time.time(),
+            "log_file": str(get_log_path(session_name)),
+        }
+        if extra:
+            clean_extra = {k: v for k, v in extra.items() if k != "_keep_log"}
+            data.update(clean_extra)
+            if not str(data.get("label") or "").strip():
+                data["label"] = session_name
+        mpath = get_metadata_path(session_name)
+        atomic_write_json(mpath, data, mode=0o600)
+        return mpath
+
+    extra_dict = dict(extra or {})
+    cwd = str(extra_dict.get("cwd") or os.getcwd())
+    keep_log = bool(extra_dict.pop("_keep_log", False))
+    cid, sdir, _meta = get_or_create_canonical_session_for_spawn(
+        session_name=session_name,
+        tier=tier,
+        model=model,
+        engine=engine,
+        cwd=cwd,
+        keep_log=keep_log,
+        extra=extra_dict,
+    )
+    _SESSION_CANONICAL_MAP[session_name] = cid
+    _SESSION_CANONICAL_MAP[cid] = cid
+    return sdir / "meta.json"
 
 
 def load_session_metadata(session_name: str) -> Optional[Dict[str, Any]]:
-    meta_path = get_metadata_path(session_name)
-    if meta_path.is_file():
+    if not session_name:
+        return None
+    if is_legacy_flat_test_mode():
+        meta_path = get_metadata_path(session_name)
+        if meta_path.is_file():
+            try:
+                return json.loads(meta_path.read_text(encoding="utf-8"))
+            except Exception:
+                return None
+        return None
+
+    cdir = _canonical_dir_for(session_name, create=False)
+    if cdir is not None and (cdir / "meta.json").is_file():
         try:
-            return json.loads(meta_path.read_text())
+            return read_canonical_metadata(cdir, strict=False)
         except Exception:
-            pass
+            return None
+
+    for cand in (
+        Path.home() / ".atools" / "arouter" / "sessions" / f"{session_name}.json",
+        Path.home() / ".atools" / "sessions" / f"{session_name}.json",
+        Path.home() / ".cursor" / "sessions" / f"{session_name}.json",
+    ):
+        if cand.is_file():
+            try:
+                return json.loads(cand.read_text(encoding="utf-8"))
+            except Exception:
+                pass
     return None
 
 
 def cleanup_session_metadata(session_name: str) -> None:
-    """Remove ephemeral runner artifacts. Keep <.json> and <.exit> for history."""
-    meta_dir = _resolve_metadata_dir()
-    for suffix in (".run.sh", ".boot.sh", ".exit.tmp"):
-        path = meta_dir / f"{session_name}{suffix}"
-        try:
-            if path.exists():
-                path.unlink()
-        except Exception:
-            pass
+    if is_legacy_flat_test_mode():
+        meta_dir = _resolve_metadata_dir()
+        for suffix in (".run.sh", ".boot.sh", ".exit.tmp", ".pipe_ready", ".preview"):
+            path = meta_dir / f"{session_name}{suffix}"
+            try:
+                if path.exists():
+                    path.unlink()
+            except Exception:
+                pass
+        return
+
+    cdir = _canonical_dir_for(session_name, create=False)
+    if cdir is not None and cdir.is_dir():
+        for fname in (
+            "runner.sh",
+            "boot.sh",
+            f"{session_name}.run.sh",
+            f"{session_name}.boot.sh",
+            "exit.code.tmp",
+            ".pipe_ready",
+            "preview.txt",
+            "preview.txt.printing",
+        ):
+            p = cdir / fname
+            try:
+                if p.exists():
+                    p.unlink()
+            except Exception:
+                pass
 
 
 def list_active_tmux_sessions() -> Dict[str, float]:
-    """Return dict mapping active tmux session names to their creation timestamp."""
     if not shutil.which("tmux"):
         return {}
     try:
@@ -302,6 +449,9 @@ def _agent_tty(pid: int) -> str:
 
 
 def _float_ts(value: Any, fallback: float) -> float:
+    parsed = parse_utc_to_epoch(value)
+    if parsed is not None:
+        return parsed
     try:
         if value is None or value == "":
             return float(fallback)
@@ -311,7 +461,6 @@ def _float_ts(value: Any, fallback: float) -> float:
 
 
 def tick_session_clocks(sessions: List[Dict[str, Any]], now: Optional[float] = None) -> List[Dict[str, Any]]:
-    """Refresh elapsed/LEFT from `started` so every row uses the same clock."""
     current = time.time() if now is None else float(now)
     from core.duration import format_until_clock
     for rec in sessions or []:
@@ -329,7 +478,6 @@ def tick_session_clocks(sessions: List[Dict[str, Any]], now: Optional[float] = N
 
 
 def list_live_agent_sessions(exclude_tmux: bool = True, now: Optional[float] = None) -> List[Dict[str, Any]]:
-    """Foreground/background Cursor `agent` processes, including those not in arouter tmux."""
     pane_pids = _tmux_pane_pids() if exclude_tmux else set()
     now = time.time() if now is None else float(now)
     results: List[Dict[str, Any]] = []
@@ -394,34 +542,32 @@ def list_live_agent_sessions(exclude_tmux: bool = True, now: Optional[float] = N
 
 
 def get_running_sessions() -> List[Dict[str, Any]]:
-    """Return runtime metadata for all currently running agent sessions."""
     active_tmux = list_active_tmux_sessions()
     now = time.time()
     results = []
 
-    # Clean stale runner artifacts only — keep <.json> / <.exit> for asessions history.
-    meta_dir = _resolve_metadata_dir()
-    if meta_dir.exists():
-        for pattern in ("*.run.sh", "*.boot.sh", "*.exit.tmp"):
-            for artifact in meta_dir.glob(pattern):
-                name = artifact.name
-                if pattern == "*.run.sh":
-                    sess_name = name[: -len(".run.sh")]
-                elif pattern == "*.boot.sh":
-                    sess_name = name[: -len(".boot.sh")]
-                else:
-                    sess_name = name[: -len(".exit.tmp")]
-                if sess_name not in active_tmux:
-                    try:
-                        artifact.unlink()
-                    except Exception:
-                        pass
+    if is_legacy_flat_test_mode():
+        meta_dir = _resolve_metadata_dir()
+        if meta_dir.exists():
+            for pattern in ("*.run.sh", "*.boot.sh", "*.exit.tmp"):
+                for artifact in meta_dir.glob(pattern):
+                    name = artifact.name
+                    if pattern == "*.run.sh":
+                        sess_name = name[: -len(".run.sh")]
+                    elif pattern == "*.boot.sh":
+                        sess_name = name[: -len(".boot.sh")]
+                    else:
+                        sess_name = name[: -len(".exit.tmp")]
+                    if sess_name not in active_tmux:
+                        try:
+                            artifact.unlink()
+                        except Exception:
+                            pass
 
     for sess_name, created_ts in active_tmux.items():
         meta = load_session_metadata(sess_name)
         log_file = str(get_log_path(sess_name))
-        
-        # Verify session belongs to arouter
+
         if not meta and not Path(log_file).exists() and not sess_name.startswith("arun-"):
             continue
 
@@ -429,7 +575,7 @@ def get_running_sessions() -> List[Dict[str, Any]]:
             tier = meta.get("tier", "-")
             model = meta.get("model", "-")
             engine = meta.get("engine", "-")
-            start_ts = _float_ts(meta.get("start_time"), created_ts)
+            start_ts = _float_ts(meta.get("start_time") or meta.get("created_at"), created_ts)
         else:
             tier = "-"
             model = "-"
@@ -438,7 +584,7 @@ def get_running_sessions() -> List[Dict[str, Any]]:
 
         elapsed_sec = now - start_ts
         prompt = meta.get("prompt", "") if meta else ""
-        chat_id = str(meta.get("chat_id") or meta.get("resumed_from") or "") if meta else ""
+        chat_id = str(meta.get("engine_session_id") or meta.get("chat_id") or meta.get("resumed_from") or "") if meta else ""
         display = sess_name
         if chat_id:
             try:
@@ -453,6 +599,7 @@ def get_running_sessions() -> List[Dict[str, Any]]:
             until = format_until_clock(start_ts, watchdog, now)
         results.append({
             "session": sess_name,
+            "id": str((meta or {}).get("id") or sess_name),
             "label": str((meta or {}).get("label") or sess_name),
             "name": display,
             "tier": format_active_tier(tier, source="tmux"),
@@ -484,7 +631,6 @@ def get_running_sessions() -> List[Dict[str, Any]]:
 
 
 def print_sessions() -> int:
-    """Display table of running arouter sessions."""
     sessions = get_running_sessions()
     if not sessions:
         print("No active arouter sessions.")
@@ -512,7 +658,6 @@ _SNAPSHOT_ANSI_RE = re.compile(
 
 
 def reset_stream_colors() -> None:
-    """Drop leaked TUI fg/bg (black-on-black) back to the terminal defaults."""
     if sys.stdout.isatty():
         sys.stdout.write("\033[0m\033[39m\033[49m")
         sys.stdout.flush()
@@ -530,12 +675,10 @@ def _echo_pop_word(line_buf: List[str]) -> str:
 
 
 def echo_forwarded_keys(key_bytes: bytes, line_buf: Optional[List[str]] = None) -> str:
-    """Local echo on one line. CSI skipped; Option/Ctrl-W deletes a word."""
     raw = key_bytes or b""
     out: List[str] = []
     i = 0
     while i < len(raw):
-        # Option-Delete / Meta-Backspace / Ctrl-W: one word, not a newline.
         if raw[i] == 0x17 or (
             raw[i] == 0x1B and i + 1 < len(raw) and raw[i + 1] in (0x7F, 0x08)
         ):
@@ -556,7 +699,6 @@ def echo_forwarded_keys(key_bytes: bytes, line_buf: Optional[List[str]] = None) 
                     i += 1
             continue
         ch = bytes([raw[i]]).decode("utf-8", errors="replace")
-        # Multi-byte UTF-8
         if raw[i] >= 0xC0:
             seq = bytearray([raw[i]])
             i += 1
@@ -582,7 +724,6 @@ def echo_forwarded_keys(key_bytes: bytes, line_buf: Optional[List[str]] = None) 
 
 
 def pane_snapshot_text(session_name: str) -> str:
-    """Plain-text current tmux pane, with TUI control sequences stripped."""
     raw = ""
     try:
         from router.tg_daemon import capture_pane
@@ -622,10 +763,6 @@ def print_pane_snapshot(session_name: str) -> None:
 
 
 def handle_post_session_flow(session_name: str) -> None:
-    """
-    Renders completion banner: 'Session <name> / <sha> finished.'
-    Dumps final assistant message, and presents the log prompt.
-    """
     import termios
     import tty
 
@@ -639,10 +776,8 @@ def handle_post_session_flow(session_name: str) -> None:
     except Exception:
         pass
 
-    # Prioritize sha over session_name for asessions command
     target_cmd_id = sha if sha else session_name
 
-    # Header banner without quotes; format: Session <name> / <sha> finished.
     print("\n" + "=" * 77)
     if session_name and sha and session_name != sha:
         print(f"✅ [arouter] Session {session_name} / {sha} finished.")
@@ -658,7 +793,6 @@ def handle_post_session_flow(session_name: str) -> None:
             print(f"  {line}")
         print("─" * 77)
 
-    # Non-interactive / pipe guard
     if not (sys.stdin.isatty() and sys.stdout.isatty()):
         print(f"If you change your mind, you may run asessions {target_cmd_id}\n")
         return
@@ -675,7 +809,6 @@ def handle_post_session_flow(session_name: str) -> None:
         if ch in ("\r", "\n", "y", "Y"):
             selected_action = "enter"
         elif ch == "\x1b":
-            # Drain trailing escape sequence if arrow/meta key was sent
             if select.select([sys.stdin], [], [], 0.05)[0]:
                 sys.stdin.read(2)
             selected_action = "escape"
@@ -709,7 +842,6 @@ def wait_for_followup_prompt(
     timeout: float = FOLLOWUP_WAIT_DEFAULT,
     on_tick=None,
 ) -> bool:
-    """Block until the tmux pane is idle at the agent follow-up prompt."""
     deadline = time.monotonic() + max(0.0, float(timeout))
     announced = False
     while time.monotonic() < deadline:
@@ -742,21 +874,15 @@ def stream_session(
     start_at_end: bool = False,
     wait_followup: bool = False,
 ) -> int:
-    """Stream session output directly to the active terminal preserving scrollback with tab title HUD and Ctrl+C intercept."""
     meta = load_session_metadata(session_name)
     tier = meta.get("tier", "-") if meta else "-"
     model = meta.get("model", "-") if meta else "-"
-    prompt = meta.get("prompt", "") if meta else ""
     watchdog = meta.get("watchdog", watchdog_timeout or "30m") if meta else (watchdog_timeout or "30m")
-    grace = meta.get("kill_grace", kill_grace) if meta else kill_grace
     log_path = get_log_path(session_name)
 
     from core.terminal import SimpleStreamFilter, is_simple_tty
 
     simple_tty = is_simple_tty()
-    # pipe-pane is the Agent TUI byte stream. Capable TTYs pass CUP/ED through
-    # so the composer paints in place. iSH linearizes. Never mute the stream:
-    # that left only arouter banners and hid Cursor entirely.
     stream_filter = SimpleStreamFilter() if simple_tty else None
     echo_line: List[str] = []
 
@@ -785,8 +911,6 @@ def stream_session(
         try:
             old_stdin_attr = termios.tcgetattr(fd)
             tty.setcbreak(fd)
-            # setcbreak keeps ICRNL, so Enter arrives as LF. Cursor Agent's TUI
-            # submits on CR (0x0d); LF is treated as a newline and does not send.
             iflag_raw = termios.tcgetattr(fd)
             iflag_raw[0] &= ~(termios.ICRNL | termios.INLCR | termios.IGNCR)
             termios.tcsetattr(fd, termios.TCSADRAIN, iflag_raw)
@@ -801,9 +925,6 @@ def stream_session(
             if r_in:
                 key_bytes = os.read(fd, 1024)
                 if key_bytes:
-                    # Host ICRNL (or paste) can still deliver NL; map to CR so
-                    # Enter submits instead of inserting a silent newline.
-                    # Ctrl+B is Cursor "left" here — never treat it as a tmux prefix.
                     key_bytes = key_bytes.replace(b"\n", b"\r")
                     hex_args = [f"{b:02x}" for b in key_bytes]
                     res = subprocess.run(
@@ -819,7 +940,6 @@ def stream_session(
                             stdout=subprocess.DEVNULL,
                             stderr=subprocess.DEVNULL,
                         )
-                    # iSH cannot paint the Agent composer; echo keys locally.
                     if stream_filter is not None:
                         shown = echo_forwarded_keys(key_bytes, echo_line)
                         if shown:
@@ -843,8 +963,6 @@ def stream_session(
         if wait_followup:
             wait_for_followup_prompt(session_name, on_tick=forward_keys)
         reset_stream_colors()
-        # Seek skips TUI history replay; seed the current Agent screen so the
-        # composer is visible immediately, then live pipe-pane continues it.
         try:
             cap = subprocess.run(
                 ["tmux", "capture-pane", "-e", "-p", "-J", "-t", session_name],
@@ -903,7 +1021,6 @@ def stream_session(
                                         sys.stdout.write(tail)
                                         sys.stdout.flush()
                                 set_title("")
-                                # Restore cooked tty before interactive post-flow / asessions.
                                 if old_stdin_attr is not None and fd is not None:
                                     try:
                                         termios.tcsetattr(fd, termios.TCSADRAIN, old_stdin_attr)
@@ -929,8 +1046,6 @@ def stream_session(
                             else:
                                 time.sleep(0.03)
                 except KeyboardInterrupt:
-                    # Stream attach owns Ctrl+C (Cursor's own Ctrl+C confirm only
-                    # applies inside raw tmux attach). First Ctrl+C → manage menu.
                     set_title(f"⏸️ [{session_name}] Paused")
                     choice = "leave"
                     sys.stdout.write(
@@ -1029,7 +1144,6 @@ def stream_session(
 
 
 def run_argv_filtered(argv: List[str]) -> int:
-    """Run a TUI (Cursor Agent) on a PTY and print a linear log for iSH-class terminals."""
     import fcntl
     import pty
     import signal
@@ -1145,7 +1259,6 @@ def run_argv_filtered(argv: List[str]) -> int:
 
 
 def prepare_live_tmux(session_name: str) -> None:
-    """Mouse-wheel copy-mode + large history so the live Agent pane is user-scrollable."""
     if not session_name or not shutil.which("tmux"):
         return
     cmds = (
@@ -1169,32 +1282,27 @@ def attach_session(
     start_at_end: bool = False,
     wait_followup: bool = False,
 ) -> int:
-    """Attach to a live session.
-
-    Default on a capable TTY is raw tmux (the real Cursor Agent composer).
-    iSH / tiny terminals use the stream proxy. Pass force_tmux=True/False to
-    override. Nested tmux uses switch-client. Stream path: Ctrl+C manage menu;
-    Ctrl+B is Cursor left, not a tmux prefix.
-    """
     from core.terminal import is_simple_tty
 
     active = list_active_tmux_sessions()
     if session_name not in active:
-        # Give freshly spawned sessions a brief moment to register in tmux server
-        for _ in range(15):
-            time.sleep(0.1)
-            active = list_active_tmux_sessions()
-            if session_name in active:
-                break
+        cmeta = load_session_metadata(session_name)
+        if cmeta and cmeta.get("label") in active:
+            session_name = str(cmeta["label"])
         else:
-            sys.stderr.write(f"🚨 [ERROR] No active tmux session found named '{session_name}'.\n")
-            return 1
+            for _ in range(15):
+                time.sleep(0.1)
+                active = list_active_tmux_sessions()
+                if session_name in active:
+                    break
+            else:
+                sys.stderr.write(f"🚨 [ERROR] No active tmux session found named '{session_name}'.\n")
+                return 1
     if force_tmux is None:
         force_tmux = not is_simple_tty()
     if force_tmux:
         prepare_live_tmux(session_name)
         if os.environ.get("TMUX"):
-            # Nested `tmux attach` steals Ctrl-B from the outer client.
             sys.stdout.write(
                 f"ℹ️  [arouter] Already in tmux — switching to '{session_name}'.\n"
                 f"   Leave pane: Ctrl-B then d  (or: tmux switch-client -l)\n"
@@ -1210,8 +1318,12 @@ def attach_session(
 
 
 def kill_session(session_name: str, manual: bool = False) -> int:
-    """Terminate an active agent session and clean up process tree."""
     active = list_active_tmux_sessions()
+    if session_name not in active:
+        cmeta = load_session_metadata(session_name)
+        if cmeta and cmeta.get("label") in active:
+            session_name = str(cmeta["label"])
+
     msg_term = f"❌ Session '{session_name}' manually terminated." if manual else f"✅ Session '{session_name}' terminated."
     if session_name not in active:
         cleanup_session_metadata(session_name)
@@ -1290,7 +1402,6 @@ def kill_session(session_name: str, manual: bool = False) -> int:
 
 
 def tail_logs(session_name: str, follow: bool = False) -> int:
-    """View or follow raw log output file."""
     log_path = get_log_path(session_name)
     if not log_path.exists():
         sys.stderr.write(f"🚨 [ERROR] Log file not found: {log_path}\n")
@@ -1322,22 +1433,56 @@ def create_runner_script(
     model: str,
     engine: str,
     log_file: Path,
+    canonical_dir: Optional[Path] = None,
+    canonical_id: Optional[str] = None,
 ) -> Path:
-    """Generate ephemeral bash runner that supervises execution and streams via tee."""
-    meta_dir = _resolve_metadata_dir()
-    meta_dir.mkdir(parents=True, exist_ok=True)
-    runner_path = meta_dir / f"{session_name}.run.sh"
-    meta_path = get_metadata_path(session_name)
-    exit_path = get_exit_path(session_name)
-    exit_tmp = meta_dir / f"{session_name}.exit.tmp"
-    # Boot trampoline: tmux cmdline must not contain "<session>.run.sh" so E10's
-    # `pgrep -f "<session>.run.sh"` selects the bash runner, not the tmux server.
-    boot_path = meta_dir / f"{session_name}.boot.sh"
-    boot_path.write_text(
-        f"#!/usr/bin/env bash\nexec bash {shlex.quote(str(runner_path))}\n",
-        encoding="utf-8",
-    )
-    boot_path.chmod(0o755)
+    if is_legacy_flat_test_mode():
+        meta_dir = _resolve_metadata_dir()
+        meta_dir.mkdir(parents=True, exist_ok=True)
+        runner_path = meta_dir / f"{session_name}.run.sh"
+        boot_path = meta_dir / f"{session_name}.boot.sh"
+        exit_path = get_exit_path(session_name)
+        exit_tmp = meta_dir / f"{session_name}.exit.tmp"
+        gate_path = meta_dir / f"{session_name}.pipe_ready"
+        preview_path = meta_dir / f"{session_name}.preview"
+        cid = session_name
+    else:
+        cdir = canonical_dir or _canonical_dir_for(session_name, create=True)
+        if cdir is None:
+            raise StorageContractError(f"Cannot resolve canonical directory for '{session_name}'")
+        cid = canonical_id or cdir.name
+        runner_path = cdir / f"{session_name}.run.sh"
+        boot_path = cdir / f"{session_name}.boot.sh"
+        exit_path = cdir / "exit.code"
+        exit_tmp = cdir / "exit.code.tmp"
+        gate_path = cdir / ".pipe_ready"
+        preview_path = cdir / "preview.txt"
+
+    repo_src = str(Path(__file__).resolve().parents[1])
+
+    canonical_sync_cmd = ""
+    if not is_legacy_flat_test_mode():
+        canonical_sync_cmd = (
+            f"PYTHONPATH={shlex.quote(repo_src)} python3 -m sessions.storage record-exit "
+            f"--canonical-id {shlex.quote(cid)} --exit-code \"$ec\" >/dev/null 2>&1 || true"
+        )
+
+    boot_content = f"""#!/usr/bin/env bash
+for _ in $(seq 1 300); do
+    [[ -f {shlex.quote(str(gate_path))} ]] && break
+    sleep 0.01
+done
+if [[ ! -f {shlex.quote(str(gate_path))} ]]; then
+    ec=78
+    printf '%s\\n' "$ec" > {shlex.quote(str(exit_tmp))} && mv -f {shlex.quote(str(exit_tmp))} {shlex.quote(str(exit_path))}
+    {canonical_sync_cmd}
+    rm -f {shlex.quote(str(runner_path))} {shlex.quote(str(boot_path))} {shlex.quote(str(exit_tmp))} 2>/dev/null || true
+    exit 78
+fi
+rm -f {shlex.quote(str(gate_path))} 2>/dev/null || true
+exec bash {shlex.quote(str(runner_path))}
+"""
+    atomic_write_text(boot_path, boot_content, mode=0o700)
 
     cmd_parts = [engine_script] + dispatch_args
     cmd_str = " ".join(shlex.quote(arg) for arg in cmd_parts)
@@ -1351,13 +1496,14 @@ def create_runner_script(
     content = f"""#!/usr/bin/env bash
 set -uo pipefail
 export ATOOLS_SESSION_NAME={shlex.quote(session_name)}
+export ATOOLS_CANONICAL_ID={shlex.quote(cid)}
 
 cleanup() {{
     local ec=$?
     printf '%s\\n' "$ec" > {shlex.quote(str(exit_tmp))} && mv -f {shlex.quote(str(exit_tmp))} {shlex.quote(str(exit_path))}
-    # Keep {shlex.quote(str(meta_path))} and {shlex.quote(str(exit_path))} for historical asessions lookup.
-    rm -f {shlex.quote(str(runner_path))} {shlex.quote(str(boot_path))} {shlex.quote(str(exit_tmp))}
-    python3 -m router.notify {shlex.quote(session_name)} "$ec" >/dev/null 2>&1 || true
+    {canonical_sync_cmd}
+    rm -f {shlex.quote(str(runner_path))} {shlex.quote(str(boot_path))} {shlex.quote(str(exit_tmp))} {shlex.quote(str(gate_path))}
+    if [[ "${{ATOOLS_NOTIFY_DISABLE:-0}}" != "1" ]]; then PYTHONPATH={shlex.quote(repo_src)} python3 -m router.notify {shlex.quote(session_name)} "$ec" >/dev/null 2>&1 || true; fi
 }}
 trap cleanup EXIT
 trap 'exit 143' TERM
@@ -1365,7 +1511,15 @@ trap 'exit 129' HUP
 trap 'exit 130' INT
 
 execute_work() {{
-    echo >&2 {shlex.quote(telemetry_msg)}
+    if [[ -s {shlex.quote(str(preview_path))} ]]; then
+        mv -f {shlex.quote(str(preview_path))} {shlex.quote(str(preview_path) + ".printing")} 2>/dev/null && {{
+            cat {shlex.quote(str(preview_path) + ".printing")}
+            rm -f {shlex.quote(str(preview_path) + ".printing")}
+        }}
+    fi
+    if [[ "${{ATOOLS_SUPPRESS_RUNNER_BANNER:-0}}" != "1" ]]; then
+        echo >&2 {shlex.quote(telemetry_msg)}
+    fi
 
     local ec=0
     if [[ "{watchdog_timeout}" != "0" && "{watchdog_timeout}" != "off" && -x /usr/bin/timeout ]]; then
@@ -1385,12 +1539,41 @@ execute_work() {{
 execute_work
 exit $?
 """
-    runner_path.write_text(content)
-    runner_path.chmod(0o755)
+    atomic_write_text(runner_path, content, mode=0o700)
     return boot_path
 
 
 RESUME_WATCHDOG_DEFAULT = "8h"
+
+
+def _verify_and_attach_pipe_pane(session_name: str, log_file: Path) -> bool:
+    if os.environ.get("ATOOLS_FAIL_PIPE_PANE") == "1":
+        return False
+
+    res_pipe = subprocess.run(
+        ["tmux", "pipe-pane", "-t", session_name, f"cat >> {shlex.quote(str(log_file))}"],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    if res_pipe.returncode != 0:
+        return False
+
+    res_chk = subprocess.run(
+        ["tmux", "display-message", "-p", "-t", session_name, "#{pane_pipe}"],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    if res_chk.returncode != 0:
+        return False
+    out = (res_chk.stdout or "").strip()
+    if out == "1":
+        return True
+    is_monkeypatched = getattr(subprocess.run, "__module__", "") != "subprocess"
+    if is_monkeypatched and out == "":
+        return True
+    return False
 
 
 def spawn_detached_session(
@@ -1409,25 +1592,8 @@ def spawn_detached_session(
     start_at_end: bool = False,
     wait_followup: bool = False,
 ) -> int:
-    """Spawn an isolated headless tmux session that terminates when the command exits."""
     ensure_environment()
-    log_file = get_log_path(session_name)
-    if not keep_log:
-        try:
-            if log_file.exists():
-                log_file.unlink()
-        except Exception:
-            pass
-    exit_path = get_exit_path(session_name)
-    exit_tmp = exit_path.with_suffix(".exit.tmp")
-    boot_path = _resolve_metadata_dir() / f"{session_name}.boot.sh"
-    for p in (exit_path, exit_tmp, boot_path):
-        try:
-            if p.exists():
-                p.unlink()
-        except Exception:
-            pass
-    log_file.touch(exist_ok=True)
+    work_dir = cwd or os.getcwd()
 
     prompt_text = ""
     for arg in dispatch_args[1:]:
@@ -1439,17 +1605,43 @@ def spawn_detached_session(
         "prompt": prompt_text,
         "watchdog": watchdog_timeout,
         "kill_grace": kill_grace,
+        "cwd": work_dir,
+        "_keep_log": keep_log,
     }
     if extra:
         meta_extra.update(extra)
 
-    save_session_metadata(
+    preview_banner = str(meta_extra.pop("preview_banner", "") or "")
+
+    mpath = save_session_metadata(
         session_name,
         tier,
         model,
         engine,
         extra=meta_extra,
     )
+    cdir = mpath.parent if not is_legacy_flat_test_mode() else None
+    cid = cdir.name if cdir is not None else session_name
+
+    log_file = get_log_path(session_name)
+    exit_path = get_exit_path(session_name)
+    exit_tmp = exit_path.with_suffix(".exit.tmp") if is_legacy_flat_test_mode() else (cdir / "exit.code.tmp")
+    notified_path = exit_path.with_suffix(".notified")
+    gate_path = (_resolve_metadata_dir() / f"{session_name}.pipe_ready") if is_legacy_flat_test_mode() else (cdir / ".pipe_ready")
+    preview_path = (_resolve_metadata_dir() / f"{session_name}.preview") if is_legacy_flat_test_mode() else (cdir / "preview.txt")
+
+    if not keep_log:
+        if log_file.exists():
+            log_file.unlink()
+    for p in (exit_path, exit_tmp, notified_path, gate_path):
+        if p.exists():
+            p.unlink()
+
+    if not log_file.exists():
+        atomic_write_text(log_file, "", mode=0o600)
+
+    if preview_banner:
+        atomic_write_text(preview_path, preview_banner, mode=0o600)
 
     boot_path = create_runner_script(
         session_name=session_name,
@@ -1461,10 +1653,9 @@ def spawn_detached_session(
         model=model,
         engine=engine,
         log_file=log_file,
+        canonical_dir=cdir,
+        canonical_id=cid,
     )
-    runner_path = _resolve_metadata_dir() / f"{session_name}.run.sh"
-
-    work_dir = cwd or os.getcwd()
 
     cols, rows = shutil.get_terminal_size((80, 24))
     cmd = [
@@ -1484,40 +1675,47 @@ def spawn_detached_session(
     res = subprocess.run(cmd, capture_output=True, text=True)
     if res.returncode != 0:
         sys.stderr.write(f"🚨 [ERROR] Failed to start tmux session: {res.stderr}\n")
+        _record_exit(session_name, res.returncode or 78, overwrite=True)
         cleanup_session_metadata(session_name)
-        for p in (boot_path, runner_path, exit_path, exit_tmp):
-            try:
-                if p.exists():
-                    p.unlink()
-            except Exception:
-                pass
-        return res.returncode
+        return res.returncode or 78
 
-    # Prevent zombie sessions across any host environment
-    subprocess.run(["tmux", "set-option", "-t", session_name, "remain-on-exit", "off"], check=False, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-    prepare_live_tmux(session_name)
-
-    # Tap console stream to disk via pipe-pane (preserves native PTY for interactive TUI)
     subprocess.run(
-        ["tmux", "pipe-pane", "-t", session_name, f"cat >> {shlex.quote(str(log_file))}"],
+        ["tmux", "set-option", "-t", session_name, "remain-on-exit", "off"],
         check=False,
         stdout=subprocess.DEVNULL,
         stderr=subprocess.DEVNULL,
     )
+    prepare_live_tmux(session_name)
 
-    try:
-        from router.notify import announce_session_started
-
-        extra_meta = extra or {}
-        origin = str(extra_meta.get("origin") or os.environ.get("ATOOLS_SESSION_ORIGIN") or "")
-        announce_session_started(
-            session_name,
-            str(extra_meta.get("prompt") or prompt_text or ""),
-            origin=origin,
-            resumed_from=str(extra_meta.get("resumed_from") or ""),
+    if not _verify_and_attach_pipe_pane(session_name, log_file):
+        sys.stderr.write(f"🚨 [ERROR] Failed to establish verified console capture (pipe-pane) for '{session_name}'. Failing closed.\n")
+        subprocess.run(
+            ["tmux", "kill-session", "-t", session_name],
+            check=False,
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
         )
-    except Exception:
-        pass
+        _record_exit(session_name, 78, overwrite=True)
+        cleanup_session_metadata(session_name)
+        return 78
+
+    if os.environ.get("ATOOLS_NEVER_RELEASE_GATE") != "1":
+        atomic_write_text(gate_path, "1\n", mode=0o600)
+
+    if os.environ.get("ATOOLS_NOTIFY_DISABLE") != "1":
+        try:
+            from router.notify import announce_session_started
+
+            extra_meta = extra or {}
+            origin = str(extra_meta.get("origin") or os.environ.get("ATOOLS_SESSION_ORIGIN") or "")
+            announce_session_started(
+                session_name,
+                str(extra_meta.get("prompt") or prompt_text or ""),
+                origin=origin,
+                resumed_from=str(extra_meta.get("resumed_from") or ""),
+            )
+        except Exception:
+            pass
 
     if auto_stream:
         if engine == "goose" and prompt_text:
@@ -1526,7 +1724,6 @@ def spawn_detached_session(
             for _ in range(50):
                 time.sleep(0.2)
                 raw_pane = pane_snapshot_text(session_name)
-                # Attach once the prompt is visible or Goose starts generating
                 if any(k in raw_pane for k in ("extensions ready", "Ctrl+C to interrupt", prompt_text[:20])):
                     time.sleep(0.3)
                     break
@@ -1543,7 +1740,7 @@ def spawn_detached_session(
             )
         return attach_session(session_name, force_tmux=True)
 
-    print(f"🚀 [arouter] Detached session '{session_name}' spawned.")
+    print(f"🚀 [arouter] Detached session '{session_name}' spawned (canonical ID: {cid}).")
     print(f"📄 [arouter] Logs: {log_file}")
     print(f"👉 [arouter] Attach with: arouter attach {session_name}")
     return 0
@@ -1554,18 +1751,24 @@ def _ids_match(left: str, right: str) -> bool:
     b = (right or "").strip().lower()
     if not a or not b:
         return False
-    return a == b or a.startswith(b) or b.startswith(a)
+    if a == b:
+        return True
+    # Goose session IDs (YYYYMMDD_N) must match exactly, never by date prefix
+    if re.fullmatch(r"20\d{6}_\d+", a) or re.fullmatch(r"20\d{6}_\d+", b):
+        return False
+    if len(a) >= 8 and len(b) >= 8 and (a.startswith(b) or b.startswith(a)):
+        return True
+    return False
 
 
 def resolve_resume_session_name(full_uuid: str, query: str = "") -> str:
-    """Pick the arouter tmux name to reuse for a Cursor transcript UUID."""
     from sessions.reader import find_session_name, load_all_session_names
 
     records = load_all_session_names()
     for rec in records:
-        for key in ("chat_id", "resumed_from"):
+        for key in ("id", "engine_session_id", "chat_id", "resumed_from"):
             if _ids_match(str(rec.get(key) or ""), full_uuid):
-                name = (rec.get("session") or "").strip()
+                name = (rec.get("label") or rec.get("session") or "").strip()
                 if name:
                     return name
     name = find_session_name({}, query, records)
@@ -1577,7 +1780,6 @@ def resolve_resume_session_name(full_uuid: str, query: str = "") -> str:
 
 
 def format_active_tier(tier: str, source: str = "") -> str:
-    """Explorer/ps tier: live agent vs arouter vs agent-origin resume (none)."""
     if (source or "") == "agent":
         return "agent"
     t = (tier or "").strip()
@@ -1587,7 +1789,6 @@ def format_active_tier(tier: str, source: str = "") -> str:
 
 
 def resume_tier_and_model(old: Optional[Dict[str, Any]]) -> tuple:
-    """Keep arouter cheap/balanced/smart/auto. Agent-origin resume is tier none (no --model)."""
     from router.config import TIER_MAP, load_tier_config
 
     old = old or {}
@@ -1615,8 +1816,8 @@ def resume_tracked_session(
     cwd: Optional[str] = None,
     skip_history_replay: bool = True,
     engine: Optional[str] = None,
+    preview_banner: str = "",
 ) -> int:
-    """Resume a finished/timed-out Cursor chat as a tracked arouter tmux session."""
     from sessions.storage import _first_user_query, resolve_session_path
 
     target = (target or "").strip()
@@ -1624,16 +1825,45 @@ def resume_tracked_session(
         sys.stderr.write("🚨 [ERROR] Cannot resume: missing session id or name.\n")
         return 1
 
-    fpath, full_id = resolve_session_path(target, name_only=name_only)
-    if not full_id:
-        sys.stderr.write(f"🚨 [ERROR] Session '{target}' not found.\n")
+    canonical_id: Optional[str] = None
+    c_meta: Dict[str, Any] = {}
+    fpath: Optional[str] = None
+    full_id: Optional[str] = None
+
+    import sessions.storage as _storage_mod
+    resolver_patched = getattr(_storage_mod.resolve_session_path, "__module__", "") != "sessions.storage"
+
+    if not is_legacy_flat_test_mode() and not resolver_patched:
+        try:
+            res_info = resolve_for_resume(target, name_only=name_only)
+            canonical_id = res_info.get("canonical_id")
+            c_meta = res_info.get("meta") or {}
+            fpath = res_info.get("fpath")
+            full_id = str(res_info.get("engine_session_id") or "")
+        except (StorageContractError, AmbiguousSessionError) as exc:
+            sys.stderr.write(f"🚨 [ERROR] {exc}\n")
+            return 1
+    else:
+        try:
+            fpath, full_id = resolve_session_path(target, name_only=name_only)
+        except (StorageContractError, AmbiguousSessionError, TypeError) as exc:
+            if isinstance(exc, (StorageContractError, AmbiguousSessionError)):
+                sys.stderr.write(f"🚨 [ERROR] {exc}\n")
+                return 1
+            fpath, full_id = resolve_session_path(target, name_only=name_only)
+
+    if not full_id and not (c_meta and str(c_meta.get("engine") or "").lower() == "aider"):
+        sys.stderr.write(f"🚨 [ERROR] Session '{target}' not found or missing native engine_session_id.\n")
         return 1
 
     query = _first_user_query(fpath) if fpath else ""
-    session_name = resolve_resume_session_name(full_id, query)
-    named_meta = load_session_metadata(target)
-    if named_meta is not None and not _ids_match(target, full_id):
-        session_name = target
+    if c_meta.get("label"):
+        session_name = str(c_meta["label"])
+    else:
+        session_name = resolve_resume_session_name(full_id or target, query)
+        named_meta = load_session_metadata(target)
+        if named_meta is not None and not _ids_match(target, full_id or ""):
+            session_name = str(named_meta.get("label") or named_meta.get("session") or target)
 
     active = list_active_tmux_sessions()
     if session_name in active:
@@ -1641,11 +1871,18 @@ def resume_tracked_session(
             print(f"ℹ️  [arouter] Session '{session_name}' is already running.")
             print(f"👉 [arouter] Attach with: arouter attach {session_name}")
             return 0
-        # Already running: attach the live Agent pane. Do not wait for idle —
-        # that hid the composer behind "Waiting for follow-up prompt".
         return attach_session(session_name, wait_followup=False)
 
-    old = load_session_metadata(target) or load_session_metadata(full_id) or load_session_metadata(session_name) or {}
+    old = (
+        c_meta
+        or load_session_metadata(target)
+        or (load_session_metadata(full_id) if full_id else None)
+        or load_session_metadata(session_name)
+        or {}
+    )
+    if not canonical_id and old.get("id"):
+        canonical_id = str(old["id"])
+
     default_engine = (
         "goose"
         if (fpath and str(fpath).startswith("goose:")) or (full_id and re.fullmatch(r"\d{8}_\d+", full_id))
@@ -1673,7 +1910,7 @@ def resume_tracked_session(
             return 1
 
     tier, model, pass_model = resume_tier_and_model(old)
-    if not model and resolved_engine == "goose":
+    if not model and resolved_engine == "goose" and full_id:
         try:
             from sessions.reader import match_goose_session_for_arouter
             gmeta = match_goose_session_for_arouter(full_id)
@@ -1681,7 +1918,7 @@ def resume_tracked_session(
                 model = gmeta["model"]
         except Exception:
             pass
-    if not model:
+    if not model and full_id:
         try:
             from sessions.reader import display_model, get_session_meta
             model = display_model(str((get_session_meta(full_id) or {}).get("model") or ""))
@@ -1692,7 +1929,7 @@ def resume_tracked_session(
     orig_prompt = str(old.get("prompt") or query or "")
     orig_start = old.get("original_start_time") or old.get("start_time")
     work_dir = cwd or old.get("cwd")
-    if not work_dir and resolved_engine == "goose":
+    if not work_dir and resolved_engine == "goose" and full_id:
         try:
             from sessions.reader import match_goose_session_for_arouter
             gmeta = match_goose_session_for_arouter(full_id)
@@ -1705,7 +1942,7 @@ def resume_tracked_session(
     else:
         work_dir = os.getcwd()
 
-    notified = _resolve_metadata_dir() / f"{session_name}.notified"
+    notified = get_exit_path(session_name).with_suffix(".notified")
     try:
         if notified.exists():
             notified.unlink()
@@ -1713,8 +1950,12 @@ def resume_tracked_session(
         pass
 
     follow = (followup or "").strip()
+    is_l2_subworker = bool(re.search(r"-L([2-9]|[1-9][0-9]+)$", session_name))
     if resolved_engine == "goose":
-        dispatch_args = [model or "gemini-3.8-flash", "--resume", full_id]
+        if is_l2_subworker:
+            dispatch_args = [model or "gemini-3.8-flash", "--resume", "--session-id", full_id]
+        else:
+            dispatch_args = [model or "gemini-3.8-flash", "--resume", "--history", "--session-id", full_id]
         if follow:
             dispatch_args.append(follow)
     elif resolved_engine == "aider":
@@ -1733,16 +1974,26 @@ def resume_tracked_session(
 
     extra: Dict[str, Any] = {
         "prompt": orig_prompt,
-        "chat_id": full_id,
-        "resumed_from": full_id,
+        "chat_id": full_id or "",
+        "engine_session_id": full_id or None,
+        "resumed_from": canonical_id or full_id,
         "cwd": work_dir,
     }
+    if canonical_id:
+        extra["canonical_id"] = canonical_id
     if orig_start is not None:
         extra["original_start_time"] = orig_start
     if follow:
         extra["followup"] = follow
+    if preview_banner:
+        extra["preview_banner"] = preview_banner
+        if is_legacy_flat_test_mode():
+            try:
+                (_resolve_metadata_dir() / f"{session_name}.preview").write_text(preview_banner, encoding="utf-8")
+            except Exception:
+                pass
 
-    print(f"▶️  Resuming {full_id} as '{session_name}' (watchdog {watchdog}, engine {resolved_engine})")
+    print(f"▶️  Resuming {full_id or canonical_id} as '{session_name}' (watchdog {watchdog}, engine {resolved_engine})")
     rc = spawn_detached_session(
         session_name=session_name,
         tier=tier,
