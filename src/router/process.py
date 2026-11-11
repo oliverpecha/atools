@@ -1495,6 +1495,7 @@ exec bash {shlex.quote(str(runner_path))}
 
     content = f"""#!/usr/bin/env bash
 set -uo pipefail
+export ATOOLS_SESSION_LABEL={shlex.quote(session_name)}
 export ATOOLS_SESSION_NAME={shlex.quote(session_name)}
 export ATOOLS_CANONICAL_ID={shlex.quote(cid)}
 

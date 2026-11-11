@@ -13,6 +13,16 @@ RETRIEVER_ROOT="${ATOOLS_RETRIEVER_ROOT:-/var/lib/atools/retrievers}"
 LIBEXEC=/usr/local/libexec/atools
 AUTH_LOG_DIR="${ATOOLS_AUTH_LOG_DIR:-/var/log/atools/authoritative}"
 export PYTHONPATH="/root/atools/src:${PYTHONPATH:-}"
+
+if [[ -f "${ROOT_HOME}/.env" ]]; then
+  set -a
+  # shellcheck disable=SC1091
+  source "${ROOT_HOME}/.env"
+  set +a
+fi
+if [[ -z "${GOOGLE_API_KEY:-}" && -n "${GEMINI_API_KEY:-}" ]]; then
+  export GOOGLE_API_KEY="$GEMINI_API_KEY"
+fi
 MODEL_DEFAULT="${ATOOLS_MODEL:-gemini-3.8-flash}"
 MAX_INPUT_BYTES="${ATOOLS_MAX_PIPED_BYTES:-32768}"
 [[ "$MAX_INPUT_BYTES" =~ ^[1-9][0-9]{0,5}$ ]] && (( 10#$MAX_INPUT_BYTES <= 262144 )) || { echo "invalid ATOOLS_MAX_PIPED_BYTES (1..262144)" >&2; exit 65; }
@@ -29,7 +39,7 @@ AROUTER_BIN="$(command -v arouter 2>/dev/null || true)"
 AROUTER_REAL=""
 [[ -n "$AROUTER_BIN" ]] && AROUTER_REAL="$(readlink -f "$AROUTER_BIN" 2>/dev/null || true)"
 
-SESSION_LABEL="${ATOOLS_SESSION_NAME:-}"
+SESSION_LABEL="${ATOOLS_SESSION_LABEL:-${ATOOLS_SESSION_NAME:-}}"
 if [[ -n "$SESSION_LABEL" ]]; then
   [[ "$SESSION_LABEL" =~ ^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$ && "$SESSION_LABEL" != *".."* ]] || { echo "invalid ATOOLS_SESSION_NAME" >&2; exit 64; }
 fi
@@ -75,7 +85,8 @@ if [[ ! -t 0 ]]; then
     PIPED_INPUT="$(printf '%s' "$RAW_PIPED" | head -c "$MAX_INPUT_BYTES")"$'\n[TRUNCATED: piped input exceeded byte limit]'
   else PIPED_INPUT="$RAW_PIPED"; fi
 fi
-RAW_MODEL=""; RESUME_FLAGS=(); PROMPT_PARTS=()
+RAW_MODEL=""; RESUME_FLAGS=()
+RESUME_WITH_HISTORY=false; PROMPT_PARTS=()
 has_res=false; has_sid=false
 while (($#)); do
   case "$1" in
@@ -94,7 +105,7 @@ while (($#)); do
           fi
           shift
         fi
-      elif (($#)) && [[ "$1" != --* && "$1" =~ ^[A-Za-z0-9._-]{1,64}$ && "$1" != FILES:* ]]; then
+      elif (($#)) && [[ "$1" != --* && "$1" =~ ^[A-Za-z0-9._-]{1,64}$ && "$1" != FILES:* && ! "$1" =~ ^(auto|smart|cheap|balanced|default)$ ]]; then
         if [[ "$has_sid" == false ]]; then
           RESUME_FLAGS+=(--session-id "$1")
           has_sid=true
@@ -225,22 +236,34 @@ if [[ "$IS_SUBWORKER" != true ]]; then
     # active pane, which may NOT be the pane running Goose when a session has
     # multiple panes. Resolve labels to a pane only when TMUX_PANE is absent.
     TARGET_PANE="${TMUX_PANE:-}"
-    if [[ -z "$TARGET_PANE" && -n "${ATOOLS_SESSION_NAME:-}" ]]; then
-      TARGET_PANE="$(tmux display-message -p -t "$ATOOLS_SESSION_NAME" '#{pane_id}' 2>/dev/null || true)"
+    if [[ -z "$TARGET_PANE" && -n "${SESSION_LABEL:-}" ]]; then
+      TARGET_PANE="$(tmux display-message -p -t "$SESSION_LABEL" '#{pane_id}' 2>/dev/null || true)"
     fi
     if [[ -z "$TARGET_PANE" && -n "${TMUX:-}" ]]; then
       TARGET_PANE="$(tmux display-message -p '#{pane_id}' 2>/dev/null || true)"
     fi
     if [[ -n "$TARGET_PANE" ]]; then
       (
-        for _ in $(seq 1 45); do
+        for _ in $(seq 1 50); do
           pane="$(tmux capture-pane -p -t "$TARGET_PANE" 2>/dev/null || true)"
-          [[ "$pane" == *"extensions ready"* || "$pane" == *"Goose"* || "$pane" == *"( O )"* ]] && break
+          [[ "$pane" == *"Enter to send"* || "$pane" == *"extensions ready"* ]] && break
           sleep 0.2
         done
-        tmux send-keys -t "$TARGET_PANE" -l "$PROMPT" 2>/dev/null || true
-        sleep 0.15
+        sleep 0.4
+        FLAT_PROMPT="${PROMPT//$'
+'/ }"
+        tmux send-keys -t "$TARGET_PANE" -l "$FLAT_PROMPT" 2>/dev/null || true
+        sleep 0.3
         tmux send-keys -t "$TARGET_PANE" C-m 2>/dev/null || true
+        for _ in 1 2 3; do
+          sleep 1.0
+          pane_after="$(tmux capture-pane -p -t "$TARGET_PANE" 2>/dev/null || true)"
+          if [[ "$pane_after" == *"Enter to send"* && "$pane_after" == *"${FLAT_PROMPT:0:20}"* ]]; then
+            tmux send-keys -t "$TARGET_PANE" C-m 2>/dev/null || true
+          else
+            break
+          fi
+        done
       ) &
     else
       echo "WARNING: no tmux pane target available; interactive prompt was not injected." >&2
@@ -288,8 +311,8 @@ fi
 L2_INIT_ARGS=(init-session --label "$SESSION_LABEL" --engine goose --model "$MODEL" --cwd "$(pwd -P)")
 [[ -n "${ATOOLS_CANONICAL_ID:-}" ]] && L2_INIT_ARGS+=(--canonical-id "$ATOOLS_CANONICAL_ID")
 ((${#RESUME_FLAGS[@]})) && L2_INIT_ARGS+=(--resume)
-L2_SESSION_UUID="$(python3 -m sessions.storage "${L2_INIT_ARGS[@]}")"
-export ATOOLS_CANONICAL_ID="$L2_SESSION_UUID"
+L2_CANONICAL_ID="$(python3 -m sessions.storage "${L2_INIT_ARGS[@]}")"
+export ATOOLS_CANONICAL_ID="$L2_CANONICAL_ID"
 mkdir -p "$DIGEST_DIR" "$LOCK_DIR" "$AUTH_LOG_DIR" "$PODS_ROOT" "$RETRIEVER_ROOT"
 chmod 0700 "$DIGEST_DIR" "$LOCK_DIR" "$AUTH_LOG_DIR"
 
@@ -578,7 +601,7 @@ if [[ -z "${SYS_PROMPT//[[:space:]]/}" ]]; then
   exit 78
 fi
 SYS_FLAGS=(--system "$SYS_PROMPT")
-if ((${#RESUME_FLAGS[@]})); then
+if ((${#RESUME_FLAGS[@]})) && [[ "${RESUME_WITH_HISTORY:-false}" == "true" ]]; then
   POD_DB="${POD_STATE}/sessions/sessions.db"
   EXPLICIT_POD_SID=""
   for ((i=0; i<${#RESUME_FLAGS[@]}; i++)); do
@@ -592,16 +615,16 @@ if ((${#RESUME_FLAGS[@]})); then
     --db-path "$POD_DB" \
     --label "$SESSION_LABEL" \
     --explicit-sid "$EXPLICIT_POD_SID" \
-    --canonical-id "$L2_SESSION_UUID" 2>/dev/null)" || POD_RESOLVE_RC=$?
+    --canonical-id "$L2_CANONICAL_ID" 2>/dev/null)" || POD_RESOLVE_RC=$?
   if (( POD_RESOLVE_RC != 0 )) || [[ -z "$POD_SID" ]]; then
     rm -f "$CRED_FILE"
     echo "L2 resume failed closed (rc=${POD_RESOLVE_RC}): requested session '${EXPLICIT_POD_SID:-$SESSION_LABEL}' not uniquely resolved in pod DB." >&2
-    python3 -m sessions.storage record-exit --canonical-id "$L2_SESSION_UUID" --exit-code 64 >/dev/null 2>&1 || true
+    python3 -m sessions.storage record-exit --canonical-id "$L2_CANONICAL_ID" --exit-code 64 >/dev/null 2>&1 || true
     exit 64
   fi
   SESS_ARGS=(--resume --session-id "$POD_SID")
 else
-  SESS_ARGS=(--name "$L2_SESSION_UUID")
+  SESS_ARGS=(--name "$L2_CANONICAL_ID")
 fi
 
 RUNNER_LOG="${AUTH_LOG_DIR}/${SESSION_LABEL}.runner.log"
@@ -683,7 +706,7 @@ run_runner_service() {
     --setenv="GOOSE_AUTO_COMPACT_THRESHOLD=${GOOSE_AUTO_COMPACT_THRESHOLD:-0.50}" \
     --setenv="GOOSE_CONTEXT_STRATEGY=${GOOSE_CONTEXT_STRATEGY:-summarize}" \
     --setenv="GOOSE_MAX_TOKENS=${GOOSE_MAX_TOKENS:-4096}" --setenv="ATOOLS_SUBWORKER_ACTIVE=1" \
-    --setenv="ATOOLS_NOTIFY_DISABLE=1" --setenv="ATOOLS_SESSION_NAME=${SESSION_LABEL}" \
+    --setenv="ATOOLS_NOTIFY_DISABLE=1" --setenv="ATOOLS_SESSION_LABEL=${SESSION_LABEL}" --setenv="ATOOLS_SESSION_NAME=${SESSION_LABEL}" \
     --setenv="ATOOLS_SLOT_ID=${SLOT}" --setenv="ATOOLS_POD_CONFIG=${POD_CONFIG_DIR}/config.yaml" -- \
     "${LIBEXEC}/credential_exec.sh" -- "$GOOSE_BIN" run "${SESS_ARGS[@]}" "${SYS_FLAGS[@]}" \
     --provider google --model "$MODEL" --max-turns "$MAX_TURNS_VAL" --text "$PROMPT"
@@ -871,7 +894,7 @@ PY
     pub_extra+=(--allow-mock-unmapped)
   fi
   python3 -m sessions.storage publish-l2 \
-    --canonical-id "$L2_SESSION_UUID" \
+    --canonical-id "$L2_CANONICAL_ID" \
     --label "$SESSION_LABEL" \
     --runner-exit "$SET_EXIT" \
     --verifier-exit "$VERIFIER_EXIT" \

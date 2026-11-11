@@ -610,7 +610,20 @@ def get_or_create_canonical_session_for_spawn(
         cid = validate_identifier(explicit_cid, "canonical_id")
         sdir = resolve_canonical_dir(cid, create=True)
         if (sdir / "meta.json").is_file():
-            existing_meta = read_canonical_metadata(sdir, strict=False)
+            cand_meta = read_canonical_metadata(sdir, strict=False)
+            cand_label = str(cand_meta.get("label") or cand_meta.get("session") or "").strip()
+            if cand_label and session_name and cand_label != session_name and not (keep_log or extra.get("resumed_from")):
+                # Inherited ATOOLS_CANONICAL_ID from parent L1 session while spawning a distinct child L2 session
+                extra.setdefault("parent_id", cid)
+                explicit_cid = ""
+                existing_prev = find_canonical_session(session_name, allow_latest_for_label=False)
+                if existing_prev and existing_prev.get("status") == "running" and existing_prev.get("exit_code") is None:
+                    existing_meta = existing_prev
+                    cid = str(existing_prev.get("id"))
+                else:
+                    cid = generate_canonical_id()
+            else:
+                existing_meta = cand_meta
     elif keep_log or extra.get("resumed_from"):
         resumed_target = str(extra.get("resumed_from") or session_name).strip()
         existing_meta = (

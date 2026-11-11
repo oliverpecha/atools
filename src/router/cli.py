@@ -173,19 +173,31 @@ def main() -> None:
 
 
 def _cmd_resume(args: list) -> int:
-    """arouter resume <id|label> [-d] [-t dur]"""
+    """arouter resume <id|label> [-d] [-t dur] [-e engine]"""
     from core.duration import parse_duration
     from router.process import RESUME_WATCHDOG_DEFAULT
 
     detach = False
     watchdog = RESUME_WATCHDOG_DEFAULT
     name_only = False
+    engine = None
     positionals = []
     i = 0
     while i < len(args):
         a = args[i]
         if a in ("-d", "--detach"):
             detach = True
+            i += 1
+            continue
+        if a in ("-e", "--engine"):
+            if i + 1 >= len(args):
+                print("Usage: arouter resume <id|label> [-d] [-t dur] [-e engine]", file=sys.stderr)
+                return 1
+            engine = args[i + 1]
+            i += 2
+            continue
+        if a.startswith("--engine=") or a.startswith("-e="):
+            engine = a.split("=", 1)[1]
             i += 1
             continue
         if a in ("-t", "--timeout"):
@@ -226,6 +238,7 @@ def _cmd_resume(args: list) -> int:
         watchdog=watchdog,
         detach=detach,
         name_only=name_only,
+        engine=engine,
     )
 
 

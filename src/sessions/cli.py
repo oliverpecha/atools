@@ -1624,7 +1624,22 @@ def interactive_explorer() -> int:
 
             def _open_transcript(sel: Dict[str, Any]) -> None:
                 _clear_frame()
-                show_session(sel["id"])
+                data = sel.get("data") or {}
+                is_active = sel.get("type") == "active"
+                shown_ok = False
+                for candidate in (sel.get("id"), data.get("chat_id"), data.get("full_id"), data.get("session")):
+                    target = str(candidate or "").strip()
+                    if target and show_session(target, missing_ok=True):
+                        shown_ok = True
+                        break
+                if not shown_ok:
+                    log_path = str(data.get("log_file") or "").strip()
+                    if log_path and Path(log_path).is_file():
+                        audit = _load_raw_log_session_audit(log_path, str(sel.get("id") or data.get("session") or "session"))
+                        _print_audit_header(audit)
+                        _print_dialogue(audit["dialogue"])
+                    else:
+                        print(f"No log or transcript output recorded yet for '{sel.get('id')}'.")
                 prompt = (
                     f"{C.BOLD}[Enter/Space]{C.RESET} Return to explorer   "
                     f"{C.BOLD}[d]{C.RESET} Delete session   "
@@ -1633,18 +1648,25 @@ def interactive_explorer() -> int:
                 )
                 action = wait_for_return(prompt)
                 if action == "delete":
-                    full_id = sel["data"].get("full_id", sel["id"])
-                    q_t = sel["data"].get("query", "")
-                    if confirm_delete_prompt(sel["id"], q_t):
+                    q_t = data.get("query") or data.get("prompt") or ""
+                    if confirm_delete_prompt(sel["id"], q_t, active=is_active):
                         with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
-                            delete_sessions([full_id], force=True)
+                            if is_active:
+                                kill_active_session_record(data, kill_tmux=kill_session)
+                            targets = _delete_targets_for_item(sel)
+                            if targets:
+                                delete_sessions(targets, force=True)
                         invalidate_history()
                 elif action == "quit":
                     sys.stdout.write("\n")
                     sys.stdout.flush()
                     sys.exit(0)
                 elif action == "resume":
-                    _tracked_resume_from_item(sel)
+                    if is_active:
+                        if _attach_or_explain_active(sel) == "quit":
+                            sys.exit(0)
+                    else:
+                        _tracked_resume_from_item(sel)
 
             k = read_explorer_key(
                 fd,
@@ -1690,11 +1712,8 @@ def interactive_explorer() -> int:
                     _tracked_resume_from_item(sel_item)
             elif k in ("o", "O"):
                 sel_item = items[selected_idx]
-                if sel_item["type"] in ("history", "full_history"):
+                if sel_item["type"] in ("history", "full_history", "active"):
                     _open_transcript(sel_item)
-                elif sel_item["type"] == "active":
-                    if _attach_or_explain_active(sel_item) == "quit":
-                        sys.exit(0)
             elif k in ("d", "D"):
                 sel_item = items[selected_idx]
                 if sel_item["type"] in ("history", "full_history", "active"):

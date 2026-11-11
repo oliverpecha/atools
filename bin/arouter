@@ -214,7 +214,7 @@ parse_duration() {
 }
 
 DETACH=0
-SESSION_NAME=""
+SESSION_LABEL=""
 FILTERED_ARGS=()
 
 while [[ $# -gt 0 ]]; do
@@ -224,11 +224,11 @@ while [[ $# -gt 0 ]]; do
             shift
             ;;
         -l|--label|-n|--name)
-            SESSION_NAME="$2"
+            SESSION_LABEL="$2"
             shift 2
             ;;
         -l=*|--label=*|-n=*|--name=*)
-            SESSION_NAME="${1#*=}"
+            SESSION_LABEL="${1#*=}"
             shift
             ;;
         -t|--timeout)
@@ -271,6 +271,18 @@ done
 
 if [[ ${#FILTERED_ARGS[@]} -gt 0 && "${FILTERED_ARGS[0]}" == "config" ]]; then
     exec python3 -m router.config config "${EXPLICIT_ENGINE:-${FILTERED_ARGS[1]:-}}"
+fi
+
+if [[ ${#FILTERED_ARGS[@]} -gt 0 && "${FILTERED_ARGS[0]}" == "resume" ]]; then
+    RESUME_CMD_ARGS=()
+    [[ "$DETACH" -eq 1 ]] && RESUME_CMD_ARGS+=(-d)
+    [[ -n "${EXPLICIT_ENGINE:-}" ]] && RESUME_CMD_ARGS+=(-e "$EXPLICIT_ENGINE")
+    [[ -n "${WATCHDOG_TIMEOUT:-}" && "${WATCHDOG_TIMEOUT}" != "30m" ]] && RESUME_CMD_ARGS+=(-t "$WATCHDOG_TIMEOUT")
+    if [[ -n "$SESSION_LABEL" ]]; then
+        RESUME_CMD_ARGS+=(-l "$SESSION_LABEL")
+    fi
+    RESUME_CMD_ARGS+=("${FILTERED_ARGS[@]:1}")
+    exec python3 -m router.cli resume "${RESUME_CMD_ARGS[@]}"
 fi
 
 if [[ -z "$ENGINE" ]]; then
@@ -329,12 +341,12 @@ case "$ENGINE" in
 esac
 
 if [[ "$DETACH" -eq 1 || -t 1 ]]; then
-    if [[ -z "$SESSION_NAME" ]]; then
-        SESSION_NAME="arun-${TARGET}-$(date +%s)"
+    if [[ -z "$SESSION_LABEL" ]]; then
+        SESSION_LABEL="arun-${TARGET}-$(date +%s)"
     fi
     AUTO_STREAM=$(( 1 - DETACH ))
     if [[ "$AUTO_STREAM" -eq 1 ]]; then
-        echo "🚀 [arouter] Starting attached tmux session '$SESSION_NAME'..."
+        echo "🚀 [arouter] Starting attached tmux session '$SESSION_LABEL'..."
         echo -e "💡 [arouter] Running in tmux. Detach to background anytime: Ctrl+B then d\n"
     fi
     SERIALIZED_ARGS=$(python3 -c "import json, sys; print(json.dumps(sys.argv[1:]))" "${DISPATCH_ARGS[@]}")
@@ -363,7 +375,7 @@ sys.exit(spawn_detached_session(
     kill_grace=kill_grace,
     auto_stream=auto_stream,
 ))
-" "$SESSION_NAME" "$TARGET" "$MODEL" "$ENGINE" "$ENGINE_SCRIPT" "$WATCHDOG_TIMEOUT" "$KILL_GRACE" "$SERIALIZED_ARGS" "$AUTO_STREAM"
+" "$SESSION_LABEL" "$TARGET" "$MODEL" "$ENGINE" "$ENGINE_SCRIPT" "$WATCHDOG_TIMEOUT" "$KILL_GRACE" "$SERIALIZED_ARGS" "$AUTO_STREAM"
     exit $?
 fi
 
