@@ -1,0 +1,9 @@
+================================================================================
+FINAL ACCEPTANCE (PART 1 + PART 2) + REAL-WORLD PILOT + EVIDENCE BUNDLE
+Started UTC: 2026-11-10T08:37:11Z
+Pilot Root:  /tmp/pacer_rehearsal/real_pilot_20261110T083711Z_3528671
+Report File: /home/syncer/Sync/20261110T0834Z_final_acceptance_and_pilot_20261110T083711Z_3528671.txt
+================================================================================
+
+--- [STEP A1] STAGING THE SUPPLIED PART 2 PAYLOAD ---
+FATAL: Missing companion payload: /home/syncer/Sync/20261110T0834Z_part2_contracts_and_gates.sh.txt (sync the .txt payload before allowing this .sh to run)

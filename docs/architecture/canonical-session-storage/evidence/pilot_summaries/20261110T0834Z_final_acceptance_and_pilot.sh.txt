@@ -1,0 +1,982 @@
+#!/usr/bin/env bash
+set -Eeuo pipefail
+exec 3>&1
+
+echo "▶ 20261110T0834Z_final_acceptance_and_pilot.sh"
+
+export PYTHONPATH="/root/atools/src:${PYTHONPATH:-}"
+umask 077
+RUN_TS="$(date -u +%Y%m%dT%H%M%SZ)"
+REPORT_FILE="/home/syncer/Sync/20261110T0834Z_final_acceptance_and_pilot_${RUN_TS}_$$.txt"
+PILOT_ROOT="/tmp/pacer_rehearsal/real_pilot_${RUN_TS}_$$"
+SHARED_STATE_ENV="/tmp/pacer_rehearsal/latest_part1.env"
+PART2_SOURCE="/home/syncer/Sync/20261110T0834Z_part2_contracts_and_gates.sh.txt"
+PART2_FINAL="$PILOT_ROOT/part2_contracts_and_gates.sh"
+EXPECTED_PART1_SHA="ea08f90d51951b8f4841c38b163ff2d01dc980e1b199fbe078a1141928c77d78"
+export PRE_PART1_GIT_STATUS="$PILOT_ROOT/git_status_before_part1.txt"
+POST_ROLLBACK_GIT_STATUS="$PILOT_ROOT/git_status_after_rollback.txt"
+POST_ACCEPT_GIT_STATUS="$PILOT_ROOT/git_status_after_acceptance.txt"
+
+legacy_snapshot() {
+  local output_file="$1"
+  python3 - "$output_file" <<'PY_LEGACY_SNAPSHOT'
+import hashlib
+import json
+import os
+import stat
+import sys
+
+out_path = sys.argv[1]
+roots = [
+    "/root/.atools/logs",
+    "/root/.atools/arouter/sessions",
+    "/root/.atools/sessions",
+    "/root/.cursor/sessions",
+    "/root/.cursor/projects",
+]
+excluded_names = {"tg_ephemeral.json"}
+
+def fail_walk(err):
+    raise err
+
+def record_path(root, path, out):
+    st = os.lstat(path)
+    mode = stat.S_IMODE(st.st_mode)
+    if stat.S_ISLNK(st.st_mode):
+        kind = "symlink"
+        digest = hashlib.sha256(os.readlink(path).encode("utf-8", "surrogateescape")).hexdigest()
+    elif stat.S_ISREG(st.st_mode):
+        kind = "file"
+        h = hashlib.sha256()
+        with open(path, "rb") as f:
+            for block in iter(lambda: f.read(1024 * 1024), b""):
+                h.update(block)
+        digest = h.hexdigest()
+    elif stat.S_ISDIR(st.st_mode):
+        kind = "directory"
+        digest = "-"
+    else:
+        kind = "other"
+        digest = "-"
+    rel = os.path.relpath(path, root)
+    record = {
+        "root": root, "path": rel, "kind": kind, "mode": mode,
+        "uid": st.st_uid, "gid": st.st_gid,
+    }
+    if kind != "directory":
+        record.update({"size": st.st_size, "mtime_ns": st.st_mtime_ns, "sha256": digest})
+    out.write(json.dumps(record, sort_keys=True) + "\n")
+
+with open(out_path, "w", encoding="utf-8") as out:
+    out.write(json.dumps({"manifest": "legacy-session-files-v2", "excluded": ["arouter-fleet.*", "tg_ephemeral.json"], "cursor_projects_filter": "transcript.jsonl only"}, sort_keys=True) + "\n")
+    for root in roots:
+        if not os.path.exists(root):
+            out.write(json.dumps({"root": root, "state": "absent"}, sort_keys=True) + "\n")
+            continue
+        if not os.path.isdir(root):
+            raise RuntimeError(f"Legacy snapshot root is not a directory: {root}")
+        out.write(json.dumps({"root": root, "state": "present"}, sort_keys=True) + "\n")
+        for base, dirs, files in os.walk(root, topdown=True, followlinks=False, onerror=fail_walk):
+            dirs.sort()
+            files.sort()
+            # Include symlinked directories as entries, but never traverse them.
+            for dirname in list(dirs):
+                dpath = os.path.join(base, dirname)
+                if root != "/root/.cursor/projects" or os.path.islink(dpath):
+                    record_path(root, dpath, out)
+                if os.path.islink(dpath):
+                    dirs.remove(dirname)
+            for filename in files:
+                if filename.startswith("arouter-fleet.") or filename in excluded_names:
+                    continue
+                if root == "/root/.cursor/projects" and filename != "transcript.jsonl":
+                    continue
+                record_path(root, os.path.join(base, filename), out)
+PY_LEGACY_SNAPSHOT
+}
+
+protected_state_snapshot() {
+  local output_file="$1"
+  python3 - "$output_file" <<'PY_PROTECTED_STATE'
+import hashlib, json, os, stat, sys
+out_path = sys.argv[1]
+roots = ["/root/.config/goose"]
+files = [
+    "/root/.local/share/goose/sessions/sessions.db",
+    "/root/.local/share/goose/sessions/sessions.db-wal",
+    "/root/.local/share/goose/sessions/sessions.db-shm",
+]
+records = []
+def add_file(path):
+    try:
+        st = os.lstat(path)
+    except FileNotFoundError:
+        records.append({"path": path, "state": "absent"})
+        return
+    if stat.S_ISLNK(st.st_mode):
+        kind = "symlink"
+        digest = hashlib.sha256(os.readlink(path).encode("utf-8", "surrogateescape")).hexdigest()
+    elif stat.S_ISREG(st.st_mode):
+        kind = "file"
+        h = hashlib.sha256()
+        with open(path, "rb") as f:
+            for block in iter(lambda: f.read(1024 * 1024), b""):
+                h.update(block)
+        digest = h.hexdigest()
+    else:
+        kind, digest = "other", "-"
+    records.append({"path": path, "state": kind, "mode": stat.S_IMODE(st.st_mode), "size": st.st_size, "mtime_ns": st.st_mtime_ns, "sha256": digest})
+for root in roots:
+    if not os.path.exists(root):
+        records.append({"path": root, "state": "absent-root"})
+        continue
+    for base, dirs, names in os.walk(root, topdown=True, followlinks=False):
+        dirs.sort(); names.sort()
+        for d in list(dirs):
+            full = os.path.join(base, d)
+            if os.path.islink(full):
+                add_file(full); dirs.remove(d)
+        for name in names:
+            add_file(os.path.join(base, name))
+for path in files:
+    add_file(path)
+with open(out_path, "w", encoding="utf-8") as out:
+    for record in sorted(records, key=lambda r: r["path"]):
+        out.write(json.dumps(record, sort_keys=True) + "\n")
+PY_PROTECTED_STATE
+}
+
+RUNNER_ROLLBACK_NEEDED=0
+RUNNER_REPORT_CREATED=0
+
+runner_rollback() {
+  local rc=$?
+  if (( rc != 0 && RUNNER_ROLLBACK_NEEDED == 1 )) && [[ -f "$SHARED_STATE_ENV" ]]; then
+    {
+      echo "🚨 [OUTER TRANSACTION ROLLBACK] Pilot/acceptance runner failed (rc=$rc); restoring Part 1 + Part 2 promotions."
+      # shellcheck disable=SC1090
+      local rb_ok=1
+      PART1_BACKUP_DIR=""
+      PART1_PROMOTION_JOURNAL=""
+      PART1_PRE_SHA_MANIFEST=""
+      PART1_HAD_CONTRACT_TEST=""
+      PART1_STATE_VALID=0
+      if source "$SHARED_STATE_ENV" \
+         && [[ -n "${PART1_BACKUP_DIR:-}" && -d "$PART1_BACKUP_DIR" ]] \
+         && [[ -n "${PART1_PROMOTION_JOURNAL:-}" && -f "$PART1_PROMOTION_JOURNAL" ]] \
+         && [[ -n "${PART1_PRE_SHA_MANIFEST:-}" && -f "$PART1_PRE_SHA_MANIFEST" ]] \
+         && [[ "${PART1_HAD_CONTRACT_TEST:-}" == "0" || "${PART1_HAD_CONTRACT_TEST:-}" == "1" ]]; then
+        PART1_STATE_VALID=1
+      else
+        echo "  [ROLLBACK ERROR] Shared rollback handoff failed validation."
+        rb_ok=0
+      fi
+      local contract_test="/root/atools/test/router/test_canonical_contracts.py"
+      if [[ "$PART1_STATE_VALID" == "1" && "${PART1_HAD_CONTRACT_TEST:-0}" == "1" ]]; then
+        echo "  [CONTRACT TEST ROLLBACK BRANCH] PART1_HAD_CONTRACT_TEST=1 -> restoring pre-existing backup"
+        local tmp_contract="${contract_test}.outer-rollback.$$"
+        if cp -a "$PART1_BACKUP_DIR/test_canonical_contracts.py.bak" "$tmp_contract" && mv -f "$tmp_contract" "$contract_test" && cmp -s "$PART1_BACKUP_DIR/test_canonical_contracts.py.bak" "$contract_test"; then
+          echo "  [RESTORED & VERIFIED] $contract_test (byte-identical to pre-install backup; state=present)"
+        else
+          echo "  [ROLLBACK ERROR] Could not restore $contract_test"
+          rb_ok=0
+        fi
+      elif [[ "$PART1_STATE_VALID" == "1" && "${PART1_HAD_CONTRACT_TEST:-}" == "0" ]]; then
+        echo "  [CONTRACT TEST ROLLBACK BRANCH] PART1_HAD_CONTRACT_TEST=0 -> removing newly created file"
+        rm -f "$contract_test"
+        if [[ ! -e "$contract_test" && ! -L "$contract_test" ]]; then
+          echo "  [REMOVED & VERIFIED ABSENT] $contract_test (state=absent)"
+        else
+          echo "  [ROLLBACK ERROR] $contract_test still exists after rm -f"
+          rb_ok=0
+        fi
+      fi
+      declare -A OUTER_FILE_MAP=(
+        ["storage.py"]="/root/atools/src/sessions/storage.py"
+        ["process.py"]="/root/atools/src/router/process.py"
+        ["reader.py"]="/root/atools/src/sessions/reader.py"
+        ["cli.py"]="/root/atools/src/sessions/cli.py"
+        ["goose.sh"]="/root/atools/engines/goose.sh"
+      )
+      if [[ "$PART1_STATE_VALID" == "1" && -n "${PART1_PROMOTION_JOURNAL:-}" && -f "$PART1_PROMOTION_JOURNAL" ]]; then
+      while IFS= read -r key; do
+        [[ -n "$key" ]] || continue
+        dest="${OUTER_FILE_MAP[$key]:-}"
+        if [[ -z "$dest" ]]; then
+          echo "  [ROLLBACK ERROR] Unknown journal key: $key"
+          rb_ok=0
+          continue
+        fi
+        tmp_rb="${dest}.outer-rollback.$$"
+        if cp -a "$PART1_BACKUP_DIR/${key}.bak" "$tmp_rb" && mv -f "$tmp_rb" "$dest" && cmp -s "$PART1_BACKUP_DIR/${key}.bak" "$dest"; then
+          echo "  [RESTORED & VERIFIED] $dest"
+        else
+          echo "  [ROLLBACK ERROR] Failed restoring $dest"
+          rb_ok=0
+        fi
+      done < "$PART1_PROMOTION_JOURNAL"
+      else
+        echo "  [ROLLBACK ERROR] Shared promotion journal unavailable; handoff retained."
+        rb_ok=0
+      fi
+      echo "  [POST-ROLLBACK GIT STATUS --SHORT (/root/atools)]"
+      git -C /root/atools status --short | tee "$POST_ROLLBACK_GIT_STATUS" || true
+      if [[ -f "$PRE_PART1_GIT_STATUS" ]]; then
+        echo "  [COMPARING PRE-PART-1 VS POST-ROLLBACK GIT STATUS --SHORT]"
+        if diff -u "$PRE_PART1_GIT_STATUS" "$POST_ROLLBACK_GIT_STATUS"; then
+          echo "  [GIT STATUS RESTORED & VERIFIED] Post-rollback git status matches pre-Part-1 status byte-for-byte."
+        else
+          echo "  [ROLLBACK ERROR] Post-rollback git status differs from pre-Part-1 status!"
+          rb_ok=0
+        fi
+      fi
+      if (( rb_ok == 1 )) && [[ -n "${PART1_BACKUP_DIR:-}" && -n "${PART1_PRE_SHA_MANIFEST:-}" && -f "$PART1_PRE_SHA_MANIFEST" ]] && sha256sum -c "$PART1_PRE_SHA_MANIFEST" >/dev/null 2>&1; then
+        rm -f "$SHARED_STATE_ENV"
+        echo "✅ [OUTER ROLLBACK VERIFIED] Pre-install SHA-256 baseline and git status restored."
+      else
+        echo "❌ [OUTER ROLLBACK INCOMPLETE] Handoff retained at $SHARED_STATE_ENV; inspect backups under $PART1_BACKUP_DIR."
+      fi
+    } >> "$REPORT_FILE" 2>&1 || true
+  fi
+  if (( RUNNER_REPORT_CREATED == 1 )) && [[ -f "$REPORT_FILE" ]]; then cat "$REPORT_FILE" >&3; fi
+  echo "▶ 20261110T0834Z_final_acceptance_and_pilot.sh" >&3
+  exit "$rc"
+}
+trap runner_rollback EXIT
+
+if [[ -e "$REPORT_FILE" ]]; then
+  echo "FATAL: Refusing to overwrite existing report: $REPORT_FILE" >&2
+  exit 1
+fi
+mkdir -p "$PILOT_ROOT"
+chmod 0700 "$PILOT_ROOT"
+: > "$REPORT_FILE"
+RUNNER_REPORT_CREATED=1
+
+{
+  echo "================================================================================"
+  echo "FINAL ACCEPTANCE (PART 1 + PART 2) + REAL-WORLD PILOT + EVIDENCE BUNDLE"
+  echo "Started UTC: $(date -u +%Y-%m-%dT%H:%M:%SZ)"
+  echo "Pilot Root:  $PILOT_ROOT"
+  echo "Report File: $REPORT_FILE"
+  echo "================================================================================"
+
+  # ----------------------------------------------------------------------------
+  # STEP A1: Stage the supplied Part 2 payload exactly as delivered.
+  # The companion is .txt so the abash watcher cannot execute it out of order.
+  # ----------------------------------------------------------------------------
+  echo ""
+  echo "--- [STEP A1] STAGING THE SUPPLIED PART 2 PAYLOAD ---"
+  PART1_FINAL="/home/syncer/Sync/abash/run/part1_clean.sh"
+  [[ -f "$PART1_FINAL" ]] || { echo "FATAL: Missing required Part 1 script: $PART1_FINAL" >&2; exit 1; }
+  ACTUAL_PART1_SHA="$(sha256sum "$PART1_FINAL" | awk '{print $1}')"
+  if [[ "$ACTUAL_PART1_SHA" != "$EXPECTED_PART1_SHA" ]]; then
+    echo "FATAL: Part 1 SHA-256 mismatch! Expected $EXPECTED_PART1_SHA, got $ACTUAL_PART1_SHA" >&2
+    exit 1
+  fi
+  echo "  [PART 1 SHA-256 VERIFIED] $ACTUAL_PART1_SHA ($PART1_FINAL)"
+  [[ -f "$PART2_SOURCE" ]] || { echo "FATAL: Missing companion payload: $PART2_SOURCE (sync the .txt payload before allowing this .sh to run)" >&2; exit 1; }
+  cp "$PART2_SOURCE" "$PART2_FINAL"
+  chmod 0700 "$PART2_FINAL"
+  bash -n "$PART1_FINAL"
+  bash -n "$PART2_FINAL"
+  echo "  [BASH -N SYNTAX CHECK OK] Part 1 and supplied Part 2 are syntactically valid."
+  sha256sum "$PART1_FINAL" "$PART2_SOURCE" "$PART2_FINAL"
+
+  echo ""
+  echo "--- [STEP A1B] PRE-PART-1 GIT STATUS --SHORT (/root/atools) ---"
+  git -C /root/atools status --short | tee "$PRE_PART1_GIT_STATUS"
+
+  # ----------------------------------------------------------------------------
+  # STEP A2: Execute Part 1 & Part 2 in Sequence
+  # ----------------------------------------------------------------------------
+  echo ""
+  echo "--- [STEP A2] EXECUTING PART 1 ($PART1_FINAL) ---"
+  [[ ! -e "$SHARED_STATE_ENV" ]] || { echo "FATAL: Stale Part 1 rollback handoff exists at $SHARED_STATE_ENV; refusing to overwrite it."; exit 1; }
+  bash "$PART1_FINAL"
+  [[ -f "$SHARED_STATE_ENV" ]] || { echo "FATAL: Part 1 returned success without creating its rollback handoff."; exit 1; }
+  RUNNER_ROLLBACK_NEEDED=1
+
+  echo ""
+  echo "--- [STEP A3] EXECUTING PART 2 ($PART2_FINAL) ---"
+  ATOOLS_DEFER_COMMIT=1 bash "$PART2_FINAL"
+
+  # ----------------------------------------------------------------------------
+  # STEP B: Controlled Real-World Pilot (6 Scenarios)
+  # ----------------------------------------------------------------------------
+  echo ""
+  echo "================================================================================"
+  echo "STEP B: CONTROLLED REAL-WORLD PILOT (6 SCENARIOS)"
+  echo "Started UTC: $(date -u +%Y-%m-%dT%H:%M:%SZ)"
+  echo "================================================================================"
+
+  PILOT_SESS_ROOT="$PILOT_ROOT/sessions"
+  PILOT_PODS_ROOT="$PILOT_ROOT/pods"
+  PILOT_WORK_DIR="$PILOT_ROOT/workspace"
+  mkdir -p "$PILOT_SESS_ROOT" "$PILOT_PODS_ROOT" "$PILOT_WORK_DIR"
+  chmod 0700 "$PILOT_SESS_ROOT" "$PILOT_PODS_ROOT" "$PILOT_WORK_DIR"
+
+  PILOT_HOST_DB="$PILOT_ROOT/host_goose_sessions.db"
+  if [[ -f /root/.local/share/goose/sessions/sessions.db ]]; then
+    python3 - /root/.local/share/goose/sessions/sessions.db "$PILOT_HOST_DB" <<'PY_DB_BACKUP'
+import sqlite3, sys
+source_path, target_path = sys.argv[1:3]
+source = sqlite3.connect(f"file:{source_path}?mode=ro", uri=True, timeout=30)
+target = sqlite3.connect(target_path, timeout=30)
+try:
+    source.backup(target, pages=256, sleep=0.05)
+    target.commit()
+finally:
+    target.close()
+    source.close()
+PY_DB_BACKUP
+    chmod 0600 "$PILOT_HOST_DB"
+  fi
+
+  export ATOOLS_SESSIONS_ROOT="$PILOT_SESS_ROOT"
+  export ATOOLS_PODS_ROOT="$PILOT_PODS_ROOT"
+  export ATOOLS_RETRIEVER_ROOT="$PILOT_ROOT/retrievers"
+  export ATOOLS_AUTH_LOG_DIR="$PILOT_ROOT/authoritative"
+  export GOOSE_SESSIONS_DB="$PILOT_HOST_DB"
+  export ATOOLS_NOTIFY_DISABLE="1"
+  unset ATOOLS_SESSION_DIR ATOOLS_LOG_DIR ATOOLS_TEST_MODE ATOOLS_TEST_GOOSE_BIN
+  mkdir -p "$ATOOLS_RETRIEVER_ROOT" "$ATOOLS_AUTH_LOG_DIR"
+  chmod 0700 "$ATOOLS_RETRIEVER_ROOT" "$ATOOLS_AUTH_LOG_DIR"
+
+  LEGACY_SNAPSHOT_BEFORE="$PILOT_ROOT/legacy_before.jsonl"
+  legacy_snapshot "$LEGACY_SNAPSHOT_BEFORE"
+  PROD_STATE_BEFORE="$PILOT_ROOT/protected_production_state_before.jsonl"
+  protected_state_snapshot "$PROD_STATE_BEFORE"
+
+  HELPER_ENGINE="$PILOT_ROOT/non_goose_engine.sh"
+  cat <<'EOF_ENG' > "$HELPER_ENGINE"
+#!/usr/bin/env bash
+set -euo pipefail
+mode="${1:-normal}"
+echo "FIRST_BYTE_NON_GOOSE_BANNER mode=${mode}"
+if [[ "$mode" == "sleep" ]]; then
+  sleep 30
+fi
+echo "NON_GOOSE_DONE mode=${mode}"
+exit 0
+EOF_ENG
+  chmod 0755 "$HELPER_ENGINE"
+
+  # 1. Scenario 1: Normal Non-Goose Session via spawn_detached_session
+  echo ""
+  echo "--- [PILOT SCENARIO 1] Normal Non-Goose Session (spawn_detached_session) ---"
+  python3 - "$HELPER_ENGINE" "$PILOT_WORK_DIR" <<'PY_S1'
+import sys, time
+from pathlib import Path
+import router.process as proc
+import sessions.storage as st
+
+helper_eng, work_dir = sys.argv[1], sys.argv[2]
+nl = chr(10)
+proc._SESSION_CANONICAL_MAP.clear()
+rc = proc.spawn_detached_session(
+    session_name="pilot-nongoose",
+    tier="cheap",
+    model="custom-runner",
+    engine="aider",
+    engine_script=helper_eng,
+    dispatch_args=["normal", "Confirm first byte capture"],
+    watchdog_timeout="30s",
+    kill_grace="2s",
+    cwd=work_dir,
+    auto_stream=False,
+    extra={"preview_banner": "=== PILOT_S1_PREVIEW_FIRST_BYTE ===" + nl},
+)
+assert rc == 0, f"spawn_detached_session returned {rc}"
+for _ in range(50):
+    if "pilot-nongoose" not in proc.list_active_tmux_sessions():
+        break
+    time.sleep(0.1)
+
+meta = st.find_canonical_session("pilot-nongoose")
+assert meta is not None, "pilot-nongoose canonical metadata not found"
+cid = meta["id"]
+sdir = Path(meta["_canonical_dir"])
+meta_disk = st.read_canonical_metadata(sdir, strict=True)
+console_txt = (sdir / "console.log").read_text(encoding="utf-8")
+exit_txt = (sdir / "exit.code").read_text(encoding="utf-8").strip()
+assert "=== PILOT_S1_PREVIEW_FIRST_BYTE ===" in console_txt, f"Missing preview banner in {console_txt!r}"
+assert "FIRST_BYTE_NON_GOOSE_BANNER mode=normal" in console_txt, f"Missing engine first byte in {console_txt!r}"
+assert exit_txt == "0" and meta_disk["status"] == "completed", f"Unexpected exit/status: {exit_txt} / {meta_disk['status']}"
+print(f"  [S1 PASS] canonical_id={cid} status={meta_disk['status']} exit_code={exit_txt}")
+print("  [S1 FIRST-BYTE CONSOLE.LOG HEAD]")
+for ln in console_txt.splitlines()[:5]:
+    print("    " + ln)
+PY_S1
+
+  # 2. Scenario 2: Real L1 Goose Launch & Resume (via tmux interactive pane delivery)
+  echo ""
+  echo "--- [PILOT SCENARIO 2] Real L1 Goose Launch & Resume ---"
+  PILOT_L1_HOME="$PILOT_ROOT/l1_home"
+  mkdir -p "$PILOT_L1_HOME/.local/share/goose/sessions" "$PILOT_L1_HOME/.config"
+  if [[ -d /root/.config/goose ]]; then
+    cp -a /root/.config/goose "$PILOT_L1_HOME/.config/"
+    chmod -R go-rwx "$PILOT_L1_HOME/.config/goose"
+  fi
+  if [[ -f "$PILOT_HOST_DB" ]]; then
+    cp "$PILOT_HOST_DB" "$PILOT_L1_HOME/.local/share/goose/sessions/sessions.db"
+    chmod 0600 "$PILOT_L1_HOME/.local/share/goose/sessions/sessions.db"
+  fi
+  export GOOSE_SESSIONS_DB="$PILOT_L1_HOME/.local/share/goose/sessions/sessions.db"
+
+  python3 - "$PILOT_WORK_DIR" "$PILOT_L1_HOME" "$PILOT_ROOT" <<'PY_S2'
+import json, os, shlex, sqlite3, subprocess, sys, time
+from pathlib import Path
+import sessions.storage as st
+
+work_dir, l1_home, pilot_root = sys.argv[1:4]
+db_path = Path(l1_home) / ".local/share/goose/sessions/sessions.db"
+
+def run_l1_interactive_tmux(
+    session_label: str,
+    prompt_text: str,
+    expected_marker: str,
+    out_log: Path,
+    *,
+    canonical_id: str = "",
+    resume_sid: str = "",
+    timeout_sec: float = 120.0,
+) -> int:
+    tmux_sess = session_label
+    rc_file = out_log.with_suffix(".rc")
+    rc_file.unlink(missing_ok=True)
+    out_log.unlink(missing_ok=True)
+    subprocess.run(["tmux", "kill-session", "-t", tmux_sess], check=False, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+
+    cmd = ["/root/atools/engines/goose.sh", "gemini-3.8-flash"]
+    if resume_sid:
+        cmd += ["--resume", "--history", "--session-id", resume_sid]
+    cmd.append(prompt_text)
+
+    env_assigns = [
+        f"HOME={shlex.quote(l1_home)}",
+        f"ATOOLS_ROOT_HOME={shlex.quote(l1_home)}",
+        f"GOOSE_SESSIONS_DB={shlex.quote(str(db_path))}",
+        f"ATOOLS_SESSIONS_ROOT={shlex.quote(os.environ['ATOOLS_SESSIONS_ROOT'])}",
+        f"ATOOLS_PODS_ROOT={shlex.quote(os.environ['ATOOLS_PODS_ROOT'])}",
+        f"ATOOLS_RETRIEVER_ROOT={shlex.quote(os.environ['ATOOLS_RETRIEVER_ROOT'])}",
+        f"ATOOLS_AUTH_LOG_DIR={shlex.quote(os.environ['ATOOLS_AUTH_LOG_DIR'])}",
+        "ATOOLS_NOTIFY_DISABLE=1",
+        f"ATOOLS_SESSION_NAME={shlex.quote(session_label)}",
+    ]
+    if canonical_id:
+        env_assigns.append(f"ATOOLS_CANONICAL_ID={shlex.quote(canonical_id)}")
+
+    inner_cmd = " ".join(env_assigns) + " " + " ".join(shlex.quote(x) for x in cmd)
+    runner_sh = out_log.with_suffix(".runner.sh")
+    runner_sh.write_text(
+        "#!/usr/bin/env bash\n"
+        "set +e\n"
+        f"cd {shlex.quote(work_dir)} || exit 1\n"
+        f"export TMUX_PANE=\"$(tmux display-message -p -t {shlex.quote(tmux_sess + \':0.0\')} \'#{{pane_id}}\' 2>/dev/null || true)\"\n"
+        f"{inner_cmd}\n"
+        "rc=$?\n"
+        f"printf '%d\\n' \"$rc\" > {shlex.quote(str(rc_file))}\n"
+        "exit $rc\n",
+        encoding="utf-8",
+    )
+    runner_sh.chmod(0o700)
+
+    subprocess.run(
+        ["tmux", "new-session", "-d", "-s", tmux_sess, "-x", "120", "-y", "40", str(runner_sh)],
+        check=True,
+    )
+    subprocess.run(
+        ["tmux", "pipe-pane", "-t", f"{tmux_sess}:0.0", f"cat >> {shlex.quote(str(out_log))}"],
+        check=True,
+    )
+
+    deadline = time.monotonic() + timeout_sec
+    marker_seen_in_db = False
+    exit_sent_at = 0.0
+
+    while time.monotonic() < deadline:
+        has_sess = subprocess.run(
+            ["tmux", "has-session", "-t", tmux_sess],
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+        ).returncode == 0
+        if not has_sess:
+            break
+
+        # Check SQLite messages table for the assistant response marker on this canonical session
+        if not marker_seen_in_db and db_path.is_file():
+            try:
+                meta_cur = st.find_canonical_session(session_label, allow_latest_for_label=False)
+                sid_cur = resume_sid or (meta_cur.get("engine_session_id") if meta_cur else "") or ""
+                conn = sqlite3.connect(f"file:{db_path}?mode=ro", uri=True, timeout=1.0)
+                if not sid_cur and meta_cur:
+                    row = conn.execute(
+                        "SELECT id FROM sessions WHERE name = ? OR id = ? LIMIT 1",
+                        (meta_cur["id"], meta_cur["id"]),
+                    ).fetchone()
+                    if row and row[0]:
+                        sid_cur = str(row[0])
+                if sid_cur:
+                    mrows = conn.execute(
+                        "SELECT role, content_json FROM messages WHERE session_id = ? ORDER BY id ASC",
+                        (sid_cur,),
+                    ).fetchall()
+                    has_user = any(r[0] in ("user", "human") and prompt_text[:20] in (r[1] or "") for r in mrows)
+                    has_asst = any(r[0] == "assistant" and expected_marker in (r[1] or "") for r in mrows)
+                    if has_user and has_asst:
+                        marker_seen_in_db = True
+                conn.close()
+            except Exception:
+                pass
+
+        if marker_seen_in_db and (time.monotonic() - exit_sent_at) > 2.0:
+            time.sleep(0.6)
+            subprocess.run(["tmux", "send-keys", "-t", f"{tmux_sess}:0.0", "-l", "/exit"], check=False)
+            time.sleep(0.1)
+            subprocess.run(["tmux", "send-keys", "-t", f"{tmux_sess}:0.0", "C-m"], check=False)
+            exit_sent_at = time.monotonic()
+
+        time.sleep(0.25)
+
+    subprocess.run(["tmux", "kill-session", "-t", tmux_sess], check=False, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    if not rc_file.is_file():
+        raise AssertionError(f"L1 session '{session_label}' timed out or did not write exit code; log={out_log.read_text(errors='replace')[-800:]}")
+    return int(rc_file.read_text(encoding="utf-8").strip())
+
+s2_launch_log = Path(pilot_root) / "s2_l1_launch.out"
+s2_rc = run_l1_interactive_tmux(
+    "pilot-l1-goose",
+    "Reply with the single token EXACT_PILOT_L1_OK and nothing else.",
+    "EXACT_PILOT_L1_OK",
+    s2_launch_log,
+)
+print(f"  [S2 L1 LAUNCH EXIT CODE] {s2_rc}")
+launch_log_txt = s2_launch_log.read_text(encoding="utf-8", errors="replace")
+assert "no tmux pane target available" not in launch_log_txt, "L1 launch failed to find tmux pane target!"
+assert s2_rc == 0, f"L1 launch exited non-zero: {s2_rc}"
+
+meta = st.find_canonical_session("pilot-l1-goose", allow_latest_for_label=False)
+assert meta is not None, "pilot-l1-goose not found"
+cid = meta["id"]
+native_id = meta.get("engine_session_id")
+sdir = Path(meta["_canonical_dir"])
+tfile = sdir / "transcript.jsonl"
+assert native_id and native_id != cid, f"Expected real Goose native ID, got {native_id!r}"
+assert tfile.is_file(), "Missing exported transcript.jsonl for L1 Goose"
+t_initial = tfile.read_text(encoding="utf-8")
+t_initial_lines = [json.loads(line) for line in t_initial.splitlines() if line.strip()]
+assert len(t_initial_lines) >= 2, f"Expected >=2 transcript lines after initial L1 turn, got {len(t_initial_lines)}"
+assert "EXACT_PILOT_L1_OK" in t_initial, f"Missing EXACT_PILOT_L1_OK in initial transcript.jsonl: {t_initial!r}"
+assert meta["artifacts"].get("binding_state") == "verified", f"binding_state={meta['artifacts']}"
+
+res_info = st.resolve_for_resume("pilot-l1-goose")
+assert res_info["canonical_id"] == cid
+assert res_info["engine_session_id"] == native_id
+print(f"  [S2 LAUNCH VERIFIED] canonical_id={cid} native_id={native_id} db={res_info['db_path']} initial_transcript_lines={len(t_initial_lines)}")
+
+s2_resume_log = Path(pilot_root) / "s2_l1_resume.out"
+s2_res_rc = run_l1_interactive_tmux(
+    "pilot-l1-goose",
+    "Reply with the single token EXACT_PILOT_L1_RESUMED_OK and nothing else.",
+    "EXACT_PILOT_L1_RESUMED_OK",
+    s2_resume_log,
+    canonical_id=cid,
+    resume_sid=native_id,
+)
+print(f"  [S2 L1 RESUME EXIT CODE] {s2_res_rc}")
+resume_log_txt = s2_resume_log.read_text(encoding="utf-8", errors="replace")
+assert "no tmux pane target available" not in resume_log_txt, "L1 resume failed to find tmux pane target!"
+assert s2_res_rc == 0, f"L1 resume exited non-zero: {s2_res_rc}"
+
+all_s2 = [s for s in st.list_canonical_sessions() if s.get("label") == "pilot-l1-goose"]
+assert len(all_s2) == 1, f"Expected 1 canonical dir after resume, found {len(all_s2)}"
+meta_after = st.read_canonical_metadata(cid, strict=True)
+assert meta_after["id"] == cid and meta_after["engine_session_id"] == native_id
+assert meta_after["status"] == "completed" and meta_after["exit_code"] == 0
+t_after = tfile.read_text(encoding="utf-8")
+t_after_lines = [line for line in t_after.splitlines() if line.strip()]
+assert len(t_after_lines) >= 4, f"Expected >=4 transcript lines after resume, got {len(t_after_lines)}"
+assert "EXACT_PILOT_L1_OK" in t_after and "EXACT_PILOT_L1_RESUMED_OK" in t_after, "Transcript missing launch or resume response markers!"
+print(f"  [S2 RESUME VERIFIED] Reused canonical_id={cid} native_id={native_id} transcript_lines={len(t_after_lines)}")
+for idx, ln in enumerate(t_after_lines, 1):
+    print(f"    [S2 TRANSCRIPT LINE {idx}] {ln}")
+PY_S2
+
+  # 3. Scenario 3: Real L2 Goose Launch & Resume
+  echo ""
+  echo "--- [PILOT SCENARIO 3] Real L2 Goose Launch & Resume ---"
+  printf 'pilot sample file
+' > "$PILOT_WORK_DIR/sample.txt"
+  PILOT_L2_HOME="$PILOT_ROOT/l2_home"
+  export PILOT_L2_HOME
+  mkdir -p "$PILOT_L2_HOME/.config"
+  if [[ -d /root/.config/goose ]]; then
+    cp -a /root/.config/goose "$PILOT_L2_HOME/.config/"
+    chmod -R go-rwx "$PILOT_L2_HOME/.config/goose"
+  fi
+  chmod 0700 "$PILOT_L2_HOME" "$PILOT_L2_HOME/.config"
+  L2_LAUNCH_PROMPT="$(printf '%s
+%s
+%s' \
+    'FILES: sample.txt' \
+    'TASK: Read sample.txt without modifying it and report completion in the required 5-field digest format with EXACT_PILOT_L2_OK in KEY_INSIGHT_OR_BLOCKER.' \
+    'VERIFY: test "$(cat sample.txt)" = "pilot sample file"')"
+  pushd "$PILOT_WORK_DIR" >/dev/null
+  set +e
+  ATOOLS_SESSION_NAME="pilot-worker-L2" \
+    /root/atools/engines/goose.sh gemini-3.8-flash "$L2_LAUNCH_PROMPT" </dev/null >"$PILOT_ROOT/s3_l2_launch.out" 2>&1
+  S3_RC=$?
+  set -e
+  popd >/dev/null
+  echo "  [S3 L2 LAUNCH EXIT CODE] $S3_RC"
+  cat "$PILOT_ROOT/s3_l2_launch.out" || true
+  [[ "$S3_RC" == "0" ]] || { echo "L2 Goose launch failed with rc=$S3_RC"; exit 1; }
+
+  python3 - "$PILOT_WORK_DIR" "$PILOT_ROOT" <<'PY_S3'
+import os, subprocess, sys
+from pathlib import Path
+import sessions.storage as st
+
+work_dir, pilot_root = sys.argv[1], sys.argv[2]
+nl = chr(10)
+meta = st.find_canonical_session("pilot-worker-L2", allow_latest_for_label=False)
+assert meta is not None, "pilot-worker-L2 not found"
+cid = meta["id"]
+native_id = meta.get("engine_session_id")
+sdir = Path(meta["_canonical_dir"])
+assert meta.get("execution_class") == "L2"
+assert native_id and native_id != cid, f"L2 native_id not bound: {meta}"
+assert meta["artifacts"].get("publication_state") == "verified", f"publication_state={meta['artifacts']}"
+assert meta.get("runner_exit") == 0 and meta.get("verifier_exit") == 0, f"Unexpected runner/verifier exit: {meta}"
+for req_f in ("meta.json", "authoritative.log", "digest.txt", "transcript.jsonl", "exit.code"):
+    assert (sdir / req_f).is_file() and (sdir / req_f).stat().st_size > 0, f"Missing or empty L2 artifact {req_f}"
+
+res_info = st.resolve_for_resume("pilot-worker-L2")
+assert res_info["canonical_id"] == cid
+assert res_info["engine_session_id"] == native_id
+assert res_info["execution_class"] == "L2"
+print(f"  [S3 L2 LAUNCH VERIFIED] canonical_id={cid} native_id={native_id} pod_db={res_info['db_path']}")
+print("  [S3 INITIAL DIGEST.TXT]")
+for ln in (sdir / "digest.txt").read_text(encoding="utf-8").splitlines():
+    print("    " + ln)
+
+env = dict(os.environ)
+env["ATOOLS_SESSION_NAME"] = "pilot-worker-L2"
+env["ATOOLS_CANONICAL_ID"] = cid
+l2_resume_prompt = "\n".join([
+    "FILES: sample.txt",
+    "NEXT MILESTONE: Confirm warm resume over sample.txt without modifying it and emit the 5-field digest with EXACT_PILOT_L2_RESUMED_OK in KEY_INSIGHT_OR_BLOCKER.",
+    'VERIFY: test "$(cat sample.txt)" = "pilot sample file"',
+])
+cmd = [
+    "/root/atools/engines/goose.sh",
+    "gemini-3.8-flash",
+    "--resume",
+    "--session-id",
+    native_id,
+    l2_resume_prompt,
+]
+proc_res = subprocess.run(cmd, cwd=work_dir, input="", text=True, capture_output=True, env=env, timeout=180)
+(Path(pilot_root) / "s3_l2_resume.out").write_text((proc_res.stdout or "") + (proc_res.stderr or ""), encoding="utf-8")
+print(f"  [S3 L2 RESUME EXIT CODE] {proc_res.returncode}")
+print((proc_res.stdout or "") + (proc_res.stderr or ""))
+assert proc_res.returncode == 0, f"L2 resume failed (rc={proc_res.returncode}): {proc_res.stderr}"
+
+all_s3 = [s for s in st.list_canonical_sessions() if s.get("label") == "pilot-worker-L2"]
+assert len(all_s3) == 1, f"Expected 1 canonical L2 session after resume, got {len(all_s3)}"
+meta_after = st.read_canonical_metadata(cid, strict=True)
+assert meta_after["id"] == cid and meta_after["engine_session_id"] == native_id
+assert meta_after["status"] == "completed" and meta_after["exit_code"] == 0
+assert meta_after.get("runner_exit") == 0 and meta_after.get("verifier_exit") == 0
+assert meta_after["artifacts"].get("publication_state") == "verified"
+t_l2_lines = [ln for ln in (sdir / "transcript.jsonl").read_text(encoding="utf-8").splitlines() if ln.strip()]
+assert len(t_l2_lines) >= 4, f"Expected >=4 L2 transcript lines after warm resume, got {len(t_l2_lines)}"
+print(f"  [S3 L2 RESUME VERIFIED] canonical_id={cid} native_id={native_id} pod_db={res_info['db_path']} transcript_lines={len(t_l2_lines)}")
+print("  [S3 RESUMED DIGEST.TXT]")
+for ln in (sdir / "digest.txt").read_text(encoding="utf-8").splitlines():
+    print("    " + ln)
+PY_S3
+
+  # 4. Scenario 4: Two Concurrent L1 Sessions in the Same Working Directory
+  echo ""
+  echo "--- [PILOT SCENARIO 4] Two Concurrent L1 Goose Sessions in Same CWD ---"
+  python3 - "$PILOT_WORK_DIR" "$PILOT_L1_HOME" "$PILOT_ROOT" <<'PY_S4'
+import concurrent.futures, os, shlex, sqlite3, subprocess, sys, time
+from pathlib import Path
+import sessions.storage as st
+
+work_dir, l1_home, pilot_root = sys.argv[1:4]
+db_path = Path(l1_home) / ".local/share/goose/sessions/sessions.db"
+
+def launch_concurrent_l1(session_label: str, prompt_text: str, marker: str, out_name: str) -> int:
+    out_log = Path(pilot_root) / out_name
+    tmux_sess = session_label
+    rc_file = out_log.with_suffix(".rc")
+    rc_file.unlink(missing_ok=True)
+    out_log.unlink(missing_ok=True)
+    subprocess.run(["tmux", "kill-session", "-t", tmux_sess], check=False, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+
+    cmd = ["/root/atools/engines/goose.sh", "gemini-3.8-flash", prompt_text]
+    env_assigns = [
+        f"HOME={shlex.quote(l1_home)}",
+        f"ATOOLS_ROOT_HOME={shlex.quote(l1_home)}",
+        f"GOOSE_SESSIONS_DB={shlex.quote(str(db_path))}",
+        f"ATOOLS_SESSIONS_ROOT={shlex.quote(os.environ['ATOOLS_SESSIONS_ROOT'])}",
+        f"ATOOLS_PODS_ROOT={shlex.quote(os.environ['ATOOLS_PODS_ROOT'])}",
+        f"ATOOLS_RETRIEVER_ROOT={shlex.quote(os.environ['ATOOLS_RETRIEVER_ROOT'])}",
+        f"ATOOLS_AUTH_LOG_DIR={shlex.quote(os.environ['ATOOLS_AUTH_LOG_DIR'])}",
+        "ATOOLS_NOTIFY_DISABLE=1",
+        f"ATOOLS_SESSION_NAME={shlex.quote(session_label)}",
+    ]
+    inner_cmd = " ".join(env_assigns) + " " + " ".join(shlex.quote(x) for x in cmd)
+    runner_sh = out_log.with_suffix(".runner.sh")
+    runner_sh.write_text(
+        "#!/usr/bin/env bash\n"
+        "set +e\n"
+        f"cd {shlex.quote(work_dir)} || exit 1\n"
+        f"export TMUX_PANE=\"$(tmux display-message -p -t {shlex.quote(tmux_sess + \':0.0\')} \'#{{pane_id}}\' 2>/dev/null || true)\"\n"
+        f"{inner_cmd}\n"
+        "rc=$?\n"
+        f"printf '%d\\n' \"$rc\" > {shlex.quote(str(rc_file))}\n"
+        "exit $rc\n",
+        encoding="utf-8",
+    )
+    runner_sh.chmod(0o700)
+    subprocess.run(["tmux", "new-session", "-d", "-s", tmux_sess, "-x", "120", "-y", "40", str(runner_sh)], check=True)
+    subprocess.run(["tmux", "pipe-pane", "-t", f"{tmux_sess}:0.0", f"cat >> {shlex.quote(str(out_log))}"], check=True)
+
+    deadline = time.monotonic() + 120.0
+    marker_seen = False
+    exit_sent = 0.0
+    while time.monotonic() < deadline:
+        if subprocess.run(["tmux", "has-session", "-t", tmux_sess], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL).returncode != 0:
+            break
+        if not marker_seen and db_path.is_file():
+            try:
+                m_cur = st.find_canonical_session(session_label, allow_latest_for_label=False)
+                sid_cur = (m_cur.get("engine_session_id") if m_cur else "") or ""
+                conn = sqlite3.connect(f"file:{db_path}?mode=ro", uri=True, timeout=1.0)
+                if not sid_cur and m_cur:
+                    row = conn.execute("SELECT id FROM sessions WHERE name = ? OR id = ? LIMIT 1", (m_cur["id"], m_cur["id"])).fetchone()
+                    if row and row[0]:
+                        sid_cur = str(row[0])
+                if sid_cur:
+                    mrows = conn.execute("SELECT role, content_json FROM messages WHERE session_id = ? ORDER BY id ASC", (sid_cur,)).fetchall()
+                    has_u = any(r[0] in ("user", "human") and prompt_text[:20] in (r[1] or "") for r in mrows)
+                    has_a = any(r[0] == "assistant" and marker in (r[1] or "") for r in mrows)
+                    if has_u and has_a:
+                        marker_seen = True
+                conn.close()
+            except Exception:
+                pass
+        if marker_seen and (time.monotonic() - exit_sent) > 2.0:
+            time.sleep(0.6)
+            subprocess.run(["tmux", "send-keys", "-t", f"{tmux_sess}:0.0", "-l", "/exit"], check=False)
+            time.sleep(0.1)
+            subprocess.run(["tmux", "send-keys", "-t", f"{tmux_sess}:0.0", "C-m"], check=False)
+            exit_sent = time.monotonic()
+        time.sleep(0.25)
+
+    subprocess.run(["tmux", "kill-session", "-t", tmux_sess], check=False, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    assert rc_file.is_file(), f"Concurrent L1 {session_label} did not exit cleanly"
+    return int(rc_file.read_text(encoding="utf-8").strip())
+
+with concurrent.futures.ThreadPoolExecutor(max_workers=2) as pool:
+    fa = pool.submit(launch_concurrent_l1, "pilot-conc-a", "Reply with the single token CONC_A_OK and nothing else.", "CONC_A_OK", "s4_a.out")
+    fb = pool.submit(launch_concurrent_l1, "pilot-conc-b", "Reply with the single token CONC_B_OK and nothing else.", "CONC_B_OK", "s4_b.out")
+    rc_a = fa.result()
+    rc_b = fb.result()
+
+assert rc_a == 0 and rc_b == 0, f"Concurrent L1 launches failed: A={rc_a}, B={rc_b}"
+ma = st.find_canonical_session("pilot-conc-a", allow_latest_for_label=False)
+mb = st.find_canonical_session("pilot-conc-b", allow_latest_for_label=False)
+assert ma and mb, "Concurrent sessions missing"
+assert ma["id"] != mb["id"], "Concurrent canonical IDs collided!"
+assert ma["engine_session_id"] and mb["engine_session_id"], f"Missing native IDs: {ma['engine_session_id']} / {mb['engine_session_id']}"
+assert ma["engine_session_id"] != mb["engine_session_id"], f"Cross-bound native IDs: {ma['engine_session_id']}"
+ta = (Path(ma["_canonical_dir"]) / "transcript.jsonl").read_text(encoding="utf-8")
+tb = (Path(mb["_canonical_dir"]) / "transcript.jsonl").read_text(encoding="utf-8")
+assert "CONC_A_OK" in ta and "CONC_B_OK" in tb, "Concurrent transcripts missing expected markers"
+print(f"  [S4 CONCURRENT VERIFIED] A=({ma['id']} -> {ma['engine_session_id']}) | B=({mb['id']} -> {mb['engine_session_id']})")
+PY_S4
+
+  # 5. Scenario 5: Interrupted Session Followed by Recovery
+  echo ""
+  echo "--- [PILOT SCENARIO 5] Interrupted Session Followed by Recovery ---"
+  python3 - "$HELPER_ENGINE" "$PILOT_WORK_DIR" <<'PY_S5'
+import sys, time
+from pathlib import Path
+import router.process as proc
+import sessions.storage as st
+
+helper_eng, work_dir = sys.argv[1], sys.argv[2]
+proc._SESSION_CANONICAL_MAP.clear()
+rc = proc.spawn_detached_session(
+    session_name="pilot-int",
+    tier="cheap",
+    model="custom-runner",
+    engine="aider",
+    engine_script=helper_eng,
+    dispatch_args=["sleep", "Long running task"],
+    watchdog_timeout="60s",
+    kill_grace="2s",
+    cwd=work_dir,
+    auto_stream=False,
+)
+assert rc == 0
+time.sleep(0.6)
+assert "pilot-int" in proc.list_active_tmux_sessions(), "pilot-int should be running in tmux"
+krc = proc.kill_session("pilot-int")
+assert krc == 0
+
+meta_int = st.find_canonical_session("pilot-int", allow_latest_for_label=False)
+assert meta_int is not None
+cid = meta_int["id"]
+sdir = Path(meta_int["_canonical_dir"])
+ec_int = (sdir / "exit.code").read_text().strip()
+assert ec_int == "143" and meta_int["status"] == "interrupted", f"Expected 143/interrupted, got {ec_int}/{meta_int['status']}"
+print(f"  [S5 INTERRUPT VERIFIED] canonical_id={cid} status={meta_int['status']} exit_code={ec_int}")
+
+rc_rec = proc.spawn_detached_session(
+    session_name="pilot-int",
+    tier="cheap",
+    model="custom-runner",
+    engine="aider",
+    engine_script=helper_eng,
+    dispatch_args=["normal", "Recovered task"],
+    watchdog_timeout="30s",
+    kill_grace="2s",
+    cwd=work_dir,
+    auto_stream=False,
+    keep_log=True,
+    extra={"canonical_id": cid, "resumed_from": cid},
+)
+assert rc_rec == 0
+for _ in range(50):
+    if "pilot-int" not in proc.list_active_tmux_sessions():
+        break
+    time.sleep(0.1)
+
+meta_rec = st.read_canonical_metadata(cid, strict=True)
+ec_rec = (sdir / "exit.code").read_text().strip()
+assert meta_rec["id"] == cid and ec_rec == "0" and meta_rec["status"] == "completed"
+print(f"  [S5 RECOVERY VERIFIED] canonical_id={cid} status={meta_rec['status']} exit_code={ec_rec}")
+PY_S5
+
+  # 6. Scenario 6: Legacy Cursor Session Discovery / Read Check + Zero Legacy Writes
+  echo ""
+  echo "--- [PILOT SCENARIO 6] Legacy Cursor Discovery & Zero Legacy Writes Verification ---"
+  python3 - <<'PY_S6'
+from pathlib import Path
+from sessions.cli import get_all_history_records
+import sessions.storage as st
+
+cursor_files = st.get_unique_session_files()
+recs = get_all_history_records()
+canonical_recs = [r for r in recs if r.get("canonical_id")]
+legacy_cursor_recs = [r for r in recs if not r.get("canonical_id") and r.get("engine") == "cursor"]
+print(f"  [S6 HISTORY CHECK] total_records={len(recs)} canonical_pilot_records={len(canonical_recs)} legacy_cursor_files_on_host={len(cursor_files)}")
+assert len(canonical_recs) >= 5, f"Expected >=5 canonical pilot records, got {len(canonical_recs)}"
+if cursor_files:
+    sample_cf = cursor_files[0]
+    sample_uid = Path(sample_cf).parent.name
+    fpath, resolved_id = st.resolve_session_path(sample_uid)
+    assert fpath == sample_cf and resolved_id == sample_uid
+    print(f"  [S6 LEGACY CURSOR READ OK] uid={sample_uid} path={fpath}")
+
+print("")
+print("--- [PILOT MAPPING TABLE (MARKDOWN)] ---")
+print("| Scenario | Label | Canonical ID | Native Engine Session ID | SQLite DB / Source Path | Transcript & Artifact Paths | Status / Exit Code |")
+print("|---|---|---|---|---|---|---|")
+order = ["pilot-nongoose", "pilot-l1-goose", "pilot-worker-L2", "pilot-conc-a", "pilot-conc-b", "pilot-int"]
+scen_names = {
+    "pilot-nongoose": "1. Non-Goose Session",
+    "pilot-l1-goose": "2. Real L1 Goose Launch & Resume",
+    "pilot-worker-L2": "3. Real L2 Goose Launch & Resume",
+    "pilot-conc-a": "4a. Concurrent L1 (A)",
+    "pilot-conc-b": "4b. Concurrent L1 (B)",
+    "pilot-int": "5. Interrupted -> Recovered",
+}
+for lbl in order:
+    m = st.find_canonical_session(lbl, allow_latest_for_label=False)
+    if not m:
+        continue
+    cid = m["id"]
+    nid = m.get("engine_session_id") or "—"
+    art = m.get("artifacts") or {}
+    src = art.get("transcript_source") or art.get("pod_db") or "console_only"
+    sdir = m["_canonical_dir"]
+    tpath = f"{sdir}/transcript.jsonl" if Path(f"{sdir}/transcript.jsonl").is_file() else f"{sdir}/console.log"
+    if m.get("execution_class") == "L2":
+        tpath += f", {sdir}/authoritative.log, {sdir}/digest.txt"
+    print(f"| {scen_names[lbl]} | `{lbl}` | `{cid}` | `{nid}` | `{src}` | `{tpath}` | `{m['status']}` / `{m['exit_code']}` |")
+if cursor_files:
+    cf0 = cursor_files[0]
+    uid0 = Path(cf0).parent.name
+    print(f"| 6. Legacy Cursor Read Check | `(legacy)` | `— (legacy)` | `{uid0}` | `cursor_agent_store` | `{cf0}` | `read-only` / `0` |")
+PY_S6
+
+  LEGACY_SNAPSHOT_AFTER="$PILOT_ROOT/legacy_after.jsonl"
+  legacy_snapshot "$LEGACY_SNAPSHOT_AFTER"
+
+  echo ""
+  echo "--- [LEGACY SESSION FILE DIFF (BEFORE VS AFTER PILOT)] ---"
+  if diff -u "$LEGACY_SNAPSHOT_BEFORE" "$LEGACY_SNAPSHOT_AFTER"; then
+    echo "  [ZERO LEGACY SESSION FILE WRITES VERIFIED] Recursive file hashes and metadata are unchanged; directory mtimes and fleet bookkeeping are excluded."
+  else
+    echo "  [ERROR] Legacy session files were created, removed, or changed."
+    exit 1
+  fi
+
+  PROD_STATE_AFTER="$PILOT_ROOT/protected_production_state_after.jsonl"
+  protected_state_snapshot "$PROD_STATE_AFTER"
+  echo ""
+  echo "--- [PRODUCTION GOOSE DB + CONFIG STATE CHECK] ---"
+  if diff -u "$PROD_STATE_BEFORE" "$PROD_STATE_AFTER"; then
+    echo "  [PRODUCTION GOOSE DB/CONFIG UNTOUCHED] Main DB, WAL/SHM sidecars, and host Goose config unchanged."
+  else
+    echo "  [ERROR] Production Goose DB/config changed during the isolated pilot."
+    exit 1
+  fi
+
+  # ----------------------------------------------------------------------------
+  # STEP C: Final Filesystem Inventory, SHA-256 Manifest & Git Status
+  # ----------------------------------------------------------------------------
+  echo ""
+  echo "--- [FINAL PILOT FILESYSTEM INVENTORY] ---"
+  find "$PILOT_SESS_ROOT" -maxdepth 3 -exec stat -c '%A %a %U:%G %s %n' {} + | sort -k6
+
+  echo ""
+  echo "--- [FINAL SHA-256 MANIFEST OF INSTALLED FILES & SCRIPTS] ---"
+  sha256sum \
+    "$PART1_FINAL" \
+    "$PART2_SOURCE" \
+    "$PART2_FINAL" \
+    /root/atools/src/sessions/storage.py \
+    /root/atools/src/router/process.py \
+    /root/atools/src/sessions/reader.py \
+    /root/atools/src/sessions/cli.py \
+    /root/atools/engines/goose.sh \
+    /root/atools/test/router/test_canonical_contracts.py
+  echo ""
+  echo "--- [PILOT EVIDENCE SHA-256 MANIFEST] ---"
+  find "$PILOT_ROOT" -type f -print0 | sort -z | xargs -0 -r sha256sum
+
+  echo ""
+  echo "--- [GIT STATUS --SHORT (/root/atools) — PRE-RUN VS POST-RUN] ---"
+  git -C /root/atools status --short | tee "$POST_ACCEPT_GIT_STATUS"
+  echo ""
+  echo "--- [DIFF OF PRE-PART-1 VS POST-ACCEPTANCE GIT STATUS --SHORT] ---"
+  diff -u "$PRE_PART1_GIT_STATUS" "$POST_ACCEPT_GIT_STATUS" || true
+
+  echo ""
+  rm -f "$SHARED_STATE_ENV"
+  RUNNER_ROLLBACK_NEEDED=0
+  echo "  [OUTER TRANSACTION COMMITTED] Part 1 + Part 2 + pilot all passed."
+  echo "================================================================================"
+  echo "ALL PART 1 & PART 2 GATES + 6 REAL-WORLD PILOT SCENARIOS PASSED"
+  echo "Completed UTC: $(date -u +%Y-%m-%dT%H:%M:%SZ)"
+  echo "================================================================================"
+
+} >> "$REPORT_FILE" 2>&1

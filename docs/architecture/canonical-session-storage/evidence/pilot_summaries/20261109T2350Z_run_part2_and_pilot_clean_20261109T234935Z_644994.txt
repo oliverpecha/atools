@@ -1,0 +1,195 @@
+================================================================================
+STEP A & B: PART 2 EXECUTION + CONTROLLED REAL-WORLD PILOT + EVIDENCE BUNDLE
+Started UTC: 2026-11-09T23:49:35Z
+Pilot Root:  /tmp/pacer_rehearsal/real_pilot_20261109T234935Z_644994
+Report File: /home/syncer/Sync/20261109T2350Z_run_part2_and_pilot_clean_20261109T234935Z_644994.txt
+================================================================================
+
+--- [STEP A1] LOCATING EXACT PART 1 & PART 2 SCRIPTS ---
+  [FOUND PART 1 SCRIPT] /home/syncer/Sync/abash/run/part1_script.sh
+  [FOUND PART 2 SCRIPT] /home/syncer/Sync/abash/run/gemini-code-1794261849887.sh
+PART1_REHEARSAL_ROOT="/tmp/pacer_rehearsal/install_20261109T224811Z_305917"
+PART1_BACKUP_DIR="/tmp/pacer_rehearsal/install_20261109T224811Z_305917/backups"
+PART1_PROMOTION_JOURNAL="/tmp/pacer_rehearsal/install_20261109T224811Z_305917/promotion.journal"
+PART1_PRE_SHA_MANIFEST="/tmp/pacer_rehearsal/install_20261109T224811Z_305917/pre_install.sha256"
+PART1_HAD_CONTRACT_TEST="0"
+40:_SESSION_CANONICAL_MAP: Dict[str, str] = {}
+64:    mapped_id = _SESSION_CANONICAL_MAP.get(clean)
+69:        _SESSION_CANONICAL_MAP.pop(clean, None)
+74:        _SESSION_CANONICAL_MAP[clean] = clean
+80:        _SESSION_CANONICAL_MAP[clean] = cid
+
+--- [STEP A2] VERIFYING PART 2 ROLLBACK HANDLER & HASHES ---
+  [PATCHED] Added rm -f "$SHARED_STATE_ENV" to Part 2 rollback block.
+a3287f0960c03787ac54853c0faf9c04d7bfff8f82b42564eea8edb5a6de1244  /home/syncer/Sync/abash/run/part1_script.sh
+fe27997483abdf7f0b90128e855309d62fb3e3adede0787a472e05fab2e400fb  /home/syncer/Sync/abash/run/gemini-code-1794261849887.sh
+ef93fec7cb62ee9812468913bdd106a04c306d4b83e21926fd0be9ab4c951856  /tmp/pacer_rehearsal/real_pilot_20261109T234935Z_644994/20261109T2155Z_part2_contracts_and_gates.sh
+
+--- [STEP A3] EXECUTING PART 2 ACCEPTANCE GATES ---
+▶ 20261109T2155Z_part2_contracts_and_gates.sh
+================================================================================
+PART 2: CONTRACT TEST SUITE (A–N), ACCEPTANCE GATES & PROOF INVENTORY
+Started UTC:        2026-11-09T23:49:36Z
+Rehearsal Root:     /tmp/pacer_rehearsal/verify_20261109T234936Z_646032
+Part 1 Backup Dir:  /tmp/pacer_rehearsal/install_20261109T224811Z_305917/backups
+Report File:        /home/syncer/Sync/20261109T2155Z_part2_contracts_and_gates_20261109T234936Z_646032.txt
+================================================================================
+
+--- [STEP 1] STAGING & AST-VALIDATING test_canonical_contracts.py ---
+  [AST OK] /tmp/pacer_rehearsal/verify_20261109T234936Z_646032/stage/test_canonical_contracts.py
+  [PROMOTED ATOMICALLY] /root/atools/test/router/test_canonical_contracts.py
+
+--- [STEP 2A] 26 ORIGINAL UNIT TESTS (test/router/test_resume.py) ---
+============================= test session starts ==============================
+platform linux -- Python 3.12.3, pytest-7.4.4, pluggy-1.4.0 -- /usr/bin/python3
+cachedir: .pytest_cache
+rootdir: /root
+plugins: anyio-4.15.1
+collecting ... collected 26 items
+
+atools/test/router/test_resume.py::test_explorer_headers_align_with_rows PASSED [  3%]
+atools/test/router/test_resume.py::test_delete_active_confirms_then_kills PASSED [  7%]
+atools/test/router/test_resume.py::test_kill_live_agent_uses_pid PASSED  [ 11%]
+atools/test/router/test_resume.py::test_explorer_clip_visible_and_physical_rows PASSED [ 15%]
+atools/test/router/test_resume.py::test_pick_display_name_uses_cursor_title PASSED [ 19%]
+atools/test/router/test_resume.py::test_chat_id_from_agent_paths_and_argv PASSED [ 23%]
+atools/test/router/test_resume.py::test_tick_session_clocks_same_now PASSED [ 26%]
+atools/test/router/test_resume.py::test_explorer_tick_wait_and_key_timeout PASSED [ 30%]
+atools/test/router/test_resume.py::test_format_until_clock_from_watchdog PASSED [ 34%]
+atools/test/router/test_resume.py::test_format_two_col_duration_fixed_columns PASSED [ 38%]
+atools/test/router/test_resume.py::test_format_compact_duration_two_units PASSED [ 42%]
+atools/test/router/test_resume.py::test_guide_and_readme_docs_exist PASSED [ 46%]
+atools/test/router/test_resume.py::test_parse_duration_matches_arouter PASSED [ 50%]
+atools/test/router/test_resume.py::test_runner_default_resume_watchdog_is_8h PASSED [ 53%]
+atools/test/router/test_resume.py::test_spawn_keep_log_reuses_name PASSED [ 57%]
+atools/test/router/test_resume.py::test_resolve_resume_name_prefers_chat_id PASSED [ 61%]
+atools/test/router/test_resume.py::test_resolve_resume_name_fallback PASSED [ 65%]
+atools/test/router/test_resume.py::test_resume_tier_keeps_cheap_agent_gets_none PASSED [ 69%]
+atools/test/router/test_resume.py::test_resume_agent_origin_skips_model_flag PASSED [ 73%]
+atools/test/router/test_resume.py::test_resume_cheap_passes_model PASSED [ 76%]
+atools/test/router/test_resume.py::test_resume_live_session_attaches PASSED [ 80%]
+atools/test/router/test_resume.py::test_prepare_live_tmux_enables_mouse_scroll PASSED [ 84%]
+atools/test/router/test_resume.py::test_attach_session_defaults_to_tmux_and_stream_is_opt_in PASSED [ 88%]
+atools/test/router/test_resume.py::test_explorer_depth_filters_main_and_sub PASSED [ 92%]
+atools/test/router/test_resume.py::test_resume_goose_session PASSED      [ 96%]
+atools/test/router/test_resume.py::test_resume_cursor_session_show_preview_false PASSED [100%]
+
+============================== 26 passed in 0.21s ==============================
+
+--- [STEP 2B] CONTRACT TESTS A–N (test/router/test_canonical_contracts.py) ---
+============================= test session starts ==============================
+platform linux -- Python 3.12.3, pytest-7.4.4, pluggy-1.4.0 -- /usr/bin/python3
+cachedir: .pytest_cache
+rootdir: /root
+plugins: anyio-4.15.1
+collecting ... collected 9 items
+
+atools/test/router/test_canonical_contracts.py::test_contract_a_f_first_byte_capture_and_canonical_tree PASSED [ 11%]
+atools/test/router/test_canonical_contracts.py::test_contract_f_negative_capture_failures_fail_closed PASSED [ 22%]
+atools/test/router/test_canonical_contracts.py::test_contract_g_lifecycle_outcomes PASSED [ 33%]
+atools/test/router/test_canonical_contracts.py::test_contract_b_l1_wrapper_end_to_end_binding_and_concurrency FAILED [ 44%]
+atools/test/router/test_canonical_contracts.py::test_contract_c_l2_publication_validation_and_incomplete_rejection PASSED [ 55%]
+atools/test/router/test_canonical_contracts.py::test_cursor_never_guesses_native_id_by_prompt_or_timestamp PASSED [ 66%]
+atools/test/router/test_canonical_contracts.py::test_canonical_directory_id_mismatch_rejected PASSED [ 77%]
+atools/test/router/test_canonical_contracts.py::test_contract_m_legacy_cursor_visible_with_explicit_sessions_root_and_no_legacy_writes PASSED [ 88%]
+atools/test/router/test_canonical_contracts.py::test_contracts_d_h_i_j_k_l_n_remaining_invariants PASSED [100%]
+
+=================================== FAILURES ===================================
+________ test_contract_b_l1_wrapper_end_to_end_binding_and_concurrency _________
+
+canonical_env = {'host_db': PosixPath('/tmp/pytest-of-root/pytest-12051/test_contract_b_l1_wrapper_end0/host_goose_sessions.db'), 'leg...er_end0/legacy_meta'), 'pods': PosixPath('/tmp/pytest-of-root/pytest-12051/test_contract_b_l1_wrapper_end0/pods'), ...}
+
+    def test_contract_b_l1_wrapper_end_to_end_binding_and_concurrency(canonical_env):
+        host_db = canonical_env["host_db"]
+        _init_goose_db(host_db)
+        marker_log = canonical_env["tmp"] / "mock_goose_invocations.log"
+
+        mock_goose = Path("/usr/local/libexec/atools/testbin/mock_l1_contract_goose")
+        mock_goose.parent.mkdir(parents=True, exist_ok=True)
+        mock_goose.write_text(
+            """#!/usr/bin/env bash
+    set -euo pipefail
+    if [[ -n "${ATOOLS_MOCK_MARKER_FILE:-}" ]]; then
+      printf 'MOCK_GOOSE_EXECUTED label=%s canonical=%s args=%s\\n' "${ATOOLS_SESSION_NAME:-}" "${ATOOLS_CANONICAL_ID:-}" "$*" >> "$ATOOLS_MOCK_MARKER_FILE"
+    fi
+    if [[ "${ATOOLS_MOCK_NO_DB_INSERT:-0}" == "1" ]]; then
+      exit 0
+    fi
+    NAME_VAL=""
+    SID_VAL=""
+    args=("$@")
+    for ((i=0; i<${#args[@]}; i++)); do
+      if [[ "${args[$i]}" == "--name" && $((i+1)) -lt ${#args[@]} ]]; then
+        NAME_VAL="${args[$((i+1))]}"
+      elif [[ "${args[$i]}" == "--session-id" && $((i+1)) -lt ${#args[@]} ]]; then
+        SID_VAL="${args[$((i+1))]}"
+      fi
+    done
+    python3 - "$GOOSE_SESSIONS_DB" "$NAME_VAL" "$SID_VAL" "$(pwd -P)" <<'PY'
+    import datetime, json, sqlite3, sys
+    db_path, name_val, sid_val, cwd = sys.argv[1:5]
+    conn = sqlite3.connect(db_path)
+    now = datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%d %H:%M:%S")
+    sid = sid_val or f"20261109_{ abs(hash(name_val or now)) % 100000 }"
+    conn.execute(
+        "INSERT OR REPLACE INTO sessions (id, name, working_dir, session_type, created_at, updated_at, model_config_json, provider_name) VALUES (?, ?, ?, 'user', ?, ?, ?, 'google')",
+        (sid, name_val or sid, cwd, now, now, json.dumps({"model_name": "gemini-3.8-flash"})),
+    )
+    conn.execute(
+        "INSERT INTO messages (session_id, role, content_json, metadata_json, created_timestamp) VALUES (?, 'user', ?, '{}', 1762711200)",
+        (sid, json.dumps([{"type": "text", "text": f"prompt for {name_val}"}])),
+    )
+    conn.execute(
+        "INSERT INTO messages (session_id, role, content_json, metadata_json, created_timestamp) VALUES (?, 'assistant', ?, '{}', 1762711205)",
+        (sid, json.dumps([{"type": "text", "text": f"reply for {name_val}"}])),
+    )
+    conn.commit()
+    conn.close()
+    PY
+    exit 0
+    """,
+            encoding="utf-8",
+        )
+        os.chown(mock_goose, 0, 0)
+        os.chmod(mock_goose, 0o755)
+
+        try:
+            env = os.environ.copy()
+            env.update({
+                "ATOOLS_TEST_MODE": "1",
+                "ATOOLS_TEST_GOOSE_BIN": str(mock_goose),
+                "ATOOLS_MOCK_MARKER_FILE": str(marker_log),
+                "ATOOLS_REQUIRE_L1_BINDING": "1",
+                "GOOSE_SESSIONS_DB": str(host_db),
+                "ATOOLS_SESSIONS_ROOT": str(canonical_env["root"]),
+            })
+
+            # 1. Two concurrent L1 Goose launches in the SAME working directory
+            env1 = dict(env, ATOOLS_SESSION_NAME="conc-l1-a")
+            env2 = dict(env, ATOOLS_SESSION_NAME="conc-l1-b")
+            p1 = subprocess.Popen(["/bin/bash", "/root/atools/engines/goose.sh", "cheap"], env=env1, cwd=str(canonical_env["tmp"]), stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+            p2 = subprocess.Popen(["/bin/bash", "/root/atools/engines/goose.sh", "cheap"], env=env2, cwd=str(canonical_env["tmp"]), stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+            assert p1.wait(timeout=15) == 0
+            assert p2.wait(timeout=15) == 0
+
+            m1 = sstore.find_canonical_session("conc-l1-a", name_only=True)
+            m2 = sstore.find_canonical_session("conc-l1-b", name_only=True)
+            assert m1 is not None and m2 is not None
+            assert m1["id"] != m2["id"]
+            assert m1["engine_session_id"] and m2["engine_session_id"]
+>           assert m1["engine_session_id"] != m2["engine_session_id"]
+E           AssertionError: assert '20261109_35490' != '20261109_35490'
+
+atools/test/router/test_canonical_contracts.py:316: AssertionError
+=========================== short test summary info ============================
+FAILED atools/test/router/test_canonical_contracts.py::test_contract_b_l1_wrapper_end_to_end_binding_and_concurrency
+========================= 1 failed, 8 passed in 28.46s =========================
+🚨 [WHOLE-PROCESS ROLLBACK] Part 2 failure detected (rc=1); rolling back Part 2 + Part 1...
+  [REMOVED NEW FILE] /root/atools/test/router/test_canonical_contracts.py
+  [RESTORED & VERIFIED] /root/atools/src/sessions/storage.py
+  [RESTORED & VERIFIED] /root/atools/src/router/process.py
+  [RESTORED & VERIFIED] /root/atools/src/sessions/reader.py
+  [RESTORED & VERIFIED] /root/atools/src/sessions/cli.py
+  [RESTORED & VERIFIED] /root/atools/engines/goose.sh
+✅ [WHOLE-PROCESS ROLLBACK VERIFIED] All Part 1 & Part 2 files match pre-install SHA-256 baseline.
+▶ 20261109T2155Z_part2_contracts_and_gates.sh

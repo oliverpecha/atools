@@ -1,0 +1,12 @@
+================================================================================
+FINAL ACCEPTANCE (PART 1 + PART 2) + REAL-WORLD PILOT + EVIDENCE BUNDLE
+Started UTC: 2026-11-10T08:14:30Z
+Pilot Root:  /tmp/pacer_rehearsal/real_pilot_20261110T081430Z_3406361
+Report File: /home/syncer/Sync/20261110T0818Z_final_clean_acceptance_and_pilot_20261110T081430Z_3406361.txt
+================================================================================
+
+--- [STEP A1] RESTORING & VERIFYING PART 1 AND PART 2 SCRIPTS ---
+  [PATCHED PART 2] Added rm -f "$SHARED_STATE_ENV" to rollback handler.
+Traceback (most recent call last):
+  File "<stdin>", line 43, in <module>
+AssertionError: Expected to patch 2 legacy snapshot lines, patched 0
