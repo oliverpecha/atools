@@ -405,7 +405,7 @@ execute_file() {
   fi
 
   printf "%s\t%s\t%s\t%s\n" "$sha" "$ts_utc" "$status" "$archived_fname" >> "$LOG_INDEX"
-  printf "${BOLD}${CYAN}==== RUNTIME LOG END: %s | %b (%ds) ====${RESET}\n" "$archived_fname" "$status_badge" "$dur" >> "$LIVE_STREAM"
+    printf "${BOLD}${CYAN}==== RUNTIME LOG END: %s | %b ${BOLD}${CYAN}(%ds) | %s UTC ====${RESET}\n" "$archived_fname" "$status_badge" "$dur" "$(date -u '+%Y-%m-%d %H:%M:%S')" >> "$LIVE_STREAM"
 
   flock -u "$lock_fd" 2>/dev/null || true
   eval "exec ${lock_fd}>&-"
@@ -768,10 +768,10 @@ cmd_retry() {
 cmd_live() {
   ensure_runtime_dirs
   local stream_file="$LIVE_STREAM"
-  echo -e "\033[1;36m--- Attached to live execution stream from start (Press Ctrl+C to detach) ---\033[0m"
+  echo -e "\033[1;36m--- Attached to live execution stream waiting for incoming (Press Ctrl+C to detach) ---\033[0m"
   (
     trap 'exit 0' INT TERM
-    tail -n +1 -f "$stream_file"
+    tail -n 0 -f "$stream_file"
   ) || true
   echo ""
   echo -e "\033[1;36m--- Detached from live stream ---\033[0m"
@@ -955,7 +955,7 @@ print_log_entry() {
   else
     echo -e "${RED}[Output log file missing for ID $sha]${RESET}"
   fi
-  echo -e "${BOLD}${CYAN}==== RUNTIME LOG END: $fname ====${RESET}"
+    echo -e "${BOLD}${CYAN}==== RUNTIME LOG END ${idx_label}: $fname | $ts UTC | $badge ${BOLD}${CYAN}====${RESET}"
 }
 
 cmd_std_single() {
@@ -1004,13 +1004,29 @@ cmd_std() {
   if [ -t 0 ] && [ -t 1 ] && [ "$idx" -lt "$total" ] && [ -z "${ABASH_NONINTERACTIVE:-}" ]; then
     while [ "$idx" -lt "$total" ]; do
       local remaining=$((total - idx))
-      printf "${YELLOW}-- Hit [Enter] for next log (%d older remaining) | [q]uit: ${RESET}" "$remaining"
+      printf "${YELLOW}-- Hit [Enter] for next log (%d older remaining) | [l]ive for incoming | [q]uit: ${RESET}" "$remaining"
       local user_in
-      if ! IFS= read -rsn 1 user_in; then
-        echo ""
-        break
-        printf '\r\033[2K'
-      fi
+      while true; do
+          if ! IFS= read -r -s -n 1 user_in; then
+              user_in="q"
+              break
+          fi
+          case "$user_in" in
+              "")
+                  break
+                  ;;
+              l|L)
+                  printf '\n'
+                  exec abash live
+                  ;;
+              q|Q)
+                  break
+                  ;;
+              *)
+                  # Strictly ignore any other keystrokes
+                  ;;
+          esac
+      done
       printf '\r\033[2K'
       printf "\033[1A\r\033[K"
       if [[ "$user_in" =~ ^[Qq] ]]; then

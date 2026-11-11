@@ -1455,19 +1455,26 @@ def _same_turn_answer(transcript: str, scraped: str) -> bool:
     return right[-160:] in left or left[-160:] in right
 
 
-def parse_session_sha_header(text: str) -> tuple[str | None, str | None]:
+def parse_session_sha_header(text: str) -> tuple[Optional[str], Optional[str]]:
+    """
+    Extract (session_name, sha) from:
+    1. Standard bracket headers: [session | sha]
+    2. Shared topic card footers: · <session> · <sha>
+    """
     if not text:
         return None, None
-    m = _HEADER_RE.search(text)
-    if not m:
-        m = _FOOTER_ID_RE.search(text.strip())
-    if not m:
-        return None, None
-    session = (m.group(1) or "").strip() or None
-    sha = (m.group(2) or "").strip() if m.group(2) else "-"
-    if session in ("arouter-fleet", "fleet"):
-        return None, None
-    return session, (sha or "-")
+    s = str(text)
+    # 1. Bracket style [session | sha]
+    m = re.search(r"\[\s*[*`]*([A-Za-z0-9._-]+)[*`]*\s*\|\s*[*`]*([A-Za-z0-9_-]{6,64})[*`]*\s*\]", s)
+    if m:
+        return m.group(1).strip(), m.group(2).strip()
+    # 2. Topic footer style (· <session> · <sha>)
+    m2 = re.search(r"·\s*([A-Za-z][A-Za-z0-9._-]{1,80})\s*·\s*([0-9a-fA-F]{7,40})", s)
+    if m2:
+        return m2.group(1).strip(), m2.group(2).strip()
+    return None, None
+
+
 
 
 def tmux_session_attached(session_name: str) -> bool:

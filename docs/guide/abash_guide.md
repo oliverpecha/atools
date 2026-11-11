@@ -24,6 +24,13 @@ This guide documents the automated transport and execution loop connecting user 
 
 ## 2. Code Block Guidelines for AI Agents
 
+- **Timestamp Naming & Bracket Echo (`<YYYYMMDD>T<HHMM>Z_<purpose>`):**
+  - **Scripts, First & Last Stdout Line:** Web UIs often assign generic download filenames. Make both the script's first and last stdout lines declare its intended identity: `echo "▶ <YYYYMMDD>T<HHMM>Z_<purpose>.sh"`.
+  - **Handoffs & Report Folders:** Use the same `<YYYYMMDD>T<HHMM>Z_<purpose>` UTC format for any top-level directories created for handoffs, artifacts, or reports.
+- **Multi-Pass Inline Patching Over Full Overwrites or Unified Diffs:**
+  - Avoid full-file rewrites for existing codebase files (causes token bloat and transfer friction).
+  - Avoid raw unified diffs (`git apply` or `patch`), which frequently fail from tokenization whitespace drift or line-count mismatches.
+  - Prefer **multi-pass inline patching** using anchored Python or regex blocks with assertion checks and debug diagnostics on failure. Break updates into discrete passes, assert anchor existence before modifying, and print diagnostic line slices on mismatch.
 - **Complete and Self-Contained:**
   Scripts execute non-interactively with `stdin` redirected from `/dev/null` and `DEBIAN_FRONTEND=noninteractive`.
 - **Strict Exit Codes:**
