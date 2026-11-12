@@ -43,6 +43,7 @@ _IDLE_HINTS = (
     "follow-up",
     "add a follow-up",
     "auto-review",
+    "enter to send",
 )
 
 _HEADER_RE = re.compile(r"\[\s*([^|\]]+?)(?:\s*\|\s*([^\]]+?))?\s*\]")
@@ -210,7 +211,12 @@ def composer_ready_for_inject(pane_text: str) -> bool:
     draft = composer_draft_from_pane(pane_text).strip()
     if not draft:
         return True
-    return draft.lower() in ("add a follow-up", "add a follow up")
+    return draft.lower() in (
+        "add a follow-up",
+        "add a follow up",
+        "enter to send · ctrl+j newline",
+        "enter to send",
+    )
 
 
 def _pane_nonempty_tail(pane_text: str, n: int = 20) -> List[str]:
@@ -405,8 +411,13 @@ def extract_pane_answer(pane_text: str, prompt: str = "", extra_stops: Optional[
         if (
             "add a follow-up" in low
             or "ctrl+c to stop" in low
+            or "enter to send" in low
             or stripped.startswith("→")
             or stripped.startswith("❯")
+            or stripped.startswith(">")
+            or stripped.startswith("( O)>")
+            or stripped.startswith("⏱")
+            or bool(re.match(r"^[━╌─]+\s+\d+%", stripped))
         ):
             cut_idx = idx
             continue
@@ -1369,6 +1380,15 @@ def watch_turns_once(
             _busy_tick(session, sess_state, telemetry, pane_txt, user_prompt, ts)
             continue
 
+        if _is_goose_session(session, pane_txt) and pane_idle and not telemetry.get("last_msg"):
+            scraped_goose = extract_pane_answer(pane_txt, prompt=user_prompt)
+            if scraped_goose and not _is_prompt_echo(scraped_goose, user_prompt):
+                last_role = "assistant"
+                telemetry["last_role"] = "assistant"
+                telemetry["last_msg"] = scraped_goose
+                telemetry["turn_bubbles"] = [scraped_goose]
+                if not telemetry.get("user_turns"):
+                    telemetry["user_turns"] = 1
         idle = (last_role == "assistant") and pane_idle
         body_now = str(telemetry.get("last_msg") or "")
         if sess_state.get("await_assistant") and (
@@ -1531,6 +1551,7 @@ def composer_draft_from_pane(pane_text: str) -> str:
     text = first + "".join(rest)
     text = re.sub(r"(?i)add a follow-up", "", text)
     text = re.sub(r"(?i)ctrl\+c to stop", "", text)
+    text = re.sub(r"(?i)enter to send\s*·\s*ctrl\+j newline", "", text)
     return text.strip()
 
 
@@ -1735,9 +1756,8 @@ def _arm_live_followup(sess_state: Dict[str, Any], text: str) -> None:
 
 
 def _pending_path(session: str) -> Path:
-    env_dir = os.environ.get("ATOOLS_SESSION_DIR")
-    base = Path(env_dir) if env_dir else (Path.home() / ".atools" / "sessions")
-    return base / f"{session}.pending_followups"
+    from router.notify import _session_meta_dir
+    return _session_meta_dir() / f"{session}.pending_followups"
 
 
 def _save_pending(session: str, sess_state: Dict[str, Any]) -> None:
@@ -2695,11 +2715,8 @@ def route_telegram_update(update: dict) -> str:
 
 
 def _tg_offset_path():
-    from pathlib import Path
-
-    env_dir = os.environ.get("ATOOLS_SESSION_DIR")
-    base = Path(env_dir) if env_dir else (Path.home() / ".atools" / "sessions")
-    return base / "arouter-fleet.tg_offset"
+    from router.notify import _session_meta_dir
+    return _session_meta_dir() / "arouter-fleet.tg_offset"
 
 
 def _load_tg_offset() -> int:

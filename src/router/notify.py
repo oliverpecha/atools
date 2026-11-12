@@ -604,6 +604,9 @@ def _session_meta_dir() -> Path:
     env_dir = os.environ.get("ATOOLS_SESSION_DIR")
     if env_dir:
         return Path(env_dir)
+    arouter_dir = Path.home() / ".atools" / "arouter" / "sessions"
+    if arouter_dir.is_dir():
+        return arouter_dir
     atools_dir = Path.home() / ".atools" / "sessions"
     if atools_dir.is_dir() or not (Path.home() / ".cursor" / "sessions").is_dir():
         return atools_dir
@@ -781,14 +784,34 @@ def session_last_activity_ts(session_name: str) -> float:
                     conv.append(start)
         except Exception:
             pass
+    try:
+        from router.process import load_session_metadata
+        cmeta = load_session_metadata(session_name) or {}
+        cstart = float(cmeta.get("start_time") or 0.0)
+        if cstart > 0:
+            conv.append(cstart)
+    except Exception:
+        pass
     if conv:
         return max(conv)
 
     fallback: List[float] = []
     exit_mtime = _file_mtime(_session_meta_dir() / f"{session_name}.exit")
+    if exit_mtime <= 0:
+        try:
+            from router.process import get_exit_path
+            exit_mtime = _file_mtime(get_exit_path(session_name))
+        except Exception:
+            exit_mtime = 0.0
     if exit_mtime > 0:
         fallback.append(exit_mtime)
     json_mtime = _file_mtime(meta_path)
+    if json_mtime <= 0:
+        try:
+            from router.process import get_metadata_path
+            json_mtime = _file_mtime(get_metadata_path(session_name))
+        except Exception:
+            json_mtime = 0.0
     if json_mtime > 0:
         fallback.append(json_mtime)
     try:
@@ -1600,6 +1623,14 @@ def _tg_attach_path(session_name: str) -> Path:
 
 
 def _session_cwd(session_name: str) -> str:
+    try:
+        from router.process import load_session_metadata
+        cmeta = load_session_metadata(session_name) or {}
+        ccwd = str(cmeta.get("cwd") or "").strip()
+        if ccwd and os.path.isdir(ccwd):
+            return ccwd
+    except Exception:
+        pass
     meta = _session_meta_dir() / f"{session_name}.json"
     try:
         data = json.loads(meta.read_text(encoding="utf-8"))
@@ -3175,6 +3206,10 @@ _HUD_LINE_RE = re.compile(
     r"|.*\d+\s+files?\s+edited.*"
     r"|~\s*"
     r"|Grok\s+[\d.]+\s+\w+.*"
+    r"|>\s*Enter to send\s*·\s*Ctrl\+J newline.*"
+    r"|Enter to send\s*·\s*Ctrl\+J newline.*"
+    r"|[━╌─]+\s+\d+%\s+\d+(?:\.\d+)?[kKmM]?/\d+(?:\.\d+)?[kKmM]?.*"
+    r"|⏱\s*\d+[ms].*"
     r")$",
     re.I,
 )

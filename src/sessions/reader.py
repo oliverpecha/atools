@@ -268,9 +268,11 @@ def load_all_session_names() -> List[Dict[str, Any]]:
                         except Exception:
                             pass
                     continue
-                if f in seen_files:
+                real_f = os.path.realpath(f)
+                if f in seen_files or real_f in seen_files:
                     continue
                 seen_files.add(f)
+                seen_files.add(real_f)
                 try:
                     with open(f, "r", encoding="utf-8") as fp:
                         data = json.load(fp)
@@ -753,7 +755,10 @@ def get_session_completion_and_sha(session_name: str) -> tuple[Optional[str], Op
             pass
 
     if not last_assistant_msg:
-        g = match_goose_session_for_arouter(session_name, strict=True)
+        try:
+            g = match_goose_session_for_arouter(session_name, strict=True)
+        except Exception:
+            g = None
         if g and g.get("last_msg"):
             return g["id"], g["last_msg"].strip()
     return resolved_sha, (last_assistant_msg.strip() if last_assistant_msg else None)
@@ -798,7 +803,12 @@ def get_session_turn_telemetry(session_name: str) -> Dict[str, Any]:
         return empty
 
     if not target_file or not full_id:
-        g = match_goose_session_for_arouter(session_name, strict=True)
+        try:
+            g = match_goose_session_for_arouter(session_name, strict=True)
+        except AmbiguousSessionError:
+            raise
+        except Exception:
+            g = None
         if g:
             return {
                 "sha": g["id"],
@@ -1093,8 +1103,25 @@ def match_goose_session_for_arouter(session_name: str, strict: bool = True, db_p
         or r.get("name") == clean
     ]
     if len(matching_recs) > 1:
-        from sessions.storage import AmbiguousSessionError
-        raise AmbiguousSessionError(f"Ambiguous Goose session target '{clean}' matches {len(matching_recs)} records")
+        # Deduplicate records that share the same canonical ID or engine_session_id
+        deduped = []
+        seen_keys = set()
+        for r in matching_recs:
+            k = str(r.get("id") or r.get("engine_session_id") or r.get("chat_id") or "")
+            if k and k in seen_keys:
+                continue
+            if k:
+                seen_keys.add(k)
+            deduped.append(r)
+        if len(deduped) > 1:
+            # If one record has a bound canonical/engine ID and another is a bare legacy stub, prefer the bound one
+            bound = [r for r in deduped if r.get("id") or r.get("engine_session_id")]
+            if len(bound) == 1:
+                deduped = bound
+        if len(deduped) > 1:
+            from sessions.storage import AmbiguousSessionError
+            raise AmbiguousSessionError(f"Ambiguous Goose session target '{clean}' matches {len(deduped)} records")
+        matching_recs = deduped
     rec = matching_recs[0] if matching_recs else None
 
     target_db = db_path
@@ -1130,12 +1157,19 @@ def match_goose_session_for_arouter(session_name: str, strict: bool = True, db_p
 
     if rec:
         cid = str(rec.get("engine_session_id") or rec.get("chat_id") or rec.get("resumed_from") or rec.get("session_id") or "").strip()
-        if cid and cid != clean and cid != rec.get("id"):
+        if cid and cid != clean:
             for g in gsessions:
-                if g["id"].lower() == cid.lower():
+                if g["id"].lower() == cid.lower() or g["name"].lower() == cid.lower():
                     if target_db:
                         g["_db_path"] = str(target_db)
                     return g
+        rec_uuid = str(rec.get("id") or "").strip()
+        if rec_uuid:
+            uuid_matches = [g for g in gsessions if g["name"].lower() == rec_uuid.lower() or g["id"].lower() == rec_uuid.lower()]
+            if len(uuid_matches) == 1:
+                if target_db:
+                    uuid_matches[0]["_db_path"] = str(target_db)
+                return uuid_matches[0]
         if strict:
             return None
         prompt = (rec.get("prompt") or "").strip()

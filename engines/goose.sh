@@ -258,7 +258,8 @@ if [[ "$IS_SUBWORKER" != true ]]; then
         for _ in 1 2 3; do
           sleep 1.0
           pane_after="$(tmux capture-pane -p -t "$TARGET_PANE" 2>/dev/null || true)"
-          if [[ "$pane_after" == *"Enter to send"* && "$pane_after" == *"${FLAT_PROMPT:0:20}"* ]]; then
+          last_prompt_line="$(printf '%s\n' "$pane_after" | grep -E '^[[:space:]]*(>|\( O\)>)' | tail -n 1 || true)"
+          if [[ "$last_prompt_line" == *"${FLAT_PROMPT:0:20}"* ]]; then
             tmux send-keys -t "$TARGET_PANE" C-m 2>/dev/null || true
           else
             break
