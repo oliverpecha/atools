@@ -156,6 +156,19 @@ def main() -> None:
             sys.exit(_cmd_notify(sys.argv[2:]))
         elif arg == 'fleet':
             sys.exit(_cmd_fleet(sys.argv[2:]))
+        elif arg in ('config', '--config'):
+            from router.config import configure_interactive
+            eng = None
+            rest = sys.argv[2:]
+            for idx_a, tok in enumerate(rest):
+                if tok in ('-e', '--engine') and idx_a + 1 < len(rest):
+                    eng = rest[idx_a + 1]
+                elif tok.startswith('--engine=') or tok.startswith('-e='):
+                    eng = tok.split('=', 1)[1]
+                elif not tok.startswith('-') and eng is None:
+                    eng = tok
+            configure_interactive(eng)
+            sys.exit(0)
         elif arg in ('--show', '-s', 'show'):
             tier_target = None
             is_raw = '--raw' in sys.argv

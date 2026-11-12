@@ -87,30 +87,73 @@ def resolve_tier_model(tier: str, engine: str = "cursor") -> str:
     return str(DEFAULT_ENGINES.get(engine, {}).get(tier, tier))
 
 
+def resolve_runtime_defaults() -> Dict[str, Any]:
+    cfg = load_config()
+    return {
+        "default_engine": str(cfg.get("default_engine", "goose")),
+        "default_tier": str(cfg.get("default_tier", "auto")),
+        "default_turns": int(cfg.get("default_turns", 25)),
+        "default_timeout": str(cfg.get("default_timeout", "30m")),
+    }
+
+
 def configure_interactive(engine: Optional[str] = None) -> None:
     cfg = load_config()
     engines = cfg.setdefault("engines", DEFAULT_ENGINES)
-    available = ["cursor", "goose"]
+    available = ["goose", "cursor"]
+
+    curr_eng = str(cfg.get("default_engine", "goose"))
+    curr_tier = str(cfg.get("default_tier", "auto"))
+    curr_turns = int(cfg.get("default_turns", 25))
+    curr_timeout = str(cfg.get("default_timeout", "30m"))
+
+    print()
+    print("======================================================================")
+    print("  ⚙️  AROUTER GLOBAL DEFAULTS & TIER CONFIGURATION")
+    print("======================================================================")
+    print(f"  Default Engine   : {curr_eng} (used when -e is omitted)")
+    print(f"  Default Tier     : {curr_tier} (used when tier is omitted)")
+    print(f"  Default Turns    : {curr_turns} (ATOOLS_MAX_TURNS / GOOSE_MAX_TURNS)")
+    print(f"  Default Watchdog : {curr_timeout} (used when -t is omitted)")
+    for eng_name in available:
+        tmap = engines.get(eng_name, DEFAULT_ENGINES.get(eng_name, {}))
+        print(f"  [{eng_name:<6} tiers]   : cheap={tmap.get('cheap','auto')} | balanced={tmap.get('balanced','auto')} | smart={tmap.get('smart','auto')}")
+    print("======================================================================")
 
     if not engine:
-        print()
-        print("⚙️  Arouter Configuration Setup")
-        print(f"Available engines: {', '.join(available)}")
-        while True:
-            try:
-                choice = input(f"Which engine do you want to configure? [{available[0]}]: ").strip().lower()
-            except (EOFError, KeyboardInterrupt):
-                print("\nAborted.")
-                sys.exit(0)
-            if not choice:
-                engine = available[0]
-                break
-            if choice in available:
-                engine = choice
-                break
-            print(f"Invalid engine '{choice}'. Choose from: {', '.join(available)}")
+        try:
+            val_eng = input(f"👉 Default engine ({'/'.join(available)}) [{curr_eng}]: ").strip().lower()
+            if val_eng in available:
+                curr_eng = val_eng
+            cfg["default_engine"] = curr_eng
 
-    eng_data = engines.setdefault(engine, DEFAULT_ENGINES.get(engine, {"smart": "auto", "balanced": "auto", "cheap": "auto"}))
+            val_tier = input(f"👉 Default tier (auto/cheap/balanced/smart) [{curr_tier}]: ").strip().lower()
+            if val_tier in TIER_MAP:
+                curr_tier = TIER_MAP[val_tier]
+            cfg["default_tier"] = curr_tier
+
+            val_turns = input(f"👉 Default max turns (1..100) [{curr_turns}]: ").strip()
+            if val_turns.isdigit() and 1 <= int(val_turns) <= 100:
+                curr_turns = int(val_turns)
+            cfg["default_turns"] = curr_turns
+
+            val_timeout = input(f"👉 Default watchdog timeout (e.g. 30m, 1h, off) [{curr_timeout}]: ").strip()
+            if val_timeout:
+                curr_timeout = val_timeout
+            cfg["default_timeout"] = curr_timeout
+
+            choice = input(f"👉 Edit tier models for which engine? (goose / cursor / [n]one) [{curr_eng}]: ").strip().lower()
+        except (EOFError, KeyboardInterrupt):
+            print("\nAborted.")
+            sys.exit(0)
+
+        if choice in ("n", "none", "q", "quit"):
+            save_config(cfg)
+            print(f"\n✅ Global defaults saved to {CONFIG_PATH}.\n")
+            return
+        engine = choice if choice in available else curr_eng
+
+    eng_data = engines.setdefault(engine, dict(DEFAULT_ENGINES.get(engine, {"smart": "auto", "balanced": "auto", "cheap": "auto"})))
 
     print(f"\n--- Configuring tier models for engine: [{engine}] ---")
     for tier in ("smart", "balanced", "cheap"):
@@ -123,7 +166,7 @@ def configure_interactive(engine: Optional[str] = None) -> None:
         eng_data[tier] = val if val else curr
 
     save_config(cfg)
-    print(f"\n✅ Configuration saved to {CONFIG_PATH} for engine '{engine}'.\n")
+    print(f"\n✅ Configuration saved to {CONFIG_PATH} (default_engine={cfg.get('default_engine')}, edited={engine}).\n")
 
 
 if __name__ == "__main__":
@@ -132,6 +175,9 @@ if __name__ == "__main__":
         t = args[1] if len(args) > 1 else "cheap"
         e = args[2] if len(args) > 2 else "cursor"
         print(resolve_tier_model(t, e))
+    elif args and args[0] == "defaults":
+        d = resolve_runtime_defaults()
+        print(f"{d['default_engine']}|{d['default_tier']}|{d['default_turns']}|{d['default_timeout']}")
     elif args and args[0] == "config":
         eng = args[1] if len(args) > 1 and args[1] != "" else None
         configure_interactive(eng)

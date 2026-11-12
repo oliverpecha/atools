@@ -914,7 +914,10 @@ def get_all_history_records(limit: Optional[int] = None):
 
         title = str(cmeta.get("name") or label)
         if engine == "goose" and native_id:
-            g = match_goose_session_for_arouter(native_id) or match_goose_session_for_arouter(cid)
+            try:
+                g = match_goose_session_for_arouter(native_id) or match_goose_session_for_arouter(cid)
+            except AmbiguousSessionError:
+                g = None
             if g:
                 if not query or query == "N/A":
                     query = str(g.get("first_query") or query or "N/A")

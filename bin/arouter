@@ -114,44 +114,13 @@ case "${1:-}" in
         shift
         exec python3 -m router.cli notify "$@"
         ;;
-    config)
+    log)
+        echo "🚨 [ERROR] Unknown command 'log'. Did you mean 'arouter logs ${2:-<session>}'?" >&2
+        exit 2
+        ;;
+    config|--config)
         shift
-        ENGINE=""
-        while [[ $# -gt 0 ]]; do
-            case "$1" in
-                -e|--engine)
-                    ENGINE="${2:-}"
-                    shift 2 || shift
-                    ;;
-                -e=*)
-                    ENGINE="${1#*=}"
-                    shift
-                    ;;
-                --engine=*)
-                    ENGINE="${1#*=}"
-                    shift
-                    ;;
-                *)
-                    shift
-                    ;;
-            esac
-        done
-        if [[ -z "$ENGINE" ]]; then
-            echo "🚨 [ERROR] 'arouter config' requires an engine. Pass -e/--engine (e.g. arouter config -e goose)." >&2
-            exit 1
-        fi
-        case "$ENGINE" in
-            goose)
-                exec python3 -m router.cli config --engine goose
-                ;;
-            cursor)
-                exec python3 -m router.cli config --engine cursor
-                ;;
-            *)
-                echo "🚨 [ERROR] Unknown engine '$ENGINE'. Supported: goose, cursor." >&2
-                exit 1
-                ;;
-        esac
+        exec python3 -m router.cli config "$@"
         ;;
     --show)
         shift
@@ -190,6 +159,7 @@ esac
 
 WATCHDOG_TIMEOUT="${ATOOLS_TIMEOUT:-30m}"
 KILL_GRACE="${ATOOLS_KILL_GRACE:-3s}"
+EXPLICIT_TIMEOUT=""
 
 parse_duration() {
     local raw="$1"
@@ -232,11 +202,11 @@ while [[ $# -gt 0 ]]; do
             shift
             ;;
         -t|--timeout)
-            WATCHDOG_TIMEOUT=$(parse_duration "$2")
+            WATCHDOG_TIMEOUT=$(parse_duration "$2"); EXPLICIT_TIMEOUT=1
             shift 2
             ;;
         --timeout=*)
-            WATCHDOG_TIMEOUT=$(parse_duration "${1#*=}")
+            WATCHDOG_TIMEOUT=$(parse_duration "${1#*=}"); EXPLICIT_TIMEOUT=1
             shift
             ;;
         -e|--engine)
@@ -285,6 +255,18 @@ if [[ ${#FILTERED_ARGS[@]} -gt 0 && "${FILTERED_ARGS[0]}" == "resume" ]]; then
     exec python3 -m router.cli resume "${RESUME_CMD_ARGS[@]}"
 fi
 
+IFS='|' read -r CFG_DEF_ENGINE CFG_DEF_TIER CFG_DEF_TURNS CFG_DEF_TIMEOUT < <(python3 -m router.config defaults 2>/dev/null || true)
+if [[ -z "${EXPLICIT_ENGINE:-}" && -z "${ATOOLS_ENGINE:-}" && -n "${CFG_DEF_ENGINE:-}" ]]; then
+    ENGINE="$CFG_DEF_ENGINE"
+fi
+DEFAULT_TIER="${CFG_DEF_TIER:-auto}"
+if [[ -z "${EXPLICIT_TIMEOUT:-}" && -z "${ATOOLS_TIMEOUT:-}" && -n "${CFG_DEF_TIMEOUT:-}" ]]; then
+    WATCHDOG_TIMEOUT="$CFG_DEF_TIMEOUT"
+fi
+if [[ -z "${ATOOLS_MAX_TURNS:-}" && -n "${CFG_DEF_TURNS:-}" ]]; then
+    export ATOOLS_MAX_TURNS="$CFG_DEF_TURNS"
+fi
+
 if [[ -z "$ENGINE" ]]; then
     echo "🚨 [ERROR] No engine specified. Pass -e or --engine (e.g. arouter -e goose cheap 'prompt' or arouter -e cursor cheap 'prompt')." >&2
     exit 1
@@ -300,7 +282,7 @@ case "${FILTERED_ARGS[0]:-}" in
         PROMPT_ARGS=("${FILTERED_ARGS[@]:1}")
         ;;
     *)
-        TARGET="auto"
+        TARGET="${DEFAULT_TIER:-auto}"
         PROMPT_ARGS=("${FILTERED_ARGS[@]}")
         ;;
 esac

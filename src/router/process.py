@@ -1600,6 +1600,9 @@ def spawn_detached_session(
     start_at_end: bool = False,
     wait_followup: bool = False,
 ) -> int:
+    if session_name in list_active_tmux_sessions():
+        sys.stderr.write(f"🚨 [ERROR] Active tmux session already exists with label '{session_name}'.\n")
+        return 73
     ensure_environment()
     work_dir = cwd or os.getcwd()
 

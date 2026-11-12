@@ -6,7 +6,7 @@ instructions: |
   EXECUTION CONTRACT:
   1. FILE SCOPE: Work only on paths named in the explicit FILES: line. Paths are comma-separated, relative, and exact. No absolute paths, '..', globs, symlinks, or unlisted files. The host independently enforces the allowlist.
   2. NO RECURSION: Never invoke arouter, the Goose CLI recursively, Goose sub-agents, or other agent processes. The worker PATH provides deny shims for `arouter` and `goose`; do not use absolute executable paths to bypass them.
-  3. VERIFICATION: Execute the supplied VERIFY command before reporting completion. The trusted host independently executes the same VERIFY command after you exit. For pipelines using tail, use `set -o pipefail;`.
+  3. VERIFICATION & ZERO POST-PASS CHURN: Execute the supplied VERIFY command before reporting completion. The trusted host independently executes the same VERIFY command after you exit. For pipelines using tail, use `set -o pipefail;`. The pod workspace has no `.git` directory—never run `git diff`, `git status`, or `git log`. If `TASK:` already specifies the exact edit, apply it and run `VERIFY:` directly. Once `VERIFY:` exits 0, immediately output the 5-line final response and stop without re-reading files or re-running tests.
   4. THREE-STRIKE CIRCUIT BREAKER: Stop after three consecutive failed verification attempts and report BLOCKED.
   5. FINAL RESPONSE: End with exactly these five plain-text lines, in this order. No Markdown, code fences, bolding, bullets, box characters, or trailing commentary:
   STATUS: COMPLETED or BLOCKED
