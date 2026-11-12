@@ -390,6 +390,10 @@ run_supervised() {
         echo >&2 "ℹ️  [arouter] Engine: $ENGINE | Model: $MODEL (tier: $TARGET) | Watchdog: off"
     fi
 
+    local sup_label="${SESSION_LABEL:-}"
+    if [[ -n "$sup_label" && "${ATOOLS_NOTIFY_DISABLE:-0}" != "1" && ! "$sup_label" =~ -L([2-9]|[1-9][0-9]+)$ ]]; then
+        python3 -c 'import sys; from router.notify import announce_session_started; announce_session_started(sys.argv[1], sys.argv[2] if len(sys.argv) > 2 else "")' "$sup_label" "${PROMPT_ARGS[*]:-}" >/dev/null 2>&1 || true
+    fi
     if [[ "$WATCHDOG_TIMEOUT" != "0" && "$WATCHDOG_TIMEOUT" != "off" && -x /usr/bin/timeout ]]; then
         set +e
         /usr/bin/timeout --foreground -k "$KILL_GRACE" "$WATCHDOG_TIMEOUT" "$script" "$@"
@@ -399,9 +403,19 @@ run_supervised() {
             echo >&2 ""
             echo >&2 "🚨 [TIMEOUT] Execution exceeded watchdog limit of $WATCHDOG_TIMEOUT (kill grace: $KILL_GRACE) and was terminated (exit $ec)."
         fi
+        if [[ -n "$sup_label" && "${ATOOLS_NOTIFY_DISABLE:-0}" != "1" && ! "$sup_label" =~ -L([2-9]|[1-9][0-9]+)$ ]]; then
+            python3 -m router.notify "$sup_label" "$ec" >/dev/null 2>&1 || true
+        fi
         exit $ec
     else
-        exec "$script" "$@"
+        set +e
+        "$script" "$@"
+        ec=$?
+        set -e
+        if [[ -n "$sup_label" && "${ATOOLS_NOTIFY_DISABLE:-0}" != "1" && ! "$sup_label" =~ -L([2-9]|[1-9][0-9]+)$ ]]; then
+            python3 -m router.notify "$sup_label" "$ec" >/dev/null 2>&1 || true
+        fi
+        exit $ec
     fi
 }
 

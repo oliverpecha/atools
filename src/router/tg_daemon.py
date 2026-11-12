@@ -157,6 +157,9 @@ def _hud_looks_busy(text: str) -> bool:
         return True
     if _RUNNING_HUD_RE.search(blob):
         return True
+    low_blob = blob.lower()
+    if "ctrl+c to interrupt" in low_blob or "esc to interrupt" in low_blob:
+        return True
     if any(ch in blob for ch in _SPINNER_CHARS):
         return True
     # Any braille in the HUD tail means an in-flight Agent status line
@@ -1380,24 +1383,42 @@ def watch_turns_once(
             _busy_tick(session, sess_state, telemetry, pane_txt, user_prompt, ts)
             continue
 
-        if _is_goose_session(session, pane_txt) and pane_idle and not telemetry.get("last_msg"):
+        if (
+            _is_goose_session(session, pane_txt)
+            and pane_idle
+            and not telemetry.get("last_msg")
+            and not last_role
+            and cur_user_turns == 0
+        ):
             scraped_goose = extract_pane_answer(pane_txt, prompt=user_prompt)
             if scraped_goose and not _is_prompt_echo(scraped_goose, user_prompt):
                 last_role = "assistant"
                 telemetry["last_role"] = "assistant"
                 telemetry["last_msg"] = scraped_goose
                 telemetry["turn_bubbles"] = [scraped_goose]
-                if not telemetry.get("user_turns"):
-                    telemetry["user_turns"] = 1
+                telemetry["user_turns"] = 1
+                cur_user_turns = 1
         idle = (last_role == "assistant") and pane_idle
         body_now = str(telemetry.get("last_msg") or "")
+        # If awaiting a newly injected turn, wait until user_turns advances past armed_user_turns (when armed_user_turns > 0)
+        armed_ut = sess_state.get("armed_user_turns")
+        turn_not_advanced = bool(
+            sess_state.get("await_assistant")
+            and armed_ut is not None
+            and int(armed_ut) > 0
+            and cur_user_turns <= int(armed_ut)
+        )
         if sess_state.get("await_assistant") and (
-            not idle or _is_prompt_echo(body_now, user_prompt) or not body_now.strip()
+            not idle or _is_prompt_echo(body_now, user_prompt) or not body_now.strip() or turn_not_advanced
         ):
+            armed_at = float(sess_state.get("armed_at") or 0.0)
+            if pane_idle and armed_at > 0 and (ts - armed_at) > 15.0 and sess_state.get("pending_followups"):
+                sess_state.pop("await_assistant", None)
+                _flush_pending_followup(session, sess_state, str(telemetry.get("sha") or ""))
             sess_state.pop("idle_since", None)
             _busy_tick(session, sess_state, telemetry, pane_txt, user_prompt, ts)
             continue
-        if sess_state.get("await_assistant") and idle and not _is_prompt_echo(body_now, user_prompt):
+        if sess_state.get("await_assistant") and idle and not _is_prompt_echo(body_now, user_prompt) and not turn_not_advanced:
             sess_state.pop("await_assistant", None)
 
         if not idle:
@@ -1648,8 +1669,13 @@ def inject_live_reply(session_name: str, text: str) -> bool:
     try:
         pane_before = capture_pane(session_name)
         if _is_goose_session(session_name, pane_before):
+            if not pane_looks_idle_at_followup(pane_before):
+                return False
+            flat_payload = " ".join(ln.strip() for ln in payload.splitlines() if ln.strip())
+            if not flat_payload:
+                return False
             r1 = subprocess.run(
-                ["tmux", "send-keys", "-t", session_name, "-l", payload],
+                ["tmux", "send-keys", "-t", session_name, "-l", flat_payload],
                 capture_output=True,
                 text=True,
                 check=False,
@@ -1748,6 +1774,7 @@ def spawn_resume_reply(sha: str, text: str, full_id: str | None = None) -> bool:
 
 def _arm_live_followup(sess_state: Dict[str, Any], text: str) -> None:
     sess_state["await_assistant"] = True
+    sess_state["armed_at"] = time.time()
     # Keep plan/approval fingerprints so leftover pane/JSONL is not replayed.
     sess_state["await_change_from"] = sess_state.get("fp") or sess_state.get("notified_fp") or "pending"
     sess_state["armed_user_turns"] = int(sess_state.get("last_seen_user_turns") or 0)

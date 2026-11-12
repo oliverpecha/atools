@@ -1716,12 +1716,22 @@ def spawn_detached_session(
 
             extra_meta = extra or {}
             origin = str(extra_meta.get("origin") or os.environ.get("ATOOLS_SESSION_ORIGIN") or "")
+            resumed_from_s = str(extra_meta.get("resumed_from") or "")
             announce_session_started(
                 session_name,
                 str(extra_meta.get("prompt") or prompt_text or ""),
                 origin=origin,
-                resumed_from=str(extra_meta.get("resumed_from") or ""),
+                resumed_from=resumed_from_s,
             )
+            followup_s = str(extra_meta.get("followup") or "").strip()
+            if resumed_from_s and followup_s and origin.strip().lower() != "telegram":
+                from router.notify import mirror_user_turn_if_needed
+                mirror_user_turn_if_needed(
+                    session_name,
+                    followup_s,
+                    sha=str(extra_meta.get("chat_id") or resumed_from_s)[:8],
+                    launch=False,
+                )
         except Exception:
             pass
 

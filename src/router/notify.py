@@ -1012,7 +1012,20 @@ def outbox_has(session: str, event_id: str) -> bool:
         except Exception:
             pass
         _OUTBOX_CACHE[key] = ids
-    return event_id in ids
+    if event_id in ids:
+        return True
+    parts = event_id.split(":")
+    if len(parts) >= 4 and parts[0] in ("ready", "pretool", "draft"):
+        ev_sha = parts[1]
+        suffix = ":" + ":".join(parts[2:])
+        prefix = parts[0] + ":"
+        for existing in ids:
+            if existing.startswith(prefix) and existing.endswith(suffix):
+                ex_parts = existing.split(":")
+                ex_sha = ex_parts[1] if len(ex_parts) >= 4 else ""
+                if ev_sha in ("", "-", "None") or ex_sha in ("", "-", "None"):
+                    return True
+    return False
 
 
 def outbox_record(session: str, event_id: str) -> None:
