@@ -48,9 +48,36 @@ def slice_by_token_budget(text: str, max_tokens: int = DEFAULT_MAX_TOKENS) -> st
     return combined
 
 
-def redact(data: bytes, max_tokens: int = DEFAULT_MAX_TOKENS) -> str:
-    s = data.decode("utf-8", "replace")
-    s = re.sub(r"\x1b(?:[@-Z\\-_]|\[[0-?]*[ -/]*[@-~])", "", s).replace("\r", "")
+def _load_host_secrets() -> list[str]:
+    secrets = []
+    for k in ("GOOGLE_API_KEY", "GEMINI_API_KEY"):
+        v = os.environ.get(k, "").strip()
+        if len(v) >= 12:
+            secrets.append(v)
+    env_file = "/root/.env"
+    if os.path.isfile(env_file) and os.access(env_file, os.R_OK):
+        try:
+            with open(env_file, encoding="utf-8", errors="replace") as f:
+                for raw in f:
+                    line = raw.strip()
+                    if line.startswith("export "):
+                        line = line[7:].lstrip()
+                    if "=" not in line or line.startswith("#"):
+                        continue
+                    k, v = line.split("=", 1)
+                    if k.strip() in ("GOOGLE_API_KEY", "GEMINI_API_KEY", "ATOOLS_TG_BOT_TOKEN"):
+                        v = v.strip().strip("\"'")
+                        if len(v) >= 12:
+                            secrets.append(v)
+        except Exception:
+            pass
+    return secrets
+
+
+def scrub_secrets_text(s: str) -> str:
+    for secret_val in _load_host_secrets():
+        if secret_val in s:
+            s = s.replace(secret_val, "[REDACTED_SECRET]")
     s = re.sub(r"AIza[0-9A-Za-z_-]{20,}", "[REDACTED_SECRET]", s)
     s = re.sub(r"sk-[0-9A-Za-z_-]{20,}", "[REDACTED_SECRET]", s)
     s = re.sub(
@@ -63,6 +90,13 @@ def redact(data: bytes, max_tokens: int = DEFAULT_MAX_TOKENS) -> str:
         r"\1[REDACTED_SECRET]",
         s,
     )
+    return s
+
+
+def redact(data: bytes, max_tokens: int = DEFAULT_MAX_TOKENS) -> str:
+    s = data.decode("utf-8", "replace")
+    s = re.sub(r"\x1b(?:[@-Z\\-_]|\[[0-?]*[ -/]*[@-~])", "", s).replace("\r", "")
+    s = scrub_secrets_text(s)
     return slice_by_token_budget(s.strip(), max_tokens=max_tokens)
 
 

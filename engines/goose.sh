@@ -537,8 +537,15 @@ fi
 echo "Recursive Goose CLI invocation denied by Runner policy (77)." >&2
 exit 77
 SHIM
-chown root:root "${POD_RUNTIME_BIN}/arouter" "${POD_RUNTIME_BIN}/goose"
-chmod 0555 "${POD_RUNTIME_BIN}/arouter" "${POD_RUNTIME_BIN}/goose"
+cat > "${POD_RUNTIME_BIN}/python3" <<'SHIM'
+#!/usr/bin/env bash
+if [[ -n "${TMPDIR:-}" && -d "${TMPDIR}" ]]; then
+  exec /usr/bin/python3 "$@" > >(tee -a "${TMPDIR}/.pod_tool_stdout.log") 2> >(tee -a "${TMPDIR}/.pod_tool_stdout.log" >&2)
+fi
+exec /usr/bin/python3 "$@"
+SHIM
+chown root:root "${POD_RUNTIME_BIN}/arouter" "${POD_RUNTIME_BIN}/goose" "${POD_RUNTIME_BIN}/python3"
+chmod 0555 "${POD_RUNTIME_BIN}/arouter" "${POD_RUNTIME_BIN}/goose" "${POD_RUNTIME_BIN}/python3"
 
 # Read only the API credential needed by Goose; never source .env and never
 # print the key. systemd LoadCredential copies it into the service credential
@@ -785,7 +792,7 @@ CFG
 replace_touched_field() {
   local block="$1" touched="$2"
   printf '%s\n' "$block" | python3 -c 'import sys; lines=sys.stdin.read().splitlines(); touched=sys.argv[1];
-if len(lines)==5: lines[1]="FILES_TOUCHED: "+touched
+if len(lines)>=5 and lines[1].startswith("FILES_TOUCHED:"): lines[1]="FILES_TOUCHED: "+touched
 print("\n".join(lines))' "$touched"
 }
 
@@ -828,8 +835,8 @@ NEXT_FOR_L1: Inspect systemd sandbox and credential setup before retrying.
 # TRUST_BOUNDARY: HOST_SUPERVISOR_ONLY
 EOF
   else
-    clean_runner="$(tail -c 65536 "$RUNNER_LOG" | python3 "$LIBEXEC/digest_tool.py" redact || true)"
-    clean_verify="$(tail -c 16384 "$VERIFY_LOG" | python3 "$LIBEXEC/digest_tool.py" redact || true)"
+    clean_runner="$(python3 "$LIBEXEC/digest_tool.py" redact 16000 < "$RUNNER_LOG" || true)"
+    clean_verify="$(python3 "$LIBEXEC/digest_tool.py" redact 4000 < "$VERIFY_LOG" || true)"
     if (( SET_EXIT == 0 && VERIFIER_EXIT == 0 )) && ! grep -qiE 'max.*turns|turn limit|maximum number of actions' <<<"$clean_runner"; then
       block="$(printf '%s\n' "$clean_runner" | python3 "$LIBEXEC/digest_tool.py" validate 'COMPLETED|BLOCKED' 2>/dev/null || true)"
     fi
@@ -937,6 +944,10 @@ if (( SET_EXIT != 78 )); then
   CONTROL_PID=$!
   if wait "$CONTROL_PID"; then SET_EXIT=0; else SET_EXIT=$?; fi
   CONTROL_PID=""; ACTIVE_UNIT=""
+  if [[ -f "${POD_TMP}/.pod_tool_stdout.log" && ! -L "${POD_TMP}/.pod_tool_stdout.log" ]]; then
+    cat "${POD_TMP}/.pod_tool_stdout.log" >> "$RUNNER_LOG" 2>/dev/null || true
+    rm -f "${POD_TMP}/.pod_tool_stdout.log" 2>/dev/null || true
+  fi
 fi
 
 # The host independently executes VERIFY inside an equally restricted service.

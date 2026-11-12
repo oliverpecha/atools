@@ -1493,11 +1493,18 @@ exec bash {shlex.quote(str(runner_path))}
         else f"ℹ️  [arouter] Engine: {engine} | Model: {model} (tier: {tier}) | Watchdog: off"
     )
 
+    env_exports = ""
+    for env_key in ("ATOOLS_MAX_TURNS", "ATOOLS_MAX_ACTIONS", "ATOOLS_MAX_CONCURRENT_PODS", "ATOOLS_MODEL"):
+        env_val = os.environ.get(env_key)
+        if env_val is not None and str(env_val).strip() != "":
+            env_exports += f"export {env_key}={shlex.quote(str(env_val).strip())}\n"
+
     content = f"""#!/usr/bin/env bash
 set -uo pipefail
 export ATOOLS_SESSION_LABEL={shlex.quote(session_name)}
 export ATOOLS_SESSION_NAME={shlex.quote(session_name)}
 export ATOOLS_CANONICAL_ID={shlex.quote(cid)}
+{env_exports}
 
 cleanup() {{
     local ec=$?

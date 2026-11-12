@@ -188,6 +188,24 @@ def resolve_canonical_dir(canonical_id: str, create: bool = False) -> Path:
     return candidate
 
 
+def _scrub_sensitive_text(text: str) -> str:
+    if not text:
+        return text
+    s = re.sub(r"AIza[0-9A-Za-z_-]{20,}", "[REDACTED_SECRET]", text)
+    s = re.sub(r"sk-[0-9A-Za-z_-]{20,}", "[REDACTED_SECRET]", s)
+    s = re.sub(
+        r"(?i)(GOOGLE_API_KEY|GEMINI_API_KEY|TOKEN|SECRET|PASSWORD)(\s*=\s*)[^\s]+",
+        r"\1\2[REDACTED_SECRET]",
+        s,
+    )
+    s = re.sub(
+        r"(?i)(authorization:\s*bearer\s+)[A-Za-z0-9._~+/-]+=*",
+        r"\1[REDACTED_SECRET]",
+        s,
+    )
+    return s
+
+
 def _write_all(fd: int, data: bytes) -> None:
     view = memoryview(data)
     total = 0
@@ -726,7 +744,7 @@ def export_goose_sqlite_to_transcript_jsonl(
         }
         lines.append(json.dumps(entry, ensure_ascii=False))
 
-    atomic_write_text(dest_jsonl, ("\n".join(lines) + "\n") if lines else "", mode=0o600)
+    atomic_write_text(dest_jsonl, _scrub_sensitive_text(("\n".join(lines) + "\n") if lines else ""), mode=0o600)
     return True
 
 
@@ -1888,12 +1906,12 @@ def _cli_main(argv: List[str]) -> int:
             missing_inputs.append(f"runner_log:{rlog}")
 
         if dfile.is_file() and not dfile.is_symlink():
-            atomic_write_text(sdir / "digest.txt", dfile.read_text(encoding="utf-8", errors="replace"), mode=0o600)
+            atomic_write_text(sdir / "digest.txt", _scrub_sensitive_text(dfile.read_text(encoding="utf-8", errors="replace")), mode=0o600)
         combined = ""
         if rlog.is_file() and not rlog.is_symlink():
-            combined = rlog.read_text(encoding="utf-8", errors="replace")
+            combined = _scrub_sensitive_text(rlog.read_text(encoding="utf-8", errors="replace"))
         if vlog.is_file() and not vlog.is_symlink() and vlog.stat().st_size > 0:
-            combined += "\n--- VERIFIER LOG ---\n" + vlog.read_text(encoding="utf-8", errors="replace")
+            combined += "\n--- VERIFIER LOG ---\n" + _scrub_sensitive_text(vlog.read_text(encoding="utf-8", errors="replace"))
         if combined or rlog.is_file():
             atomic_write_text(sdir / "authoritative.log", combined, mode=0o600)
         clog = sdir / "console.log"
