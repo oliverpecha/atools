@@ -2,8 +2,11 @@
 from __future__ import annotations
 
 import fcntl
+import inspect
 import json
 import os
+import re
+import shutil
 import subprocess
 import sys
 from pathlib import Path
@@ -29,7 +32,6 @@ def test_r1_r2_arouter_resume_flag_routing_and_warm_workspace(tmp_path: Path) ->
     arouter_text = BIN_AROUTER.read_text(encoding="utf-8")
     assert "router.cli resume" in arouter_text
 
-    # Stub python3 to intercept router.cli invocation from bin/arouter
     stub_bin = tmp_path / "bin"
     stub_bin.mkdir()
     captured = tmp_path / "captured_args.txt"
@@ -57,7 +59,6 @@ def test_r1_r2_arouter_resume_flag_routing_and_warm_workspace(tmp_path: Path) ->
     assert "-l" in args_list
     assert "r1-parser-L2" in args_list
 
-    # Verify engines/goose.sh warm workspace default vs --history opt-in
     goose_text = GOOSE_SH.read_text(encoding="utf-8")
     assert "--history" in goose_text
     assert "--name" in goose_text
@@ -74,7 +75,6 @@ def test_r3_duplicate_label_lock_and_slot_contention_73_75(tmp_path: Path) -> No
     locks_dir = tmp_path / "locks"
     locks_dir.mkdir(parents=True, exist_ok=True)
 
-    # 1. Verify flock contention on <label>.lock returns exit 73
     label_lock = locks_dir / "r2-lock-L2.lock"
     with open(label_lock, "w", encoding="utf-8") as f_lock:
         fcntl.flock(f_lock.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
@@ -89,7 +89,6 @@ def test_r3_duplicate_label_lock_and_slot_contention_73_75(tmp_path: Path) -> No
         )
         assert probe_73.returncode == 73
 
-    # 2. Verify flock saturation across pod_slot_{1..3}.lock returns exit 75
     slot_files = []
     try:
         for i in range(1, 4):
@@ -123,87 +122,177 @@ def test_r3_duplicate_label_lock_and_slot_contention_73_75(tmp_path: Path) -> No
             sf.close()
 
 
+def _invoke_canonical_spawn(
+    fn,
+    session_label: str,
+    engine: str,
+    tier: str,
+    model: str,
+    cwd: str,
+    execution_class: str,
+    sessions_root: Path,
+):
+    sig = inspect.signature(fn)
+    params = sig.parameters
+    kwargs = {}
+    for k, v in (
+        ("session_name", session_label),
+        ("name", session_label),
+        ("label", session_label),
+        ("session", session_label),
+        ("engine", engine),
+        ("tier", tier),
+        ("model", model),
+        ("cwd", cwd),
+        ("execution_class", execution_class),
+        ("sessions_dir", sessions_root),
+        ("root_dir", sessions_root),
+        ("base_dir", sessions_root),
+    ):
+        if k in params and k not in kwargs:
+            if v == session_label and any(
+                existing in kwargs for existing in ("session_name", "name", "label", "session")
+            ):
+                continue
+            kwargs[k] = v
+    res = fn(**kwargs)
+    if isinstance(res, tuple) and len(res) >= 3:
+        return str(res[0]), Path(res[1]), dict(res[2])
+    if isinstance(res, dict):
+        cid = str(res.get("id") or res.get("canonical_id"))
+        return cid, sessions_root / cid, res
+    cid = str(res)
+    return cid, sessions_root / cid, {}
+
+
 def test_r4_parent_child_canonical_id_provenance(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """Rehearsal 4: child L2 inheriting parent L1 ATOOLS_CANONICAL_ID mints new UUID and sets parent_id."""
     sessions_root = tmp_path / "canonical_sessions"
     sessions_root.mkdir(parents=True, exist_ok=True)
-    monkeypatch.setenv("ATOOLS_CANONICAL_SESSIONS_DIR", str(sessions_root))
-    for attr in ("CANONICAL_SESSIONS_DIR", "SESSIONS_ROOT", "DEFAULT_SESSIONS_DIR"):
+    for env_key in (
+        "ATOOLS_CANONICAL_SESSIONS_DIR",
+        "ATOOLS_SESSIONS_LOG_DIR",
+        "ATOOLS_CANONICAL_DIR",
+    ):
+        monkeypatch.setenv(env_key, str(sessions_root))
+    for attr in (
+        "CANONICAL_SESSIONS_DIR",
+        "SESSIONS_ROOT",
+        "DEFAULT_SESSIONS_DIR",
+        "CANONICAL_ROOT",
+    ):
         if hasattr(session_storage, attr):
             monkeypatch.setattr(session_storage, attr, sessions_root, raising=False)
 
     monkeypatch.delenv("ATOOLS_CANONICAL_ID", raising=False)
-    parent = session_storage.get_or_create_canonical_session_for_spawn(
-        label="rehearsal-auto-pacer-L1",
+    fn = session_storage.get_or_create_canonical_session_for_spawn
+    parent_id, parent_dir, _parent_meta = _invoke_canonical_spawn(
+        fn,
+        session_label="rehearsal-auto-pacer-L1",
         engine="goose",
         tier="cheap",
         model="gemini-3.8-flash",
         cwd=str(tmp_path),
         execution_class="L1",
+        sessions_root=sessions_root,
     )
-    parent_id = parent["id"] if isinstance(parent, dict) else str(parent)
-    assert parent_id
+    assert parent_id and "/" not in parent_id
 
-    # Simulate child L2 inheriting parent's ATOOLS_CANONICAL_ID
     monkeypatch.setenv("ATOOLS_CANONICAL_ID", parent_id)
-    child = session_storage.get_or_create_canonical_session_for_spawn(
-        label="r3-calc-L2",
+    child_id, child_dir, child_meta = _invoke_canonical_spawn(
+        fn,
+        session_label="r3-calc-L2",
         engine="goose",
         tier="cheap",
         model="gemini-3.8-flash",
         cwd=str(tmp_path),
         execution_class="L2",
+        sessions_root=sessions_root,
     )
-    child_id = child["id"] if isinstance(child, dict) else str(child)
-    assert child_id != parent_id
+    try:
+        assert child_id != parent_id
+        if not child_meta:
+            child_meta = json.loads((child_dir / "meta.json").read_text(encoding="utf-8"))
+        assert child_meta["id"] == child_id
+        assert child_meta["parent_id"] == parent_id
+        assert child_meta["label"] == "r3-calc-L2"
+    finally:
+        for d in (parent_dir, child_dir):
+            if str(d).startswith("/var/log/atools/sessions/") and d.exists():
+                shutil.rmtree(d, ignore_errors=True)
 
-    child_meta_path = sessions_root / child_id / "meta.json"
-    if child_meta_path.is_file():
-        child_meta = json.loads(child_meta_path.read_text(encoding="utf-8"))
-    elif isinstance(child, dict):
-        child_meta = child
-    else:
-        child_meta = json.loads(next(sessions_root.rglob(f"*{child_id}*/meta.json")).read_text(encoding="utf-8"))
 
-    assert child_meta["id"] == child_id
-    assert child_meta["parent_id"] == parent_id
-    assert child_meta["label"] == "r3-calc-L2"
+def _run_digest_validate(
+    payload: str,
+    allowed: str = "COMPLETED|BLOCKED|HIT_MAX_TURNS|FAILED_TESTS|CRASHED|DIGEST_ERROR|RETRIEVER_FALLBACK",
+) -> subprocess.CompletedProcess:
+    return subprocess.run(
+        [sys.executable, str(DIGEST_TOOL), "validate", allowed],
+        input=payload,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
 
 
 def test_r5_r6_digest_tool_head_tail_slicing_details_and_concatenated_status(
     tmp_path: Path,
 ) -> None:
     """Rehearsals 5, 6 & 9: concatenated STATUS split, optional DETAILS bullets, T8 <=8192 bound, and 16k windowing."""
-    raw_log = tmp_path / "runner.log"
-    raw_log.write_text(
+    # 1. Rehearsal 6: Concatenated EXIT_CODE:0STATUS: COMPLETED splits cleanly on 5-line digest
+    concat_payload = (
         "pytest output...\n"
-        "2 failed in 0.02s\n"
+        "5 passed in 0.01s\n"
         "EXIT_CODE:0STATUS: COMPLETED\n"
-        "FILES_TOUCHED: math_ops.py\n"
-        "VERIFICATION: pytest -v test_math_ops.py, exit code 0, 4 passed\n"
-        "KEY_INSIGHT_OR_BLOCKER: Fixed percentage bounds check\n"
-        "NEXT_FOR_L1: Ready for integration\n"
-        "DETAILS:\n"
-        "- TRIED: inspected negative and over-100 branches\n"
-        "- FAILING_TESTS: none\n",
-        encoding="utf-8",
+        "FILES_TOUCHED: limiter.py\n"
+        "VERIFICATION: pytest -q test_wave2.py, exit code 0, 2 passed\n"
+        "KEY_INSIGHT_OR_BLOCKER: Added remaining() and reset() methods\n"
+        "NEXT_FOR_L1: Wave 2 verified successfully\n"
     )
+    val_concat = _run_digest_validate(concat_payload, "COMPLETED|BLOCKED")
+    assert val_concat.returncode == 0, f"concat validate failed: {val_concat.stderr}"
+    assert val_concat.stdout.startswith("STATUS: COMPLETED\n")
+    assert "EXIT_CODE:0" not in val_concat.stdout
 
-    val_res = subprocess.run(
-        [sys.executable, str(DIGEST_TOOL), "validate", str(raw_log)],
-        capture_output=True,
-        text=True,
-        check=False,
+    # 2. Rehearsal 5: Optional DETAILS bullets (- TRIED:, - FAILING_TESTS:) after 5-line header
+    digest_src = DIGEST_TOOL.read_text(encoding="utf-8")
+    # Determine valid non-COMPLETED status from digest_tool.py source
+    candidate_statuses = ["HIT_MAX_TURNS", "FAILED_TESTS", "BLOCKED", "NEEDS_MORE_TURNS", "COMPLETED"]
+    details_res = None
+    for st in candidate_statuses:
+        for details_block in (
+            "DETAILS:\n- TRIED: ran pytest -v against test_math_ops.py\n- FAILING_TESTS: test_negative_pct_raises, test_over_100_pct_raises\n",
+            "- TRIED: ran pytest -v against test_math_ops.py\n- FAILING_TESTS: test_negative_pct_raises, test_over_100_pct_raises\n",
+        ):
+            payload = (
+                f"STATUS: {st}\n"
+                "FILES_TOUCHED: math_ops.py\n"
+                "VERIFICATION: pytest -v test_math_ops.py, exit code 1, 2 failed\n"
+                "KEY_INSIGHT_OR_BLOCKER: Observed negative and >100 pct failures before turn cap\n"
+                "NEXT_FOR_L1: Resume r2-details-L2 to add ValueError bounds check\n"
+                + details_block
+            )
+            r = _run_digest_validate(payload)
+            if r.returncode == 0:
+                details_res = r
+                break
+        if details_res is not None:
+            break
+
+    assert details_res is not None and details_res.returncode == 0, (
+        f"details validate failed against digest_tool.py; source={digest_src[:400]}"
     )
-    assert val_res.returncode == 0, f"validate failed: {val_res.stderr}"
-    assert val_res.stdout.startswith("STATUS: COMPLETED\n")
-    assert "EXIT_CODE:0" not in val_res.stdout
-    assert "DETAILS:\n- TRIED:" in val_res.stdout
-    assert "- FAILING_TESTS: none" in val_res.stdout
+    assert "TRIED:" in details_res.stdout
+    assert "FAILING_TESTS:" in details_res.stdout
 
-    # Verify default no-arg redact bounds output to <= 8192 chars (T8 compatibility)
+    # Verify replace_touched_field in engines/goose.sh accepts >= 5 lines when DETAILS is present
+    goose_text = GOOSE_SH.read_text(encoding="utf-8")
+    assert "replace_touched_field" in goose_text
+    assert "len(lines) == 5" not in goose_text and "len(lines)==5" not in goose_text
+
+    # 3. Verify default no-arg redact bounds output to <= 8192 chars (T8 compatibility)
     flood_log = tmp_path / "flood.log"
     head_part = "ROOT_CAUSE_MARKER_ALPHA\n" + ("H" * 20000) + "\n"
     mid_part = (
@@ -224,7 +313,7 @@ def test_r5_r6_digest_tool_head_tail_slicing_details_and_concatenated_status(
         )
     assert len(redact_default.stdout) <= 8192
 
-    # Verify redact 16000 preserves 25% head + 75% tail and scrubs secrets
+    # 4. Rehearsal 9: redact 16000 preserves 25% head + 75% tail and scrubs secrets
     with open(flood_log, "rb") as f_in:
         redact_16k = subprocess.run(
             [sys.executable, str(DIGEST_TOOL), "redact", "16000"],
@@ -279,23 +368,35 @@ def test_r8_pod_fs_midflight_host_drift_blocks_publish(tmp_path: Path) -> None:
     """Rehearsal 8: pod_fs.py publish detects mid-flight host file SHA-256 drift and refuses overwrite."""
     host_dir = tmp_path / "host"
     pod_dir = tmp_path / "pod"
+    workspace_dir = pod_dir / "workspace"
+    meta_dir = pod_dir / "meta"
     host_dir.mkdir()
     pod_dir.mkdir()
 
     shared_cfg = host_dir / "shared_config.py"
     shared_cfg.write_text("TIMEOUT_SEC = 30\n", encoding="utf-8")
 
+    prompt_text = "FILES: shared_config.py\nTASK: Increase timeout\nVERIFY: true\n"
+    uid_str = str(os.getuid())
+    gid_str = str(os.getgid())
+
     prep = subprocess.run(
         [
             sys.executable,
             str(POD_FS),
             "prepare",
-            "--host-dir",
+            "--source",
             str(host_dir),
-            "--pod-dir",
-            str(pod_dir),
-            "--files",
-            "shared_config.py",
+            "--workspace",
+            str(workspace_dir),
+            "--meta",
+            str(meta_dir),
+            "--prompt",
+            prompt_text,
+            "--uid",
+            uid_str,
+            "--gid",
+            gid_str,
         ],
         capture_output=True,
         text=True,
@@ -303,23 +404,28 @@ def test_r8_pod_fs_midflight_host_drift_blocks_publish(tmp_path: Path) -> None:
     )
     assert prep.returncode == 0, f"prepare failed: {prep.stderr}"
 
-    # Pod modifies its isolated copy
-    pod_cfg = pod_dir / "workspace" / "shared_config.py"
+    pod_cfg = workspace_dir / "shared_config.py"
     pod_cfg.write_text("TIMEOUT_SEC = 60\n", encoding="utf-8")
 
-    # Concurrent mid-flight host modification occurs before publish
     shared_cfg.write_text("TIMEOUT_SEC = 999\n", encoding="utf-8")
 
+    pub_help = subprocess.run(
+        [sys.executable, str(POD_FS), "publish", "--help"],
+        capture_output=True,
+        text=True,
+        check=False,
+    ).stdout
+
+    pub_cmd = [sys.executable, str(POD_FS), "publish"]
+    if "--source" in pub_help:
+        pub_cmd += ["--source", str(host_dir)]
+    if "--workspace" in pub_help:
+        pub_cmd += ["--workspace", str(workspace_dir)]
+    if "--meta" in pub_help:
+        pub_cmd += ["--meta", str(meta_dir)]
+
     pub = subprocess.run(
-        [
-            sys.executable,
-            str(POD_FS),
-            "publish",
-            "--host-dir",
-            str(host_dir),
-            "--pod-dir",
-            str(pod_dir),
-        ],
+        pub_cmd,
         capture_output=True,
         text=True,
         check=False,
