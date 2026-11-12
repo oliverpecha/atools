@@ -5,7 +5,6 @@ import fcntl
 import inspect
 import json
 import os
-import re
 import shutil
 import subprocess
 import sys
@@ -35,9 +34,16 @@ def test_r1_r2_arouter_resume_flag_routing_and_warm_workspace(tmp_path: Path) ->
     stub_bin = tmp_path / "bin"
     stub_bin.mkdir()
     captured = tmp_path / "captured_args.txt"
+    real_py = sys.executable
     py_stub = stub_bin / "python3"
     py_stub.write_text(
-        f"#!/usr/bin/env bash\nprintf '%s\\n' \"$@\" > {captured}\nexit 0\n",
+        f'''#!/usr/bin/env bash
+if [[ "$*" == *"router.cli resume"* ]]; then
+    printf '%s\n' "$@" > "{captured}"
+    exit 0
+fi
+exec "{real_py}" "$@"
+''',
         encoding="utf-8",
     )
     py_stub.chmod(0o755)
@@ -257,37 +263,22 @@ def test_r5_r6_digest_tool_head_tail_slicing_details_and_concatenated_status(
     assert "EXIT_CODE:0" not in val_concat.stdout
 
     # 2. Rehearsal 5: Optional DETAILS bullets (- TRIED:, - FAILING_TESTS:) after 5-line header
-    digest_src = DIGEST_TOOL.read_text(encoding="utf-8")
-    # Determine valid non-COMPLETED status from digest_tool.py source
-    candidate_statuses = ["HIT_MAX_TURNS", "FAILED_TESTS", "BLOCKED", "NEEDS_MORE_TURNS", "COMPLETED"]
-    details_res = None
-    for st in candidate_statuses:
-        for details_block in (
-            "DETAILS:\n- TRIED: ran pytest -v against test_math_ops.py\n- FAILING_TESTS: test_negative_pct_raises, test_over_100_pct_raises\n",
-            "- TRIED: ran pytest -v against test_math_ops.py\n- FAILING_TESTS: test_negative_pct_raises, test_over_100_pct_raises\n",
-        ):
-            payload = (
-                f"STATUS: {st}\n"
-                "FILES_TOUCHED: math_ops.py\n"
-                "VERIFICATION: pytest -v test_math_ops.py, exit code 1, 2 failed\n"
-                "KEY_INSIGHT_OR_BLOCKER: Observed negative and >100 pct failures before turn cap\n"
-                "NEXT_FOR_L1: Resume r2-details-L2 to add ValueError bounds check\n"
-                + details_block
-            )
-            r = _run_digest_validate(payload)
-            if r.returncode == 0:
-                details_res = r
-                break
-        if details_res is not None:
-            break
-
-    assert details_res is not None and details_res.returncode == 0, (
-        f"details validate failed against digest_tool.py; source={digest_src[:400]}"
+    details_payload = (
+        "STATUS: HIT_MAX_TURNS\n"
+        "FILES_TOUCHED: math_ops.py\n"
+        "VERIFICATION: pytest -v test_math_ops.py, exit code 1, 2 failed\n"
+        "KEY_INSIGHT_OR_BLOCKER: Observed negative and >100 pct failures before turn cap\n"
+        "NEXT_FOR_L1: Resume r2-details-L2 to add ValueError bounds check\n"
+        "DETAILS:\n"
+        "- TRIED: ran pytest -v against test_math_ops.py\n"
+        "- FAILING_TESTS: test_negative_pct_raises, test_over_100_pct_raises\n"
     )
-    assert "TRIED:" in details_res.stdout
-    assert "FAILING_TESTS:" in details_res.stdout
+    details_res = _run_digest_validate(details_payload)
+    assert details_res.returncode == 0, f"details validate failed: {details_res.stderr}"
+    assert "DETAILS:\n- TRIED:" in details_res.stdout
+    assert "- FAILING_TESTS: test_negative_pct_raises" in details_res.stdout
 
-    # Verify replace_touched_field in engines/goose.sh accepts >= 5 lines when DETAILS is present
+    # Verify replace_touched_field in engines/goose.sh does not reject >= 5 lines when DETAILS is present
     goose_text = GOOSE_SH.read_text(encoding="utf-8")
     assert "replace_touched_field" in goose_text
     assert "len(lines) == 5" not in goose_text and "len(lines)==5" not in goose_text
