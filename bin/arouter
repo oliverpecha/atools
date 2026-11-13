@@ -287,8 +287,11 @@ case "${FILTERED_ARGS[0]:-}" in
         ;;
 esac
 
-# Resolve tier model via router.config (engine-scoped)
-MODEL=$(python3 -m router.config resolve "$TARGET" "$ENGINE" 2>/dev/null || echo "$TARGET")
+# Resolve tier model via router.config (engine-scoped; fail fast if tier is unsupported for engine)
+if ! MODEL=$(python3 -m router.config resolve "$TARGET" "$ENGINE" 2>&1); then
+    echo "🚨 [ERROR] $MODEL" >&2
+    exit 2
+fi
 
 PIPED_INPUT=""
 if [[ ! -t 0 ]]; then

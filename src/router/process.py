@@ -1418,8 +1418,22 @@ def tail_logs(session_name: str, follow: bool = False) -> int:
             return 0
     else:
         try:
-            with open(log_path, "r", errors="replace") as f:
-                shutil.copyfileobj(f, sys.stdout)
+            def _emit_filtered(fp: Path) -> None:
+                prev_was_interrupt_spinner = False
+                with open(fp, "r", errors="replace") as f:
+                    for line in f:
+                        is_spinner = "(Ctrl+C to interrupt)" in line
+                        if is_spinner and prev_was_interrupt_spinner:
+                            continue
+                        prev_was_interrupt_spinner = is_spinner
+                        sys.stdout.write(line)
+
+            _emit_filtered(log_path)
+            auth_log = log_path.parent / "authoritative.log"
+            if auth_log.is_file() and auth_log.stat().st_size > 0:
+                sys.stdout.write("\n--- L2 AUTHORITATIVE POD LOG ---\n")
+                _emit_filtered(auth_log)
+            sys.stdout.flush()
             return 0
         except Exception as e:
             sys.stderr.write(f"🚨 [ERROR] Could not read log file: {e}\n")

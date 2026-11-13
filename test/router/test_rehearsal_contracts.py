@@ -482,5 +482,16 @@ def test_r10_cli_log_typo_guard_and_config_defaults(tmp_path: Path) -> None:
     # 3. Verify Pacer Rule 9 and Runner Rule 3 anti-bloat instructions exist
     pacer_txt = (REPO_ROOT / "engines" / "recipes" / "pacer.yaml").read_text(encoding="utf-8")
     runner_txt = (REPO_ROOT / "engines" / "recipes" / "runner.yaml").read_text(encoding="utf-8")
-    assert "9. RECONNAISSANCE VS DEEP WORK & NO CLI PROBING:" in pacer_txt
+    assert "9. RECONNAISSANCE VS DEEP WORK" in pacer_txt
     assert "ZERO POST-PASS CHURN:" in runner_txt
+
+    # 4. 'arouter -e goose auto' must fail fast with exit 2 because goose has no 'auto' tier
+    res_auto = subprocess.run(
+        ["bash", str(BIN_AROUTER), "-e", "goose", "auto", "test prompt"],
+        env=env,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert res_auto.returncode == 2
+    assert "does not support tier 'auto'" in res_auto.stderr

@@ -78,10 +78,16 @@ def save_tier_config(tier_cfg: Dict[str, str], engine: Optional[str] = None) -> 
     save_config(cfg)
 
 
+def supports_auto_tier(engine: str) -> bool:
+    return "auto" in DEFAULT_ENGINES.get(engine, {}) or engine == "cursor"
+
+
 def resolve_tier_model(tier: str, engine: str = "cursor") -> str:
     cfg = load_config()
     engines = cfg.get("engines", {})
     eng_cfg = engines.get(engine) or DEFAULT_ENGINES.get(engine, {})
+    if tier == "auto" and not supports_auto_tier(engine) and "auto" not in eng_cfg:
+        raise ValueError(f"Engine '{engine}' does not support tier 'auto'. Choose cheap, balanced, or smart.")
     if tier in eng_cfg:
         return str(eng_cfg[tier])
     return str(DEFAULT_ENGINES.get(engine, {}).get(tier, tier))
@@ -127,9 +133,22 @@ def configure_interactive(engine: Optional[str] = None) -> None:
                 curr_eng = val_eng
             cfg["default_engine"] = curr_eng
 
-            val_tier = input(f"👉 Default tier (auto/cheap/balanced/smart) [{curr_tier}]: ").strip().lower()
-            if val_tier in TIER_MAP:
-                curr_tier = TIER_MAP[val_tier]
+            allow_auto = supports_auto_tier(curr_eng)
+            tier_opts = "auto/cheap/balanced/smart" if allow_auto else "cheap/balanced/smart"
+            if not allow_auto and curr_tier == "auto":
+                curr_tier = "smart"
+            while True:
+                val_tier = input(f"👉 Default tier ({tier_opts}) [{curr_tier}]: ").strip().lower()
+                if not val_tier:
+                    break
+                mapped = TIER_MAP.get(val_tier)
+                if mapped == "auto" and not allow_auto:
+                    print(f"⚠️  Engine '{curr_eng}' does not support 'auto' tier. Choose cheap, balanced, or smart.")
+                    continue
+                if mapped:
+                    curr_tier = mapped
+                    break
+                print(f"⚠️  Invalid tier '{val_tier}'. Choose from: {tier_opts}")
             cfg["default_tier"] = curr_tier
 
             val_turns = input(f"👉 Default max turns (1..100) [{curr_turns}]: ").strip()
@@ -174,7 +193,11 @@ if __name__ == "__main__":
     if args and args[0] == "resolve":
         t = args[1] if len(args) > 1 else "cheap"
         e = args[2] if len(args) > 2 else "cursor"
-        print(resolve_tier_model(t, e))
+        try:
+            print(resolve_tier_model(t, e))
+        except ValueError as exc:
+            sys.stderr.write(f"{exc}\n")
+            sys.exit(2)
     elif args and args[0] == "defaults":
         d = resolve_runtime_defaults()
         print(f"{d['default_engine']}|{d['default_tier']}|{d['default_turns']}|{d['default_timeout']}")

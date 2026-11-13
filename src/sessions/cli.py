@@ -1,3 +1,4 @@
+from sessions.storage import AmbiguousSessionError
 
 def _delete_goose_session_records(target_id: str) -> bool:
     """Deletes a Goose session from SQLite across known user locations."""
