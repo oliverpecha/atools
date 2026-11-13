@@ -586,6 +586,8 @@ def _telegram_creds(cfg: Dict[str, Any]) -> tuple[str, str]:
 def _configured(cfg: Optional[Dict[str, Any]] = None) -> bool:
     if os.environ.get("ATOOLS_NOTIFY_DISABLE") == "1":
         return False
+    if os.environ.get("ATOOLS_NOTIFY_DISABLE") == "1":
+        return False
     if cfg is None:
         cfg = _load_notify_cfg()
     if (cfg.get("url") or "").strip():
@@ -2209,6 +2211,8 @@ def announce_session_started(
     """Create the Forum Topic and post the VPS launch prompt as soon as arouter spawns."""
     if os.environ.get("ATOOLS_NOTIFY_DISABLE") == "1":
         return False
+    if os.environ.get("ATOOLS_NOTIFY_DISABLE") == "1":
+        return False
     if not session_name or session_name in ("arouter-fleet", "notify-test", "fleet"):
         return False
     if not telegram_transmit_allowed(session_name):
@@ -3379,6 +3383,8 @@ def markdown_to_telegram_html(text: str) -> str:
 def send_push(title: str, message: str, extra: Optional[Dict[str, str]] = None) -> bool:
     if os.environ.get("ATOOLS_NOTIFY_DISABLE") == "1":
         return False
+    if os.environ.get("ATOOLS_NOTIFY_DISABLE") == "1":
+        return False
     cfg = _load_notify_cfg()
     url = (cfg.get("url") or "").strip()
     if not url:
@@ -3410,6 +3416,8 @@ def send_push(title: str, message: str, extra: Optional[Dict[str, str]] = None) 
 
 
 def send_bark(title: str, message: str, extra: Optional[Dict[str, Any]] = None) -> bool:
+    if os.environ.get("ATOOLS_NOTIFY_DISABLE") == "1":
+        return False
     if os.environ.get("ATOOLS_NOTIFY_DISABLE") == "1":
         return False
     cfg = _load_notify_cfg()
@@ -3446,6 +3454,8 @@ def send_telegram(
     text: str,
     extra: Optional[Dict[str, Any]] = None,
 ) -> bool:
+    if os.environ.get("ATOOLS_NOTIFY_DISABLE") == "1":
+        return False
     if os.environ.get("ATOOLS_NOTIFY_DISABLE") == "1":
         return False
     cfg = _load_notify_cfg()
@@ -3703,6 +3713,8 @@ def notify_turn_ready(session_name: str, telemetry: Dict[str, Any]) -> bool:
 
 def notify_session_finished(session_name: str, exit_code: Optional[int] = None) -> bool:
     """Idempotent: one push per session after the runner writes .exit. Message first, status footer after."""
+    if os.environ.get("ATOOLS_NOTIFY_DISABLE") == "1":
+        return False
     if os.environ.get("ATOOLS_NOTIFY_DISABLE") == "1":
         return False
     if is_session_killed(session_name):
