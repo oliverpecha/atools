@@ -1330,16 +1330,37 @@ def _append_topic_ledger(
     meta_path = ""
     router_cfg_snapshot: Dict[str, Any] = {}
     try:
-        from router.process import _find_canonical_dirs_by_label, load_session_metadata
+        from router.process import load_session_metadata
         meta = load_session_metadata(session_name) if session_name else {}
         if not isinstance(meta, dict):
             meta = {}
-        cdirs = _find_canonical_dirs_by_label(session_name) if session_name else []
+        sroot = _session_meta_dir()
+        cdirs = [d for d in sroot.iterdir() if d.is_dir() and (d.name == session_name or d.name.startswith(session_name + "-"))] if sroot.is_dir() and session_name else []
+        if not cdirs and session_name:
+            try:
+                from router.process import _find_canonical_dirs_by_label
+                cdirs = [d for d in _find_canonical_dirs_by_label(session_name) if d.is_dir()]
+            except Exception:
+                pass
         if cdirs:
+            cdirs.sort(key=lambda x: x.stat().st_mtime)
             canonical_id = cdirs[-1].name
-            meta_path = str(cdirs[-1] / "meta.json")
+            mfile = cdirs[-1] / "meta.json"
+            meta_path = str(mfile)
+            if not meta and mfile.is_file():
+                try:
+                    loaded = json.loads(mfile.read_text(encoding="utf-8"))
+                    if isinstance(loaded, dict):
+                        meta = loaded
+                except Exception:
+                    pass
         full_id = str(meta.get("id") or meta.get("chat_id") or meta.get("goose_session_id") or canonical_id or "")
-        sha = str(meta.get("sha") or (full_id[:8] if full_id else ""))
+        if not meta_path and full_id and (sroot / full_id / "meta.json").is_file():
+            meta_path = str(sroot / full_id / "meta.json")
+            if not canonical_id:
+                canonical_id = full_id
+        suffix_sha = canonical_id[len(session_name) + 1:] if (canonical_id and session_name and canonical_id.startswith(session_name + "-")) else ""
+        sha = str(meta.get("sha") or suffix_sha or (full_id[:8] if full_id else ""))
         from router.config import load_tier_config
         tcfg = load_tier_config()
         router_cfg_snapshot = {
@@ -1385,19 +1406,29 @@ def cross_check_ledger_sessions(chat_id: Optional[str] = None) -> List[Dict[str,
     reg_topics = (load_topics_registry().get("topics") or {})
     live_tmux: Set[str] = set()
     try:
-        from router.process import list_active_tmux_sessions, _find_canonical_dirs_by_label
+        from router.process import list_active_tmux_sessions
         live_tmux = set(list_active_tmux_sessions())
     except Exception:
-        _find_canonical_dirs_by_label = lambda _s: []
+        pass
 
+    sroot = _session_meta_dir()
     report: List[Dict[str, Any]] = []
     for tid, rec in sorted(unclosed.items()):
         sess = str(rec.get("session") or "")
         cid = str(rec.get("canonical_id") or "")
-        cdirs = _find_canonical_dirs_by_label(sess) if sess else []
-        if not cid and cdirs:
-            cid = cdirs[-1].name
-        has_meta = bool(cdirs and (cdirs[-1] / "meta.json").is_file())
+        cdirs = [d for d in sroot.iterdir() if d.is_dir() and (d.name == sess or d.name.startswith(sess + "-") or (cid and d.name == cid))] if sroot.is_dir() and (sess or cid) else []
+        if not cdirs and sess:
+            try:
+                from router.process import _find_canonical_dirs_by_label
+                cdirs = [d for d in _find_canonical_dirs_by_label(sess) if d.is_dir()]
+            except Exception:
+                pass
+        if cdirs:
+            cdirs.sort(key=lambda x: x.stat().st_mtime)
+            if not cid:
+                cid = cdirs[-1].name
+        mpath_str = str(rec.get("meta_path") or "")
+        has_meta = bool((cdirs and (cdirs[-1] / "meta.json").is_file()) or (cid and (sroot / cid / "meta.json").is_file()) or (mpath_str and Path(mpath_str).is_file()))
         in_reg = sess in reg_topics
         is_live = sess in live_tmux
         status = "BOUND_LIVE" if is_live else ("BOUND_EXITED" if (has_meta or in_reg) else "ORPHANED_NO_SESSION")

@@ -3052,6 +3052,20 @@ def test_permanent_topic_ledger_tracks_create_and_delete(isolate_env, monkeypatc
     monkeypatch.setenv("ATOOLS_TG_BOT_TOKEN", "tok123")
     monkeypatch.setenv("ATOOLS_TG_CHAT_ID", "-100999999")
 
+    # Seed a canonical session directory with meta.json to verify ledger pointer resolution
+    canon_dir = notify._session_meta_dir() / "ledger-sess-L1-deadbeef"
+    canon_dir.mkdir(parents=True, exist_ok=True)
+    meta_file = canon_dir / "meta.json"
+    meta_file.write_text(json.dumps({
+        "session_name": "ledger-sess-L1",
+        "id": "deadbeef12345678",
+        "sha": "deadbeef",
+        "engine": "cursor",
+        "tier": "cheap",
+        "model": "gpt-5-mini",
+        "watchdog_timeout": "20m",
+    }), encoding="utf-8")
+
     def fake_post(url: str, body: bytes, headers, timeout: float = 8.0) -> bytes:
         if "createForumTopic" in url:
             return b'{"ok":true,"result":{"message_thread_id":9876}}'
@@ -3064,10 +3078,38 @@ def test_permanent_topic_ledger_tracks_create_and_delete(isolate_env, monkeypatc
     assert tid == 9876
     unclosed = notify.load_unclosed_ledger_topics(chat_id="-100999999")
     assert 9876 in unclosed
-    assert unclosed[9876]["session"] == "ledger-sess-L1"
+    rec = unclosed[9876]
+    assert rec["session"] == "ledger-sess-L1"
+    assert rec["canonical_id"] == "ledger-sess-L1-deadbeef"
+    assert rec["sha"] == "deadbeef"
+    assert rec["full_id"] == "deadbeef12345678"
+    assert rec["meta_path"] == str(meta_file)
+    assert rec["session_dir"] == str(notify._session_meta_dir())
+    assert rec["router_config"]["engine"] == "cursor"
+    assert rec["router_config"]["tier"] == "cheap"
+    assert rec["router_config"]["model"] == "gpt-5-mini"
+
+    # Cross-check ledger against canonical session directory
+    xrows = notify.cross_check_ledger_sessions(chat_id="-100999999")
+    assert len(xrows) == 1
+    assert xrows[0]["thread_id"] == 9876
+    assert xrows[0]["canonical_id"] == "ledger-sess-L1-deadbeef"
+    assert xrows[0]["sha"] == "deadbeef"
+    assert xrows[0]["has_canonical_meta"] is True
+    assert xrows[0]["status"] == "BOUND_EXITED"
 
     assert notify.delete_forum_topic("ledger-sess-L1") is True
     assert notify.load_unclosed_ledger_topics(chat_id="-100999999") == {}
+
+    # Verify raw append-only JSONL ledger contains both created and deleted records with pointers
+    raw_lines = [json.loads(line) for line in ledger_path.read_text(encoding="utf-8").splitlines() if line.strip()]
+    assert [r["event"] for r in raw_lines] == ["created", "deleted"]
+    for r in raw_lines:
+        assert r["thread_id"] == 9876
+        assert r["session"] == "ledger-sess-L1"
+        assert r["canonical_id"] == "ledger-sess-L1-deadbeef"
+        assert r["sha"] == "deadbeef"
+        assert r["meta_path"] == str(meta_file)
 
 
 def test_pytest_blocks_live_telegram_api_calls_by_default(isolate_env, monkeypatch):
@@ -3128,3 +3170,144 @@ def test_slash_clear_and_delete_all_topics_commands(isolate_env, monkeypatch):
     assert res_del == "delete_all_topics: 2"
     assert sorted(deleted_topics) == [501, 502]
     assert notify.load_unclosed_ledger_topics(chat_id="-100999999") == {}
+
+
+def test_purge_unclosed_ledger_marks_invalid_and_honors_keep(isolate_env, monkeypatch):
+    import urllib.error
+    notify = need("router.notify")
+    ledger_path = isolate_env["tmp"] / "telegram_topics_ledger.jsonl"
+    monkeypatch.setenv("ATOOLS_TOPIC_LEDGER_PATH", str(ledger_path))
+    monkeypatch.setenv("ATOOLS_TG_BOT_TOKEN", "tok123")
+    monkeypatch.setenv("ATOOLS_TG_CHAT_ID", "-100999999")
+    monkeypatch.setattr(notify.time, "sleep", lambda _s: None)
+
+    next_tid = [600]
+
+    def fake_post(url: str, body: bytes, headers, timeout: float = 8.0) -> bytes:
+        payload = json.loads(body.decode("utf-8")) if body else {}
+        if "createForumTopic" in url:
+            next_tid[0] += 1
+            return json.dumps({"ok": True, "result": {"message_thread_id": next_tid[0]}}).encode("utf-8")
+        if "deleteForumTopic" in url:
+            tid = int(payload["message_thread_id"])
+            if tid == 602:
+                raise urllib.error.URLError("Bad Request: TOPIC_ID_INVALID")
+            return b'{"ok":true,"result":true}'
+        return b'{"ok":true,"result":{"message_id":1}}'
+
+    monkeypatch.setattr(notify, "_post", fake_post)
+    assert notify.get_or_create_forum_topic("keep-sess-L1") == 601
+    assert notify.get_or_create_forum_topic("stale-gone-L1") == 602
+    assert notify.get_or_create_forum_topic("purge-me-L1") == 603
+
+    purged = notify.purge_unclosed_ledger_topics(keep_sessions={"keep-sess-L1"}, pace_seconds=0.0)
+    assert purged == [603]
+
+    # 603 was deleted, 602 was marked invalid (already_gone), only 601 remains unclosed
+    unclosed = notify.load_unclosed_ledger_topics(chat_id="-100999999")
+    assert list(unclosed.keys()) == [601]
+    assert unclosed[601]["session"] == "keep-sess-L1"
+
+    events = [(r["thread_id"], r["event"], r.get("reason", "")) for r in (json.loads(l) for l in ledger_path.read_text(encoding="utf-8").splitlines() if l.strip())]
+    assert (602, "invalid", "already_gone") in events
+    assert (603, "deleted", "ledger_purge") in events
+
+
+def test_cli_fleet_ledger_clear_and_delete_all_topics(isolate_env, monkeypatch, capsys):
+    notify = need("router.notify")
+    cli = need("router.cli")
+    ledger_path = isolate_env["tmp"] / "telegram_topics_ledger.jsonl"
+    monkeypatch.setenv("ATOOLS_TOPIC_LEDGER_PATH", str(ledger_path))
+    monkeypatch.setenv("ATOOLS_TG_BOT_TOKEN", "tok123")
+    monkeypatch.setenv("ATOOLS_TG_CHAT_ID", "-100999999")
+    monkeypatch.setattr(notify.time, "sleep", lambda _s: None)
+
+    deleted_topics = []
+    deleted_msgs = []
+
+    def fake_post(url: str, body: bytes, headers, timeout: float = 8.0) -> bytes:
+        payload = json.loads(body.decode("utf-8")) if body else {}
+        if "createForumTopic" in url:
+            return b'{"ok":true,"result":{"message_thread_id":777}}'
+        if "deleteForumTopic" in url:
+            deleted_topics.append(int(payload["message_thread_id"]))
+            return b'{"ok":true,"result":true}'
+        if "deleteMessage" in url:
+            msg_ids = payload.get("message_ids") or ([payload["message_id"]] if "message_id" in payload else [])
+            deleted_msgs.extend(int(x) for x in msg_ids)
+            return b'{"ok":true,"result":true}'
+        return b'{"ok":true,"result":{"message_id":1}}'
+
+    monkeypatch.setattr(notify, "_post", fake_post)
+    assert notify.get_or_create_forum_topic("cli-sess-L1") == 777
+
+    def run_cli(*args):
+        monkeypatch.setattr(sys, "argv", ["arouter", *args])
+        try:
+            rc = cli.main()
+            return 0 if rc is None else int(rc)
+        except SystemExit as exc:
+            return int(exc.code or 0)
+
+    # 1. arouter fleet ledger
+    assert run_cli("fleet", "ledger") == 0
+    out_ledger = capsys.readouterr().out
+    assert "cli-sess-L1" in out_ledger and "777" in out_ledger
+
+    # 2. arouter fleet clear
+    notify.remember_topic_message("arouter-fleet", 888, thread_id=0)
+    assert run_cli("fleet", "clear") == 0
+    assert 888 in deleted_msgs
+
+    # 3. arouter fleet delete-all-topics
+    assert run_cli("fleet", "delete-all-topics") == 0
+    assert 777 in deleted_topics
+    assert notify.load_unclosed_ledger_topics(chat_id="-100999999") == {}
+
+
+def test_watch_turns_notifies_live_engine_rate_limit_error(isolate_env, monkeypatch):
+    tgd = need("router.tg_daemon")
+    pane_sample = (
+        "__( O)>  new session · google gemini-3.8-flash\n"
+        "Cost: $0.0000 USD (0 tokens: in 0, out 0)\n"
+        "> Reply with the single word READY and nothing else.\n"
+        "✓ extensions ready\n\n"
+        "error: Ran into this error: Rate limit exceeded: Your project has exceeded its monthly spending cap. "
+        "Please go to AI Studio at https://ai.studio/spend to manage your project spend cap.\n\n"
+        "Please retry if you think this is a transient or recoverable error.\n\n"
+        "  ⏱ 8.69s\n"
+        "  ╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌ 0% 0/1.0M\n"
+        "Cost: $0.0000 USD (0 tokens: in 0, out 0)\n"
+        "> \n"
+    )
+    extracted = tgd.extract_pane_error(pane_sample, prompt="Reply with the single word READY and nothing else.")
+    assert "⚠️ **Engine / API Error**" in extracted
+    assert "Rate limit exceeded" in extracted
+    assert "monthly spending cap" in extracted
+
+    sent = []
+    monkeypatch.setattr(tgd, "get_running_sessions", lambda: [{
+        "session": "err-sess-L1",
+        "prompt": "Reply with the single word READY and nothing else.",
+        "engine": "goose",
+    }])
+    monkeypatch.setattr(tgd, "capture_pane", lambda _s: pane_sample)
+    monkeypatch.setattr(tgd, "_get_telemetry", lambda _s: {
+        "engine": "goose",
+        "tier": "cheap",
+        "model": "gemini-3.8-flash",
+        "sha": "a654567a",
+        "user_turns": 1,
+        "last_role": "user",
+        "last_user_msg": "Reply with the single word READY and nothing else.",
+        "last_msg": "",
+        "turn_bubbles": [],
+    })
+    monkeypatch.setattr(tgd, "_notify_turn", lambda s, tel: (sent.append((s, dict(tel))) or True))
+
+    state = {}
+    tgd.watch_turns_once(now=100.0, idle_grace=2.5, state=state)
+    out = tgd.watch_turns_once(now=103.5, idle_grace=2.5, state=state)
+    assert out == ["err-sess-L1"]
+    assert len(sent) == 1
+    assert "Rate limit exceeded" in sent[0][1]["last_msg"]

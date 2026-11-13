@@ -1505,6 +1505,7 @@ exec bash {shlex.quote(str(runner_path))}
     cmd_parts = [engine_script] + dispatch_args
     cmd_str = " ".join(shlex.quote(arg) for arg in cmd_parts)
 
+    suppress_banner = "1" if os.environ.get("ATOOLS_SUPPRESS_RUNNER_BANNER") == "1" else "0"
     telemetry_msg = (
         f"ℹ️  [arouter] Engine: {engine} | Model: {model} (tier: {tier}) | Watchdog: {watchdog_timeout} (kill grace: {kill_grace})"
         if watchdog_timeout not in ("0", "off")
@@ -1543,6 +1544,7 @@ execute_work() {{
             rm -f {shlex.quote(str(preview_path) + ".printing")}
         }}
     fi
+    export ATOOLS_SUPPRESS_RUNNER_BANNER="${{ATOOLS_SUPPRESS_RUNNER_BANNER:-{suppress_banner}}}"
     if [[ "${{ATOOLS_SUPPRESS_RUNNER_BANNER:-0}}" != "1" ]]; then
         echo >&2 {shlex.quote(telemetry_msg)}
     fi

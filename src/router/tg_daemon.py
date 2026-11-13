@@ -400,6 +400,60 @@ def pane_looks_idle_at_followup(pane_text: str) -> bool:
     return False
 
 
+_PANE_ERROR_LINE_RE = re.compile(
+    r"(?i)^(?:"
+    r"error:\s+ran into this error:.*"
+    r"|error:\s+.*(?:rate limit|spending cap|quota|unauthorized|forbidden|api|timeout|overloaded|connection|failed).*"
+    r"|🚨\s*\[(?:ERROR|TIMEOUT)\].*"
+    r"|.*(?:Rate limit exceeded|exceeded its monthly spending cap|Quota exceeded|InsufficientQuota|AuthenticationError|PermissionDenied).*"
+    r")$"
+)
+
+
+def extract_pane_error(pane_text: str, prompt: str = "") -> str:
+    """Extract engine/API/rate-limit error block from an idle pane after the latest user prompt."""
+    if not pane_text:
+        return ""
+    scoped = _pane_since_prompt(pane_text, prompt) if prompt else pane_text
+    lines = [ln.rstrip() for ln in scoped.splitlines()]
+    err_lines: List[str] = []
+    capturing = False
+    for ln in lines:
+        s = ln.strip()
+        low = s.lower()
+        if not s:
+            if capturing and err_lines and err_lines[-1] != "":
+                err_lines.append("")
+            continue
+        if (
+            s.startswith(">")
+            or s.startswith("❯")
+            or s.startswith("→")
+            or s.startswith("⏱")
+            or low.startswith("cost:")
+            or bool(re.match(r"^[━╌─]+\s+\d+%", s))
+            or "(ctrl+c to interrupt)" in low
+        ):
+            if capturing:
+                break
+            continue
+        if _PANE_ERROR_LINE_RE.match(s):
+            capturing = True
+            err_lines.append(s)
+            continue
+        if capturing:
+            if s.startswith("Please retry if you think"):
+                err_lines.append(s)
+                break
+            err_lines.append(s)
+    while err_lines and err_lines[-1] == "":
+        err_lines.pop()
+    if not err_lines:
+        return ""
+    body = "\n".join(err_lines).strip()
+    return f"⚠️ **Engine / API Error**\n\n{body}"
+
+
 def extract_pane_answer(pane_text: str, prompt: str = "", extra_stops: Optional[List[str]] = None) -> str:
     if not pane_text:
         return ""
@@ -1383,12 +1437,22 @@ def watch_turns_once(
             _busy_tick(session, sess_state, telemetry, pane_txt, user_prompt, ts)
             continue
 
+        # Detect live CLI/API errors (e.g. rate limits / spending caps) when pane drops back to idle prompt
+        pane_err = extract_pane_error(pane_txt, prompt=user_prompt) if pane_idle else ""
+        if pane_err and (last_role != "assistant" or not str(telemetry.get("last_msg") or "").strip()):
+            last_role = "assistant"
+            telemetry["last_role"] = "assistant"
+            telemetry["last_msg"] = pane_err
+            telemetry["turn_bubbles"] = [pane_err]
+            if cur_user_turns <= 0:
+                telemetry["user_turns"] = 1
+                cur_user_turns = 1
+
         if (
             _is_goose_session(session, pane_txt)
             and pane_idle
             and not telemetry.get("last_msg")
-            and not last_role
-            and cur_user_turns == 0
+            and last_role != "assistant"
         ):
             scraped_goose = extract_pane_answer(pane_txt, prompt=user_prompt)
             if scraped_goose and not _is_prompt_echo(scraped_goose, user_prompt):
