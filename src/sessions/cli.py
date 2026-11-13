@@ -848,7 +848,7 @@ def show_session(
     return True
 
 def list_sessions() -> None:
-    records = get_all_history_records()
+    records = get_all_history_records(strict=False)
     if not records:
         print("No agent sessions found.")
         return
@@ -879,7 +879,7 @@ def list_sessions() -> None:
     print("💡 Run 'asessions rm <id|label|#...>' to delete test sessions.\n")
 
 
-def get_all_history_records(limit: Optional[int] = None):
+def get_all_history_records(limit: Optional[int] = None, *, strict: bool = True):
     from sessions.reader import get_goose_sessions, match_goose_session_for_arouter
     from sessions.storage import list_canonical_sessions, parse_utc_to_epoch, _first_user_query
     from core.duration import format_compact_duration
@@ -971,7 +971,12 @@ def get_all_history_records(limit: Optional[int] = None):
         clock_str = format_table_clock(ended) if ended else "N/A"
         date_str = format_table_utc(ended) if ended else "N/A"
         query = _first_user_query(p) or "N/A"
-        session_name = find_session_name(meta, query, session_records)
+        try:
+            session_name = find_session_name(meta, query, session_records)
+        except Exception:
+            if strict:
+                raise
+            session_name = ""
         label_disp, tier_disp = _label_and_tier(session_name, session_records)
         combined.append((
             ended,
@@ -1003,7 +1008,21 @@ def get_all_history_records(limit: Optional[int] = None):
         date_str = format_table_utc(ended) if ended else "N/A"
         query = g.get("first_query") or "N/A"
         meta_stub = {"created_ms": g.get("created_ms"), "title": g.get("name"), "id": gid}
-        session_name = find_session_name(meta_stub, query, session_records)
+        g_name = str(g.get("name") or "").strip()
+        direct_lbl = [
+            str(r.get("label") or r.get("session") or "").strip()
+            for r in (session_records or [])
+            if g_name and str(r.get("label") or r.get("session") or "").strip() == g_name
+        ]
+        if len(direct_lbl) == 1:
+            session_name = direct_lbl[0]
+        else:
+            try:
+                session_name = find_session_name(meta_stub, query, session_records)
+            except Exception:
+                if strict:
+                    raise
+                session_name = ""
         label_disp, tier_disp = _label_and_tier(session_name, session_records)
         if tier_disp == "—":
             tier_disp = "cheap"
@@ -1335,7 +1354,7 @@ def interactive_explorer() -> int:
                 return history_cache
             if history_cache_full or len(history_cache) >= limit:
                 return history_cache[:limit]
-        records = get_all_history_records(limit=limit)
+        records = get_all_history_records(limit=limit, strict=False)
         history_cache = records
         history_cache_full = limit is None
         return records if limit is None else records[:limit]

@@ -810,17 +810,22 @@ def _plan_excerpt(text: str, limit: int = 900) -> str:
 
 
 def _turn_bubbles_from_telemetry(telemetry: Dict[str, Any], user_prompt: str) -> List[str]:
+    if telemetry.get("is_error"):
+        return []
+    last_role = str(telemetry.get("last_role") or "").strip().lower()
     bubbles = telemetry.get("turn_bubbles")
     out: List[str] = []
     if isinstance(bubbles, list):
         for item in bubbles:
             text = str(item or "").strip()
-            if text and not _is_prompt_echo(text, user_prompt):
+            if text and not _is_prompt_echo(text, user_prompt) and "⚠️ **Engine / API Error**" not in text:
                 out.append(text)
         if out:
             return out
+    if last_role and last_role != "assistant":
+        return []
     trans = str(telemetry.get("last_msg") or "").strip()
-    if trans and not _is_prompt_echo(trans, user_prompt):
+    if trans and not _is_prompt_echo(trans, user_prompt) and "⚠️ **Engine / API Error**" not in trans:
         return [trans]
     return []
 
@@ -2990,6 +2995,27 @@ def run_fleet(loop_sleep: float = 2.0) -> None:
         remain = sleep_for - elapsed
         if remain > 0:
             time.sleep(remain)
+
+
+
+def _register_bot_commands(token: str) -> bool:
+    if not token:
+        return False
+    commands = [
+        {"command": "status", "description": "Show session or fleet status"},
+        {"command": "clear", "description": "Delete tracked messages in this topic or General"},
+        {"command": "delete_all_topics", "description": "Delete all forum topics and purge ghosts"},
+        {"command": "kill", "description": "Terminate the session bound to this topic"},
+        {"command": "help", "description": "Show available bot commands"},
+    ]
+    url = f"https://api.telegram.org/bot{token}/setMyCommands"
+    try:
+        data = json.dumps({"commands": commands}).encode("utf-8")
+        req = urllib.request.Request(url, data=data, headers={"Content-Type": "application/json"}, method="POST")
+        with urllib.request.urlopen(req, timeout=5.0) as resp:
+            return resp.status == 200
+    except Exception:
+        return False
 
 
 def main() -> None:

@@ -3369,7 +3369,8 @@ def test_goose_sqlite_telemetry_and_error_blocks_multi_engine(isolate_env, monke
     tel = reader.get_session_turn_telemetry("goose-sqlite-L1", engine="goose")
     assert tel["engine"] == "goose"
     assert tel["last_role"] == "assistant"
-    assert tel["assistant_turns"] == 1
+    assert tel["assistant_turns"] == 0
+    assert tel["is_error"] is True
     assert "Rate limit exceeded" in tel["last_msg"]
 
     goose_pane = chr(10).join([

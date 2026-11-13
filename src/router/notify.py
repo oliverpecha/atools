@@ -3541,7 +3541,7 @@ _TOOL_HEADER_RE = re.compile(
 _TOOL_TRACE_RE = re.compile(
     r"^(?:"
     r"(?:WebSearch|WebFetch|Read|Grep|Glob|Shell|CallDynamicTool|GetDynamicTools|"
-    r"Wrote|StrReplace|Ran)\b.*"
+    r"Wrote|StrReplace|Ran(?!\s+into\s+this\s+error\b))\b.*"
     r"|Found\s+\d+\s+references?"
     r")$",
     re.I,
@@ -3578,8 +3578,9 @@ _READY_FOOTER_LINE_RE = re.compile(
 )
 
 
-def strip_tui_chrome_lines(text: str) -> str:
+def strip_tui_chrome_lines(text: str, engine: str = "") -> str:
     """Drop tool-diff carets, HUD, activity summaries, and tool_use dumps from a turn body."""
+    eng = str(engine or "").strip().lower()
     chunks: List[str] = []
     buf: List[str] = []
     for ln in (text or "").splitlines():
@@ -3589,7 +3590,15 @@ def strip_tui_chrome_lines(text: str) -> str:
                 chunks.append("\n".join(buf))
                 buf = []
             continue
-        if (
+        if eng == "goose":
+            if (
+                s.startswith("─")
+                or _NOISE_ONLY_RE.match(s)
+                or _HUD_LINE_RE.match(s)
+                or _READY_FOOTER_LINE_RE.match(s)
+            ):
+                continue
+        elif (
             s.startswith("▎")
             or s.startswith("─")
             or s.startswith("→")
@@ -3970,7 +3979,8 @@ def notify_turn_ready(session_name: str, telemetry: Dict[str, Any]) -> bool:
         source_msg = str(bubbles[-1] or "")
     else:
         source_msg = str(telemetry.get("last_msg") or "")
-    raw_msg = strip_tui_chrome_lines(_strip_legacy_turn_chrome(source_msg))
+    eng = str(telemetry.get("engine") or "").strip().lower()
+    raw_msg = strip_tui_chrome_lines(_strip_legacy_turn_chrome(source_msg), engine=eng)
     if not is_usable_turn_text(raw_msg):
         return False
 
@@ -3987,20 +3997,30 @@ def notify_turn_ready(session_name: str, telemetry: Dict[str, Any]) -> bool:
         return False
 
     sha = str(telemetry.get("sha") or "")
-    try:
-        turns = int(telemetry.get("user_turns") or 0)
-    except (TypeError, ValueError):
-        turns = 0
-    if turns <= 0:
-        turns = telemetry.get("assistant_turns") or 1
-    footer = f"Ready ✅ · turn {turns}"
+    is_error_turn = (
+        bool(telemetry.get("is_error"))
+        or "⚠️ **Engine / API Error**" in raw_msg
+        or raw_msg.lstrip().startswith("🚨 [")
+    )
+    if is_error_turn:
+        footer = "❌ Error · turn blocked"
+        tab_icon, tab_suffix = "⚠️", "error"
+    else:
+        try:
+            turns = int(telemetry.get("user_turns") or 0)
+        except (TypeError, ValueError):
+            turns = 0
+        if turns <= 0:
+            turns = telemetry.get("assistant_turns") or 1
+        footer = f"Ready ✅ · turn {turns}"
+        tab_icon, tab_suffix = "✅", "ready"
 
     token, chat_id = _telegram_creds(cfg)
     telegram_ok = False
     tg_allowed = telegram_transmit_allowed(session_name)
     if token and chat_id and tg_allowed:
-        # Topic tab flips to Ready *before* the Ready body posts.
-        update_forum_topic_status(session_name, icon="✅", suffix="ready", cfg=cfg)
+        # Topic tab flips to Ready (or Error) *before* the body posts.
+        update_forum_topic_status(session_name, icon=tab_icon, suffix=tab_suffix, cfg=cfg)
         extra_turn = {"mode": "turn", "telemetry": telemetry, "footer": footer}
         if not send_telegram(
             session_name,

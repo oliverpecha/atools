@@ -351,9 +351,20 @@ def find_session_name(meta: Dict[str, Any], query: str, session_records: list) -
     )
 
     def unique_label(candidates, stage: str) -> Optional[str]:
-        # Count candidate records, not matching fields. Duplicate labels on
-        # distinct records remain ambiguous; one record matching multiple
-        # ID fields remains one candidate.
+        # Count distinct session labels: canonical <uuid>/meta.json and legacy
+        # <label>.meta.json stubs for the same session share one label, whereas
+        # distinct candidate sessions have different labels and must fail closed.
+        if len(candidates) > 1:
+            unique_by_label = []
+            seen_labels = set()
+            for c in candidates:
+                lbl = str(c.get("label") or c.get("session") or "").strip()
+                if lbl and lbl in seen_labels:
+                    continue
+                if lbl:
+                    seen_labels.add(lbl)
+                unique_by_label.append(c)
+            candidates = unique_by_label
         if len(candidates) > 1:
             raise AmbiguousSessionError(
                 f"Ambiguous legacy history {stage} match: {len(candidates)} candidate records"
@@ -375,7 +386,7 @@ def find_session_name(meta: Dict[str, Any], query: str, session_records: list) -
             if not label:
                 continue
             matched = False
-            for key in ("session_id", "chat_id", "resumed_from", "full_id", "id"):
+            for key in ("engine_session_id", "session_id", "chat_id", "resumed_from", "full_id", "id"):
                 value = str(rec.get(key) or "").strip().lower()
                 if value and value != label.lower() and (
                     value == meta_id or meta_id.startswith(value) or value.startswith(meta_id)
@@ -831,6 +842,7 @@ def get_session_turn_telemetry(session_name: str, engine: str = "") -> Dict[str,
                 "turn_id": f"u{g.get('user_turns', 0)}",
                 "last_user_msg": g.get("last_user_msg"),
                 "last_msg": g.get("last_msg"),
+                "is_error": bool(g.get("is_error")),
                 "turn_bubbles": list(g.get("turn_bubbles") or []),
                 "dialogue": list(g.get("dialogue_pairs") or []),
                 "recent_tools": [],
@@ -874,6 +886,7 @@ def get_session_turn_telemetry(session_name: str, engine: str = "") -> Dict[str,
                     if u_txt:
                         user_turns += 1
                         last_user_msg = u_txt
+                        last_msg = None
                         turn_bubbles = []
                         pending_tools = []
                         approval_events = []
@@ -1008,6 +1021,7 @@ def get_goose_sessions() -> List[Dict[str, Any]]:
             last_role = ""
             last_msg = None
             last_user_msg = None
+            last_turn_is_error = False
             turn_bubbles: List[str] = []
             dialogue_pairs: List[Dict[str, str]] = []
             for mr in msg_rows:
@@ -1026,14 +1040,18 @@ def get_goose_sessions() -> List[Dict[str, Any]]:
                 except Exception:
                     pass
                 texts = []
+                row_has_error = False
+                row_has_text = False
                 for b in (blocks if isinstance(blocks, list) else []):
                     if not isinstance(b, dict):
                         continue
                     if b.get("type") == "text" and b.get("text"):
                         texts.append(str(b["text"]).strip())
+                        row_has_text = True
                     elif b.get("type") == "error" and (b.get("message") or b.get("text")):
                         err_msg = str(b.get("message") or b.get("text")).strip()
                         texts.append(f"⚠️ **Engine / API Error**\n\n{err_msg}")
+                        row_has_error = True
                 body = "\n".join(t for t in texts if t).strip()
                 if not body:
                     continue
@@ -1041,12 +1059,18 @@ def get_goose_sessions() -> List[Dict[str, Any]]:
                     user_turns += 1
                     last_role = "user"
                     last_user_msg = body
+                    last_msg = None
+                    last_turn_is_error = False
                     turn_bubbles = []
                     if not first_query:
                         first_query = body.replace("\n", " ").strip()
                     dialogue_pairs.append({"role": "user", "text": body})
                 elif role in ("assistant", "agent", "model"):
-                    agent_turns += 1
+                    if row_has_text or not row_has_error:
+                        agent_turns += 1
+                        last_turn_is_error = False
+                    else:
+                        last_turn_is_error = True
                     last_role = "assistant"
                     last_msg = body
                     turn_bubbles.append(body)
@@ -1075,6 +1099,7 @@ def get_goose_sessions() -> List[Dict[str, Any]]:
                 "last_role": last_role,
                 "last_msg": last_msg,
                 "last_user_msg": last_user_msg,
+                "is_error": last_turn_is_error,
                 "turn_bubbles": turn_bubbles,
                 "dialogue_pairs": dialogue_pairs,
                 "input_tokens": int(r["accumulated_input_tokens"] or r["input_tokens"] or 0),
