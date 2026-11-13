@@ -764,7 +764,7 @@ def get_session_completion_and_sha(session_name: str) -> tuple[Optional[str], Op
     return resolved_sha, (last_assistant_msg.strip() if last_assistant_msg else None)
 
 
-def get_session_turn_telemetry(session_name: str) -> Dict[str, Any]:
+def get_session_turn_telemetry(session_name: str, engine: str = "") -> Dict[str, Any]:
     """
     Resolve a session transcript and return turn-watcher telemetry:
       sha, full_id, model, duration, cwd, last_role, assistant_turns,
@@ -802,17 +802,26 @@ def get_session_turn_telemetry(session_name: str) -> Dict[str, Any]:
     except Exception:
         return empty
 
-    if not target_file or not full_id:
+    target_empty = False
+    if target_file:
+        try:
+            target_empty = (not Path(target_file).is_file()) or Path(target_file).stat().st_size == 0
+        except Exception:
+            target_empty = True
+
+    if not target_file or not full_id or target_empty or str(engine or "").strip().lower() == "goose":
         try:
             g = match_goose_session_for_arouter(session_name, strict=True)
         except AmbiguousSessionError:
             raise
         except Exception:
             g = None
-        if g:
+        if g and (not target_file or not full_id or target_empty or g.get("user_turns", 0) > 0 or g.get("agent_turns", 0) > 0):
+            eff_id = str(full_id or g["id"])
             return {
-                "sha": g["id"],
-                "full_id": g["id"],
+                "engine": "goose",
+                "sha": eff_id[:8] if len(eff_id) >= 8 else g["id"],
+                "full_id": eff_id,
                 "model": g.get("model") or "gemini-3.8-flash",
                 "duration": g.get("duration") or "",
                 "cwd": g.get("cwd") or "",
@@ -829,7 +838,8 @@ def get_session_turn_telemetry(session_name: str) -> Dict[str, Any]:
                 "latest_pending_tool_id": None,
                 "mtime": (g.get("updated_ms") or 0) / 1000.0,
             }
-        return empty
+        if not target_file or not full_id:
+            return empty
 
     sha = full_id[:8]
     meta = get_session_meta(sha)
@@ -1017,8 +1027,13 @@ def get_goose_sessions() -> List[Dict[str, Any]]:
                     pass
                 texts = []
                 for b in (blocks if isinstance(blocks, list) else []):
-                    if isinstance(b, dict) and b.get("type") == "text" and b.get("text"):
+                    if not isinstance(b, dict):
+                        continue
+                    if b.get("type") == "text" and b.get("text"):
                         texts.append(str(b["text"]).strip())
+                    elif b.get("type") == "error" and (b.get("message") or b.get("text")):
+                        err_msg = str(b.get("message") or b.get("text")).strip()
+                        texts.append(f"⚠️ **Engine / API Error**\n\n{err_msg}")
                 body = "\n".join(t for t in texts if t).strip()
                 if not body:
                     continue

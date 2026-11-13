@@ -3311,3 +3311,73 @@ def test_watch_turns_notifies_live_engine_rate_limit_error(isolate_env, monkeypa
     assert out == ["err-sess-L1"]
     assert len(sent) == 1
     assert "Rate limit exceeded" in sent[0][1]["last_msg"]
+
+
+def test_goose_sqlite_telemetry_and_error_blocks_multi_engine(isolate_env, monkeypatch):
+    import sqlite3
+    reader = need("sessions.reader")
+    tgd = need("router.tg_daemon")
+
+    db_path = isolate_env["tmp"] / "goose_test.db"
+    monkeypatch.setenv("GOOSE_SESSIONS_DB", str(db_path))
+    monkeypatch.setenv("ATOOLS_SESSIONS_ROOT", str(isolate_env["logs"]))
+
+    conn = sqlite3.connect(str(db_path))
+    conn.execute("CREATE TABLE sessions (id TEXT PRIMARY KEY, name TEXT, description TEXT, session_type TEXT, working_dir TEXT, created_at TEXT, updated_at TEXT, model_config_json TEXT, provider_name TEXT, total_tokens INTEGER, input_tokens INTEGER, output_tokens INTEGER, cache_read_tokens INTEGER, accumulated_total_tokens INTEGER, accumulated_input_tokens INTEGER, accumulated_output_tokens INTEGER, accumulated_cache_read_tokens INTEGER, accumulated_cost REAL)")
+    conn.execute("CREATE TABLE messages (id INTEGER PRIMARY KEY AUTOINCREMENT, message_id TEXT, session_id TEXT, role TEXT, content_json TEXT, created_timestamp INTEGER, metadata_json TEXT)")
+    conn.execute(
+        "INSERT INTO sessions VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+        ("20261113_901", "goose-sqlite-L1", "", "user", "/root/atools", "2026-11-13 20:00:00", "2026-11-13 20:00:03", json.dumps({"model_name": "gemini-3.8-flash"}), "google", 100, 100, 0, 0, 100, 100, 0, 0, 0.0),
+    )
+    conn.execute(
+        "INSERT INTO messages (message_id, session_id, role, content_json, created_timestamp, metadata_json) VALUES (?, ?, ?, ?, ?, ?)",
+        ("m1", "20261113_901", "user", json.dumps([{"type": "text", "text": "Ping?"}]), 1794600001, json.dumps({"userVisible": True})),
+    )
+    conn.execute(
+        "INSERT INTO messages (message_id, session_id, role, content_json, created_timestamp, metadata_json) VALUES (?, ?, ?, ?, ?, ?)",
+        ("m2", "20261113_901", "assistant", json.dumps([{"type": "error", "kind": "other", "message": "Rate limit exceeded: monthly spending cap"}]), 1794600003, json.dumps({"userVisible": True})),
+    )
+    conn.commit()
+    conn.close()
+
+    # Seed canonical meta.json with 0-byte transcript.jsonl (live running Goose session)
+    cid = "11112222333344445555666677778888"
+    cdir = isolate_env["logs"] / cid
+    cdir.mkdir(parents=True, exist_ok=True)
+    (cdir / "transcript.jsonl").write_text("", encoding="utf-8")
+    (cdir / "meta.json").write_text(json.dumps({
+        "schema_version": 1,
+        "id": cid,
+        "label": "goose-sqlite-L1",
+        "session": "goose-sqlite-L1",
+        "name": "goose-sqlite-L1",
+        "engine": "goose",
+        "engine_session_id": "20261113_901",
+        "chat_id": "20261113_901",
+        "session_id": "20261113_901",
+        "tier": "cheap",
+        "model": "gemini-3.8-flash",
+        "status": "running",
+        "artifacts": {
+            "meta_json": str(cdir / "meta.json"),
+            "transcript_jsonl": str(cdir / "transcript.jsonl"),
+        },
+    }), encoding="utf-8")
+
+    meta_obj = json.loads((cdir / "meta.json").read_text(encoding="utf-8"))
+    monkeypatch.setattr(reader, "load_all_session_names", lambda: [meta_obj])
+    tel = reader.get_session_turn_telemetry("goose-sqlite-L1", engine="goose")
+    assert tel["engine"] == "goose"
+    assert tel["last_role"] == "assistant"
+    assert tel["assistant_turns"] == 1
+    assert "Rate limit exceeded" in tel["last_msg"]
+
+    goose_pane = chr(10).join([
+        "  __( O)>  new session · google gemini-3.8-flash",
+        "> Ping?",
+        "◓  Vectorizing virtual visions...  (Ctrl+C to interrupt)",
+        "error: Ran into this error: Rate limit exceeded",
+        "Cost: $0.0000 USD (0 tokens: in 0, out 0)",
+        "> ",
+    ])
+    assert tgd.pane_looks_idle_at_followup(goose_pane, engine="goose") is True

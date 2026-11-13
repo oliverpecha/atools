@@ -344,7 +344,7 @@ def _is_followup_or_prompt_line(ln: str) -> bool:
     )
 
 
-def pane_looks_idle_at_followup(pane_text: str) -> bool:
+def pane_looks_idle_at_followup(pane_text: str, engine: str = "") -> bool:
     if not pane_text:
         return False
     if _approval_overlay_live(pane_text):
@@ -354,7 +354,32 @@ def pane_looks_idle_at_followup(pane_text: str) -> bool:
     if not nonempty:
         return False
 
-    # Scan a wide tail: Running / braille HUD often sits *above* the → composer.
+    eng = str(engine or "").strip().lower()
+    if not eng and ("goose is ready" in pane_text or "__( O)>" in pane_text):
+        eng = "goose"
+
+    if eng == "goose":
+        # In Goose, once a turn finishes it prints Cost: $... followed by > prompt.
+        # Old spinner lines (Ctrl+C to interrupt) remain in scrollback above the answer.
+        tail_goose = [ln.strip() for ln in nonempty[-6:]]
+        last_ln = tail_goose[-1] if tail_goose else ""
+        if _hud_looks_busy(last_ln):
+            return False
+        has_cost_footer = any(ln.lower().startswith("cost:") for ln in tail_goose)
+        at_goose_prompt = (
+            last_ln in (">", "❯")
+            or last_ln.startswith("> ")
+            or "enter to send" in last_ln.lower()
+            or bool(re.match(r"^>\s*$", last_ln))
+        )
+        if at_goose_prompt and has_cost_footer:
+            # Ensure no spinner line appears AFTER the last Cost: line
+            last_cost_idx = max(i for i, ln in enumerate(tail_goose) if ln.lower().startswith("cost:"))
+            after_cost = "\n".join(tail_goose[last_cost_idx + 1 :])
+            if not _hud_looks_busy(after_cost):
+                return True
+
+    # Scan a wide tail for Cursor / default TUI engines: Running / braille HUD often sits *above* the → composer.
     recent = "\n".join(nonempty[-14:])
     if _hud_looks_busy(recent):
         return False
@@ -454,7 +479,7 @@ def extract_pane_error(pane_text: str, prompt: str = "") -> str:
     return f"⚠️ **Engine / API Error**\n\n{body}"
 
 
-def extract_pane_answer(pane_text: str, prompt: str = "", extra_stops: Optional[List[str]] = None) -> str:
+def extract_pane_answer(pane_text: str, prompt: str = "", extra_stops: Optional[List[str]] = None, engine: str = "") -> str:
     if not pane_text:
         return ""
     raw_lines = [ln.rstrip() for ln in pane_text.splitlines()]
@@ -611,11 +636,14 @@ def fingerprint_turn(telemetry: Optional[Dict[str, Any]]) -> str:
     return f"{sha}|{msg_hash}"
 
 
-def _get_telemetry(session: str) -> Dict[str, Any]:
+def _get_telemetry(session: str, engine: str = "") -> Dict[str, Any]:
     try:
         from sessions.reader import get_session_turn_telemetry
 
-        data = get_session_turn_telemetry(session)
+        try:
+            data = get_session_turn_telemetry(session, engine=engine)
+        except TypeError:
+            data = get_session_turn_telemetry(session)
         return data if isinstance(data, dict) else {}
     except Exception:
         return {}
@@ -1372,9 +1400,17 @@ def watch_turns_once(
 
         sess_state = state.setdefault(session, {})
         _hydrate_pending(session, sess_state)
+        eng_hint = str(entry.get("engine") or "").strip().lower()
         pane_txt = capture_pane(session)
-        pane_idle = pane_looks_idle_at_followup(pane_txt)
-        telemetry = dict(_get_telemetry(session) or {})
+        if not eng_hint and _is_goose_session(session, pane_txt):
+            eng_hint = "goose"
+        pane_idle = pane_looks_idle_at_followup(pane_txt, engine=eng_hint)
+        try:
+            telemetry = dict(_get_telemetry(session, engine=eng_hint) or {})
+        except TypeError:
+            telemetry = dict(_get_telemetry(session) or {})
+        if not eng_hint and telemetry.get("engine"):
+            eng_hint = str(telemetry.get("engine") or "").strip().lower()
         try:
             cur_user_turns = int(telemetry.get("user_turns") or 0)
         except (TypeError, ValueError):
