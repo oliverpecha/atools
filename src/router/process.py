@@ -74,10 +74,7 @@ def _canonical_dir_for(session_name: str, create: bool = False) -> Optional[Path
         _SESSION_CANONICAL_MAP[clean] = clean
         return direct.resolve()
 
-    try:
-        found = find_canonical_session(clean, allow_latest_for_label=False)
-    except AmbiguousSessionError:
-        found = find_canonical_session(clean, allow_latest_for_label=True)
+    found = find_canonical_session(clean, allow_latest_for_label=False)
     if found:
         cid = str(found["id"])
         _SESSION_CANONICAL_MAP[clean] = cid
@@ -1431,6 +1428,14 @@ def tail_logs(session_name: str, follow: bool = False) -> int:
             _emit_filtered(log_path)
             auth_log = log_path.parent / "authoritative.log"
             if auth_log.is_file() and auth_log.stat().st_size > 0:
+                meta_p = log_path.parent / "meta.json"
+                if meta_p.is_file():
+                    try:
+                        _m = json.loads(meta_p.read_text(encoding="utf-8"))
+                        if _m.get("prompt"):
+                            sys.stdout.write("\n--- DISPATCH PROMPT ---\n" + str(_m["prompt"]).strip() + "\n")
+                    except Exception:
+                        pass
                 sys.stdout.write("\n--- L2 AUTHORITATIVE POD LOG ---\n")
                 _emit_filtered(auth_log)
             sys.stdout.flush()
@@ -1620,6 +1625,14 @@ def spawn_detached_session(
     if session_name in list_active_tmux_sessions():
         sys.stderr.write(f"🚨 [ERROR] Active tmux session already exists with label '{session_name}'.\n")
         return 73
+    if not keep_log and not is_legacy_flat_test_mode() and not os.environ.get("ATOOLS_CANONICAL_ID"):
+        existing_canon = find_canonical_session(session_name, allow_latest_for_label=True)
+        if existing_canon is not None:
+            sys.stderr.write(
+                f"🚨 [ERROR] Label '{session_name}' already exists in canonical storage ({existing_canon.get('id')}). "
+                f"Use 'arouter resume -l {session_name}' to continue it, or choose a new unique label.\n"
+            )
+            return 73
     ensure_environment()
     work_dir = cwd or os.getcwd()
 
@@ -1781,6 +1794,9 @@ def spawn_detached_session(
     print(f"🚀 [arouter] Detached session '{session_name}' spawned (canonical ID: {cid}).")
     print(f"📄 [arouter] Logs: {log_file}")
     print(f"👉 [arouter] Attach with: arouter attach {session_name}")
+    if prompt_text and not os.environ.get("ATOOLS_SUPPRESS_RUNNER_BANNER"):
+        _flat_p = " | ".join(l.strip() for l in prompt_text.splitlines() if l.strip())
+        print(f"📋 [arouter] Prompt: {_flat_p}")
     return 0
 
 

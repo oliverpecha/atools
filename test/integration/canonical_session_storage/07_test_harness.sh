@@ -315,6 +315,13 @@ HANGMOCK="${TESTBIN}/hang_${RUN_ID}"
 cat > "$HANGMOCK" <<'MOCK_HANG'
 #!/usr/bin/env bash
 set -euo pipefail
+_HARNESS_TMP_CFG="$(mktemp /tmp/atools_harness_cfg.XXXXXX.json)"
+_HARNESS_TMP_SESS="$(mktemp -d /tmp/atools_harness_sess.XXXXXX)"
+echo '{}' > "$_HARNESS_TMP_CFG"
+export ATOOLS_NOTIFY_DISABLE=1
+export ATOOLS_CONFIG="$_HARNESS_TMP_CFG"
+export ATOOLS_SESSION_DIR="$_HARNESS_TMP_SESS"
+unset ATOOLS_TG_BOT_TOKEN ATOOLS_TG_CHAT_ID ATOOLS_BARK_URL ATOOLS_NOTIFY_URL
 [[ "${1:-}" == run ]] || exit 64
 exec /usr/bin/python3 - <<'PY'
 import os, subprocess, time
