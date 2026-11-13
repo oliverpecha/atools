@@ -1324,6 +1324,34 @@ def _append_topic_ledger(
     if _is_pytest_running() and not custom_ledger:
         return
     ledger_file = Path(custom_ledger or TOPIC_LEDGER_PATH)
+    sha = ""
+    full_id = ""
+    canonical_id = ""
+    meta_path = ""
+    router_cfg_snapshot: Dict[str, Any] = {}
+    try:
+        from router.process import _find_canonical_dirs_by_label, load_session_metadata
+        meta = load_session_metadata(session_name) if session_name else {}
+        if not isinstance(meta, dict):
+            meta = {}
+        cdirs = _find_canonical_dirs_by_label(session_name) if session_name else []
+        if cdirs:
+            canonical_id = cdirs[-1].name
+            meta_path = str(cdirs[-1] / "meta.json")
+        full_id = str(meta.get("id") or meta.get("chat_id") or meta.get("goose_session_id") or canonical_id or "")
+        sha = str(meta.get("sha") or (full_id[:8] if full_id else ""))
+        from router.config import load_tier_config
+        tcfg = load_tier_config()
+        router_cfg_snapshot = {
+            "config_path": str(os.environ.get("ATOOLS_CONFIG") or ROUTER_CONFIG_PATH),
+            "engine": str(meta.get("engine") or tcfg.get("default_engine") or "cursor"),
+            "tier": str(meta.get("tier") or ""),
+            "model": str(meta.get("model") or ""),
+            "watchdog_timeout": str(meta.get("watchdog_timeout") or ""),
+            "tiers": {k: tcfg.get(k) for k in ("cheap", "balanced", "smart") if k in tcfg},
+        }
+    except Exception:
+        pass
     record: Dict[str, Any] = {
         "ts": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
         "epoch": round(time.time(), 3),
@@ -1331,6 +1359,11 @@ def _append_topic_ledger(
         "chat_id": str(chat_id),
         "thread_id": int(thread_id),
         "session": str(session_name),
+        "canonical_id": canonical_id or full_id or str(session_name),
+        "sha": sha,
+        "full_id": full_id,
+        "meta_path": meta_path,
+        "router_config": router_cfg_snapshot,
         "title": str(title),
         "pid": os.getpid(),
         "session_dir": str(_session_meta_dir()),
@@ -1344,6 +1377,46 @@ def _append_topic_ledger(
             fh.flush()
     except Exception:
         pass
+
+
+def cross_check_ledger_sessions(chat_id: Optional[str] = None) -> List[Dict[str, Any]]:
+    """Cross-check unclosed ledger topics against canonical /var/log/atools/sessions and registry."""
+    unclosed = load_unclosed_ledger_topics(chat_id=chat_id)
+    reg_topics = (load_topics_registry().get("topics") or {})
+    live_tmux: Set[str] = set()
+    try:
+        from router.process import list_active_tmux_sessions, _find_canonical_dirs_by_label
+        live_tmux = set(list_active_tmux_sessions())
+    except Exception:
+        _find_canonical_dirs_by_label = lambda _s: []
+
+    report: List[Dict[str, Any]] = []
+    for tid, rec in sorted(unclosed.items()):
+        sess = str(rec.get("session") or "")
+        cid = str(rec.get("canonical_id") or "")
+        cdirs = _find_canonical_dirs_by_label(sess) if sess else []
+        if not cid and cdirs:
+            cid = cdirs[-1].name
+        has_meta = bool(cdirs and (cdirs[-1] / "meta.json").is_file())
+        in_reg = sess in reg_topics
+        is_live = sess in live_tmux
+        status = "BOUND_LIVE" if is_live else ("BOUND_EXITED" if (has_meta or in_reg) else "ORPHANED_NO_SESSION")
+        rcfg = rec.get("router_config") if isinstance(rec.get("router_config"), dict) else {}
+        report.append({
+            "thread_id": tid,
+            "session": sess,
+            "canonical_id": cid or "-",
+            "sha": str(rec.get("sha") or "-"),
+            "engine": str(rcfg.get("engine") or "-"),
+            "tier": str(rcfg.get("tier") or "-"),
+            "model": str(rcfg.get("model") or "-"),
+            "router_config": rcfg,
+            "in_registry": in_reg,
+            "has_canonical_meta": has_meta,
+            "status": status,
+            "created": str(rec.get("ts") or ""),
+        })
+    return report
 
 
 def load_unclosed_ledger_topics(chat_id: Optional[str] = None) -> Dict[int, Dict[str, Any]]:
@@ -1375,6 +1448,109 @@ def load_unclosed_ledger_topics(chat_id: Optional[str] = None) -> Dict[int, Dict
     except Exception:
         pass
     return active
+
+
+def delete_all_forum_topics(
+    include_kept: bool = True,
+    pace_seconds: float = 0.65,
+    cfg: Optional[Dict[str, Any]] = None,
+) -> List[int]:
+    """Delete ALL known forum topics across registry, *.tg_topic files, and permanent ledger at a client-safe pace."""
+    if cfg is None:
+        cfg = _load_notify_cfg()
+    token, chat_id = _telegram_creds(cfg)
+    if not token or not chat_id:
+        return []
+
+    # 1. Gather all known (thread_id -> session_name) from registry, *.tg_topic, and ledger
+    tid_to_sess: Dict[int, str] = {}
+    reg = load_topics_registry()
+    topics = reg.get("topics") if isinstance(reg.get("topics"), dict) else {}
+    keep_sessions: Set[str] = set()
+    for name, rec in list(topics.items()):
+        if not isinstance(rec, dict):
+            continue
+        sess = str(rec.get("session") or name)
+        if not include_kept and rec.get("keep"):
+            keep_sessions.add(sess)
+            continue
+        try:
+            tid = int(rec.get("thread_id") or 0)
+        except (TypeError, ValueError):
+            tid = 0
+        if tid > 1:
+            tid_to_sess[tid] = sess
+
+    meta = _session_meta_dir()
+    if meta.is_dir():
+        for p in meta.glob("*.tg_topic"):
+            sess = p.name[: -len(".tg_topic")]
+            if not include_kept and sess in keep_sessions:
+                continue
+            try:
+                tid = int(p.read_text(encoding="utf-8").strip())
+            except Exception:
+                tid = 0
+            if tid > 1:
+                tid_to_sess.setdefault(tid, sess)
+
+    for tid, lrec in load_unclosed_ledger_topics(chat_id=chat_id).items():
+        sess = str(lrec.get("session") or "")
+        if not include_kept and sess in keep_sessions:
+            continue
+        if tid > 1:
+            tid_to_sess.setdefault(tid, sess)
+
+    url = f"https://api.telegram.org/bot{token}/deleteForumTopic"
+    headers = {"Content-Type": "application/json; charset=utf-8"}
+    deleted_tids: List[int] = []
+
+    for tid in sorted(tid_to_sess.keys(), reverse=True):
+        sess = tid_to_sess[tid]
+        payload = json.dumps({"chat_id": chat_id, "message_thread_id": tid}).encode("utf-8")
+        for attempt in range(3):
+            try:
+                _post(url, payload, headers, timeout=8.0)
+                _append_topic_ledger("deleted", str(chat_id), tid, sess, extra={"reason": "delete_all_topics"})
+                deleted_tids.append(tid)
+                if pace_seconds > 0:
+                    time.sleep(pace_seconds)
+                break
+            except urllib.error.HTTPError as exc:
+                body = ""
+                try:
+                    body = exc.read().decode("utf-8", "replace")
+                except Exception:
+                    pass
+                if exc.code == 429:
+                    try:
+                        wait_s = float(json.loads(body).get("parameters", {}).get("retry_after", 5))
+                    except Exception:
+                        wait_s = 5.0
+                    time.sleep(wait_s + 0.5)
+                    continue
+                if "TOPIC_ID_INVALID" in body or "TOPIC_DELETED" in body:
+                    _append_topic_ledger("invalid", str(chat_id), tid, sess, extra={"reason": "already_gone"})
+                break
+            except urllib.error.URLError as exc:
+                reason = str(getattr(exc, "reason", "") or exc)
+                if "TOPIC_ID_INVALID" in reason or "TOPIC_DELETED" in reason:
+                    _append_topic_ledger("invalid", str(chat_id), tid, sess, extra={"reason": "already_gone"})
+                break
+            except Exception:
+                break
+
+        # Clean local *.tg_topic & mark purged in registry
+        for alias in _aliases_for_thread(tid) + ([sess] if sess else []):
+            if not alias:
+                continue
+            try:
+                _topic_path(alias).unlink(missing_ok=True)
+            except Exception:
+                pass
+            upsert_topic_record(alias, thread_id=tid, state="purged")
+
+    return deleted_tids
 
 
 def purge_unclosed_ledger_topics(
@@ -3972,15 +4148,28 @@ def notify_session_finished(session_name: str, exit_code: Optional[int] = None) 
 def main() -> int:
     import time
 
-    if len(sys.argv) >= 2 and sys.argv[1] == "--ledger-status":
-        unclosed = load_unclosed_ledger_topics()
-        print(f"Unclosed ledger topics: {len(unclosed)}")
-        for tid, rec in sorted(unclosed.items()):
-            print(f"  tid={tid:<6} session={rec.get('session',''):<28} created={rec.get('ts','')}")
+    if len(sys.argv) >= 2 and sys.argv[1] in ("--ledger-status", "ledger"):
+        rows = cross_check_ledger_sessions()
+        print(f"Unclosed ledger topics: {len(rows)}")
+        for r in rows:
+            print(
+                f"  tid={r['thread_id']:<6} session={r['session']:<24} "
+                f"cid={r['canonical_id']:<32} engine={r.get('engine','-'):<7} "
+                f"tier={r.get('tier','-'):<8} model={r.get('model','-'):<18} "
+                f"status={r['status']} created={r['created']}"
+            )
         return 0
     if len(sys.argv) >= 2 and sys.argv[1] == "--purge-unclosed":
         purged = purge_unclosed_ledger_topics()
         print(f"Purged {len(purged)} unclosed ledger topics: {purged}")
+        return 0
+    if len(sys.argv) >= 2 and sys.argv[1] in ("--delete-all-topics", "delete-all-topics"):
+        deleted = delete_all_forum_topics(include_kept=True)
+        print(f"Deleted {len(deleted)} forum topics: {deleted}")
+        return 0
+    if len(sys.argv) >= 2 and sys.argv[1] in ("--clear-general", "clear-general"):
+        count = clear_forum_topic_messages("arouter-fleet")
+        print(f"Cleared {count} messages in General.")
         return 0
 
     if len(sys.argv) < 2:

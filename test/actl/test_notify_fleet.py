@@ -3076,3 +3076,55 @@ def test_pytest_blocks_live_telegram_api_calls_by_default(isolate_env, monkeypat
     monkeypatch.delenv("ATOOLS_ALLOW_LIVE_TG_IN_PYTEST", raising=False)
     with pytest.raises(urllib.error.URLError, match="blocked under pytest"):
         notify._post("https://api.telegram.org/botFAKE/sendMessage", b"{}", {})
+
+
+def test_slash_clear_and_delete_all_topics_commands(isolate_env, monkeypatch):
+    notify = need("router.notify")
+    tgd = need("router.tg_daemon")
+    ledger_path = isolate_env["tmp"] / "telegram_topics_ledger.jsonl"
+    monkeypatch.setenv("ATOOLS_TOPIC_LEDGER_PATH", str(ledger_path))
+    monkeypatch.setenv("ATOOLS_TG_BOT_TOKEN", "tok123")
+    monkeypatch.setenv("ATOOLS_TG_CHAT_ID", "-100999999")
+
+    deleted_topics = []
+    deleted_msgs = []
+    next_tid = [500]
+
+    def fake_post(url: str, body: bytes, headers, timeout: float = 8.0) -> bytes:
+        import json as _json
+        payload = _json.loads(body.decode("utf-8")) if body else {}
+        if "createForumTopic" in url:
+            next_tid[0] += 1
+            return _json.dumps({"ok": True, "result": {"message_thread_id": next_tid[0]}}).encode("utf-8")
+        if "deleteForumTopic" in url:
+            deleted_topics.append(int(payload["message_thread_id"]))
+            return b'{"ok":true,"result":true}'
+        if "deleteMessage" in url:
+            msg_ids = payload.get("message_ids") or ([payload["message_id"]] if "message_id" in payload else [])
+            deleted_msgs.extend(int(x) for x in msg_ids)
+            return b'{"ok":true,"result":true}'
+        return b'{"ok":true,"result":{"message_id":999}}'
+
+    monkeypatch.setattr(notify, "_post", fake_post)
+    monkeypatch.setattr(notify.time, "sleep", lambda _s: None)
+
+    t1 = notify.get_or_create_forum_topic("cheap-topic-1-L1")
+    t2 = notify.get_or_create_forum_topic("cheap-topic-2-L1")
+    assert t1 == 501 and t2 == 502
+
+    rows = notify.cross_check_ledger_sessions(chat_id="-100999999")
+    assert len(rows) == 2
+    assert {r["session"] for r in rows} == {"cheap-topic-1-L1", "cheap-topic-2-L1"}
+    assert all("canonical_id" in r and "router_config" in r and isinstance(r["router_config"], dict) and "status" in r for r in rows)
+
+    # Test /clear in General records and deletes General messages + command message
+    notify.remember_topic_message("arouter-fleet", 701, thread_id=0)
+    res_clear = tgd.handle_slash("/clear", "", message_id=702, thread_id=None)
+    assert res_clear.startswith("clear:")
+    assert 701 in deleted_msgs and 702 in deleted_msgs
+
+    # Test /delete_all_topics deletes both topics and clears ledger
+    res_del = tgd.handle_slash("/delete_all_topics", "", message_id=703, thread_id=None)
+    assert res_del == "delete_all_topics: 2"
+    assert sorted(deleted_topics) == [501, 502]
+    assert notify.load_unclosed_ledger_topics(chat_id="-100999999") == {}

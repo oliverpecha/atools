@@ -2507,9 +2507,51 @@ def _resolve_tier_cmd(tier: str, name: str, prompt: str) -> List[str]:
     return [arouter, "-d", "-n", name, tier, prompt]
 
 
-def handle_slash(command: str, args: str) -> str:
+def handle_slash(
+    command: str,
+    args: str,
+    message_id: Optional[int] = None,
+    thread_id: Optional[int] = None,
+) -> str:
     cmd = (command or "").strip().lstrip("/").split("@", 1)[0].lower()
     arg = (args or "").strip()
+
+    if cmd in ("clear", "cls"):
+        from router.notify import (
+            clear_forum_topic_messages,
+            delete_telegram_message,
+            resolve_session_by_topic,
+            schedule_telegram_message_delete,
+        )
+        target_sess = FLEET_SESSION_NAME
+        if isinstance(thread_id, int) and thread_id > 1:
+            resolved = resolve_session_by_topic(thread_id)
+            if resolved:
+                target_sess = resolved
+        extra_ids = [int(message_id)] if isinstance(message_id, int) and message_id > 0 else []
+        deleted = clear_forum_topic_messages(target_sess, extra_ids=extra_ids)
+        if isinstance(message_id, int) and message_id > 0:
+            try:
+                delete_telegram_message(int(message_id))
+            except Exception:
+                pass
+        return f"clear: {deleted}"
+
+    if cmd in ("delete_all_topics", "deletealltopics", "nuke_topics", "cleartopics"):
+        from router.notify import delete_all_forum_topics, delete_telegram_message
+        if isinstance(message_id, int) and message_id > 0:
+            try:
+                delete_telegram_message(int(message_id))
+            except Exception:
+                pass
+        deleted_tids = delete_all_forum_topics(include_kept=True)
+        _send_telegram(
+            FLEET_SESSION_NAME,
+            "-",
+            f"🧹 Deleted {len(deleted_tids)} forum topic(s).",
+            extra={"mode": "system"},
+        )
+        return f"delete_all_topics: {len(deleted_tids)}"
 
     if cmd in ("ps", "sessions"):
         try:
@@ -2713,12 +2755,24 @@ def route_telegram_update(update: dict) -> str:
         return "ignored"
 
     msg_id = message.get("message_id")
+    thread_id = message.get("message_thread_id")
+    if isinstance(msg_id, int) and msg_id > 0 and (thread_id is None or int(thread_id or 0) <= 1):
+        try:
+            from router.notify import remember_topic_message
+            remember_topic_message(FLEET_SESSION_NAME, msg_id, thread_id=0)
+        except Exception:
+            pass
     text = message.get("text") or message.get("caption") or ""
     if isinstance(text, str) and text.startswith("/"):
         parts = text.split(maxsplit=1)
         command = parts[0]
         args = parts[1] if len(parts) > 1 else ""
-        return handle_slash(command, args)
+        return handle_slash(
+            command,
+            args,
+            message_id=msg_id if isinstance(msg_id, int) else None,
+            thread_id=thread_id if isinstance(thread_id, int) else None,
+        )
 
     # 1. Forum Topic Thread Routing (if inside a dedicated session topic, route directly!)
     thread_id = message.get("message_thread_id")

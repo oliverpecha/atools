@@ -312,8 +312,30 @@ def _cmd_fleet(args: list) -> int:
     if action == "run":
         run_fleet()
         return 0
+    if action in ("delete-all-topics", "delete_all_topics", "cleartopics", "nuke-topics"):
+        from router.notify import delete_all_forum_topics
+        deleted = delete_all_forum_topics(include_kept=True)
+        print(f"Deleted {len(deleted)} forum topic(s): {deleted}")
+        return 0
+    if action in ("clear", "clear-general"):
+        from router.notify import clear_forum_topic_messages
+        count = clear_forum_topic_messages("arouter-fleet")
+        print(f"Cleared {count} message(s) in General.")
+        return 0
+    if action in ("ledger", "topics-ledger"):
+        from router.notify import cross_check_ledger_sessions
+        rows = cross_check_ledger_sessions()
+        print(f"Unclosed ledger topics: {len(rows)}")
+        for r in rows:
+            print(
+                f"  tid={r['thread_id']:<6} session={r['session']:<24} "
+                f"cid={r['canonical_id']:<32} engine={r.get('engine','-'):<7} "
+                f"tier={r.get('tier','-'):<8} model={r.get('model','-'):<18} "
+                f"status={r['status']} created={r['created']}"
+            )
+        return 0
 
-    print("Usage: arouter fleet [start|stop|status|run]", file=sys.stderr)
+    print("Usage: arouter fleet [start|stop|status|run|ledger|clear|delete-all-topics]", file=sys.stderr)
     return 1
 
 if __name__ == "__main__":
