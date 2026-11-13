@@ -3043,3 +3043,36 @@ def test_watch_turns_mirrors_vps_user_prompts(isolate_env, monkeypatch):
     tg.watch_turns_once(now=104.0, idle_grace=2.5, state=state_interactive)
     assert len(mirrored) == 1
     assert mirrored[0] == ("sess-interactive", "interactive prompt 1", "")
+
+
+def test_permanent_topic_ledger_tracks_create_and_delete(isolate_env, monkeypatch):
+    notify = need("router.notify")
+    ledger_path = isolate_env["tmp"] / "telegram_topics_ledger.jsonl"
+    monkeypatch.setenv("ATOOLS_TOPIC_LEDGER_PATH", str(ledger_path))
+    monkeypatch.setenv("ATOOLS_TG_BOT_TOKEN", "tok123")
+    monkeypatch.setenv("ATOOLS_TG_CHAT_ID", "-100999999")
+
+    def fake_post(url: str, body: bytes, headers, timeout: float = 8.0) -> bytes:
+        if "createForumTopic" in url:
+            return b'{"ok":true,"result":{"message_thread_id":9876}}'
+        if "deleteForumTopic" in url:
+            return b'{"ok":true,"result":true}'
+        return b'{"ok":true,"result":{"message_id":1}}'
+
+    monkeypatch.setattr(notify, "_post", fake_post)
+    tid = notify.get_or_create_forum_topic("ledger-sess-L1")
+    assert tid == 9876
+    unclosed = notify.load_unclosed_ledger_topics(chat_id="-100999999")
+    assert 9876 in unclosed
+    assert unclosed[9876]["session"] == "ledger-sess-L1"
+
+    assert notify.delete_forum_topic("ledger-sess-L1") is True
+    assert notify.load_unclosed_ledger_topics(chat_id="-100999999") == {}
+
+
+def test_pytest_blocks_live_telegram_api_calls_by_default(isolate_env, monkeypatch):
+    import urllib.error
+    notify = need("router.notify")
+    monkeypatch.delenv("ATOOLS_ALLOW_LIVE_TG_IN_PYTEST", raising=False)
+    with pytest.raises(urllib.error.URLError, match="blocked under pytest"):
+        notify._post("https://api.telegram.org/botFAKE/sendMessage", b"{}", {})

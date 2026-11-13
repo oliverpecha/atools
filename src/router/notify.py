@@ -1304,7 +1304,128 @@ def _notify_fail(msg: str) -> None:
         pass
 
 
+TOPIC_LEDGER_PATH = Path("/var/log/atools/telegram_topics_ledger.jsonl")
+
+
+def _is_pytest_running() -> bool:
+    return bool(os.environ.get("PYTEST_CURRENT_TEST") or "pytest" in sys.modules)
+
+
+def _append_topic_ledger(
+    event: str,
+    chat_id: str,
+    thread_id: int,
+    session_name: str,
+    title: str = "",
+    extra: Optional[Dict[str, Any]] = None,
+) -> None:
+    """Append-only host ledger of every real Telegram Forum Topic created/deleted."""
+    custom_ledger = os.environ.get("ATOOLS_TOPIC_LEDGER_PATH")
+    if _is_pytest_running() and not custom_ledger:
+        return
+    ledger_file = Path(custom_ledger or TOPIC_LEDGER_PATH)
+    record: Dict[str, Any] = {
+        "ts": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
+        "epoch": round(time.time(), 3),
+        "event": event,
+        "chat_id": str(chat_id),
+        "thread_id": int(thread_id),
+        "session": str(session_name),
+        "title": str(title),
+        "pid": os.getpid(),
+        "session_dir": str(_session_meta_dir()),
+    }
+    if extra:
+        record.update(extra)
+    try:
+        ledger_file.parent.mkdir(parents=True, exist_ok=True)
+        with ledger_file.open("a", encoding="utf-8") as fh:
+            fh.write(json.dumps(record, sort_keys=False) + "\n")
+            fh.flush()
+    except Exception:
+        pass
+
+
+def load_unclosed_ledger_topics(chat_id: Optional[str] = None) -> Dict[int, Dict[str, Any]]:
+    """Return {thread_id: latest_created_record} for topics not yet confirmed deleted in the ledger."""
+    ledger_file = Path(os.environ.get("ATOOLS_TOPIC_LEDGER_PATH") or TOPIC_LEDGER_PATH)
+    active: Dict[int, Dict[str, Any]] = {}
+    if not ledger_file.is_file():
+        return active
+    try:
+        for line in ledger_file.read_text(encoding="utf-8", errors="replace").splitlines():
+            if not line.strip():
+                continue
+            try:
+                rec = json.loads(line)
+            except Exception:
+                continue
+            if not isinstance(rec, dict):
+                continue
+            if chat_id and str(rec.get("chat_id") or "") != str(chat_id):
+                continue
+            tid = int(rec.get("thread_id") or 0)
+            if tid <= 1:
+                continue
+            ev = str(rec.get("event") or "")
+            if ev == "created":
+                active[tid] = rec
+            elif ev in ("deleted", "invalid"):
+                active.pop(tid, None)
+    except Exception:
+        pass
+    return active
+
+
+def purge_unclosed_ledger_topics(
+    keep_sessions: Optional[Set[str]] = None,
+    pace_seconds: float = 0.6,
+    cfg: Optional[Dict[str, Any]] = None,
+) -> List[int]:
+    """Delete all unclosed topics tracked in the permanent ledger at a client-safe pace."""
+    if cfg is None:
+        cfg = _load_notify_cfg()
+    token, chat_id = _telegram_creds(cfg)
+    if not token or not chat_id:
+        return []
+    keep = set(keep_sessions or set())
+    unclosed = load_unclosed_ledger_topics(chat_id=chat_id)
+    purged: List[int] = []
+    url = f"https://api.telegram.org/bot{token}/deleteForumTopic"
+    headers = {"Content-Type": "application/json; charset=utf-8"}
+    for tid in sorted(unclosed.keys(), reverse=True):
+        rec = unclosed[tid]
+        sess = str(rec.get("session") or "")
+        if sess and sess in keep:
+            continue
+        payload = json.dumps({"chat_id": chat_id, "message_thread_id": tid}).encode("utf-8")
+        try:
+            _post(url, payload, headers, timeout=8.0)
+            _append_topic_ledger("deleted", chat_id, tid, sess, extra={"reason": "ledger_purge"})
+            purged.append(tid)
+            if pace_seconds > 0:
+                time.sleep(pace_seconds)
+        except urllib.error.HTTPError as exc:
+            body = ""
+            try:
+                body = exc.read().decode("utf-8", "replace")
+            except Exception:
+                pass
+            if "TOPIC_ID_INVALID" in body or "TOPIC_DELETED" in body:
+                _append_topic_ledger("invalid", chat_id, tid, sess, extra={"reason": "already_gone"})
+        except urllib.error.URLError as exc:
+            reason = str(getattr(exc, "reason", "") or exc)
+            if "TOPIC_ID_INVALID" in reason or "TOPIC_DELETED" in reason:
+                _append_topic_ledger("invalid", chat_id, tid, sess, extra={"reason": "already_gone"})
+        except Exception:
+            pass
+    return purged
+
+
 def _post(url: str, body: bytes, headers: Dict[str, str], timeout: float = 8.0) -> bytes:
+    if "api.telegram.org" in url and _is_pytest_running():
+        if os.environ.get("ATOOLS_ALLOW_LIVE_TG_IN_PYTEST") != "1":
+            raise urllib.error.URLError("Live api.telegram.org calls are blocked under pytest")
     req = urllib.request.Request(url, data=body, method="POST")
     for k, v in headers.items():
         req.add_header(k, v)
@@ -2181,6 +2302,13 @@ def get_or_create_forum_topic(
         data = json.loads(raw.decode("utf-8", errors="replace"))
         thread_id = (data.get("result") or {}).get("message_thread_id")
         if isinstance(thread_id, int) and thread_id > 0:
+            _append_topic_ledger(
+                "created",
+                str(chat_id),
+                thread_id,
+                session_name,
+                title= str(payload.get("name") or ""),
+            )
             tpath.parent.mkdir(parents=True, exist_ok=True)
             tpath.write_text(f"{thread_id}\n", encoding="utf-8")
             upsert_topic_record(
@@ -2521,7 +2649,11 @@ def delete_forum_topic(session_name: str, cfg: Optional[Dict[str, Any]] = None) 
         try:
             _post(url, json.dumps(payload).encode("utf-8"), {"Content-Type": "application/json; charset=utf-8"})
             ok = True
-        except Exception:
+            _append_topic_ledger("deleted", str(chat_id), int(thread_id), session_name)
+        except Exception as exc:
+            err_s = str(exc)
+            if "TOPIC_ID_INVALID" in err_s or "TOPIC_DELETED" in err_s:
+                _append_topic_ledger("invalid", str(chat_id), int(thread_id), session_name)
             ok = False
     aliases = _aliases_for_thread(thread_id)
     if session_name not in aliases:
@@ -3800,11 +3932,12 @@ def notify_session_finished(session_name: str, exit_code: Optional[int] = None) 
             f"Session {session_name} {status}.\nOpen with: asessions {target}"
         )
 
-    # Open/delete lifecycle: never close/collapse. Rename tab before the body.
-    if tg_allowed or dedicated_topic_id(session_name) or get_topic_record(session_name):
+    # Open/delete lifecycle: never close/collapse, and never mint a brand-new topic for an already-exited session.
+    has_existing_topic = bool(dedicated_topic_id(session_name) or get_topic_record(session_name))
+    if has_existing_topic:
         update_forum_topic_status(session_name, icon=topic_icon, suffix=topic_suffix, cfg=cfg)
     ok = False
-    if tg_allowed and send_telegram(
+    if tg_allowed and has_existing_topic and send_telegram(
         session_name,
         str(sha or ""),
         message_first_body,
@@ -3838,6 +3971,17 @@ def notify_session_finished(session_name: str, exit_code: Optional[int] = None) 
 
 def main() -> int:
     import time
+
+    if len(sys.argv) >= 2 and sys.argv[1] == "--ledger-status":
+        unclosed = load_unclosed_ledger_topics()
+        print(f"Unclosed ledger topics: {len(unclosed)}")
+        for tid, rec in sorted(unclosed.items()):
+            print(f"  tid={tid:<6} session={rec.get('session',''):<28} created={rec.get('ts','')}")
+        return 0
+    if len(sys.argv) >= 2 and sys.argv[1] == "--purge-unclosed":
+        purged = purge_unclosed_ledger_topics()
+        print(f"Purged {len(purged)} unclosed ledger topics: {purged}")
+        return 0
 
     if len(sys.argv) < 2:
         print("Usage: python3 -m router.notify <session> [exit_code]", file=sys.stderr)

@@ -3046,14 +3046,20 @@ def stop_fleet() -> bool:
         if meta.is_dir():
             for p in meta.glob("*.tg_topic"):
                 candidates.add(p.name[: -len(".tg_topic")])
+        keep_sess = set()
         for sess in sorted(candidates):
             rec = topics.get(sess) if isinstance(topics.get(sess), dict) else {}
-            if rec.get("keep") or rec.get("state") == "purged":
+            if rec.get("keep"):
+                keep_sess.add(sess)
+                continue
+            if rec.get("state") == "purged":
                 continue
             try:
                 delete_forum_topic(sess)
             except Exception:
                 pass
+        from router.notify import purge_unclosed_ledger_topics
+        purge_unclosed_ledger_topics(keep_sessions=keep_sess, pace_seconds=0.4)
     except Exception:
         pass
     try:
