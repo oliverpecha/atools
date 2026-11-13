@@ -74,7 +74,10 @@ def _canonical_dir_for(session_name: str, create: bool = False) -> Optional[Path
         _SESSION_CANONICAL_MAP[clean] = clean
         return direct.resolve()
 
-    found = find_canonical_session(clean, allow_latest_for_label=False)
+    try:
+        found = find_canonical_session(clean, allow_latest_for_label=False)
+    except AmbiguousSessionError:
+        found = find_canonical_session(clean, allow_latest_for_label=True)
     if found:
         cid = str(found["id"])
         _SESSION_CANONICAL_MAP[clean] = cid

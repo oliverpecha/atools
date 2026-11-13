@@ -436,3 +436,51 @@ def test_r9_canonical_storage_scrubs_secrets_on_publish_and_transcript_export() 
     assert "AIzaSyD1234567890abcdefghijklmnopqrstuvwx" not in scrubbed
     assert "sk-proj-1234567890abcdefghijklmnopqrstuvwxyzABCD" not in scrubbed
     assert "my_super_secret_canary_key_999" not in scrubbed
+
+
+def test_r10_cli_log_typo_guard_and_config_defaults(tmp_path: Path) -> None:
+    """Verifies 'arouter log' rejects typo (exit 2), config defaults resolve, and recipes include Rule 9 / zero post-pass churn."""
+    cfg_file = tmp_path / "arouter-config.json"
+    cfg_file.write_text(
+        json.dumps({
+            "default_engine": "goose",
+            "default_tier": "balanced",
+            "default_turns": 18,
+            "default_timeout": "45m",
+            "engines": {
+                "goose": {"smart": "gemini-3.8-flash", "balanced": "gemini-3.8-flash", "cheap": "gemini-3.8-flash"},
+                "cursor": {"smart": "auto", "balanced": "auto", "cheap": "auto"},
+            },
+        }),
+        encoding="utf-8",
+    )
+    env = os.environ.copy()
+    env["ATOOLS_CONFIG"] = str(cfg_file)
+    env["PYTHONPATH"] = str(REPO_ROOT / "src")
+
+    # 1. 'arouter log' typo must exit 2 with helpful hint instead of spawning an agent
+    res_log = subprocess.run(
+        ["bash", str(BIN_AROUTER), "log", "some-session"],
+        env=env,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert res_log.returncode == 2
+    assert "Did you mean 'arouter logs" in res_log.stderr
+
+    # 2. router.config defaults must return configured values
+    res_def = subprocess.run(
+        [sys.executable, "-m", "router.config", "defaults"],
+        env=env,
+        capture_output=True,
+        text=True,
+        check=True,
+    )
+    assert res_def.stdout.strip() == "goose|balanced|18|45m"
+
+    # 3. Verify Pacer Rule 9 and Runner Rule 3 anti-bloat instructions exist
+    pacer_txt = (REPO_ROOT / "engines" / "recipes" / "pacer.yaml").read_text(encoding="utf-8")
+    runner_txt = (REPO_ROOT / "engines" / "recipes" / "runner.yaml").read_text(encoding="utf-8")
+    assert "9. RECONNAISSANCE VS DEEP WORK & NO CLI PROBING:" in pacer_txt
+    assert "ZERO POST-PASS CHURN:" in runner_txt
