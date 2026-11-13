@@ -145,9 +145,7 @@ def get_exit_path(session_name: str) -> Path:
         return cdir / "exit.code"
     for cand in (
         get_sessions_root() / session_name / "exit.code",
-        Path.home() / ".atools" / "arouter" / "sessions" / f"{session_name}.exit",
-        Path.home() / ".atools" / "sessions" / f"{session_name}.exit",
-        Path.home() / ".cursor" / "sessions" / f"{session_name}.exit",
+        get_sessions_root() / f"{session_name}.exit",
     ):
         if cand.is_file():
             return cand
@@ -264,9 +262,7 @@ def load_session_metadata(session_name: str) -> Optional[Dict[str, Any]]:
             return None
 
     for cand in (
-        Path.home() / ".atools" / "arouter" / "sessions" / f"{session_name}.json",
-        Path.home() / ".atools" / "sessions" / f"{session_name}.json",
-        Path.home() / ".cursor" / "sessions" / f"{session_name}.json",
+        get_sessions_root() / f"{session_name}.json",
     ):
         if cand.is_file():
             try:

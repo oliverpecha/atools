@@ -608,13 +608,8 @@ def _session_meta_dir() -> Path:
     env_dir = os.environ.get("ATOOLS_SESSION_DIR")
     if env_dir:
         return Path(env_dir)
-    arouter_dir = Path.home() / ".atools" / "arouter" / "sessions"
-    if arouter_dir.is_dir():
-        return arouter_dir
-    atools_dir = Path.home() / ".atools" / "sessions"
-    if atools_dir.is_dir() or not (Path.home() / ".cursor" / "sessions").is_dir():
-        return atools_dir
-    return Path.home() / ".cursor" / "sessions"
+    from sessions.storage import get_sessions_root
+    return get_sessions_root()
 
 
 def _turn_stamp_path(session_name: str) -> Path:

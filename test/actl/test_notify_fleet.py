@@ -39,6 +39,7 @@ def isolate_env(tmp_path, monkeypatch):
         "ATOOLS_NOTIFY_TOKEN",
         "ATOOLS_NOTIFY_KIND",
         "ATOOLS_TOPIC_TTL_HOURS",
+        "ATOOLS_NOTIFY_DISABLE",
     ):
         monkeypatch.delenv(key, raising=False)
 

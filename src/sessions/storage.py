@@ -1040,7 +1040,7 @@ def get_unique_session_files() -> List[str]:
 
 
 def _session_meta_dir() -> str:
-    return os.environ.get("ATOOLS_SESSION_DIR") or os.path.expanduser("~/.atools/sessions")
+    return os.environ.get("ATOOLS_SESSION_DIR") or str(get_sessions_root())
 
 
 def _first_user_query(fpath: str) -> str:
@@ -1245,13 +1245,7 @@ def _legacy_candidate_dirs() -> List[Path]:
     custom = (os.environ.get("ATOOLS_LEGACY_META_DIRS") or "").strip()
     if custom:
         return [Path(p) for p in custom.split(os.pathsep) if p.strip()]
-    meta_dir = Path(_session_meta_dir())
-    return [
-        meta_dir,
-        Path.home() / ".atools" / "arouter" / "sessions",
-        Path.home() / ".atools" / "sessions",
-        Path.home() / ".cursor" / "sessions",
-    ]
+    return [get_sessions_root()]
 
 
 def resolve_session_path(

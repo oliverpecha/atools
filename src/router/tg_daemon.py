@@ -3039,6 +3039,24 @@ def start_fleet() -> bool:
 
 def stop_fleet() -> bool:
     try:
+        from router.notify import delete_forum_topic, load_topics_registry, _session_meta_dir
+        topics = (load_topics_registry().get("topics") or {})
+        candidates = set(topics.keys())
+        meta = _session_meta_dir()
+        if meta.is_dir():
+            for p in meta.glob("*.tg_topic"):
+                candidates.add(p.name[: -len(".tg_topic")])
+        for sess in sorted(candidates):
+            rec = topics.get(sess) if isinstance(topics.get(sess), dict) else {}
+            if rec.get("keep") or rec.get("state") == "purged":
+                continue
+            try:
+                delete_forum_topic(sess)
+            except Exception:
+                pass
+    except Exception:
+        pass
+    try:
         _systemctl_user("disable", "--now", FLEET_UNIT)
     except Exception:
         pass
