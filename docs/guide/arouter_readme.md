@@ -1,82 +1,101 @@
 # AROUTER Developer Readme & Agent Extension Contract
 
-Internal layout and rules for `arouter` (`bin/arouter`, `src/router/`).
+Internal layout and rules for `arouter` (`bin/arouter`, `src/router/`, `src/sessions/`, `engines/`).
 
 > **MANDATORY DIRECTIVE FOR ALL AI AGENTS:**
-> If you modify arouter launch, resume, labels, or explorer ACTIVE rows, you **MUST** keep `docs/guide/arouter_guide.md` and `docs/guide/arouter_readme.md` synchronized, and keep `asessions` help/guide in agreement (`docs/guide/asessions_*.md`).
+> If you modify arouter launch, resume, labels, canonical storage, or explorer ACTIVE rows, you **MUST** keep `docs/guide/arouter_guide.md` and `docs/guide/arouter_readme.md` synchronized, and keep `asessions` help/guide in agreement (`docs/guide/asessions_*.md`).
 
 ---
 
-## 1. Filesystem map
+## 1. Filesystem Map
 
 | Component | Path |
 |---|---|
-| CLI | `atools/bin/arouter` |
-| Python CLI | `atools/src/router/cli.py` |
-| Spawn / resume / ps | `atools/src/router/process.py` |
-| Tier config | `~/.cursor/arouter-config.json` (`src/router/config.py`) |
-| Engine adapters | `atools/engines/*.sh` |
-| Session metadata | `~/.cursor/sessions/<label>.json` (+ `.exit`, `.run.sh`, `.boot.sh`) |
-| Logs | `~/.cursor/logs/<label>.log` (override `ATOOLS_LOG_DIR`) |
-| Cursor chats | `~/.cursor/chats/*/<uuid>/` (`meta.json`, `store.db`) |
-| Transcripts | `~/.cursor/projects/*/agent-transcripts/<uuid>/` |
+| Entrypoint CLI | `atools/bin/arouter` |
+| Python Router CLI | `atools/src/router/cli.py` |
+| Spawn / resume / ps / logs | `atools/src/router/process.py` |
+| Tier & engine config | `~/.atools/arouter/config.json` (`src/router/config.py`) |
+| Canonical session storage | `/var/log/atools/sessions/<canonical_id>/` (`src/sessions/storage.py`, override `ATOOLS_SESSIONS_ROOT`) |
+| Session reader & SQLite adapters | `atools/src/sessions/reader.py` |
+| `asessions` CLI & explorer | `atools/src/sessions/cli.py` |
+| Telegram notify & topic ledger | `atools/src/router/notify.py` (`/var/log/atools/telegram_topics_ledger.jsonl`) |
+| Telegram daemon & TUI/pane parser | `atools/src/router/tg_daemon.py` |
+| Engine adapters & recipes | `atools/engines/*.sh`, `atools/engines/recipes/*.yaml` |
+| Pod FS & digest helpers | `atools/engines/libexec/pod_fs.py`, `digest_tool.py`, `credential_exec.sh` |
+| Cursor native chats | `~/.cursor/chats/*/<uuid>/` (`meta.json`, `store.db`) |
+| Goose native SQLite store | `~/.local/share/goose/sessions/sessions.db` |
 
-Metadata keys: `session` (tmux id, same string as label today), **`label`**, `tier`, `model`, `engine`, `chat_id`, `resumed_from`, `watchdog`, `prompt`, `start_time`.
-
----
-
-## 2. Label vs Cursor name
-
-- **Label** (`-l` / `--label`, aliases `-n` / `--name`): tmux session + metadata filename. Default new run: `arun-<tier>-<epoch>`. Default agent-origin resume: `none-<uuid8>`.
-- **Cursor name**: `meta.json` `title`, shown as explorer NAME via `pick_display_name`.
-- Generated labels (`resume-*`, `agent-resumed-*`, `none-*`, `arun-*`) are not treated as friendly display names.
-
-Resume reuses an existing label when metadata `chat_id` / `resumed_from` matches the UUID.
+Canonical `meta.json` keys (`schema_version=1`): `id`, `label`, `session`, `name`, `engine`, `engine_session_id`, `chat_id`, `session_id`, `parent_id`, `tier`, `model`, `watchdog`, `prompt`, `status`, `start_time`, `artifacts` (`meta_json`, `transcript_jsonl`, `console_log`, `exit_code`, plus L2 `digest_txt` / `authoritative_log`).
 
 ---
 
-## 3. Resume contract
+## 2. Label vs Engine Name & 1-to-1 Uniqueness
+
+- **Label** (`-l` / `--label`, aliases `-n` / `--name`): unique arouter session tag. Default new run: `arun-<tier>-<epoch>`. Default agent-origin resume: `none-<uuid8>`.
+- **1-to-1 Enforcement**: `spawn_detached_session` rejects duplicate active tmux labels or existing canonical labels with exit code `73` (`EX_CANTCREAT`) before creating metadata.
+- **Parent-Child Provenance**: When a child spawn with a distinct label inherits `ATOOLS_CANONICAL_ID` from a parent L1 session, `storage.py` records `parent_id` and mints a fresh canonical ID.
+- **Engine Name**: Native title (`meta.json` `title` for Cursor or `sessions.name` for Goose), shown as explorer **NAME** via `pick_display_name`. Generated labels (`resume-*`, `agent-resumed-*`, `none-*`, `arun-*`) are excluded from friendly display names.
+
+---
+
+## 3. Resume Contract
 
 `resume_tracked_session`:
 
-1. Resolve transcript UUID (`resolve_session_path`).
-2. Pick label (`resolve_resume_session_name`).
+1. Resolve native transcript/session path (`resolve_session_path` — supports Cursor JSONL/SQLite and virtual `goose:<id>` URIs).
+2. Pick or reuse canonical label (`resolve_resume_session_name` via `engine_session_id` / `chat_id` / `resumed_from`).
 3. `resume_tier_and_model(old)`:
    - arouter tiers `cheap|balanced|smart|auto` (and `acheap` aliases) → keep tier, pass `--model`.
    - otherwise → stored/listed tier `none`, do **not** pass `--model`.
-4. Dispatch: `agent --auto-review --trust [--model <m>] --resume <uuid>` inside tmux + watchdog (default 8h).
-5. Same Cursor thread. New tmux wrapper only. Attach defaults to the stream proxy at the live follow-up box (no TUI replay): Ctrl+C opens shell / resume / kill / asessions (Ctrl+B is Cursor left, not tmux). `-t/--tmux` is raw PTY (Cursor Ctrl+C confirm; nest-safe `switch-client`). `asessions --resume` prints the audit header and last 3 user turns first.
-
-Live untracked `agent` stays listed as tier `agent` (`source=agent`). After asessions resume it is tmux-tracked with tier `none`.
+4. Dispatch:
+   - **Cursor**: `agent --auto-review --trust [--model <m>] --resume <uuid>` inside tmux + watchdog (default 8h).
+   - **Goose L1**: `goose session --resume --name <id>` with SQLite-backed turn telemetry and TUI prompt injection.
+   - **Goose L2+ (`-L2`+)**: Warm workspace continuation over preserved pod directory without replaying stale SQLite chat history.
+5. Attach defaults to the stream proxy at the live follow-up box (Ctrl+C opens shell / resume / kill / asessions; `-t/--tmux` is raw PTY). `asessions --resume` prints the audit header and last 3 user turns first.
 
 ---
 
-## 4. CLI flags that must stay aligned
+## 4. L1/L2 Sandboxed Pod Contract (`engines/goose.sh`)
+
+- **L1 (`pacer.yaml`)**: Runs on host workspace, dispatches `-L2` workers, and polls digests in a single blocking loop.
+- **L2+ (`runner.yaml` / `retriever.yaml`)**: Executes inside an isolated transient systemd unit (`systemd-run`) with ephemeral worker UIDs, concurrency semaphore (exit `75` on saturation), allowlisted host-to-pod staging (`pod_fs.py` with TOCTOU drift guard), network-isolated host verification (`PrivateNetwork=yes`), secret redaction (`digest_tool.py` / `storage.py`), and 2-gate digest validation.
+
+---
+
+## 5. Multi-Engine Telemetry, Errors & `asessions` Governance
+
+- **Live Telemetry Dispatch**: `get_session_turn_telemetry(..., engine=)` routes empty-transcript Goose L1 sessions to `match_goose_session_for_arouter` (SQLite `sessions.db`) while keeping Cursor JSONL parsing isolated.
+- **Error Turn Isolation**:
+  - `strip_tui_chrome_lines(..., engine=)` preserves Goose `"Ran into this error: ..."` text rather than matching Cursor `_TOOL_TRACE_RE`.
+  - User turns reset `last_msg = None` so `_busy_tick` (`💭 Pre-tool`) never leaks a prior turn answer.
+  - SQLite `type="error"` blocks and live pane API errors set `is_error=True` without incrementing `agent_turns`, rendering `❌ Error · turn blocked` and `⚠️` topic status.
+- **`asessions` UID Governance**: `list_sessions()` and interactive explorer `history()` call `get_all_history_records(..., strict=False)` so pre-existing duplicate legacy labels do not crash table rendering, while direct API/label resolution remains strictly fail-closed (`AmbiguousSessionError`).
+- **Pytest Isolation**: `ATOOLS_NOTIFY_DISABLE=1` and pytest detection in `src/router/notify.py` block live `api.telegram.org` calls and ledger writes during test runs.
+
+---
+
+## 6. CLI Flags That Must Stay Aligned
 
 | Flag | Meaning |
 |---|---|
+| `-e`, `--engine` | Target engine (`goose` or `cursor`) |
 | `-l`, `--label` | Label (arouter). Aliases: `-n`, `--name` |
 | `-d`, `--detach` | Do not attach/stream |
 | `-t`, `--timeout` | Watchdog (`off` / `0` disables; bare int = minutes) |
+| `-m`, `--turns` | Max turn budget |
+| `-a`, `--actions` | Max tool/action budget |
+| `config` / `--config` | Interactive engine, tier, turn, and timeout configuration |
 | `--guide` / `guide` | Print `docs/guide/arouter_guide.md` |
 | `--readme` / `readme` | Print this file |
 | `--help` | Short help (not the guide) |
-| `fleet start\|stop\|status` | Telegram watcher; `start` installs systemd `Restart=always` (tmux loop fallback) and logs to `~/.cursor/logs/arouter-fleet.log` |
+| `fleet start\|stop\|status\|ledger\|clear\|delete-all-topics` | Telegram daemon & ledger management (`~/.atools/logs/arouter-fleet.log`) |
 
-`asessions -l` is **`--list`**, not label. asessions label flag is `--label` (aliases `-n`/`--name` except `asessions rm -n` = dry-run).
-
----
-
-## 5. Help / guide / readme purity
-
-`--help`, `--guide`, and `--readme` must not spawn tmux, create metadata, or mutate config.
-
-When help text changes, update `bin/arouter` `show_help`, `router.cli.print_help`, and both guide files.
+`asessions -l` is **`--list`**, not label. `asessions` label flag is `--label` (aliases `-n`/`--name` except `asessions rm -n` = dry-run).
 
 ---
 
-## 6. Planned label sweep (do not implement here)
+## 7. Help / Guide / Readme Purity & Depth Sweep
 
-Ephemeral labels (`none-*`, default `arun-*` without a user `--label`) may later be garbage-collected by age. Durable user labels must be kept. Filtering must key off **label**, never Cursor title.
-
-Depth suffix is on the **arouter label** (session id), not a Telegram field. Labels ending `-L{n}` with `n > 1` must not create Forum Topics or post Ready/Finished (`telegram_transmit_allowed` / `purge_deep_level_topics` in `src/router/notify.py`). `-L0`, `-L1`, and labels without the suffix (including default sha/`arun-*`) still transmit. `asessions` uses the same split: unlabeled/`-L0`/`-L1` are main; `-L2`+ are sub.
+- `--help`, `--guide`, and `--readme` must never spawn tmux, create metadata, or mutate config.
+- When help text changes, update `bin/arouter` `show_help`, `router.cli.print_help`, and both guide files.
+- Depth suffix `-L{n}` with `n > 1` suppresses Forum Topic creation (`telegram_transmit_allowed` / `purge_deep_level_topics` in `src/router/notify.py`) and groups under **ACTIVE SUB** in `asessions`.
