@@ -292,6 +292,7 @@ if ! MODEL=$(python3 -m router.config resolve "$TARGET" "$ENGINE" 2>&1); then
     echo "🚨 [ERROR] $MODEL" >&2
     exit 2
 fi
+export ATOOLS_TIER="$TARGET"
 
 PIPED_INPUT=""
 if [[ ! -t 0 ]]; then

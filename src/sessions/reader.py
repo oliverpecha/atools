@@ -845,7 +845,7 @@ def get_session_turn_telemetry(session_name: str, engine: str = "") -> Dict[str,
                 "is_error": bool(g.get("is_error")),
                 "turn_bubbles": list(g.get("turn_bubbles") or []),
                 "dialogue": list(g.get("dialogue_pairs") or []),
-                "recent_tools": [],
+                "recent_tools": list(g.get("recent_tools") or []),
                 "approval_events": [],
                 "latest_pending_tool_id": None,
                 "mtime": (g.get("updated_ms") or 0) / 1000.0,
@@ -1023,6 +1023,7 @@ def get_goose_sessions() -> List[Dict[str, Any]]:
             last_user_msg = None
             last_turn_is_error = False
             turn_bubbles: List[str] = []
+            recent_tools: List[str] = []
             dialogue_pairs: List[Dict[str, str]] = []
             for mr in msg_rows:
                 meta_j = {}
@@ -1045,13 +1046,29 @@ def get_goose_sessions() -> List[Dict[str, Any]]:
                 for b in (blocks if isinstance(blocks, list) else []):
                     if not isinstance(b, dict):
                         continue
-                    if b.get("type") == "text" and b.get("text"):
+                    btype = str(b.get("type") or "")
+                    if btype == "text" and b.get("text"):
                         texts.append(str(b["text"]).strip())
                         row_has_text = True
-                    elif b.get("type") == "error" and (b.get("message") or b.get("text")):
+                    elif btype == "error" and (b.get("message") or b.get("text")):
                         err_msg = str(b.get("message") or b.get("text")).strip()
                         texts.append(f"⚠️ **Engine / API Error**\n\n{err_msg}")
                         row_has_error = True
+                    elif btype in ("toolRequest", "tool_use", "tool_call"):
+                        tc = b.get("toolCall", b)
+                        if isinstance(tc, dict) and "value" in tc:
+                            tc = tc["value"]
+                        if isinstance(tc, dict):
+                            t_name = str(tc.get("name") or "tool")
+                            t_args = tc.get("arguments", tc.get("input", {}))
+                            if isinstance(t_args, dict) and "command" in t_args:
+                                cmd_1 = str(t_args.get("command") or "").strip().splitlines()
+                                cmd_s = cmd_1[0][:72] if cmd_1 else ""
+                                recent_tools.append(f"shell: {cmd_s}" if cmd_s else "shell")
+                            elif isinstance(t_args, dict) and "path" in t_args:
+                                recent_tools.append(f"{t_name}: {t_args.get('path')}")
+                            else:
+                                recent_tools.append(t_name)
                 body = "\n".join(t for t in texts if t).strip()
                 if not body:
                     continue
@@ -1062,6 +1079,7 @@ def get_goose_sessions() -> List[Dict[str, Any]]:
                     last_msg = None
                     last_turn_is_error = False
                     turn_bubbles = []
+                    recent_tools = []
                     if not first_query:
                         first_query = body.replace("\n", " ").strip()
                     dialogue_pairs.append({"role": "user", "text": body})
@@ -1101,6 +1119,7 @@ def get_goose_sessions() -> List[Dict[str, Any]]:
                 "last_user_msg": last_user_msg,
                 "is_error": last_turn_is_error,
                 "turn_bubbles": turn_bubbles,
+                "recent_tools": recent_tools[-6:],
                 "dialogue_pairs": dialogue_pairs,
                 "input_tokens": int(r["accumulated_input_tokens"] or r["input_tokens"] or 0),
                 "output_tokens": int(r["accumulated_output_tokens"] or r["output_tokens"] or 0),

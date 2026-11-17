@@ -1635,7 +1635,7 @@ def _cli_main(argv: List[str]) -> int:
     p_init = sub.add_parser("init-session")
     p_init.add_argument("--label", required=True)
     p_init.add_argument("--engine", default="goose")
-    p_init.add_argument("--tier", default="cheap")
+    p_init.add_argument("--tier", default="")
     p_init.add_argument("--model", default="gemini-3.8-flash")
     p_init.add_argument("--cwd", default="")
     p_init.add_argument("--canonical-id", default="")

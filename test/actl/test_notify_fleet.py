@@ -685,7 +685,7 @@ def test_plan_working_card_then_ready(isolate_env, monkeypatch):
     state = {}
     assert tg.watch_turns_once(now=100.0, idle_grace=2.5, state=state) == []
     assert sent
-    assert sent[0][0].get("footer", "").startswith("💭 Pre-tool")
+    assert sent[0][0].get("footer", "").startswith(("💭 Pre-tool", "💭 Thought"))
     assert "Hypothesis" in sent[0][1]
     assert all(item[0] != "ready" for item in sent if item[0] == "ready" or True)
     assert not any(x == "ready" for x, *_rest in [(i[0] if isinstance(i[0], str) else None,) for i in sent])
@@ -726,7 +726,7 @@ def test_growing_draft_footer_not_pretool(isolate_env, monkeypatch):
     monkeypatch.setattr(notify_mod, "send_chat_action", lambda *_a, **_k: None)
     state = {}
     assert tg.watch_turns_once(now=100.0, idle_grace=2.5, state=state) == []
-    assert sent[0][0].get("footer", "").startswith("💭 Pre-tool")
+    assert sent[0][0].get("footer", "").startswith(("💭 Pre-tool", "💭 Thought"))
     last_msg["v"] = (
         last_msg["v"] + "\n\nPlan: four days in Marrakech, sleep in a medina riad."
     )
@@ -775,7 +775,7 @@ def test_new_turn_after_old_plan_is_pretool_not_draft(isolate_env, monkeypatch):
     }
     assert tg.watch_turns_once(now=100.0, idle_grace=2.5, state=state) == []
     assert sent
-    assert sent[0][0].get("footer", "").startswith("💭 Pre-tool")
+    assert sent[0][0].get("footer", "").startswith(("💭 Pre-tool", "💭 Thought"))
     assert "Test ok" in sent[0][1]
 
 
@@ -955,9 +955,9 @@ def test_working_posts_text_then_returns_to_processing(isolate_env, monkeypatch)
     monkeypatch.setattr(notify_mod, "send_chat_action", lambda *_a, **_k: None)
     state = {}
     assert tg.watch_turns_once(now=100.0, idle_grace=2.5, state=state) == []
-    assert sent and sent[0][0].get("footer", "").startswith("💭 Pre-tool")
+    assert sent and sent[0][0].get("footer", "").startswith(("💭 Pre-tool", "💭 Thought"))
     assert "Hypothesis" in sent[0][1]
-    assert phases[-1] == "💭 Pre-tool"
+    assert phases[-1] in ("💭 Pre-tool", "💭 Thinking")
 
     assert tg.watch_turns_once(now=101.0, idle_grace=2.5, state=state) == []
     assert phases[-1] == "⏳ Processing"
@@ -1729,7 +1729,7 @@ def test_multi_bubble_pretool_then_ready_final_only(isolate_env, monkeypatch):
     state = {}
     assert tg.watch_turns_once(now=100.0, idle_grace=2.5, state=state) == []
     assert not any(
-        isinstance(item, tuple) and str((item[0] or {}).get("footer") or "").startswith("💭 Pre-tool")
+        isinstance(item, tuple) and str((item[0] or {}).get("footer") or "").startswith(("💭 Pre-tool", "💭 Thought"))
         for item in sent
     )
     assert not any(str((i[0] or {}).get("footer") or "").startswith("🟢") for i in sent)
@@ -2190,7 +2190,7 @@ def test_second_bubble_prefix_growth_emits_draft_and_late_tick_skips_stale_preto
     state = {}
     assert tg.watch_turns_once(now=100.0, idle_grace=2.5, state=state) == []
     assert not any(
-        isinstance(item, tuple) and str((item[0] or {}).get("footer") or "").startswith("💭 Pre-tool")
+        isinstance(item, tuple) and str((item[0] or {}).get("footer") or "").startswith(("💭 Pre-tool", "💭 Thought"))
         for item in sent
     )
     bubbles[1] = bubbles[1] + " Sleep in a medina riad near Jemaa el-Fna."
@@ -3382,3 +3382,118 @@ def test_goose_sqlite_telemetry_and_error_blocks_multi_engine(isolate_env, monke
         "> ",
     ])
     assert tgd.pane_looks_idle_at_followup(goose_pane, engine="goose") is True
+
+
+def test_max_turns_pause_card_and_callback(isolate_env, monkeypatch):
+    notify_mod = need("router.notify")
+    tg = need("router.tg_daemon")
+    sent = []
+    topics = []
+
+    monkeypatch.setattr(notify_mod, "_configured", lambda _c=None: True)
+    monkeypatch.setattr(notify_mod, "_telegram_creds", lambda _c=None: ("tok", "-100123"))
+    monkeypatch.setattr(notify_mod, "dedicated_topic_id", lambda _s: 42)
+    monkeypatch.setattr(
+        notify_mod,
+        "update_forum_topic_status",
+        lambda s, icon="", suffix="", cfg=None: topics.append((s, icon, suffix)) or True,
+    )
+    monkeypatch.setattr(
+        notify_mod,
+        "send_telegram",
+        lambda s, sha, txt, extra=None: sent.append((s, sha, txt, extra or {})) or True,
+    )
+    monkeypatch.setattr(notify_mod, "send_bark", lambda *_a, **_k: False)
+
+    tel = {
+        "engine": "goose",
+        "sha": "e31607f1",
+        "user_turns": 1,
+        "assistant_turns": 50,
+        "recent_tools": ["shell: pytest -q test/actl/test_s0.py", "write: test/actl/test_s0.py"],
+        "turn_bubbles": [
+            "Verified 14 of 16 mutants so far; drafting final two tests.",
+            "I've reached the maximum number of actions I can do without user input. Would you like me to continue?",
+        ],
+        "last_msg": "I've reached the maximum number of actions I can do without user input. Would you like me to continue?",
+    }
+    assert notify_mod.notify_turn_ready("r12w4-r2ep2-L0", tel) is True
+    assert topics[-1] == ("r12w4-r2ep2-L0", "🔐", "max-turns")
+    assert len(sent) == 1
+    _s, _sha, body, extra = sent[0]
+    assert "⏸️ **Turn Cap Reached — Awaiting Approval**" in body
+    assert "Verified 14 of 16 mutants so far" in body
+    assert "shell: pytest -q test/actl/test_s0.py" in body
+    assert extra.get("footer") == "⏸️ Max turns reached · awaiting approval"
+    kb = extra.get("keyboard") or []
+    assert kb and kb[0][0]["callback_data"] == "maxturns:yes:r12w4-r2ep2-L0"
+
+    swiped = []
+    monkeypatch.setattr(tg, "_get_telemetry", lambda _s: {"sha": "e31607f1"})
+    monkeypatch.setattr(tg, "handle_swipe_reply", lambda s, sha, txt, message_id=None: swiped.append((s, sha, txt)) or "live")
+    monkeypatch.setattr(notify_mod, "edit_telegram_reply_markup", lambda *_a, **_k: True)
+    assert tg.handle_callback("maxturns:yes:r12w4-r2ep2-L0", message_id=99) == "maxturns:live"
+    assert swiped == [("r12w4-r2ep2-L0", "e31607f1", "Yes")]
+
+
+def test_rate_limit_auto_backoff_and_retry(isolate_env, monkeypatch):
+    tg = need("router.tg_daemon")
+    injected = []
+    phases = []
+
+    monkeypatch.setattr(
+        tg,
+        "get_running_sessions",
+        lambda: [{"session": "r12-rl-L0", "engine": "goose", "prompt": "run mutants"}],
+    )
+    pane_rl = (
+        "error: Ran into this error: Rate limit exceeded: Your project is temporarily rate-limited "
+        "to prevent exceeding its monthly spending cap.\n"
+        "Please retry if you think this is a transient or recoverable error.\n"
+        "Cost: $0.05\n"
+        "> Enter to send · Ctrl+J newline\n"
+    )
+    monkeypatch.setattr(tg, "capture_pane", lambda _s: pane_rl)
+    monkeypatch.setattr(
+        tg,
+        "_get_telemetry",
+        lambda _s, engine="": {
+            "engine": "goose",
+            "sha": "fac54a1e",
+            "last_role": "user",
+            "user_turns": 1,
+            "assistant_turns": 4,
+            "last_msg": None,
+            "turn_bubbles": [],
+            "mtime": 10.0,
+        },
+    )
+    monkeypatch.setattr(
+        tg,
+        "_set_topic_phase",
+        lambda s, st, icon, suffix: phases.append((s, icon, suffix)) or True,
+    )
+    monkeypatch.setattr(
+        tg,
+        "inject_live_reply",
+        lambda s, txt: injected.append((s, txt)) or True,
+    )
+    notified = []
+    monkeypatch.setattr(tg, "_notify_turn", lambda s, tel: notified.append(s) or True)
+
+    state = {}
+    # Tick 1 at t=100: schedules 15s backoff, does NOT notify error yet
+    assert tg.watch_turns_once(now=100.0, idle_grace=2.5, state=state) == []
+    assert state["r12-rl-L0"]["rl_retry_at"] == 115.0
+    assert injected == []
+    assert notified == []
+
+    # Tick 2 at t=110: still waiting on backoff timer
+    assert tg.watch_turns_once(now=110.0, idle_grace=2.5, state=state) == []
+    assert injected == []
+
+    # Tick 3 at t=116: backoff elapsed -> auto-injects continuation prompt
+    assert tg.watch_turns_once(now=116.0, idle_grace=2.5, state=state) == []
+    assert injected == [("r12-rl-L0", "Continue from where you left off.")]
+    assert state["r12-rl-L0"]["rl_retries"] == 1
+    assert notified == []

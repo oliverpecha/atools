@@ -49,9 +49,15 @@ if [[ "${ATOOLS_SUBWORKER_ACTIVE:-0}" == 1 && "$IS_SUBWORKER" == true ]]; then
   echo "nested Runner dispatch rejected (77)" >&2; exit 77
 fi
 
-RAW_TURNS="${ATOOLS_MAX_ACTIONS:-${ATOOLS_MAX_TURNS:-15}}"
+if [[ "$IS_SUBWORKER" == true ]]; then
+  RAW_TURNS="${ATOOLS_MAX_ACTIONS:-${ATOOLS_MAX_TURNS:-15}}"
+  MAX_TURNS_CAP=25
+else
+  RAW_TURNS="${ATOOLS_MAX_ACTIONS:-${ATOOLS_MAX_TURNS:-50}}"
+  MAX_TURNS_CAP=100
+fi
 [[ "$RAW_TURNS" =~ ^[1-9][0-9]{0,8}$ ]] || { echo "invalid turn budget" >&2; exit 65; }
-(( 10#$RAW_TURNS > 25 )) && MAX_TURNS_VAL=25 || MAX_TURNS_VAL=$((10#$RAW_TURNS))
+(( 10#$RAW_TURNS > MAX_TURNS_CAP )) && MAX_TURNS_VAL=$MAX_TURNS_CAP || MAX_TURNS_VAL=$((10#$RAW_TURNS))
 RAW_CONC="${ATOOLS_MAX_CONCURRENT_PODS:-3}"
 [[ "$RAW_CONC" =~ ^[1-9][0-9]{0,8}$ ]] || { echo "invalid concurrency limit" >&2; exit 66; }
 (( 10#$RAW_CONC > 3 )) && MAX_CONCURRENT_PODS=3 || MAX_CONCURRENT_PODS=$((10#$RAW_CONC))
@@ -160,6 +166,8 @@ PY
   export GOOGLE_API_KEY
 fi
 export GOOSE_DISABLE_KEYRING=1
+export GOOSE_CLI_SHOW_THINKING="${GOOSE_CLI_SHOW_THINKING:-1}"
+export GEMINI3_THINKING_LEVEL="${GEMINI3_THINKING_LEVEL:-medium}"
 
 # L1: Pacer remains interactive and does not use the L2 sandbox.
 if [[ "$IS_SUBWORKER" != true ]]; then
@@ -180,6 +188,7 @@ if [[ "$IS_SUBWORKER" != true ]]; then
       fi
     done
     INIT_ARGS=(init-session --label "$SESSION_LABEL" --engine goose --model "$MODEL" --cwd "$CUR_CWD")
+    [[ -n "${ATOOLS_TIER:-}" ]] && INIT_ARGS+=(--tier "$ATOOLS_TIER")
     [[ -n "${ATOOLS_CANONICAL_ID:-}" ]] && INIT_ARGS+=(--canonical-id "$ATOOLS_CANONICAL_ID")
     if (( ${#RESUME_FLAGS[@]} > 0 )); then
       if [[ -z "$EXPLICIT_SID" ]]; then
@@ -228,7 +237,10 @@ if [[ "$IS_SUBWORKER" != true ]]; then
     ) &
     POLLER_PID=$!
   fi
-  SYS_PROMPT="$(load_recipe "$RECIPE_DIR/pacer.yaml" "$SESSION_LABEL" "$MAX_TURNS_VAL" 0 || true)"
+  SYS_PROMPT=""
+  if [[ ! "$SESSION_LABEL" =~ -L0$ ]]; then
+    SYS_PROMPT="$(load_recipe "$RECIPE_DIR/pacer.yaml" "$SESSION_LABEL" "$MAX_TURNS_VAL" 0 || true)"
+  fi
   SYS_FLAGS=(); [[ -n "$SYS_PROMPT" ]] && SYS_FLAGS+=(--system "$SYS_PROMPT")
   if [[ -n "$PROMPT" ]]; then
     # Prefer the pane in which this wrapper was launched. ATOOLS_SESSION_NAME
@@ -271,7 +283,7 @@ if [[ "$IS_SUBWORKER" != true ]]; then
     fi
   fi
   set +e
-  "$GOOSE_BIN" session "${L1_NAME_FLAGS[@]}" "${RESUME_FLAGS[@]}" "${SYS_FLAGS[@]}" --provider google --model "$MODEL" --max-turns "$MAX_TURNS_VAL"
+  "$GOOSE_BIN" session "${L1_NAME_FLAGS[@]}" "${RESUME_FLAGS[@]}" "${SYS_FLAGS[@]}" --provider google --model "$MODEL" --max-turns "$MAX_TURNS_VAL" --max-tool-repetitions 3
   L1_EC=$?
   set -e
   if [[ -n "${SESSION_UUID:-}" ]]; then
@@ -310,6 +322,7 @@ fi
 
 # Write spawn-time canonical metadata via shared Python storage API (zero legacy writes)
 L2_INIT_ARGS=(init-session --label "$SESSION_LABEL" --engine goose --model "$MODEL" --cwd "$(pwd -P)")
+[[ -n "${ATOOLS_TIER:-}" ]] && L2_INIT_ARGS+=(--tier "$ATOOLS_TIER")
 [[ -n "${ATOOLS_CANONICAL_ID:-}" ]] && L2_INIT_ARGS+=(--canonical-id "$ATOOLS_CANONICAL_ID")
 ((${#RESUME_FLAGS[@]})) && L2_INIT_ARGS+=(--resume)
 L2_CANONICAL_ID="$(python3 -m sessions.storage "${L2_INIT_ARGS[@]}")"
@@ -717,7 +730,7 @@ run_runner_service() {
     --setenv="ATOOLS_NOTIFY_DISABLE=1" --setenv="ATOOLS_SESSION_LABEL=${SESSION_LABEL}" --setenv="ATOOLS_SESSION_NAME=${SESSION_LABEL}" \
     --setenv="ATOOLS_SLOT_ID=${SLOT}" --setenv="ATOOLS_POD_CONFIG=${POD_CONFIG_DIR}/config.yaml" -- \
     "${LIBEXEC}/credential_exec.sh" -- "$GOOSE_BIN" run "${SESS_ARGS[@]}" "${SYS_FLAGS[@]}" \
-    --provider google --model "$MODEL" --max-turns "$MAX_TURNS_VAL" --text "$PROMPT"
+    --provider google --model "$MODEL" --max-turns "$MAX_TURNS_VAL" --max-tool-repetitions 3 --text "$PROMPT"
 }
 
 run_verify_service() {

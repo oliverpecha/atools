@@ -1523,6 +1523,7 @@ set -uo pipefail
 export ATOOLS_SESSION_LABEL={shlex.quote(session_name)}
 export ATOOLS_SESSION_NAME={shlex.quote(session_name)}
 export ATOOLS_CANONICAL_ID={shlex.quote(cid)}
+export ATOOLS_TIER={shlex.quote(str(tier or ""))}
 {env_exports}
 
 cleanup() {{

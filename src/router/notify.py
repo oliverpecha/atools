@@ -3447,6 +3447,87 @@ def notify_topic_purged(
     )
 
 
+_MAX_TURNS_PROMPT_RE = re.compile(
+    r"I've reached the maximum number of actions I can do without user input\.?\s*Would you like me to continue\?",
+    re.I,
+)
+
+
+def is_max_turns_prompt_text(text: str) -> bool:
+    return bool(_MAX_TURNS_PROMPT_RE.search(str(text or "")))
+
+
+def build_max_turns_keyboard(session_name: str, sha: str = "-") -> List[List[Dict[str, str]]]:
+    sha_s = str(sha or "-")
+    return [
+        [
+            {"text": "▶️ Continue (Yes)", "callback_data": f"maxturns:yes:{session_name}"[:64]},
+            {"text": "🛠 Debrief", "callback_data": f"tools:{session_name}:{sha_s}"[:64]},
+            {"text": "🛑 Kill", "callback_data": f"kill:{session_name}"[:64]},
+        ]
+    ]
+
+
+def format_max_turns_pause_card(session_name: str, telemetry: Dict[str, Any]) -> str:
+    from core.duration import format_pretty_span
+
+    tel = telemetry or {}
+    cwd = str(tel.get("cwd") or _session_cwd(session_name) or "").strip()
+    elapsed_s = session_run_seconds(session_name)
+    elapsed_bit = format_pretty_span(elapsed_s) if elapsed_s > 0 else "—"
+    u_turns = int(tel.get("user_turns") or 0)
+    a_turns = int(tel.get("assistant_turns") or 0)
+    recent_tools = list(tel.get("recent_tools") or [])
+
+    bubbles = [str(b or "").strip() for b in (tel.get("turn_bubbles") or []) if str(b or "").strip()]
+    prior_bubbles = [b for b in bubbles if not is_max_turns_prompt_text(b)]
+    last_note = ""
+    if prior_bubbles:
+        last_note = _excerpt(strip_tui_chrome_lines(prior_bubbles[-1], engine=str(tel.get("engine") or "")), limit=700)
+
+    git_lines: List[str] = []
+    if cwd and os.path.isdir(cwd):
+        try:
+            res = subprocess.run(
+                ["git", "-C", cwd, "status", "-s"],
+                capture_output=True,
+                text=True,
+                check=False,
+                timeout=3,
+            )
+            if res.returncode == 0 and (res.stdout or "").strip():
+                git_lines = [ln.strip() for ln in res.stdout.splitlines() if ln.strip()][:8]
+        except Exception:
+            pass
+
+    fence = chr(96) * 3
+    parts: List[str] = [
+        "⏸️ **Turn Cap Reached — Awaiting Approval**",
+        f"• **Progress:** `{a_turns}` agent turns · `{u_turns}` user turns · elapsed **{elapsed_bit}**",
+    ]
+    if cwd and cwd != "unknown":
+        parts.append(f"• **Worktree:** `{cwd}`")
+    if git_lines:
+        parts.append("• **Modified Files (`git status -s`):**")
+        parts.append(fence + "\n" + "\n".join(git_lines) + "\n" + fence)
+    else:
+        parts.append("• **Modified Files:** _working tree clean_")
+
+    if recent_tools:
+        parts.append("• **Recent Actions:**")
+        for t in recent_tools[-5:]:
+            parts.append(f"  ◦ `{t}`")
+
+    if last_note:
+        parts.append("")
+        parts.append("💭 **Last Agent Note:**")
+        parts.append(_md_quote_block(last_note))
+
+    parts.append("")
+    parts.append("Tap **▶️ Continue (Yes)** below (or reply `Yes`) to grant another turn batch.")
+    return "\n".join(parts).strip()
+
+
 def build_ready_options_menu(
     session_name: str,
     sha: str = "-",
@@ -3997,12 +4078,19 @@ def notify_turn_ready(session_name: str, telemetry: Dict[str, Any]) -> bool:
         return False
 
     sha = str(telemetry.get("sha") or "")
+    is_max_turns = bool(telemetry.get("is_max_turns")) or is_max_turns_prompt_text(raw_msg)
     is_error_turn = (
         bool(telemetry.get("is_error"))
         or "⚠️ **Engine / API Error**" in raw_msg
         or raw_msg.lstrip().startswith("🚨 [")
     )
-    if is_error_turn:
+    custom_keyboard = None
+    if is_max_turns:
+        raw_msg = format_max_turns_pause_card(session_name, telemetry)
+        footer = "⏸️ Max turns reached · awaiting approval"
+        tab_icon, tab_suffix = "🔐", "max-turns"
+        custom_keyboard = build_max_turns_keyboard(session_name, sha)
+    elif is_error_turn:
         footer = "❌ Error · turn blocked"
         tab_icon, tab_suffix = "⚠️", "error"
     else:
@@ -4019,9 +4107,11 @@ def notify_turn_ready(session_name: str, telemetry: Dict[str, Any]) -> bool:
     telegram_ok = False
     tg_allowed = telegram_transmit_allowed(session_name)
     if token and chat_id and tg_allowed:
-        # Topic tab flips to Ready (or Error) *before* the body posts.
+        # Topic tab flips to Ready (or Error / Max-turns) *before* the body posts.
         update_forum_topic_status(session_name, icon=tab_icon, suffix=tab_suffix, cfg=cfg)
-        extra_turn = {"mode": "turn", "telemetry": telemetry, "footer": footer}
+        extra_turn: Dict[str, Any] = {"mode": "turn", "telemetry": telemetry, "footer": footer}
+        if custom_keyboard is not None:
+            extra_turn["keyboard"] = custom_keyboard
         if not send_telegram(
             session_name,
             sha,

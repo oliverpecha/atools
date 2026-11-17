@@ -98,7 +98,7 @@ def resolve_runtime_defaults() -> Dict[str, Any]:
     return {
         "default_engine": str(cfg.get("default_engine", "goose")),
         "default_tier": str(cfg.get("default_tier", "auto")),
-        "default_turns": int(cfg.get("default_turns", 25)),
+        "default_turns": int(cfg.get("default_turns", 50)),
         "default_timeout": str(cfg.get("default_timeout", "30m")),
     }
 

@@ -433,6 +433,21 @@ _PANE_ERROR_LINE_RE = re.compile(
     r"|.*(?:Rate limit exceeded|exceeded its monthly spending cap|Quota exceeded|InsufficientQuota|AuthenticationError|PermissionDenied).*"
     r")$"
 )
+_RATE_LIMIT_RETRYABLE_RE = re.compile(
+    r"(?i)(?:temporarily rate-limited|wait before retrying|resource_exhausted|"
+    r"429\b|temporarily overloaded|503\b|too many requests)",
+)
+_HARD_SPEND_CAP_EXHAUSTED_RE = re.compile(
+    r"(?i)(?:has exceeded its monthly spending cap|go to ai studio)",
+)
+_RATE_LIMIT_BACKOFF_SCHEDULE = (15.0, 30.0, 60.0, 120.0, 180.0)
+
+
+def _is_retryable_rate_limit_error(text: str) -> bool:
+    s = str(text or "")
+    if _HARD_SPEND_CAP_EXHAUSTED_RE.search(s):
+        return False
+    return bool(_RATE_LIMIT_RETRYABLE_RE.search(s))
 
 
 def extract_pane_error(pane_text: str, prompt: str = "") -> str:
@@ -766,15 +781,20 @@ def _emit_typing(session: str, sess_state: Dict[str, Any], ts: float) -> None:
 
 
 _STATUS_PHASE = {
-    "pretool": ("💭", "Pre-tool"),
+    "pretool": ("💭", "Thinking"),
     "draft": ("✍️", "Draft"),
     "pane": ("🖥", "Pane"),
     "approval": ("🔐", "Approval"),
 }
 
 
+_STATUS_FOOTER = {
+    "pretool": ("💭", "Thought"),
+}
+
+
 def _status_footer(kind: str) -> str:
-    icon, suffix = _STATUS_PHASE[kind]
+    icon, suffix = _STATUS_FOOTER.get(kind) or _STATUS_PHASE[kind]
     return f"{icon} {suffix}"
 
 
@@ -853,6 +873,8 @@ def _emit_status_card(
         return False
     if turn_already_notified(session, tel_fp):
         return False
+    if kind in _STATUS_PHASE:
+        _emit_kind_feedback(session, sess_state, time.time(), kind)
     try:
         ok = send_telegram(
             session,
@@ -878,13 +900,14 @@ def _emit_plan_status(
     """Pre-tool for the first bubble; Draft only on strict prefix growth. Not Ready."""
     from router.notify import bubble_fingerprint, is_usable_turn_text, strip_tui_chrome_lines, turn_already_notified
 
+    from router.notify import is_max_turns_prompt_text
     bubbles = _turn_bubbles_from_telemetry(telemetry, user_prompt)
     if not bubbles:
         return False
     cleaned: List[str] = []
     for raw in bubbles:
         body = strip_tui_chrome_lines(raw)
-        if is_usable_turn_text(body):
+        if is_usable_turn_text(body) and not is_max_turns_prompt_text(body):
             cleaned.append(body)
     if not cleaned:
         return False
@@ -1480,14 +1503,45 @@ def watch_turns_once(
 
         # Detect live CLI/API errors (e.g. rate limits / spending caps) when pane drops back to idle prompt
         pane_err = extract_pane_error(pane_txt, prompt=user_prompt) if pane_idle else ""
-        if pane_err and (last_role != "assistant" or not str(telemetry.get("last_msg") or "").strip()):
+        if pane_err and (last_role != "assistant" or not str(telemetry.get("last_msg") or "").strip() or "⚠️ **Engine / API Error**" in str(telemetry.get("last_msg") or "")):
             last_role = "assistant"
             telemetry["last_role"] = "assistant"
             telemetry["last_msg"] = pane_err
+            telemetry["is_error"] = True
             telemetry["turn_bubbles"] = [pane_err]
             if cur_user_turns <= 0:
                 telemetry["user_turns"] = 1
                 cur_user_turns = 1
+
+        # Auto-Backoff & Retry on transient API Rate Limit / Spending Cap errors
+        err_candidate = str(pane_err or (telemetry.get("last_msg") if telemetry.get("is_error") else "") or "")
+        if pane_idle and _is_retryable_rate_limit_error(err_candidate):
+            max_rl_retries = int(os.environ.get("ATOOLS_RATE_LIMIT_MAX_RETRIES", "5"))
+            rl_turn_key = f"u{cur_user_turns}:a{telemetry.get('assistant_turns', 0)}"
+            if sess_state.get("rl_turn_key") != rl_turn_key:
+                sess_state["rl_turn_key"] = rl_turn_key
+                sess_state["rl_retries"] = 0
+                sess_state.pop("rl_retry_at", None)
+            rl_retries = int(sess_state.get("rl_retries") or 0)
+            if rl_retries < max_rl_retries:
+                retry_at = sess_state.get("rl_retry_at")
+                if retry_at is None:
+                    delay_s = _RATE_LIMIT_BACKOFF_SCHEDULE[min(rl_retries, len(_RATE_LIMIT_BACKOFF_SCHEDULE) - 1)]
+                    sess_state["rl_retry_at"] = ts + delay_s
+                    _set_topic_phase(session, sess_state, "⏳", f"backoff {int(delay_s)}s ({rl_retries + 1}/{max_rl_retries})")
+                    _fleet_log(f"rate-limit backoff scheduled session={session} attempt={rl_retries + 1}/{max_rl_retries} delay={delay_s}s")
+                    continue
+                if ts < float(retry_at):
+                    continue
+                # Backoff timer elapsed: auto-inject continuation prompt
+                sess_state.pop("rl_retry_at", None)
+                sess_state["rl_retries"] = rl_retries + 1
+                retry_prompt = "Continue from where you left off."
+                if inject_live_reply(session, retry_prompt):
+                    _arm_live_followup(sess_state, retry_prompt)
+                    _set_topic_phase(session, sess_state, "⏳", "Processing")
+                    _fleet_log(f"rate-limit auto-retry injected session={session} attempt={rl_retries + 1}/{max_rl_retries}")
+                    continue
 
         if (
             _is_goose_session(session, pane_txt)
@@ -2434,6 +2488,19 @@ def handle_callback(data: str, message_id: Optional[int] = None) -> str:
     if raw == "sessions:all" or raw.startswith("sessions:"):
         _send_telegram(FLEET_SESSION_NAME, "-", _sessions_all_text(), extra={"mode": "ps"})
         return "sessions"
+
+    if raw.startswith("maxturns:"):
+        parts = raw.split(":", 2)
+        if len(parts) == 3:
+            _, act, sess = parts
+            if act == "yes" and sess:
+                from router.notify import edit_telegram_reply_markup
+                tel = _get_telemetry(sess)
+                sha = str(tel.get("sha") or "-")
+                res = handle_swipe_reply(sess, sha, "Yes", message_id=message_id)
+                if message_id:
+                    edit_telegram_reply_markup(message_id, keyboard=[])
+                return f"maxturns:{res}"
 
     if raw.startswith("appr:"):
         parts = raw.split(":", 2)
