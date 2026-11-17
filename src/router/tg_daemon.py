@@ -873,8 +873,6 @@ def _emit_status_card(
         return False
     if turn_already_notified(session, tel_fp):
         return False
-    if kind in _STATUS_PHASE:
-        _emit_kind_feedback(session, sess_state, time.time(), kind)
     try:
         ok = send_telegram(
             session,
