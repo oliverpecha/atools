@@ -315,9 +315,10 @@ def _load_goose_session_audit(fpath: str, full_id: str) -> Dict[str, Any]:
         try:
             conn = sqlite3.connect(f"file:{dbp}?mode=ro", uri=True, timeout=2.0)
             conn.row_factory = sqlite3.Row
+            real_sid = str((g or {}).get("id") or gid)
             rows = conn.execute(
                 "SELECT role, content_json, metadata_json FROM messages WHERE session_id = ? ORDER BY id ASC",
-                (gid,),
+                (real_sid,),
             ).fetchall()
             for mr in rows:
                 meta_j = {}
@@ -343,10 +344,18 @@ def _load_goose_session_audit(fpath: str, full_id: str) -> Dict[str, Any]:
                         if not isinstance(b, dict):
                             continue
                         btype = str(b.get("type") or "")
-                        if btype == "text" and str(b.get("text") or "").strip():
+                        if btype in ("thinking", "reasoning", "thought"):
+                            raw_th = str(b.get("thinking") or b.get("text") or b.get("content") or "").strip()
+                            if raw_th:
+                                if not raw_th.startswith("**"):
+                                    raw_th = f"**Thinking**\n{raw_th}"
+                                dialogue_chars += len(raw_th)
+                                dialogue.append(["THOUGHT", raw_th])
+                        elif btype == "text" and str(b.get("text") or "").strip():
                             txt = str(b["text"]).strip()
                             dialogue_chars += len(txt)
-                            dialogue.append(["AGENT", txt])
+                            is_thought = txt.startswith("**") and "\n" in txt and not txt.startswith("###")
+                            dialogue.append(["THOUGHT" if is_thought else "AGENT", txt])
                         elif btype in ("toolRequest", "tool_use", "tool_call"):
                             tool_calls += 1
                             tc = b.get("toolCall", b)
@@ -530,7 +539,13 @@ def _load_session_audit(fpath: str, full_id: str) -> Dict[str, Any]:
 
                 for b in blocks:
                     if isinstance(b, dict):
-                        if b.get("type") == "text" and b.get("text", "").strip():
+                        if str(b.get("type") or "") in ("thinking", "reasoning", "thought"):
+                            raw_th = str(b.get("thinking") or b.get("text") or b.get("content") or "").strip()
+                            if raw_th:
+                                if not raw_th.startswith("**"):
+                                    raw_th = f"**Thinking**\n{raw_th}"
+                                dialogue.append(["THOUGHT", raw_th])
+                        elif b.get("type") == "text" and b.get("text", "").strip():
                             raw_t = b.get("text", "").strip()
                             is_thought = raw_t.startswith("**") and "\n" in raw_t and not raw_t.startswith("###")
                             dialogue.append(["THOUGHT" if is_thought else "AGENT", raw_t])
