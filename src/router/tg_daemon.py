@@ -1284,11 +1284,16 @@ def reconcile_forum_topics(now: Optional[float] = None, state: Optional[dict] = 
     live_tids.discard(0)
 
     candidates: set[str] = set()
+    reg_topics = load_topics_registry().get("topics") or {}
     meta = _session_meta_dir()
     if meta.is_dir():
         for p in meta.glob("*.tg_topic"):
-            candidates.add(p.name[: -len(".tg_topic")])
-    for name, rec in (load_topics_registry().get("topics") or {}).items():
+            cname = p.name[: -len(".tg_topic")]
+            crec = reg_topics.get(cname) if isinstance(reg_topics, dict) else None
+            if isinstance(crec, dict) and crec.get("state") in ("closed", "purged", "killed", "letting_go"):
+                continue
+            candidates.add(cname)
+    for name, rec in reg_topics.items():
         if isinstance(rec, dict) and rec.get("state") in ("working", "ready"):
             candidates.add(str(rec.get("session") or name))
 
@@ -1907,10 +1912,28 @@ def spawn_resume_reply(sha: str, text: str, full_id: str | None = None) -> bool:
 
     work_dir = "/root/atools"
     try:
-        tel = _get_telemetry(sha)
-        cwd = (tel.get("cwd") or "").strip()
-        if cwd and os.path.isdir(cwd):
-            work_dir = cwd
+        seen_keys = []
+        for cand in (full_id, resolved, sha):
+            c = str(cand or "").strip()
+            if c and c != "-" and c not in seen_keys:
+                seen_keys.append(c)
+        found_cwd = ""
+        for cand in seen_keys:
+            tel = _get_telemetry(cand)
+            cwd = str(tel.get("cwd") or tel.get("workspace") or "").strip()
+            if cwd and os.path.isdir(cwd):
+                found_cwd = cwd
+                break
+        if not found_cwd:
+            from sessions.storage import find_canonical_session
+            for cand in seen_keys:
+                meta = find_canonical_session(cand, allow_latest_for_label=True) or {}
+                cwd = str(meta.get("cwd") or meta.get("workspace") or "").strip()
+                if cwd and os.path.isdir(cwd):
+                    found_cwd = cwd
+                    break
+        if found_cwd:
+            work_dir = found_cwd
     except Exception:
         pass
 
