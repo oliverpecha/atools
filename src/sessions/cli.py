@@ -472,6 +472,46 @@ def _load_raw_log_session_audit(fpath: str, full_id: str) -> Dict[str, Any]:
 def _load_session_audit(fpath: str, full_id: str) -> Dict[str, Any]:
     if str(fpath).startswith("goose:"):
         return _load_goose_session_audit(fpath, full_id)
+    fp_obj = Path(str(fpath))
+    if fp_obj.name == "transcript.jsonl":
+        try:
+            t_stat = fp_obj.stat()
+            is_empty = t_stat.st_size == 0
+            t_mtime_ns = t_stat.st_mtime_ns
+        except OSError:
+            is_empty = True
+            t_mtime_ns = 0
+        meta_p = fp_obj.parent / "meta.json"
+        if meta_p.is_file():
+            try:
+                mdata = json.loads(meta_p.read_text(encoding="utf-8"))
+                eng = str(mdata.get("engine") or "").lower()
+                exec_cls = str(mdata.get("execution_class") or "").upper()
+                gsid = str(mdata.get("engine_session_id") or mdata.get("chat_id") or "").strip()
+                if eng == "goose" and exec_cls != "L2" and gsid:
+                    from sessions.reader import _goose_db_path
+                    dbp = _goose_db_path()
+                    walp = Path(f"{dbp}-wal")
+                    db_newer = False
+                    for cand_db in (dbp, walp):
+                        try:
+                            if cand_db.is_file() and cand_db.stat().st_mtime_ns > t_mtime_ns:
+                                db_newer = True
+                        except OSError:
+                            pass
+                    if is_empty or db_newer:
+                        g_audit = _load_goose_session_audit(f"goose:{gsid}", full_id)
+                        if g_audit.get("user_turns") or g_audit.get("agent_turns") or not is_empty:
+                            return g_audit
+            except Exception:
+                pass
+        if is_empty:
+            for fallback_log in (fp_obj.parent / "authoritative.log", fp_obj.parent / "console.log"):
+                try:
+                    if fallback_log.is_file() and fallback_log.stat().st_size > 0:
+                        return _load_raw_log_session_audit(str(fallback_log), full_id)
+                except OSError:
+                    pass
     if str(fpath).endswith((".log", ".txt", "meta.json")):
         return _load_raw_log_session_audit(fpath, full_id)
     meta = enrich_meta_from_transcript(get_session_meta(full_id), fpath)
@@ -1364,7 +1404,7 @@ def interactive_explorer() -> int:
         if history_cache is not None:
             if limit is None:
                 if not history_cache_full:
-                    history_cache = get_all_history_records()
+                    history_cache = get_all_history_records(strict=False)
                     history_cache_full = True
                 return history_cache
             if history_cache_full or len(history_cache) >= limit:

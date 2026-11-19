@@ -386,11 +386,20 @@ def find_session_name(meta: Dict[str, Any], query: str, session_records: list) -
             if not label:
                 continue
             matched = False
+            is_seq_meta = bool(re.match(r"^\d{8}_\d+$", meta_id))
             for key in ("engine_session_id", "session_id", "chat_id", "resumed_from", "full_id", "id"):
                 value = str(rec.get(key) or "").strip().lower()
-                if value and value != label.lower() and (
-                    value == meta_id or meta_id.startswith(value) or value.startswith(meta_id)
-                ):
+                if not value or value == label.lower():
+                    continue
+                if is_seq_meta or re.match(r"^\d{8}_\d+$", value):
+                    is_match = (value == meta_id)
+                else:
+                    is_match = (
+                        value == meta_id
+                        or (len(value) >= 8 and meta_id.startswith(value))
+                        or (len(meta_id) >= 8 and value.startswith(meta_id))
+                    )
+                if is_match:
                     matched = True
                     break
             if matched:
@@ -820,7 +829,23 @@ def get_session_turn_telemetry(session_name: str, engine: str = "") -> Dict[str,
         except Exception:
             target_empty = True
 
-    if not target_file or not full_id or target_empty or str(engine or "").strip().lower() == "goose":
+    resolved_engine = str(engine or "").strip().lower()
+    if not resolved_engine:
+        try:
+            from router.process import load_session_metadata
+            _meta = load_session_metadata(session_name) or (load_session_metadata(full_id) if full_id else None) or {}
+            resolved_engine = str(_meta.get("engine") or "").strip().lower()
+        except Exception:
+            pass
+    if not resolved_engine and full_id:
+        try:
+            _mf = Path("/var/log/atools/sessions") / str(full_id) / "meta.json"
+            if _mf.is_file():
+                resolved_engine = str(json.loads(_mf.read_text(encoding="utf-8")).get("engine") or "").strip().lower()
+        except Exception:
+            pass
+
+    if not target_file or not full_id or target_empty or resolved_engine == "goose":
         try:
             g = match_goose_session_for_arouter(session_name, strict=True)
         except AmbiguousSessionError:
@@ -986,11 +1011,32 @@ def _parse_sqlite_utc_ms(ts_str: Any) -> Optional[int]:
     return None
 
 
+_GOOSE_SESSIONS_CACHE: Dict[tuple, List[Dict[str, Any]]] = {}
+
+
+def _goose_db_cache_key(dbp: Path) -> Optional[tuple]:
+    try:
+        st = dbp.stat()
+    except OSError:
+        return None
+    wal = Path(f"{dbp}-wal")
+    try:
+        wst = wal.stat()
+        wal_sig = (wst.st_mtime_ns, wst.st_size)
+    except OSError:
+        wal_sig = None
+    return (str(dbp), st.st_mtime_ns, st.st_size, wal_sig)
+
+
 def get_goose_sessions() -> List[Dict[str, Any]]:
-    """Return all user sessions from Goose SQLite db, newest first."""
+    """Return all user sessions from Goose SQLite db, newest first (WAL-aware stat cache)."""
     dbp = _goose_db_path()
-    if not dbp.is_file():
+    cache_key = _goose_db_cache_key(dbp)
+    if cache_key is None:
         return []
+    cached = _GOOSE_SESSIONS_CACHE.get(cache_key)
+    if cached is not None:
+        return list(cached)
     out: List[Dict[str, Any]] = []
     try:
         conn = sqlite3.connect(f"file:{dbp}?mode=ro", uri=True, timeout=2.0)
@@ -999,6 +1045,11 @@ def get_goose_sessions() -> List[Dict[str, Any]]:
         rows = cur.execute(
             "SELECT * FROM sessions WHERE session_type = 'user' ORDER BY updated_at DESC, created_at DESC"
         ).fetchall()
+        msgs_by_sid: Dict[str, List[Any]] = {}
+        for mr in cur.execute(
+            "SELECT session_id, role, content_json, metadata_json, created_timestamp FROM messages ORDER BY id ASC"
+        ):
+            msgs_by_sid.setdefault(mr["session_id"], []).append(mr)
         for r in rows:
             sid = r["id"]
             c_ms = _parse_sqlite_utc_ms(r["created_at"])
@@ -1010,11 +1061,7 @@ def get_goose_sessions() -> List[Dict[str, Any]]:
                     model_name = mc.get("model_name") or model_name
                 except Exception:
                     pass
-            # Fetch first user visible message
-            msg_rows = cur.execute(
-                "SELECT role, content_json, metadata_json, created_timestamp FROM messages WHERE session_id = ? ORDER BY id ASC",
-                (sid,),
-            ).fetchall()
+            msg_rows = msgs_by_sid.get(sid, [])
             first_query = ""
             user_turns = 0
             agent_turns = 0
@@ -1024,6 +1071,8 @@ def get_goose_sessions() -> List[Dict[str, Any]]:
             last_turn_is_error = False
             turn_bubbles: List[str] = []
             recent_tools: List[str] = []
+            batch_tool_calls = 0
+            total_tool_calls = 0
             dialogue_pairs: List[Dict[str, str]] = []
             for mr in msg_rows:
                 meta_j = {}
@@ -1055,6 +1104,8 @@ def get_goose_sessions() -> List[Dict[str, Any]]:
                         texts.append(f"⚠️ **Engine / API Error**\n\n{err_msg}")
                         row_has_error = True
                     elif btype in ("toolRequest", "tool_use", "tool_call"):
+                        batch_tool_calls += 1
+                        total_tool_calls += 1
                         tc = b.get("toolCall", b)
                         if isinstance(tc, dict) and "value" in tc:
                             tc = tc["value"]
@@ -1080,6 +1131,7 @@ def get_goose_sessions() -> List[Dict[str, Any]]:
                     last_turn_is_error = False
                     turn_bubbles = []
                     recent_tools = []
+                    batch_tool_calls = 0
                     if not first_query:
                         first_query = body.replace("\n", " ").strip()
                     dialogue_pairs.append({"role": "user", "text": body})
@@ -1120,6 +1172,8 @@ def get_goose_sessions() -> List[Dict[str, Any]]:
                 "is_error": last_turn_is_error,
                 "turn_bubbles": turn_bubbles,
                 "recent_tools": recent_tools[-6:],
+                "batch_tool_calls": batch_tool_calls,
+                "total_tool_calls": total_tool_calls,
                 "dialogue_pairs": dialogue_pairs,
                 "input_tokens": int(r["accumulated_input_tokens"] or r["input_tokens"] or 0),
                 "output_tokens": int(r["accumulated_output_tokens"] or r["output_tokens"] or 0),
@@ -1128,9 +1182,11 @@ def get_goose_sessions() -> List[Dict[str, Any]]:
                 "cost": float(r["accumulated_cost"] or 0.0),
             })
         conn.close()
+        _GOOSE_SESSIONS_CACHE.clear()
+        _GOOSE_SESSIONS_CACHE[cache_key] = out
     except Exception:
         pass
-    return out
+    return list(out)
 
 
 def get_goose_sessions_from_db(dbp: Path) -> List[Dict[str, Any]]:
