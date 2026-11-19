@@ -3497,3 +3497,64 @@ def test_rate_limit_auto_backoff_and_retry(isolate_env, monkeypatch):
     assert injected == [("r12-rl-L0", "Continue from where you left off.")]
     assert state["r12-rl-L0"]["rl_retries"] == 1
     assert notified == []
+
+
+def test_watch_turns_notifies_provider_credit_exhaustion_warning(isolate_env, monkeypatch):
+    tg = need("router.tg_daemon")
+    pane_sample = (
+        "__( O)>  new session · openrouter anthropic/claude-sonnet-4\n"
+        "Cost: $0.0000 USD (0 tokens: in 0, out 0)\n"
+        "> Run the migration checks\n"
+        "✓ extensions ready\n\n"
+        "warning: Please check your account with your provider to add more credits, "
+        "then resend your message to continue.\n\n"
+        "  ⏱ 2.14s\n"
+        "Cost: $0.0000 USD (0 tokens: in 0, out 0)\n"
+        "> \n"
+    )
+    extracted = tg.extract_pane_error(pane_sample, prompt="Run the migration checks")
+    assert "⚠️ **Engine / API Error**" in extracted
+    assert "add more credits" in extracted
+    assert tg._is_retryable_rate_limit_error(extracted) is False
+
+    sent = []
+    injected = []
+    monkeypatch.setattr(
+        tg,
+        "get_running_sessions",
+        lambda: [{
+            "session": "credit-sess-L1",
+            "prompt": "Run the migration checks",
+            "engine": "goose",
+        }],
+    )
+    monkeypatch.setattr(tg, "capture_pane", lambda _s: pane_sample)
+    monkeypatch.setattr(
+        tg,
+        "_get_telemetry",
+        lambda _s, engine="": {
+            "engine": "goose",
+            "tier": "balanced",
+            "model": "claude-sonnet-4",
+            "sha": "c0ffee12",
+            "user_turns": 1,
+            "assistant_turns": 0,
+            "last_role": "user",
+            "last_user_msg": "Run the migration checks",
+            "last_msg": "",
+            "turn_bubbles": [],
+            "mtime": 10.0,
+        },
+    )
+    monkeypatch.setattr(tg, "inject_live_reply", lambda s, txt: injected.append((s, txt)) or True)
+    monkeypatch.setattr(tg, "_notify_turn", lambda s, tel: (sent.append((s, dict(tel))) or True))
+
+    state = {}
+    assert tg.watch_turns_once(now=100.0, idle_grace=2.5, state=state) == []
+    out = tg.watch_turns_once(now=103.5, idle_grace=2.5, state=state)
+    assert out == ["credit-sess-L1"]
+    assert injected == []
+    assert "rl_retry_at" not in state.get("credit-sess-L1", {})
+    assert len(sent) == 1
+    assert sent[0][1].get("is_error") is True
+    assert "add more credits" in sent[0][1]["last_msg"]
