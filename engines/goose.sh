@@ -168,6 +168,7 @@ fi
 export GOOSE_DISABLE_KEYRING=1
 export GOOSE_CLI_SHOW_THINKING="${GOOSE_CLI_SHOW_THINKING:-1}"
 export GEMINI3_THINKING_LEVEL="${GEMINI3_THINKING_LEVEL:-medium}"
+export GOOSE_MAX_TOKENS="${GOOSE_MAX_TOKENS:-65536}"
 
 # L1: Pacer remains interactive and does not use the L2 sandbox.
 if [[ "$IS_SUBWORKER" != true ]]; then
@@ -256,22 +257,41 @@ if [[ "$IS_SUBWORKER" != true ]]; then
     fi
     if [[ -n "$TARGET_PANE" ]]; then
       (
-        for _ in $(seq 1 50); do
+        # Wait until bottom lines settle on the active "Enter to send" input bar
+        stable_hits=0
+        prev_tail=""
+        pane=""
+        for _ in $(seq 1 160); do
           pane="$(tmux capture-pane -p -t "$TARGET_PANE" 2>/dev/null || true)"
-          [[ "$pane" == *"Enter to send"* || "$pane" == *"extensions ready"* ]] && break
-          sleep 0.2
+          tail_box="$(printf '%s\n' "$pane" | sed '/^[[:space:]]*$/d' | tail -n 3)"
+          if [[ "$tail_box" == *"Enter to send"* && "$tail_box" == "$prev_tail" ]]; then
+            stable_hits=$((stable_hits + 1))
+            (( stable_hits >= 4 )) && break
+          else
+            stable_hits=0
+          fi
+          prev_tail="$tail_box"
+          sleep 0.25
         done
-        sleep 0.4
-        FLAT_PROMPT="${PROMPT//$'
-'/ }"
+        sleep 0.8
+        before_pane="$(tmux capture-pane -p -t "$TARGET_PANE" 2>/dev/null || true)"
+        before_sig="$(printf '%s' "$before_pane" | sha256sum | cut -d' ' -f1)"
+        FLAT_PROMPT="$(printf '%s' "$PROMPT" | tr '\n' ' ')"
         tmux send-keys -t "$TARGET_PANE" -l "$FLAT_PROMPT" 2>/dev/null || true
-        sleep 0.3
+        sleep 0.5
         tmux send-keys -t "$TARGET_PANE" C-m 2>/dev/null || true
-        for _ in 1 2 3; do
-          sleep 1.0
+        for _ in 1 2 3 4; do
+          sleep 1.2
           pane_after="$(tmux capture-pane -p -t "$TARGET_PANE" 2>/dev/null || true)"
-          last_prompt_line="$(printf '%s\n' "$pane_after" | grep -E '^[[:space:]]*(>|\( O\)>)' | tail -n 1 || true)"
-          if [[ "$last_prompt_line" == *"${FLAT_PROMPT:0:20}"* ]]; then
+          after_sig="$(printf '%s' "$pane_after" | sha256sum | cut -d' ' -f1)"
+          tail_after="$(printf '%s\n' "$pane_after" | sed '/^[[:space:]]*$/d' | tail -n 3)"
+          if [[ "$tail_after" == *"> Enter to send"* && "$after_sig" == "$before_sig" ]]; then
+            # Pane is completely unchanged (keystrokes swallowed before input bar focused); re-send once
+            tmux send-keys -t "$TARGET_PANE" -l "$FLAT_PROMPT" 2>/dev/null || true
+            sleep 0.5
+            tmux send-keys -t "$TARGET_PANE" C-m 2>/dev/null || true
+          elif [[ "$tail_after" == *"${FLAT_PROMPT:0:20}"* ]]; then
+            # Prompt text is in the input box but Enter was not registered yet
             tmux send-keys -t "$TARGET_PANE" C-m 2>/dev/null || true
           else
             break
@@ -510,7 +530,7 @@ PY
 cat > "${POD_CONFIG_DIR}/config.yaml" <<CFG
 GOOSE_AUTO_COMPACT_THRESHOLD: 0.50
 GOOSE_CONTEXT_STRATEGY: summarize
-GOOSE_MAX_TOKENS: 4096
+GOOSE_MAX_TOKENS: 65536
 GOOSE_CLI_SHOW_COST: true
 GOOSE_TELEMETRY_ENABLED: false
 telemetry: false
@@ -726,7 +746,7 @@ run_runner_service() {
     --setenv="GOOSE_DISABLE_KEYRING=1" --setenv="GOOSE_TELEMETRY=false" --setenv="GOOSE_TELEMETRY_ENABLED=false" \
     --setenv="GOOSE_AUTO_COMPACT_THRESHOLD=${GOOSE_AUTO_COMPACT_THRESHOLD:-0.50}" \
     --setenv="GOOSE_CONTEXT_STRATEGY=${GOOSE_CONTEXT_STRATEGY:-summarize}" \
-    --setenv="GOOSE_MAX_TOKENS=${GOOSE_MAX_TOKENS:-4096}" --setenv="ATOOLS_SUBWORKER_ACTIVE=1" \
+    --setenv="GOOSE_MAX_TOKENS=${GOOSE_MAX_TOKENS:-65536}" --setenv="ATOOLS_SUBWORKER_ACTIVE=1" \
     --setenv="ATOOLS_NOTIFY_DISABLE=1" --setenv="ATOOLS_SESSION_LABEL=${SESSION_LABEL}" --setenv="ATOOLS_SESSION_NAME=${SESSION_LABEL}" \
     --setenv="ATOOLS_SLOT_ID=${SLOT}" --setenv="ATOOLS_POD_CONFIG=${POD_CONFIG_DIR}/config.yaml" -- \
     "${LIBEXEC}/credential_exec.sh" -- "$GOOSE_BIN" run "${SESS_ARGS[@]}" "${SYS_FLAGS[@]}" \
