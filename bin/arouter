@@ -1,6 +1,18 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
+if ! pwd -P >/dev/null 2>&1; then
+    case "${1:-}" in
+        ""|ps|list|attach|logs|kill|resume|fleet|notify|config|--config|--show|-s|show|--get|--help|-h|help|--guide|guide|--readme|readme)
+            cd /
+            ;;
+        *)
+            echo "🚨 [ERROR] Current working directory no longer exists; cd to a valid directory before launching a new session." >&2
+            exit 2
+            ;;
+    esac
+fi
+
 # Mandatory compliance audit anchors:
 # --auto-review
 # --trust
