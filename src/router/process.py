@@ -1399,6 +1399,48 @@ def kill_session(session_name: str, manual: bool = False) -> int:
 
 def tail_logs(session_name: str, follow: bool = False) -> int:
     log_path = get_log_path(session_name)
+    if not log_path.exists() and not is_legacy_flat_test_mode():
+        clean = (session_name or "").strip()
+        clean_lo = clean.lower()
+        sroot = get_sessions_root()
+        if clean and sroot.is_dir():
+            active = list_active_tmux_sessions()
+            exact_matches = []
+            prefix_matches = []
+            for mfile in sroot.glob("*/meta.json"):
+                try:
+                    mdata = json.loads(mfile.read_text(encoding="utf-8"))
+                    lbl = str(mdata.get("label") or mdata.get("session") or "")
+                    cid = str(mdata.get("id") or mfile.parent.name)
+                    esid = str(mdata.get("engine_session_id") or mdata.get("chat_id") or "")
+                    clog = mfile.parent / "console.log"
+                    if not clog.is_file():
+                        continue
+                    rec = (lbl in active, mfile.stat().st_mtime, lbl, cid, clog)
+                    if clean in (lbl, cid, esid) or clean_lo == cid.lower():
+                        exact_matches.append(rec)
+                    elif (
+                        lbl.startswith(clean)
+                        or cid.lower().startswith(clean_lo)
+                        or (esid and esid.startswith(clean))
+                    ):
+                        prefix_matches.append(rec)
+                except Exception:
+                    continue
+            pool = exact_matches or prefix_matches
+            if pool:
+                pool.sort(key=lambda x: (x[0], x[1]), reverse=True)
+                distinct_cids = {m[3] for m in pool}
+                distinct_labels = {m[2] for m in pool if m[2]}
+                active_pool = [m for m in pool if m[0]]
+                if len(distinct_cids) == 1 or len(distinct_labels) <= 1:
+                    log_path = pool[0][4]
+                elif len(active_pool) == 1:
+                    log_path = active_pool[0][4]
+                else:
+                    cands = ", ".join(f"{m[2] or '-'} [{m[3][:8]}]" for m in pool[:6])
+                    sys.stderr.write(f"🚨 [ERROR] Ambiguous session '{clean}'. Matches: {cands}\n")
+                    return 1
     if not log_path.exists():
         sys.stderr.write(f"🚨 [ERROR] Log file not found: {log_path}\n")
         return 1
@@ -1411,15 +1453,26 @@ def tail_logs(session_name: str, follow: bool = False) -> int:
             return 0
     else:
         try:
+            _ansi_re = re.compile(r"\x1b\[[0-9;?]*[A-Za-z]")
+            _braille_lead_re = re.compile(r"^\s*[⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏]")
+
             def _emit_filtered(fp: Path) -> None:
                 prev_was_interrupt_spinner = False
                 with open(fp, "r", errors="replace") as f:
-                    for line in f:
-                        is_spinner = "(Ctrl+C to interrupt)" in line
+                    for raw_line in f:
+                        had_nl = raw_line.endswith("\n")
+                        body = raw_line.rstrip("\r\n")
+                        if "\r" in body:
+                            parts = [p for p in body.split("\r") if p]
+                            body = parts[-1] if parts else ""
+                        plain = _ansi_re.sub("", body)
+                        if _braille_lead_re.match(plain):
+                            continue
+                        is_spinner = "(Ctrl+C to interrupt)" in plain
                         if is_spinner and prev_was_interrupt_spinner:
                             continue
                         prev_was_interrupt_spinner = is_spinner
-                        sys.stdout.write(line)
+                        sys.stdout.write(body + ("\n" if had_nl else ""))
 
             _emit_filtered(log_path)
             auth_log = log_path.parent / "authoritative.log"
@@ -1502,7 +1555,17 @@ exec bash {shlex.quote(str(runner_path))}
 """
     atomic_write_text(boot_path, boot_content, mode=0o700)
 
-    cmd_parts = [engine_script] + dispatch_args
+    effective_dispatch_args = list(dispatch_args)
+    if str(engine or "").strip().lower() == "goose" and ":" in str(model or ""):
+        _prov, _mod = str(model).split(":", 1)
+        if _prov.strip() and _mod.strip():
+            _raw = str(model)
+            _clean = _mod.strip()
+            effective_dispatch_args = [
+                (_clean if a == _raw else a.replace(f"={_raw}", f"={_clean}"))
+                for a in effective_dispatch_args
+            ]
+    cmd_parts = [engine_script] + effective_dispatch_args
     cmd_str = " ".join(shlex.quote(arg) for arg in cmd_parts)
 
     suppress_banner = "1" if os.environ.get("ATOOLS_SUPPRESS_RUNNER_BANNER") == "1" else "0"
@@ -1517,6 +1580,11 @@ exec bash {shlex.quote(str(runner_path))}
         env_val = os.environ.get(env_key)
         if env_val is not None and str(env_val).strip() != "":
             env_exports += f"export {env_key}={shlex.quote(str(env_val).strip())}\n"
+    if str(engine or "").strip().lower() == "goose" and ":" in str(model or ""):
+        _prov, _mod = str(model).split(":", 1)
+        if _prov.strip() and _mod.strip():
+            env_exports += f"export GOOSE_PROVIDER={shlex.quote(_prov.strip())}\n"
+            env_exports += f"export GOOSE_MODEL={shlex.quote(_mod.strip())}\n"
 
     content = f"""#!/usr/bin/env bash
 set -uo pipefail
@@ -1526,8 +1594,10 @@ export ATOOLS_CANONICAL_ID={shlex.quote(cid)}
 export ATOOLS_TIER={shlex.quote(str(tier or ""))}
 {env_exports}
 
+GUARD_PID=""
 cleanup() {{
     local ec=$?
+    if [[ -n "$GUARD_PID" ]]; then kill "$GUARD_PID" 2>/dev/null || true; fi
     printf '%s\\n' "$ec" > {shlex.quote(str(exit_tmp))} && mv -f {shlex.quote(str(exit_tmp))} {shlex.quote(str(exit_path))}
     {canonical_sync_cmd}
     rm -f {shlex.quote(str(runner_path))} {shlex.quote(str(boot_path))} {shlex.quote(str(exit_tmp))} {shlex.quote(str(gate_path))}
@@ -1550,6 +1620,10 @@ execute_work() {{
         echo >&2 {shlex.quote(telemetry_msg)}
     fi
 
+    if [[ {shlex.quote(str(engine or "").strip().lower())} == "goose" && "${{ATOOLS_EMPTY_TURN_GUARD:-1}}" != "0" ]]; then
+        PYTHONPATH={shlex.quote(repo_src)} python3 -m router.empty_turn_guard {shlex.quote(session_name)} >/dev/null 2>&1 &
+        GUARD_PID=$!
+    fi
     local ec=0
     if [[ "{watchdog_timeout}" != "0" && "{watchdog_timeout}" != "off" && -x /usr/bin/timeout ]]; then
         /usr/bin/timeout --foreground -k "{kill_grace}" "{watchdog_timeout}" {cmd_str}
@@ -1636,11 +1710,20 @@ def spawn_detached_session(
     work_dir = cwd or os.getcwd()
 
     prompt_text = ""
+    skip_next = False
     for arg in dispatch_args[1:]:
+        if skip_next:
+            skip_next = False
+            continue
+        if arg in ("--session-id", "--provider", "--model", "--max-turns", "--max-tool-repetitions", "--system", "--name", "--resume"):
+            if arg != "--resume":
+                skip_next = True
+            continue
         if arg and not arg.startswith("-"):
             prompt_text = arg.strip()
             break
 
+    env_max_turns = os.environ.get("ATOOLS_MAX_ACTIONS") or os.environ.get("ATOOLS_MAX_TURNS")
     meta_extra: Dict[str, Any] = {
         "prompt": prompt_text,
         "watchdog": watchdog_timeout,
@@ -1648,6 +1731,8 @@ def spawn_detached_session(
         "cwd": work_dir,
         "_keep_log": keep_log,
     }
+    if env_max_turns and str(env_max_turns).strip().isdigit():
+        meta_extra["max_turns"] = int(str(env_max_turns).strip())
     if extra:
         meta_extra.update(extra)
 
@@ -1920,8 +2005,16 @@ def resume_tracked_session(
 
     active = list_active_tmux_sessions()
     if session_name in active:
-        if detach:
+        follow_live = (followup or "").strip()
+        if follow_live:
+            flat = " ".join(follow_live.splitlines()).strip()
+            subprocess.run(["tmux", "send-keys", "-t", session_name, "-l", flat], check=False)
+            time.sleep(0.3)
+            subprocess.run(["tmux", "send-keys", "-t", session_name, "C-m"], check=False)
+            print(f"📨 [arouter] Sent follow-up to active session '{session_name}': {flat}")
+        else:
             print(f"ℹ️  [arouter] Session '{session_name}' is already running.")
+        if detach:
             print(f"👉 [arouter] Attach with: arouter attach {session_name}")
             return 0
         return attach_session(session_name, wait_followup=False)
@@ -2005,7 +2098,7 @@ def resume_tracked_session(
     follow = (followup or "").strip()
     is_l2_subworker = bool(re.search(r"-L([2-9]|[1-9][0-9]+)$", session_name))
     if resolved_engine == "goose":
-        if is_l2_subworker:
+        if is_l2_subworker or (detach and follow):
             dispatch_args = [model or "gemini-3.8-flash", "--resume", "--session-id", full_id]
         else:
             dispatch_args = [model or "gemini-3.8-flash", "--resume", "--history", "--session-id", full_id]
@@ -2027,6 +2120,7 @@ def resume_tracked_session(
 
     extra: Dict[str, Any] = {
         "prompt": orig_prompt,
+        "start_time": time.time(),
         "chat_id": full_id or "",
         "engine_session_id": full_id or None,
         "resumed_from": canonical_id or full_id,
@@ -2036,6 +2130,17 @@ def resume_tracked_session(
         extra["canonical_id"] = canonical_id
     if orig_start is not None:
         extra["original_start_time"] = orig_start
+    explicit_turns = os.environ.get("ATOOLS_MAX_ACTIONS") or os.environ.get("ATOOLS_MAX_TURNS")
+    if explicit_turns and str(explicit_turns).strip().isdigit():
+        extra["max_turns"] = int(str(explicit_turns).strip())
+    elif old.get("max_turns"):
+        try:
+            saved_turns = int(old["max_turns"])
+            if saved_turns > 0:
+                extra["max_turns"] = saved_turns
+                os.environ.setdefault("ATOOLS_MAX_TURNS", str(saved_turns))
+        except (TypeError, ValueError):
+            pass
     if follow:
         extra["followup"] = follow
     if preview_banner:
