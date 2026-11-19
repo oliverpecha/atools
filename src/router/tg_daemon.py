@@ -428,9 +428,10 @@ def pane_looks_idle_at_followup(pane_text: str, engine: str = "") -> bool:
 _PANE_ERROR_LINE_RE = re.compile(
     r"(?i)^(?:"
     r"error:\s+ran into this error:.*"
-    r"|error:\s+.*(?:rate limit|spending cap|quota|unauthorized|forbidden|api|timeout|overloaded|connection|failed).*"
+    r"|error:\s+.*(?:rate limit|spending cap|quota|unauthorized|forbidden|api|timeout|overloaded|connection|failed|credit|billing).*"
+    r"|warning:\s+.*(?:add more credits|insufficient credits|out of credits|credit balance|check your account with your provider).*"
     r"|🚨\s*\[(?:ERROR|TIMEOUT)\].*"
-    r"|.*(?:Rate limit exceeded|exceeded its monthly spending cap|Quota exceeded|InsufficientQuota|AuthenticationError|PermissionDenied).*"
+    r"|.*(?:Rate limit exceeded|exceeded its monthly spending cap|Quota exceeded|InsufficientQuota|AuthenticationError|PermissionDenied|add more credits|insufficient credits).*"
     r")$"
 )
 _RATE_LIMIT_RETRYABLE_RE = re.compile(
@@ -438,7 +439,7 @@ _RATE_LIMIT_RETRYABLE_RE = re.compile(
     r"429\b|temporarily overloaded|503\b|too many requests)",
 )
 _HARD_SPEND_CAP_EXHAUSTED_RE = re.compile(
-    r"(?i)(?:has exceeded its monthly spending cap|go to ai studio)",
+    r"(?i)(?:has exceeded its monthly spending cap|go to ai studio|add more credits|insufficient credits|out of credits|credit balance)",
 )
 _RATE_LIMIT_BACKOFF_SCHEDULE = (15.0, 30.0, 60.0, 120.0, 180.0)
 
@@ -1239,7 +1240,8 @@ def reconcile_forum_topics(now: Optional[float] = None, state: Optional[dict] = 
                 result["adopted"].append(session)
                 has_file = True
         rec = get_topic_record(session)
-        has_topic = has_file or dedicated_topic_id(session) is not None or rec is not None
+        rec_active = isinstance(rec, dict) and str(rec.get("state") or "") != "purged"
+        has_topic = has_file or dedicated_topic_id(session) is not None or rec_active
         if not has_topic:
             continue
         tel: Dict[str, Any] = {}
@@ -1250,7 +1252,7 @@ def reconcile_forum_topics(now: Optional[float] = None, state: Optional[dict] = 
         sha = str(tel.get("sha") or entry.get("sha") or (rec or {}).get("sha") or "")
         full_id = str(tel.get("full_id") or entry.get("full_id") or (rec or {}).get("full_id") or "")
         prev_state = str((rec or {}).get("state") or "")
-        fields: Dict[str, Any] = {"last_active_at": ts}
+        fields: Dict[str, Any] = {"last_active_at": ts, "exit_code": None}
         if sha:
             fields["sha"] = sha
         if full_id:
@@ -1344,10 +1346,9 @@ def reconcile_forum_topics(now: Optional[float] = None, state: Optional[dict] = 
         for session, rec in list((load_topics_registry().get("topics") or {}).items()):
             if not isinstance(rec, dict) or rec.get("keep") or rec.get("state") == "purged":
                 continue
-            if session == FLEET_SESSION_NAME:
+            if session == FLEET_SESSION_NAME or session in running_names:
                 continue
-            if session not in running_names:
-                rec = clamp_stale_topic_timestamps(session, rec)
+            rec = clamp_stale_topic_timestamps(session, rec)
             try:
                 tid = int(rec.get("thread_id") or 0)
             except (TypeError, ValueError):

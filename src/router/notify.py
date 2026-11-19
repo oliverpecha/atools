@@ -448,8 +448,24 @@ def label_depth_level(session_name: str) -> Optional[int]:
 
 def telegram_transmit_allowed(session_name: str) -> bool:
     """Gate Forum Topics / TG posts by arouter label. -L{n} with n > 1 → False; -L0/-L1/untagged transmit."""
-    level = label_depth_level(session_name)
-    return level is None or level <= 1
+    sname = str(session_name or "").strip()
+    if sname.startswith("test-proof-"):
+        return False
+    level = label_depth_level(sname)
+    if level is not None and level > 1:
+        return False
+    try:
+        from router.process import load_session_metadata
+        meta = load_session_metadata(sname) or {}
+        if isinstance(meta, dict):
+            if meta.get("notify_disabled"):
+                return False
+            cwd = str(meta.get("cwd") or "")
+            if "/pytest-of-" in cwd:
+                return False
+    except Exception:
+        pass
+    return True
 
 
 def display_session_label(session_name: str) -> str:
@@ -601,7 +617,10 @@ def _configured(cfg: Optional[Dict[str, Any]] = None) -> bool:
 def _stamp_path(session_name: str) -> Path:
     from router.process import get_exit_path
 
-    return get_exit_path(session_name).with_suffix(".notified")
+    p = get_exit_path(session_name).with_suffix(".notified")
+    if p.parent.is_dir():
+        return p
+    return _session_meta_dir() / f"{session_name}.notified"
 
 
 def _session_meta_dir() -> Path:
@@ -1505,6 +1524,13 @@ def delete_all_forum_topics(
         if not include_kept and rec.get("keep"):
             keep_sessions.add(sess)
             continue
+        try:
+            from router.process import list_active_tmux_sessions
+            if sess in list_active_tmux_sessions():
+                keep_sessions.add(sess)
+                continue
+        except Exception:
+            pass
         try:
             tid = int(rec.get("thread_id") or 0)
         except (TypeError, ValueError):
@@ -2845,6 +2871,10 @@ def delete_forum_topic(session_name: str, cfg: Optional[Dict[str, Any]] = None) 
         except (TypeError, ValueError):
             thread_id = None
     if not thread_id:
+        for ltid, lrec in load_unclosed_ledger_topics().items():
+            if str(lrec.get("session") or "") == session_name and ltid > 1:
+                thread_id = ltid
+    if not thread_id:
         return False
     if cfg is None:
         cfg = _load_notify_cfg()
@@ -3476,8 +3506,38 @@ def format_max_turns_pause_card(session_name: str, telemetry: Dict[str, Any]) ->
     elapsed_s = session_run_seconds(session_name)
     elapsed_bit = format_pretty_span(elapsed_s) if elapsed_s > 0 else "—"
     u_turns = int(tel.get("user_turns") or 0)
-    a_turns = int(tel.get("assistant_turns") or 0)
+    batch_num = max(1, u_turns)
     recent_tools = list(tel.get("recent_tools") or [])
+    batch_tools = int(tel.get("batch_tool_calls") or 0)
+    total_tools = int(tel.get("total_tool_calls") or 0)
+    if batch_tools == 0 and str(tel.get("engine") or "goose").lower() == "goose":
+        try:
+            from sessions.reader import match_goose_session_for_arouter
+            g_rec = match_goose_session_for_arouter(session_name) or {}
+            batch_tools = int(g_rec.get("batch_tool_calls") or 0)
+            total_tools = int(g_rec.get("total_tool_calls") or 0)
+        except Exception:
+            pass
+    max_turns_val = 0
+    try:
+        from router.process import load_session_metadata
+        smeta = load_session_metadata(session_name) or {}
+        if smeta.get("max_turns"):
+            max_turns_val = int(smeta["max_turns"])
+    except Exception:
+        smeta = {}
+    if max_turns_val <= 0:
+        is_l2 = str((smeta or {}).get("execution_class") or "").upper() == "L2" or bool(
+            re.search(r"-L[2-9]\b", session_name)
+        )
+        if is_l2:
+            max_turns_val = 15
+        else:
+            try:
+                from router.config import load_config
+                max_turns_val = int((load_config() or {}).get("default_turns") or 50)
+            except Exception:
+                max_turns_val = 50
 
     bubbles = [str(b or "").strip() for b in (tel.get("turn_bubbles") or []) if str(b or "").strip()]
     prior_bubbles = [b for b in bubbles if not is_max_turns_prompt_text(b)]
@@ -3501,9 +3561,12 @@ def format_max_turns_pause_card(session_name: str, telemetry: Dict[str, Any]) ->
             pass
 
     fence = chr(96) * 3
+    tool_bit = f"`{batch_tools}` tool calls"
+    if total_tools > batch_tools:
+        tool_bit += f" (`{total_tools}` total)"
     parts: List[str] = [
-        "⏸️ **Turn Cap Reached — Awaiting Approval**",
-        f"• **Progress:** `{a_turns}` agent turns · `{u_turns}` user turns · elapsed **{elapsed_bit}**",
+        f"⏸️ **{max_turns_val}-Turn Cap Reached — Awaiting Approval**",
+        f"• **Progress:** Batch #{batch_num} · {tool_bit} · elapsed **{elapsed_bit}**",
     ]
     if cwd and cwd != "unknown":
         parts.append(f"• **Worktree:** `{cwd}`")
@@ -4168,12 +4231,18 @@ def notify_session_finished(session_name: str, exit_code: Optional[int] = None) 
         return False
 
     stamp = _stamp_path(session_name)
+    flat_stamp = _session_meta_dir() / f"{session_name}.notified"
     try:
-        if stamp.exists():
+        if stamp.exists() or flat_stamp.exists():
             return False
+        stamp.parent.mkdir(parents=True, exist_ok=True)
         stamp.write_text("1\n", encoding="utf-8")
     except Exception:
-        pass
+        try:
+            flat_stamp.parent.mkdir(parents=True, exist_ok=True)
+            flat_stamp.write_text("1\n", encoding="utf-8")
+        except Exception:
+            pass
 
     sha = None
     final_msg = None
