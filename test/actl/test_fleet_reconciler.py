@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from router.fleet.reconciler import (
+from router.fleet.core.reconciler import (
     _session_name_from_topic_title,
     reconcile_inbound_topic,
 )

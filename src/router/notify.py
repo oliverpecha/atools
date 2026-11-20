@@ -4338,7 +4338,7 @@ def notify_session_finished(session_name: str, exit_code: Optional[int] = None) 
     if not final_msg:
         try:
             from router.process import get_log_path
-            from router.tg_daemon import extract_pane_answer
+            from router.fleet.engines.pane import extract_pane_answer
             from core.terminal import _ANSI_ALL_RE
 
             log_p = get_log_path(session_name)

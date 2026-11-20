@@ -7,7 +7,7 @@ import sys
 import time
 from typing import Any, Dict
 
-from router.fleet.reconciler import reconcile_forum_topics
+from router.fleet.core.reconciler import reconcile_forum_topics
 from router.fleet.supervisor import _fleet_log
 from router.fleet.transports.telegram import (
     _load_tg_offset,
@@ -16,11 +16,11 @@ from router.fleet.transports.telegram import (
     _tg_token,
     poll_telegram_once,
 )
-from router.fleet.watcher import _WATCH_STATE, watch_turns_once
+from router.fleet.core.watcher import _WATCH_STATE, watch_turns_once
 
 
 def _tg_hook(name: str, default):
-    mod = sys.modules.get("router.tg_daemon")
+    mod = sys.modules.get("router.fleet")
     if mod is not None:
         return getattr(mod, name, default)
     return default

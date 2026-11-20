@@ -13,7 +13,7 @@ import time
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
 
-from router.fleet.pane import (
+from router.fleet.engines.pane import (
     _approval_overlay_live,
     _followup_composer_visible,
     composer_ready_for_inject,
@@ -21,9 +21,9 @@ from router.fleet.pane import (
     extract_pane_answer,
     pane_looks_idle_at_followup,
 )
-from router.fleet.reconciler import reconcile_forum_topics
+from router.fleet.core.reconciler import reconcile_forum_topics
 from router.fleet.supervisor import FLEET_SESSION_NAME, _fleet_log
-from router.fleet.tmux_io import (
+from router.fleet.engines.tmux_io import (
     _session_alive_for_inject,
     _tmux_send_hex,
     capture_pane,
@@ -31,7 +31,7 @@ from router.fleet.tmux_io import (
     inject_live_reply,
     inject_steer_reply,
 )
-from router.fleet.watcher import (
+from router.fleet.core.watcher import (
     _WATCH_STATE,
     _get_telemetry,
     _is_goose_session,
@@ -47,7 +47,7 @@ from router.process import (
 
 
 def _tg_hook(name: str, default):
-    mod = sys.modules.get("router.tg_daemon")
+    mod = sys.modules.get("router.fleet")
     if mod is not None:
         return getattr(mod, name, default)
     return default

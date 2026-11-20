@@ -252,7 +252,7 @@ def test_turn_stamp_idempotency(isolate_env, monkeypatch):
 
 
 def test_swipe_reply_live_and_resume(isolate_env, monkeypatch):
-    tg = need("router.tg_daemon")
+    tg = need("router.fleet")
     handle_swipe_reply = need_attr(tg, "handle_swipe_reply")
     route_telegram_update = need_attr(tg, "route_telegram_update")
 
@@ -303,7 +303,7 @@ def test_swipe_reply_live_and_resume(isolate_env, monkeypatch):
 
 
 def test_inject_live_reply_clears_composer_first(isolate_env, monkeypatch):
-    tg = need("router.tg_daemon")
+    tg = need("router.fleet")
     cmds = []
 
     def fake_run(cmd, **kwargs):
@@ -327,7 +327,7 @@ def test_inject_live_reply_clears_composer_first(isolate_env, monkeypatch):
 
 
 def test_composer_draft_from_pane_reads_followup_box():
-    tg = need("router.tg_daemon")
+    tg = need("router.fleet")
     pane = """
 🤖 AGENT
 hello
@@ -340,7 +340,7 @@ hello
 
 
 def test_swipe_reply_queues_when_agent_busy(isolate_env, monkeypatch, tmp_path):
-    tg = need("router.tg_daemon")
+    tg = need("router.fleet")
     handle_swipe_reply = need_attr(tg, "handle_swipe_reply")
     injected: List[Tuple[str, str]] = []
     monkeypatch.setattr(tg, "inject_live_reply", lambda s, t: injected.append((s, t)) or True)
@@ -372,7 +372,7 @@ def test_swipe_reply_queues_when_agent_busy(isolate_env, monkeypatch, tmp_path):
 
 
 def test_start_fleet_prefers_systemd(isolate_env, monkeypatch, tmp_path):
-    tg = need("router.tg_daemon")
+    tg = need("router.fleet")
     monkeypatch.setenv("HOME", str(tmp_path))
     calls: List[Tuple[str, ...]] = []
     n = {"status": 0}
@@ -401,7 +401,7 @@ def test_start_fleet_prefers_systemd(isolate_env, monkeypatch, tmp_path):
 
 
 def test_fleet_log_flushes(isolate_env, tmp_path):
-    tg = need("router.tg_daemon")
+    tg = need("router.fleet")
     tg._fleet_log("crash-line")
     logged = (tmp_path / "logs" / "arouter-fleet.log").read_text(encoding="utf-8")
     assert "crash-line" in logged
@@ -428,7 +428,7 @@ def test_cli_notify_test_unconfigured(isolate_env, monkeypatch, capsys):
 def test_cli_fleet_status_no_crash(isolate_env, monkeypatch, capsys):
     cli = need("router.cli")
     # Force a deterministic stopped result without depending on real tmux state.
-    tg = need("router.tg_daemon")
+    tg = need("router.fleet")
     monkeypatch.setattr(tg, "fleet_status", lambda: False)
     monkeypatch.setattr(sys, "argv", ["arouter", "fleet", "status"])
     with pytest.raises(SystemExit) as ei:
@@ -457,7 +457,7 @@ def test_cli_help_mentions_notify_and_fleet(isolate_env, monkeypatch, capsys):
 
 
 def test_extract_pane_answer_and_watcher_fallback(isolate_env, monkeypatch):
-    tg = need("router.tg_daemon")
+    tg = need("router.fleet")
     sample_pane = """
 🚀 [tg-cheap-123] tier: cheap | model: auto | watchdog: 12m
 ─────────────────────────────────────────────────────────────────────────────
@@ -495,7 +495,7 @@ def test_extract_pane_answer_and_watcher_fallback(isolate_env, monkeypatch):
 
 
 def test_followup_arrow_not_in_ready_body(isolate_env):
-    tg = need("router.tg_daemon")
+    tg = need("router.fleet")
     notify = need("router.notify")
     pane = """
 Got it — another test. This reply is the Ready body to check against.
@@ -511,7 +511,7 @@ Got it — another test. This reply is the Ready body to check against.
 
 
 def test_ready_drops_tool_trace_keeps_conclusion(isolate_env):
-    tg = need("router.tg_daemon")
+    tg = need("router.fleet")
     notify = need("router.notify")
     pane = """
 I'll pick a new city, outline a short plan, then research a compact itinerary.
@@ -537,7 +537,7 @@ I'll pick a new city, outline a short plan, then research a compact itinerary.
 
 def test_stale_ready_not_reposted_as_working(isolate_env, monkeypatch):
     notify = need("router.notify")
-    tg = need("router.tg_daemon")
+    tg = need("router.fleet")
     old = (
         "Those HUD lines are no longer posted. The topic stays on Processing "
         "until there is real assistant text or Ready. Fleet restarted."
@@ -574,7 +574,7 @@ def test_stale_ready_not_reposted_as_working(isolate_env, monkeypatch):
 
 
 def test_fresh_transcript_stays_processing_not_ready(isolate_env, monkeypatch):
-    tg = need("router.tg_daemon")
+    tg = need("router.fleet")
     pane = """
 Final answer text for this turn only.
 
@@ -604,7 +604,7 @@ Final answer text for this turn only.
 
 
 def test_followup_before_ready_still_sends_answer(isolate_env, monkeypatch):
-    tg = need("router.tg_daemon")
+    tg = need("router.fleet")
     pane = """
 **Plan:** four days in Kyoto.
 
@@ -650,7 +650,7 @@ Day 1 Higashiyama. Day 2 Arashiyama. Day 3 Fushimi Inari. Day 4 Philosopher's Pa
 
 
 def test_plan_working_card_then_ready(isolate_env, monkeypatch):
-    tg = need("router.tg_daemon")
+    tg = need("router.fleet")
     sent = []
     monkeypatch.setattr(
         tg,
@@ -692,7 +692,7 @@ def test_plan_working_card_then_ready(isolate_env, monkeypatch):
 
 
 def test_growing_draft_footer_not_pretool(isolate_env, monkeypatch):
-    tg = need("router.tg_daemon")
+    tg = need("router.fleet")
     sent = []
     last_msg = {"v": "I'll pick a new city, outline a short plan, then research a compact itinerary."}
     monkeypatch.setattr(
@@ -736,7 +736,7 @@ def test_growing_draft_footer_not_pretool(isolate_env, monkeypatch):
 
 
 def test_new_turn_after_old_plan_is_pretool_not_draft(isolate_env, monkeypatch):
-    tg = need("router.tg_daemon")
+    tg = need("router.fleet")
     sent = []
     monkeypatch.setattr(
         tg,
@@ -780,7 +780,7 @@ def test_new_turn_after_old_plan_is_pretool_not_draft(isolate_env, monkeypatch):
 
 
 def test_old_reject_above_new_prompt_is_not_resent(isolate_env, monkeypatch):
-    tg = need("router.tg_daemon")
+    tg = need("router.fleet")
     sent = []
     pane = """
     WebSearch Melbourne 4 day itinerary Great Ocean Road 2026 laneways User Rejected
@@ -822,7 +822,7 @@ thinking generating files
 
 
 def test_old_reject_ignored_when_tg_paste_does_not_match_arrow_line(isolate_env, monkeypatch):
-    tg = need("router.tg_daemon")
+    tg = need("router.fleet")
     sent = []
     pane = """
     WebSearch Melbourne 4 day itinerary Great Ocean Road 2026 laneways User Rejected
@@ -870,7 +870,7 @@ thinking generating files
 
 
 def test_busy_without_text_stays_processing(isolate_env, monkeypatch):
-    tg = need("router.tg_daemon")
+    tg = need("router.fleet")
     sent = []
     phases = []
     monkeypatch.setattr(
@@ -916,7 +916,7 @@ def test_busy_without_text_stays_processing(isolate_env, monkeypatch):
 
 
 def test_working_posts_text_then_returns_to_processing(isolate_env, monkeypatch):
-    tg = need("router.tg_daemon")
+    tg = need("router.fleet")
     sent = []
     phases = []
     last_msg = {"v": "Hypothesis: silent Working hid the plan. Post the text, then wait."}
@@ -987,7 +987,7 @@ def test_context_aware_buttons_and_clean_headers(isolate_env):
 
 
 def test_s12_regression_bottom_up_strips_tool_diffs_and_keeps_conclusion(isolate_env):
-    tg = need("router.tg_daemon")
+    tg = need("router.fleet")
     s12_pane = """
     ▎+ 3. src/actl/cmd_doctor.py:21  2 -> 3  (json.dumps(report, indent=2))
     ▎+ 4. src/actl/cmd_doctor.py:27  or -> and
@@ -1020,7 +1020,7 @@ def test_s12_regression_bottom_up_strips_tool_diffs_and_keeps_conclusion(isolate
 
 
 def test_ignore_tool_caret_scrape_and_skip_empty_ready(isolate_env, monkeypatch):
-    tg = need("router.tg_daemon")
+    tg = need("router.fleet")
     pane = """
 ▎
 ▎+ src/router/notify.py
@@ -1065,7 +1065,7 @@ def test_ignore_tool_caret_scrape_and_skip_empty_ready(isolate_env, monkeypatch)
 
 
 def test_activity_summary_not_in_answer_and_transcript_wins(isolate_env, monkeypatch):
-    tg = need("router.tg_daemon")
+    tg = need("router.fleet")
     pane = """
 Those ▎ cards are tool-diff chrome, not answers. I'll stop the watcher from notifying on that,
 and keep Ready messages only when there is real assistant text.
@@ -1134,7 +1134,7 @@ def test_reader_drops_tool_use_from_last_msg(isolate_env, tmp_path):
 
 
 def test_hud_progress_is_not_sent_as_working(isolate_env, monkeypatch):
-    tg = need("router.tg_daemon")
+    tg = need("router.fleet")
     sent = []
     pane = """
 doing work
@@ -1263,7 +1263,7 @@ def test_react_to_message_payload(isolate_env, monkeypatch):
 
 def test_shared_topic_has_no_bracket_header(isolate_env, monkeypatch):
     notify = need("router.notify")
-    tg = need("router.tg_daemon")
+    tg = need("router.fleet")
     server, base, records = _start_recording_server()
     try:
         monkeypatch.setenv("ATOOLS_TG_BOT_TOKEN", "tok123")
@@ -1356,7 +1356,7 @@ def test_failed_ready_does_not_stamp(isolate_env, monkeypatch):
 
 
 def test_auto_review_posts_working_in_topic(isolate_env, monkeypatch):
-    tg = need("router.tg_daemon")
+    tg = need("router.fleet")
     sent = []
     monkeypatch.setattr(
         tg,
@@ -1402,7 +1402,7 @@ def test_auto_review_posts_working_in_topic(isolate_env, monkeypatch):
 
 
 def test_user_rejected_search_notifies_on_idle_pane(isolate_env, monkeypatch):
-    tg = need("router.tg_daemon")
+    tg = need("router.fleet")
     sent = []
     pane = """
   Plan: four days in Melbourne, base in the CBD.
@@ -1454,7 +1454,7 @@ def test_user_rejected_search_notifies_on_idle_pane(isolate_env, monkeypatch):
 
 
 def test_forum_thread_routes_without_header(isolate_env, monkeypatch):
-    tg = need("router.tg_daemon")
+    tg = need("router.fleet")
     isolate_env["sess"].joinpath("live-sess.tg_topic").write_text("42\n", encoding="utf-8")
     injected: List[Tuple[str, str]] = []
     monkeypatch.setattr(tg, "inject_live_reply", lambda s, t: injected.append((s, t)) or True)
@@ -1477,7 +1477,7 @@ def test_forum_thread_routes_without_header(isolate_env, monkeypatch):
 
 
 def test_resume_does_not_mirror_original_prompt(isolate_env, monkeypatch):
-    tg = need("router.tg_daemon")
+    tg = need("router.fleet")
     mirrored: List[str] = []
     monkeypatch.setattr(
         tg,
@@ -1540,7 +1540,7 @@ def test_markdown_to_telegram_html_and_legacy_strip(isolate_env):
 
 
 def test_ready_body_is_final_jsonl_bubble_not_pane(isolate_env, monkeypatch):
-    tg = need("router.tg_daemon")
+    tg = need("router.fleet")
     pane_plain = """
 Headers: omitted only when a per-session topic exists
 → Test
@@ -1576,7 +1576,7 @@ Headers: omitted only when a per-session topic exists
 
 
 def test_extract_stops_at_current_prompt_and_skips_echo(isolate_env, monkeypatch):
-    tg = need("router.tg_daemon")
+    tg = need("router.fleet")
     pane = """
 Previous user dump about turn 33 and ▎ cards
 Those ▎ cards are tool-diff chrome, not answers.
@@ -1612,7 +1612,7 @@ The actual assistant reply for this turn only.
 
 
 def test_leftover_user_rejected_pane_without_jsonl_does_not_emit_approval(isolate_env, monkeypatch):
-    tg = need("router.tg_daemon")
+    tg = need("router.fleet")
     sent = []
     pane = """
     WebSearch leftover query User Rejected
@@ -1658,7 +1658,7 @@ def test_leftover_user_rejected_pane_without_jsonl_does_not_emit_approval(isolat
 
 
 def test_approval_keyed_by_jsonl_tool_id_survives_restart_and_wording(isolate_env, monkeypatch):
-    tg = need("router.tg_daemon")
+    tg = need("router.fleet")
     sent = []
     tel = {
         "sha": "abcd1234",
@@ -1698,7 +1698,7 @@ def test_approval_keyed_by_jsonl_tool_id_survives_restart_and_wording(isolate_en
 
 
 def test_multi_bubble_pretool_then_ready_final_only(isolate_env, monkeypatch):
-    tg = need("router.tg_daemon")
+    tg = need("router.fleet")
     sent = []
     notified = []
     tel = {
@@ -1744,7 +1744,7 @@ def test_multi_bubble_pretool_then_ready_final_only(isolate_env, monkeypatch):
 
 
 def test_outbox_survives_empty_watch_state_restart(isolate_env, monkeypatch):
-    tg = need("router.tg_daemon")
+    tg = need("router.fleet")
     notify = need("router.notify")
     sent = []
     bubbles0 = "I will check files first then answer."
@@ -1827,7 +1827,7 @@ def test_topic_green_only_after_successful_telegram_ready(isolate_env, monkeypat
     assert phases == ["✅ ready"]
     assert isolate_env["sess"].joinpath("agent-g.outbox").is_file()
 
-    tg = need("router.tg_daemon")
+    tg = need("router.fleet")
     busy_phases = []
     monkeypatch.setattr(
         tg, "get_running_sessions", lambda: [{"session": "agent-g", "prompt": "go"}]
@@ -1900,7 +1900,7 @@ def test_reader_last_msg_is_final_bubble_and_approval_from_jsonl(isolate_env, tm
 
 
 def test_pane_with_followup_arrow_and_spinner_is_not_idle(isolate_env):
-    tg = need("router.tg_daemon")
+    tg = need("router.fleet")
     spinner_pane = """
   Sketching the itinerary.
 
@@ -1919,7 +1919,7 @@ def test_pane_with_followup_arrow_and_spinner_is_not_idle(isolate_env):
 
 
 def test_pane_running_hud_above_composer_is_not_idle(isolate_env):
-    tg = need("router.tg_daemon")
+    tg = need("router.fleet")
     # Cursor puts braille + "Running N tokens" *above* the → draft; old idle
     # checks only looked below the arrow and falsely injected Telegram text.
     pane = """
@@ -1957,7 +1957,7 @@ def test_pane_running_hud_above_composer_is_not_idle(isolate_env):
 
 
 def test_composer_ready_requires_empty_followup_placeholder(isolate_env):
-    tg = need("router.tg_daemon")
+    tg = need("router.fleet")
     idle = """
 🤖 AGENT
 done.
@@ -1979,7 +1979,7 @@ done.
 
 
 def test_session_alive_for_inject_requires_agent_descendant(isolate_env, monkeypatch):
-    tg = need("router.tg_daemon")
+    tg = need("router.fleet")
     monkeypatch.setattr(tg, "list_active_tmux_sessions", lambda: {"dead-sess": 1.0})
     monkeypatch.setattr(tg, "read_exit_code", lambda _s: 0)
     assert tg._session_alive_for_inject("dead-sess") is False
@@ -2009,7 +2009,7 @@ def test_session_alive_for_inject_requires_agent_descendant(isolate_env, monkeyp
 
 
 def test_swipe_reply_resumes_when_topic_alive_but_session_dead(isolate_env, monkeypatch):
-    tg = need("router.tg_daemon")
+    tg = need("router.fleet")
     resumed = []
     monkeypatch.setattr(tg, "_session_alive_for_inject", lambda _s: False)
     monkeypatch.setattr(tg, "list_active_tmux_sessions", lambda: {})
@@ -2032,7 +2032,7 @@ def test_swipe_reply_resumes_when_topic_alive_but_session_dead(isolate_env, monk
 
 
 def test_inject_refuses_and_dismisses_followups_panel(isolate_env, monkeypatch):
-    tg = need("router.tg_daemon")
+    tg = need("router.fleet")
     panes = [
         "┌─ follow-ups ──\n│ ○ U there?\n│ enter steer\n⠘⠆ Reading  1k tokens\n→ U there?",
         "→ Add a follow-up",
@@ -2054,7 +2054,7 @@ def test_inject_refuses_and_dismisses_followups_panel(isolate_env, monkeypatch):
 
 
 def test_flush_pending_skips_when_pane_busy(isolate_env, monkeypatch):
-    tg = need("router.tg_daemon")
+    tg = need("router.fleet")
     injected = []
     monkeypatch.setattr(tg, "capture_pane", lambda _s: "⠠⠛ Running  1k tokens\n→ Add a follow-up")
     monkeypatch.setattr(tg, "inject_live_reply", lambda s, t: injected.append((s, t)) or True)
@@ -2067,7 +2067,7 @@ def test_flush_pending_skips_when_pane_busy(isolate_env, monkeypatch):
 def test_assistant_prose_with_working_and_running_words_still_idle_at_followup(
     isolate_env, monkeypatch
 ):
-    tg = need("router.tg_daemon")
+    tg = need("router.fleet")
     pane = """
 The daemon is running and the working directory is clean.
 
@@ -2102,7 +2102,7 @@ The daemon is running and the working directory is clean.
 
 
 def test_pane_approval_phrase_without_pending_jsonl_tool_is_ignored(isolate_env, monkeypatch):
-    tg = need("router.tg_daemon")
+    tg = need("router.fleet")
     sent = []
     pane = """
 Waiting for approval
@@ -2153,7 +2153,7 @@ WebSearch leftover with no JSONL tool id
 def test_second_bubble_prefix_growth_emits_draft_and_late_tick_skips_stale_pretool(
     isolate_env, monkeypatch
 ):
-    tg = need("router.tg_daemon")
+    tg = need("router.fleet")
     sent = []
     bubbles = [
         "I'll pick a new city, outline a short plan, then research a compact itinerary.",
@@ -2204,7 +2204,7 @@ def test_second_bubble_prefix_growth_emits_draft_and_late_tick_skips_stale_preto
 
 def test_identical_assistant_reply_on_next_user_turn_still_notifies_ready(isolate_env, monkeypatch):
     notify = need("router.notify")
-    tg = need("router.tg_daemon")
+    tg = need("router.fleet")
     notify_turn_ready = need_attr(notify, "notify_turn_ready")
     msg = "Done — all checks pass."
     server, base, records = _start_recording_server()
@@ -2271,7 +2271,7 @@ def _tg_methods(records: List[Dict[str, Any]]) -> List[str]:
 
 def test_topic_reconciler_closes_exited_session_and_records_closed_at(isolate_env, monkeypatch):
     notify = need("router.notify")
-    tg = need("router.tg_daemon")
+    tg = need("router.fleet")
     sess = "tg-closed-1"
     isolate_env["sess"].joinpath(f"{sess}.tg_topic").write_text("4242\n", encoding="utf-8")
     isolate_env["sess"].joinpath(f"{sess}.exit").write_text("0\n", encoding="utf-8")
@@ -2313,7 +2313,7 @@ def test_topic_reconciler_closes_exited_session_and_records_closed_at(isolate_en
 
 def test_topic_reconciler_purges_closed_topic_after_ttl_and_respects_keep(isolate_env, monkeypatch):
     notify = need("router.notify")
-    tg = need("router.tg_daemon")
+    tg = need("router.fleet")
     gone = "tg-expire"
     kept = "tg-keep"
     isolate_env["sess"].joinpath(f"{gone}.tg_topic").write_text("11\n", encoding="utf-8")
@@ -2351,7 +2351,7 @@ def test_topic_reconciler_purges_closed_topic_after_ttl_and_respects_keep(isolat
 
 def test_resume_rebinds_and_reopens_existing_forum_topic(isolate_env, monkeypatch):
     notify = need("router.notify")
-    tg = need("router.tg_daemon")
+    tg = need("router.fleet")
     old = "orig-sess"
     full_id = "deadbeefcafebabe"
     isolate_env["sess"].joinpath(f"{old}.tg_topic").write_text("99\n", encoding="utf-8")
@@ -2407,7 +2407,7 @@ def test_resume_rebinds_and_reopens_existing_forum_topic(isolate_env, monkeypatc
 
 def test_keep_and_deltopic_callbacks_and_topics_slash(isolate_env, monkeypatch):
     notify = need("router.notify")
-    tg = need("router.tg_daemon")
+    tg = need("router.fleet")
     sess = "tg-ctrl"
     isolate_env["sess"].joinpath(f"{sess}.tg_topic").write_text("77\n", encoding="utf-8")
     notify.upsert_topic_record(
@@ -2498,7 +2498,7 @@ def test_session_last_activity_ts_uses_turn_stamp_not_recent_exit(isolate_env, m
 
 def test_reconcile_purges_closed_topic_from_last_turn_not_exit(isolate_env, monkeypatch):
     notify = need("router.notify")
-    tg = need("router.tg_daemon")
+    tg = need("router.fleet")
     sess = "tg-idle-turn"
     isolate_env["sess"].joinpath(f"{sess}.tg_topic").write_text("44\n", encoding="utf-8")
     isolate_env["sess"].joinpath(f"{sess}.exit").write_text("0\n", encoding="utf-8")
@@ -2567,7 +2567,7 @@ def test_purged_topic_keyboard_and_general_notify(isolate_env, monkeypatch):
 
 def test_reconcile_clamps_inflated_timestamps_and_notifies_purge(isolate_env, monkeypatch):
     notify = need("router.notify")
-    tg = need("router.tg_daemon")
+    tg = need("router.fleet")
     sess = "tg-stale-adopt"
     isolate_env["sess"].joinpath(f"{sess}.tg_topic").write_text("33\n", encoding="utf-8")
     isolate_env["sess"].joinpath(f"{sess}.exit").write_text("0\n", encoding="utf-8")
@@ -2614,7 +2614,7 @@ def test_reconcile_clamps_inflated_timestamps_and_notifies_purge(isolate_env, mo
 
 def test_reopen_log_and_sessions_callbacks(isolate_env, monkeypatch):
     notify = need("router.notify")
-    tg = need("router.tg_daemon")
+    tg = need("router.fleet")
     sess = "tg-archive"
     isolate_env["sess"].joinpath(f"{sess}.log").write_text("final assistant line\n", encoding="utf-8")
     isolate_env["logs"].joinpath(f"{sess}.log").write_text("pane log tail here\n", encoding="utf-8")
@@ -2753,7 +2753,7 @@ def test_purge_deep_level_topics_swipes_Ln_gt_1(isolate_env, monkeypatch):
 
 
 def test_reconcile_purges_deep_level_topics(isolate_env, monkeypatch):
-    tg = need("router.tg_daemon")
+    tg = need("router.fleet")
     notify = need("router.notify")
     sess = isolate_env["sess"]
     deleted = []
@@ -2786,7 +2786,7 @@ def test_reconcile_purges_deep_level_topics(isolate_env, monkeypatch):
 # --- WI-TOOLS-31 Tests: Approval Buttons & Live Mid-Turn Steer ---
 
 def test_swipe_reply_steers_when_running_hud_and_empty_followup_composer(monkeypatch):
-    import router.tg_daemon as tg
+    import router.fleet as tg
     state = {}
     monkeypatch.setattr(tg, "_WATCH_STATE", {"sess-steer": state})
     monkeypatch.setattr(tg, "_session_alive_for_inject", lambda s: True)
@@ -2804,7 +2804,7 @@ def test_swipe_reply_steers_when_running_hud_and_empty_followup_composer(monkeyp
 
 
 def test_swipe_reply_queues_when_approval_overlay_live(monkeypatch):
-    import router.tg_daemon as tg
+    import router.fleet as tg
     state = {}
     monkeypatch.setattr(tg, "_WATCH_STATE", {"sess-appr": state})
     monkeypatch.setattr(tg, "_session_alive_for_inject", lambda s: True)
@@ -2823,7 +2823,7 @@ def test_swipe_reply_queues_when_approval_overlay_live(monkeypatch):
 
 
 def test_approval_overlay_extracts_command_and_autoreview_reason_and_attaches_buttons(isolate_env, monkeypatch):
-    import router.tg_daemon as tg
+    import router.fleet as tg
     import router.notify as notify
 
     pane = (
@@ -2870,7 +2870,7 @@ def test_approval_overlay_extracts_command_and_autoreview_reason_and_attaches_bu
 
 
 def test_approval_callback_sends_y_or_n_only_when_overlay_still_live(monkeypatch):
-    import router.tg_daemon as tg
+    import router.fleet as tg
     sent_hex = []
     monkeypatch.setattr(tg, "_tmux_send_hex", lambda s, b: (sent_hex.append((s, b)) or True))
     monkeypatch.setattr("router.notify.edit_telegram_reply_markup", lambda *a, **k: True)
@@ -2905,7 +2905,7 @@ def test_approval_callback_sends_y_or_n_only_when_overlay_still_live(monkeypatch
 
 
 def test_clear_stale_composer_draft_preserves_followups_panel(monkeypatch):
-    import router.tg_daemon as tg
+    import router.fleet as tg
     sent_hex = []
     monkeypatch.setattr(tg, "_tmux_send_hex", lambda s, b: (sent_hex.append((s, b)) or True))
     pane_panel = "⠠⠛ Running 2.1k tokens\n┌─ follow-ups ──┐\n│ check tests   │\n enter steer · ↑ select/edit\n→ Add a follow-up"
@@ -2915,7 +2915,7 @@ def test_clear_stale_composer_draft_preserves_followups_panel(monkeypatch):
 
 
 def test_live_approval_overlay_without_jsonl_notifies_and_sends_allow(isolate_env, monkeypatch):
-    import router.tg_daemon as tg
+    import router.fleet as tg
     import router.notify as notify
 
     pane = (
@@ -2969,7 +2969,7 @@ def test_live_approval_overlay_without_jsonl_notifies_and_sends_allow(isolate_en
 
 
 def test_watch_turns_mirrors_vps_user_prompts(isolate_env, monkeypatch):
-    tg = need("router.tg_daemon")
+    tg = need("router.fleet")
     notify = need("router.notify")
 
     mirrored = []
@@ -3122,7 +3122,7 @@ def test_pytest_blocks_live_telegram_api_calls_by_default(isolate_env, monkeypat
 
 def test_slash_clear_and_delete_all_topics_commands(isolate_env, monkeypatch):
     notify = need("router.notify")
-    tgd = need("router.tg_daemon")
+    tgd = need("router.fleet")
     ledger_path = isolate_env["tmp"] / "telegram_topics_ledger.jsonl"
     monkeypatch.setenv("ATOOLS_TOPIC_LEDGER_PATH", str(ledger_path))
     monkeypatch.setenv("ATOOLS_TG_BOT_TOKEN", "tok123")
@@ -3266,7 +3266,7 @@ def test_cli_fleet_ledger_clear_and_delete_all_topics(isolate_env, monkeypatch, 
 
 
 def test_watch_turns_notifies_live_engine_rate_limit_error(isolate_env, monkeypatch):
-    tgd = need("router.tg_daemon")
+    tgd = need("router.fleet")
     pane_sample = (
         "__( O)>  new session · google gemini-3.8-flash\n"
         "Cost: $0.0000 USD (0 tokens: in 0, out 0)\n"
@@ -3316,7 +3316,7 @@ def test_watch_turns_notifies_live_engine_rate_limit_error(isolate_env, monkeypa
 def test_goose_sqlite_telemetry_and_error_blocks_multi_engine(isolate_env, monkeypatch):
     import sqlite3
     reader = need("sessions.reader")
-    tgd = need("router.tg_daemon")
+    tgd = need("router.fleet")
 
     db_path = isolate_env["tmp"] / "goose_test.db"
     monkeypatch.setenv("GOOSE_SESSIONS_DB", str(db_path))
@@ -3386,7 +3386,7 @@ def test_goose_sqlite_telemetry_and_error_blocks_multi_engine(isolate_env, monke
 
 def test_max_turns_pause_card_and_callback(isolate_env, monkeypatch):
     notify_mod = need("router.notify")
-    tg = need("router.tg_daemon")
+    tg = need("router.fleet")
     sent = []
     topics = []
 
@@ -3437,7 +3437,7 @@ def test_max_turns_pause_card_and_callback(isolate_env, monkeypatch):
 
 
 def test_rate_limit_auto_backoff_and_retry(isolate_env, monkeypatch):
-    tg = need("router.tg_daemon")
+    tg = need("router.fleet")
     injected = []
     phases = []
 
@@ -3500,7 +3500,7 @@ def test_rate_limit_auto_backoff_and_retry(isolate_env, monkeypatch):
 
 
 def test_watch_turns_notifies_provider_credit_exhaustion_warning(isolate_env, monkeypatch):
-    tg = need("router.tg_daemon")
+    tg = need("router.fleet")
     pane_sample = (
         "__( O)>  new session · openrouter anthropic/claude-sonnet-4\n"
         "Cost: $0.0000 USD (0 tokens: in 0, out 0)\n"
@@ -3561,7 +3561,7 @@ def test_watch_turns_notifies_provider_credit_exhaustion_warning(isolate_env, mo
 
 
 def test_goose_nvidia_idle_without_cost_line_and_error_topic_not_reopened(isolate_env, monkeypatch):
-    tg = need("router.tg_daemon")
+    tg = need("router.fleet")
     notify = need("router.notify")
 
     # 1. Nvidia Goose pane omits Cost: line and has old spinner above Thinking/answer/⏱/bar/>

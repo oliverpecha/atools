@@ -11,7 +11,7 @@ import time
 from pathlib import Path
 from typing import Any, Dict, List, Optional
 
-from router.fleet.pane import (
+from router.fleet.engines.pane import (
     _APPROVAL_ACTION_RE,
     _approval_overlay_live,
     _approval_snippet,
@@ -26,9 +26,9 @@ from router.fleet.pane import (
     extract_pane_error,
     pane_looks_idle_at_followup,
 )
-from router.fleet.reconciler import reconcile_forum_topics
+from router.fleet.core.reconciler import reconcile_forum_topics
 from router.fleet.supervisor import FLEET_SESSION_NAME, _fleet_log
-from router.fleet.tmux_io import (
+from router.fleet.engines.tmux_io import (
     _clear_stale_composer_draft,
     _dismiss_followups_panel,
     _unstall_approval_prompt,
@@ -39,7 +39,7 @@ from router.process import get_running_sessions, load_session_metadata
 
 
 def _tg_hook(name: str, default):
-    mod = sys.modules.get("router.tg_daemon")
+    mod = sys.modules.get("router.fleet")
     if mod is not None:
         return getattr(mod, name, default)
     return default

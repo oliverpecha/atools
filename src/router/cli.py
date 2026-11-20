@@ -318,8 +318,8 @@ def _cmd_notify(args: list) -> int:
 
 
 def _cmd_fleet(args: list) -> int:
-    """arouter fleet [start|stop|status|run] — manage tg_daemon fleet."""
-    from router.tg_daemon import (
+    """arouter fleet [start|stop|status|run] — manage arouter fleet daemon."""
+    from router.fleet import (
         fleet_status,
         run_fleet,
         start_fleet,

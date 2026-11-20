@@ -12,7 +12,7 @@ from router.process import get_running_sessions, list_active_tmux_sessions, read
 
 
 def _tg_hook(name: str, default):
-    mod = sys.modules.get("router.tg_daemon")
+    mod = sys.modules.get("router.fleet")
     if mod is not None:
         return getattr(mod, name, default)
     return default

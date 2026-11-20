@@ -191,7 +191,7 @@ def test_create_runner_script_exports_goose_provider_only_when_prefixed(
     ],
 )
 def test_pane_error_and_retry_classification_matrix(banner, expect_detected, expect_retryable):
-    from router import tg_daemon as tg
+    from router import fleet as tg
 
     pane = f"> ping\n{banner}\n> \n"
     extracted = tg.extract_pane_error(pane, prompt="ping")

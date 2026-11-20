@@ -1,7 +1,7 @@
 """Unit tests for src/router/fleet/pane.py engine-specific adapters."""
 
-from router import tg_daemon as tg
-from router.fleet.pane import (
+from router import fleet as tg
+from router.fleet.engines.pane import (
     CursorPaneAdapter,
     GenericPaneAdapter,
     GoosePaneAdapter,

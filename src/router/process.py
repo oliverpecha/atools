@@ -722,7 +722,7 @@ def echo_forwarded_keys(key_bytes: bytes, line_buf: Optional[List[str]] = None) 
 def pane_snapshot_text(session_name: str) -> str:
     raw = ""
     try:
-        from router.tg_daemon import capture_pane
+        from router.fleet.engines.tmux_io import capture_pane
 
         raw = capture_pane(session_name) or ""
     except Exception:
@@ -849,7 +849,8 @@ def wait_for_followup_prompt(
         if session_name not in list_active_tmux_sessions():
             return False
         try:
-            from router.tg_daemon import capture_pane, pane_looks_idle_at_followup
+            from router.fleet.engines.pane import pane_looks_idle_at_followup
+            from router.fleet.engines.tmux_io import capture_pane
 
             pane = capture_pane(session_name)
             if pane_looks_idle_at_followup(pane):

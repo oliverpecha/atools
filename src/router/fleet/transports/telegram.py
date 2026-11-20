@@ -12,19 +12,19 @@ import urllib.request
 from pathlib import Path
 from typing import Any, Dict, List, Optional
 
-from router.fleet.commands import (
+from router.fleet.core.commands import (
     handle_callback,
     handle_slash,
     handle_swipe_reply,
     parse_session_sha_header,
 )
-from router.fleet.reconciler import reconcile_inbound_topic
+from router.fleet.core.reconciler import reconcile_inbound_topic
 from router.fleet.supervisor import FLEET_SESSION_NAME, _fleet_log
-from router.fleet.watcher import _get_telemetry
+from router.fleet.core.watcher import _get_telemetry
 
 
 def _tg_hook(name: str, default):
-    mod = sys.modules.get("router.tg_daemon")
+    mod = sys.modules.get("router.fleet")
     if mod is not None:
         return getattr(mod, name, default)
     return default
