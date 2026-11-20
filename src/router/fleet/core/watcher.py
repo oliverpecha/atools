@@ -28,6 +28,13 @@ from router.fleet.engines.pane import (
 )
 from router.fleet.core.reconciler import reconcile_forum_topics
 from router.fleet.supervisor import FLEET_SESSION_NAME, _fleet_log
+from router.fleet.transports import (
+    broadcast_message,
+    broadcast_mirror_user_turn,
+    broadcast_status,
+    broadcast_turn_ready,
+    broadcast_typing,
+)
 from router.fleet.engines.tmux_io import (
     _clear_stale_composer_draft,
     _dismiss_followups_panel,
@@ -144,7 +151,7 @@ def _notify_turn(session: str, telemetry: Dict[str, Any]) -> bool:
     try:
         from router.notify import notify_turn_ready
 
-        return bool(notify_turn_ready(session, telemetry))
+        return broadcast_turn_ready(session, telemetry)
     except Exception:
         return False
 

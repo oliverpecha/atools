@@ -23,6 +23,7 @@ from router.fleet.engines.pane import (
 )
 from router.fleet.core.reconciler import reconcile_forum_topics
 from router.fleet.supervisor import FLEET_SESSION_NAME, _fleet_log
+from router.fleet.transports import broadcast_message
 from router.fleet.engines.tmux_io import (
     _session_alive_for_inject,
     _tmux_send_hex,

@@ -268,3 +268,35 @@ class TelegramTransport:
 
     def route_update(self, update: dict[str, Any]) -> str:
         return _tg_hook("route_telegram_update", route_telegram_update)(update)
+
+    def send_message(
+        self,
+        session: str,
+        sha: str,
+        text: str,
+        extra: Optional[Dict[str, Any]] = None,
+    ) -> bool:
+        from router.notify import send_telegram
+        return bool(send_telegram(session, sha, text, extra=extra))
+
+    def notify_turn_ready(self, session: str, telemetry: Dict[str, Any]) -> bool:
+        from router.notify import notify_turn_ready
+        return bool(notify_turn_ready(session, telemetry))
+
+    def mirror_user_turn(
+        self,
+        session: str,
+        user_text: str,
+        sha: str = "",
+        skip_text: Optional[str] = None,
+    ) -> bool:
+        from router.notify import mirror_user_turn_if_needed
+        return bool(mirror_user_turn_if_needed(session, user_text, sha=sha, skip_text=skip_text))
+
+    def update_status(self, session: str, icon: str = "", suffix: str = "") -> bool:
+        from router.notify import update_forum_topic_status
+        return bool(update_forum_topic_status(session, icon=icon, suffix=suffix))
+
+    def send_typing(self, session: str) -> None:
+        from router.notify import send_chat_action
+        send_chat_action(session, "typing")

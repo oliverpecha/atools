@@ -10,7 +10,7 @@ from typing import List, Optional
 from router.fleet.core.reconciler import reconcile_forum_topics
 from router.fleet.core.watcher import _WATCH_STATE, watch_turns_once
 from router.fleet.supervisor import _fleet_log
-from router.fleet.transports import Transport, default_transports
+from router.fleet.transports import Transport, default_transports, set_active_transports
 
 
 def _tg_hook(name: str, default):
@@ -27,6 +27,7 @@ def run_fleet(
 ) -> None:
     """Main fleet loop: poll all active transports, watch agent turns, reconcile topics."""
     active_transports = list(transports) if transports is not None else default_transports()
+    set_active_transports(active_transports)
     log = _tg_hook("_fleet_log", _fleet_log)
     names = ", ".join(getattr(t, "name", type(t).__name__) for t in active_transports)
     log(f"fleet daemon starting (pid={os.getpid()}, transports=[{names}])")
