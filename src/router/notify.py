@@ -2558,7 +2558,18 @@ def get_or_create_forum_topic(
         custom = _forum_icon_custom_emoji_id(icon, cfg)
         if custom:
             payload["icon_custom_emoji_id"] = custom
-        raw = _post(url, json.dumps(payload).encode("utf-8"), {"Content-Type": "application/json; charset=utf-8"})
+        try:
+            raw = _post(
+                url,
+                json.dumps(payload).encode("utf-8"),
+                {"Content-Type": "application/json; charset=utf-8"},
+                timeout=25.0,
+            )
+        except Exception as exc:
+            sys.stderr.write(
+                f"[arouter notify] createForumTopic failed for {session_name!r} (chat={chat_id}): {exc}\n"
+            )
+            raise
         data = json.loads(raw.decode("utf-8", errors="replace"))
         thread_id = (data.get("result") or {}).get("message_thread_id")
         if isinstance(thread_id, int) and thread_id > 0:

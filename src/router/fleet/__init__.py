@@ -14,6 +14,10 @@ from router.fleet.pane import (
     get_pane_adapter,
     pane_looks_idle_at_followup,
 )
+from router.fleet.reconciler import (
+    reconcile_forum_topics,
+    reconcile_inbound_topic,
+)
 from router.fleet.supervisor import (
     FLEET_SESSION_NAME,
     FLEET_UNIT,
@@ -49,6 +53,8 @@ __all__ = [
     "inject_live_reply",
     "inject_steer_reply",
     "pane_looks_idle_at_followup",
+    "reconcile_forum_topics",
+    "reconcile_inbound_topic",
     "start_fleet",
     "stop_fleet",
     "tmux_session_attached",
