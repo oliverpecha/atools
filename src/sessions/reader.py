@@ -488,10 +488,16 @@ def _resolve_session_transcript(session_name: str) -> tuple[Optional[str], Optio
             if (
                 isinstance(cm, dict)
                 and str(cm.get("engine") or "").strip().lower() in ("cursor", "cursor-agent")
-                and not str(cm.get("engine_session_id") or "").strip()
             ):
-                m_data = cm
-                canonical_meta_path = meta_cand
+                bound_native = str(cm.get("engine_session_id") or "").strip()
+                if bound_native:
+                    for fpath in get_unique_session_files():
+                        fp = Path(fpath)
+                        if fp.parent.name == bound_native or fp.stem == bound_native:
+                            return str(fp), bound_native
+                else:
+                    m_data = cm
+                    canonical_meta_path = meta_cand
         if m_data is None:
             # A resolved log/meta artifact is not a transcript. Do not search for
             # an unrelated transcript using prompt or timestamp similarity.
