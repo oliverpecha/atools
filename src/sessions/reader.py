@@ -516,7 +516,8 @@ def _resolve_session_transcript(session_name: str) -> tuple[Optional[str], Optio
 
     prompt_needle = str(m_data.get("prompt") or "").strip()
     if prompt_needle:
-        prompt_matches = []
+        exact_matches = []
+        prefix_matches = []
         for fpath in files:
             first_user_query = ""
             try:
@@ -536,11 +537,16 @@ def _resolve_session_transcript(session_name: str) -> tuple[Optional[str], Optio
                                 break
             except Exception:
                 continue
-            if first_user_query and (
+            if not first_user_query:
+                continue
+            if first_user_query == prompt_needle:
+                exact_matches.append(fpath)
+            elif (
                 first_user_query.startswith(prompt_needle[:30])
                 or prompt_needle.startswith(first_user_query[:30])
             ):
-                prompt_matches.append(fpath)
+                prefix_matches.append(fpath)
+        prompt_matches = exact_matches if exact_matches else prefix_matches
 
         if len(prompt_matches) > 1:
             raise AmbiguousSessionError(
