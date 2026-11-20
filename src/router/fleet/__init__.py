@@ -14,18 +14,42 @@ from router.fleet.pane import (
     get_pane_adapter,
     pane_looks_idle_at_followup,
 )
+from router.fleet.supervisor import (
+    FLEET_SESSION_NAME,
+    FLEET_UNIT,
+    fleet_status,
+    start_fleet,
+    stop_fleet,
+)
+from router.fleet.tmux_io import (
+    capture_pane,
+    clear_live_composer,
+    inject_live_reply,
+    inject_steer_reply,
+    tmux_session_attached,
+)
 
 __all__ = [
     "BasePaneAdapter",
     "CursorPaneAdapter",
+    "FLEET_SESSION_NAME",
+    "FLEET_UNIT",
     "GenericPaneAdapter",
     "GoosePaneAdapter",
     "build_approval_keyboard",
+    "capture_pane",
+    "clear_live_composer",
     "composer_draft_from_pane",
     "composer_ready_for_inject",
     "composer_ready_for_steer",
     "extract_pane_answer",
     "extract_pane_error",
+    "fleet_status",
     "get_pane_adapter",
+    "inject_live_reply",
+    "inject_steer_reply",
     "pane_looks_idle_at_followup",
+    "start_fleet",
+    "stop_fleet",
+    "tmux_session_attached",
 ]

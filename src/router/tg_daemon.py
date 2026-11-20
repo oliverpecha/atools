@@ -81,9 +81,37 @@ from router.fleet.pane import (
     get_pane_adapter,
     pane_looks_idle_at_followup,
 )
+from router.fleet.supervisor import (
+    FLEET_SESSION_NAME,
+    FLEET_UNIT,
+    _atools_root,
+    _daemon_running,
+    _fleet_log,
+    _fleet_log_path,
+    _fleet_path_env,
+    _fleet_unit_path,
+    _start_fleet_tmux,
+    _systemctl_user,
+    _write_fleet_unit,
+    fleet_status,
+    start_fleet,
+    stop_fleet,
+)
+from router.fleet.tmux_io import (
+    _clear_stale_composer_draft,
+    _descendant_cmds,
+    _dismiss_followups_panel,
+    _proc_cmdline,
+    _session_alive_for_inject,
+    _tmux_send_hex,
+    _unstall_approval_prompt,
+    capture_pane,
+    clear_live_composer,
+    inject_live_reply,
+    inject_steer_reply,
+    tmux_session_attached,
+)
 
-FLEET_SESSION_NAME = "arouter-fleet"
-FLEET_UNIT = "arouter-fleet.service"
 
 _WATCH_STATE: Dict[str, Dict[str, Any]] = {}
 
@@ -154,24 +182,6 @@ def is_usable_turn_text(text: str) -> bool:
     from router.notify import is_usable_turn_text as _usable
 
     return _usable(text)
-
-
-def capture_pane(session_name: str) -> str:
-    if not session_name or not shutil.which("tmux"):
-        return ""
-    try:
-        res = subprocess.run(
-            ["tmux", "capture-pane", "-p", "-J", "-S", "-200", "-t", session_name],
-            capture_output=True,
-            text=True,
-            check=False,
-            timeout=5,
-        )
-        if res.returncode != 0:
-            return ""
-        return res.stdout or ""
-    except Exception:
-        return ""
 
 
 def fingerprint_turn(telemetry: Optional[Dict[str, Any]]) -> str:
@@ -1141,185 +1151,6 @@ def parse_session_sha_header(text: str) -> tuple[Optional[str], Optional[str]]:
 
 
 
-def tmux_session_attached(session_name: str) -> bool:
-    """True when a human client is attached to this tmux session."""
-    if not session_name or not shutil.which("tmux"):
-        return False
-    try:
-        res = subprocess.run(
-            ["tmux", "list-clients", "-t", session_name],
-            capture_output=True,
-            text=True,
-            check=False,
-            timeout=5,
-        )
-        return res.returncode == 0 and bool((res.stdout or "").strip())
-    except Exception:
-        return False
-
-
-def _tmux_send_hex(session_name: str, hex_bytes: List[str], timeout: int = 10) -> bool:
-    if not hex_bytes:
-        return True
-    for i in range(0, len(hex_bytes), 120):
-        batch = hex_bytes[i : i + 120]
-        res = subprocess.run(
-            ["tmux", "send-keys", "-t", session_name, "-H", *batch],
-            capture_output=True,
-            text=True,
-            check=False,
-            timeout=timeout,
-        )
-        if res.returncode != 0:
-            return False
-    return True
-
-
-def clear_live_composer(session_name: str) -> bool:
-    """Erase leftover follow-up text. Cursor Agent ignores Ctrl-U; backspace the draft."""
-    if not session_name or not shutil.which("tmux"):
-        return False
-    try:
-        draft = composer_draft_from_pane(capture_pane(session_name))
-        n = min(2500, max(96, len(draft) + 64))
-        if not _tmux_send_hex(session_name, ["7f"] * n):
-            return False
-        time.sleep(0.05)
-        leftover = composer_draft_from_pane(capture_pane(session_name))
-        if leftover and leftover.lower() not in ("add a follow-up",):
-            extra = min(2500, len(leftover) + 128)
-            if not _tmux_send_hex(session_name, ["7f"] * extra):
-                return False
-        return True
-    except Exception:
-        return False
-
-
-def _unstall_approval_prompt(session_name: str, sess_state: Optional[Dict[str, Any]] = None) -> bool:
-    """Send 'y' only after re-capturing pane and confirming live overlay (never if composer visible)."""
-    try:
-        fresh = capture_pane(session_name)
-    except Exception:
-        return False
-    if _followup_composer_visible(fresh) or not _approval_overlay_live(fresh):
-        return False
-    ok = _tmux_send_hex(session_name, ["79", "0d"])
-    if ok and isinstance(sess_state, dict):
-        sess_state["approval_unstalled_at"] = time.time()
-    return ok
-
-
-def _clear_stale_composer_draft(session_name: str, pane_text: Optional[str] = None) -> None:
-    """Clear leftover composer draft when safe; NEVER dismiss an active follow-ups steer panel."""
-    try:
-        pane = pane_text if pane_text is not None else capture_pane(session_name)
-    except Exception:
-        return
-    if not pane or _followups_panel_open(pane) or _approval_overlay_live(pane):
-        return
-    draft = composer_draft_from_pane(pane).strip()
-    if draft and draft.lower() not in ("add a follow-up", "add a follow up"):
-        clear_live_composer(session_name)
-
-
-def _dismiss_followups_panel(session_name: str) -> None:
-    """Esc out of Cursor's multi-follow-ups steer UI if it is open."""
-    try:
-        pane = capture_pane(session_name)
-    except Exception:
-        return
-    if not _FOLLOWUPS_PANEL_RE.search(pane or ""):
-        return
-    # Esc cancels the panel ("esc cancel"); repeat once if still visible.
-    for _ in range(2):
-        _tmux_send_hex(session_name, ["1b"])
-        time.sleep(0.08)
-        try:
-            if not _FOLLOWUPS_PANEL_RE.search(capture_pane(session_name) or ""):
-                return
-        except Exception:
-            return
-
-
-def inject_live_reply(session_name: str, text: str) -> bool:
-    """Type exactly `text` into an empty follow-up box, then submit."""
-    if not session_name or not shutil.which("tmux"):
-        return False
-    payload = (text or "").strip()
-    if not payload:
-        return False
-    try:
-        pane_before = capture_pane(session_name)
-        if _is_goose_session(session_name, pane_before):
-            if not pane_looks_idle_at_followup(pane_before):
-                return False
-            flat_payload = " ".join(ln.strip() for ln in payload.splitlines() if ln.strip())
-            if not flat_payload:
-                return False
-            r1 = subprocess.run(
-                ["tmux", "send-keys", "-t", session_name, "-l", flat_payload],
-                capture_output=True,
-                text=True,
-                check=False,
-                timeout=10,
-            )
-            if r1.returncode != 0:
-                return False
-            time.sleep(0.08)
-            r2 = subprocess.run(
-                ["tmux", "send-keys", "-t", session_name, "C-m"],
-                capture_output=True,
-                text=True,
-                check=False,
-                timeout=10,
-            )
-            return r2.returncode == 0
-        # Mid-turn / soft tool-gap inject becomes Cursor "follow-ups" chaining.
-        if not composer_ready_for_inject(pane_before):
-            _dismiss_followups_panel(session_name)
-            return False
-        _dismiss_followups_panel(session_name)
-        if not clear_live_composer(session_name):
-            return False
-        pane_clear = capture_pane(session_name)
-        if not composer_ready_for_inject(pane_clear):
-            return False
-        leftover = composer_draft_from_pane(pane_clear).strip()
-        if leftover.lower() in ("add a follow-up", "add a follow up"):
-            leftover = ""
-        if leftover:
-            # Stale draft — do not append/chain. Caller keeps the TG text queued.
-            return False
-        r1 = subprocess.run(
-            ["tmux", "send-keys", "-t", session_name, "-l", payload],
-            capture_output=True,
-            text=True,
-            check=False,
-            timeout=10,
-        )
-        if r1.returncode != 0:
-            return False
-        # After typing, refuse Enter if a steer panel or activity HUD appeared.
-        pane_mid = capture_pane(session_name)
-        mid_nonempty = [ln for ln in (pane_mid or "").splitlines() if ln.strip()]
-        if _FOLLOWUPS_PANEL_RE.search(pane_mid or "") or _hud_looks_busy(
-            "\n".join(mid_nonempty[-14:])
-        ):
-            _dismiss_followups_panel(session_name)
-            clear_live_composer(session_name)
-            return False
-        r2 = subprocess.run(
-            ["tmux", "send-keys", "-t", session_name, "-H", "0d"],
-            capture_output=True,
-            text=True,
-            check=False,
-            timeout=10,
-        )
-        return r2.returncode == 0
-    except Exception:
-        return False
-
-
 def spawn_resume_reply(sha: str, text: str, full_id: str | None = None) -> bool:
     if not text:
         return False
@@ -1463,140 +1294,6 @@ def _flush_pending_followup(session: str, sess_state: Dict[str, Any], sha: str =
     _arm_live_followup(sess_state, pending)
     return True
 
-
-def _proc_cmdline(pid: int) -> str:
-    try:
-        raw = Path(f"/proc/{int(pid)}/cmdline").read_bytes()
-    except Exception:
-        return ""
-    return raw.replace(b"\0", b" ").decode("utf-8", "replace").lower()
-
-
-def _descendant_cmds(pid: int, depth: int = 0, seen: Optional[set] = None) -> str:
-    """Concatenate cmdline text for pid and its descendants (cap depth/breadth)."""
-    if seen is None:
-        seen = set()
-    try:
-        ipid = int(pid)
-    except (TypeError, ValueError):
-        return ""
-    if ipid <= 1 or ipid in seen or depth > 6:
-        return ""
-    seen.add(ipid)
-    blob = _proc_cmdline(ipid)
-    try:
-        children = list(Path("/proc").iterdir())
-    except Exception:
-        return blob
-    for proc in children:
-        if not proc.name.isdigit():
-            continue
-        try:
-            ppid = int((proc / "stat").read_text().split()[3])
-        except Exception:
-            continue
-        if ppid != ipid:
-            continue
-        try:
-            cpid = int(proc.name)
-        except ValueError:
-            continue
-        blob += " " + _descendant_cmds(cpid, depth + 1, seen)
-    return blob
-
-
-def _session_alive_for_inject(session_name: str) -> bool:
-    """True only when tmux is up, runner has not exited, and an agent still runs.
-
-    A Forum Topic can outlive the VPS session. If we treated a lingering tmux
-    bash wrapper / .exit'd runner as live, Telegram replies would queue forever
-    and appear to go nowhere. pane_current_command is often just `bash` (the
-    run.sh wrapper) while `timeout`/`agent` are children — walk /proc.
-    """
-    if not session_name:
-        return False
-    try:
-        active = list_active_tmux_sessions()
-    except Exception:
-        active = {}
-    if session_name not in active:
-        return False
-    try:
-        code = read_exit_code(session_name)
-    except Exception:
-        code = None
-    if code is not None:
-        return False
-    if not shutil.which("tmux"):
-        return False
-    try:
-        res = subprocess.run(
-            ["tmux", "list-panes", "-t", session_name, "-F", "#{pane_pid}"],
-            capture_output=True,
-            text=True,
-            check=False,
-            timeout=3,
-        )
-    except Exception:
-        return False
-    blob = (res.stdout or "").strip()
-    if not blob:
-        return False
-    cmds = ""
-    for line in blob.splitlines():
-        line = line.strip()
-        if not line:
-            continue
-        try:
-            cmds += " " + _descendant_cmds(int(line))
-        except ValueError:
-            continue
-    # timeout wraps agent; node is the Cursor agent runtime.
-    return any(tok in cmds for tok in ("agent", "node", "goose", "timeout"))
-
-
-
-def inject_steer_reply(session_name: str, text: str) -> bool:
-    """Inject text into an active turn's follow-up box and promote to live steer."""
-    if not session_name or not shutil.which("tmux"):
-        return False
-    payload = (text or "").strip()
-    if not payload:
-        return False
-    try:
-        pane_before = capture_pane(session_name)
-        if not composer_ready_for_steer(pane_before):
-            return False
-        leftover = composer_draft_from_pane(pane_before).strip()
-        if leftover and leftover.lower() not in ("add a follow-up", "add a follow up"):
-            return False
-        r1 = subprocess.run(
-            ["tmux", "send-keys", "-t", session_name, "-l", payload],
-            capture_output=True,
-            text=True,
-            check=False,
-            timeout=10,
-        )
-        if r1.returncode != 0:
-            return False
-        pane_mid = capture_pane(session_name)
-        if _approval_overlay_live(pane_mid):
-            clear_live_composer(session_name)
-            return False
-        if not _tmux_send_hex(session_name, ["0d"]):
-            return False
-        time.sleep(0.15)
-        pane_queued = capture_pane(session_name) or ""
-        if (
-            not _approval_overlay_live(pane_queued)
-            and "enter steer" in pane_queued.lower()
-            and composer_draft_from_pane(pane_queued).strip().lower() in ("", "add a follow-up", "add a follow up")
-        ):
-            _tmux_send_hex(session_name, ["0d"])
-            time.sleep(0.10)
-        return True
-    except Exception:
-        return False
 
 def handle_swipe_reply(session_name: str, sha: str, text: str, message_id: Optional[int] = None) -> str:
     """Swipe-to-Reply or Forum Thread Reply: live inject or resume spawn."""
@@ -2514,243 +2211,6 @@ def _register_bot_commands(token: str) -> bool:
 
 def main() -> None:
     run_fleet()
-
-
-def _fleet_log_path() -> Path:
-    env_dir = os.environ.get("ATOOLS_LOG_DIR")
-    base = Path(env_dir) if env_dir else (Path.home() / ".atools" / "logs")
-    return base / "arouter-fleet.log"
-
-
-def _fleet_log(msg: str) -> None:
-    line = f"{time.strftime('%Y-%m-%dT%H:%M:%SZ', time.gmtime())} {msg}\n"
-    try:
-        path = _fleet_log_path()
-        path.parent.mkdir(parents=True, exist_ok=True)
-        with path.open("a", encoding="utf-8") as fh:
-            fh.write(line)
-            fh.flush()
-    except Exception:
-        pass
-
-
-def _atools_root() -> Path:
-    return Path(__file__).resolve().parents[2]
-
-
-def _fleet_unit_path() -> Path:
-    return Path.home() / ".config" / "systemd" / "user" / FLEET_UNIT
-
-
-def _systemctl_user(*args: str, timeout: int = 20) -> subprocess.CompletedProcess:
-    env = os.environ.copy()
-    env.setdefault("XDG_RUNTIME_DIR", f"/run/user/{os.getuid()}")
-    return subprocess.run(
-        ["systemctl", "--user", *args],
-        capture_output=True,
-        text=True,
-        check=False,
-        timeout=timeout,
-        env=env,
-    )
-
-
-def _daemon_running() -> bool:
-    try:
-        for proc in Path("/proc").iterdir():
-            if not proc.name.isdigit():
-                continue
-            try:
-                parts = (proc / "cmdline").read_bytes().split(b"\0")
-            except Exception:
-                continue
-            decoded = [p.decode("utf-8", "replace") for p in parts if p]
-            if (
-                len(decoded) >= 3
-                and decoded[0].endswith(("python", "python3"))
-                and "router.tg_daemon" in decoded
-            ):
-                return True
-    except Exception:
-        pass
-    return False
-
-
-def fleet_status() -> bool:
-    try:
-        if _systemctl_user("is-active", "--quiet", FLEET_UNIT).returncode == 0:
-            return True
-    except Exception:
-        pass
-    if _daemon_running():
-        return True
-    try:
-        return FLEET_SESSION_NAME in list_active_tmux_sessions()
-    except Exception:
-        return False
-
-
-def _fleet_path_env() -> str:
-    """Ensure ~/.local/bin (Cursor `agent`) is on PATH for resume spawns."""
-    home_bin = str(Path.home() / ".local" / "bin")
-    seen = set()
-    parts: list[str] = []
-    for p in [home_bin, *((os.environ.get("PATH") or "/usr/bin:/bin").split(":"))]:
-        if not p or p in seen:
-            continue
-        seen.add(p)
-        parts.append(p)
-    return ":".join(parts)
-
-
-def _write_fleet_unit() -> Path:
-    log = _fleet_log_path()
-    log.parent.mkdir(parents=True, exist_ok=True)
-    unit = _fleet_unit_path()
-    unit.parent.mkdir(parents=True, exist_ok=True)
-    root = _atools_root()
-    python = sys.executable or "/usr/bin/python3"
-    path_env = _fleet_path_env()
-    unit.write_text(
-        "[Unit]\n"
-        "Description=arouter Telegram fleet daemon\n"
-        "After=default.target\n"
-        "\n"
-        "[Service]\n"
-        "Type=simple\n"
-        f"WorkingDirectory={root}\n"
-        "Environment=PYTHONUNBUFFERED=1\n"
-        "Environment=PYTHONPATH=src\n"
-        f"Environment=PATH={path_env}\n"
-        f"ExecStart={python} -m router.tg_daemon\n"
-        "Restart=always\n"
-        "RestartSec=2\n"
-        f"StandardOutput=append:{log}\n"
-        f"StandardError=append:{log}\n"
-        "\n"
-        "[Install]\n"
-        "WantedBy=default.target\n",
-        encoding="utf-8",
-    )
-    return unit
-
-
-def _start_fleet_tmux() -> bool:
-    if not shutil.which("tmux"):
-        return False
-    log = _fleet_log_path()
-    try:
-        log.parent.mkdir(parents=True, exist_ok=True)
-    except Exception:
-        pass
-    log_q = shlex.quote(str(log))
-    path_q = shlex.quote(_fleet_path_env())
-    cmd = (
-        f"while true; do "
-        f"echo \"$(date -u +%Y-%m-%dT%H:%M:%SZ) fleet start\" >> {log_q}; "
-        f"PATH={path_q} PYTHONUNBUFFERED=1 PYTHONPATH=src python3 -m router.tg_daemon >> {log_q} 2>&1; "
-        f"ec=$?; "
-        f"echo \"$(date -u +%Y-%m-%dT%H:%M:%SZ) fleet exit $ec\" >> {log_q}; "
-        f"sleep 2; "
-        f"done"
-    )
-    try:
-        res = subprocess.run(
-            [
-                "tmux",
-                "new-session",
-                "-d",
-                "-s",
-                FLEET_SESSION_NAME,
-                "-c",
-                str(_atools_root()),
-                cmd,
-            ],
-            capture_output=True,
-            text=True,
-            check=False,
-            timeout=15,
-        )
-        return res.returncode == 0
-    except Exception:
-        return False
-
-
-def start_fleet() -> bool:
-    if fleet_status():
-        return True
-    try:
-        from router.process import enable_linger
-
-        enable_linger()
-    except Exception:
-        pass
-    try:
-        subprocess.run(
-            ["tmux", "kill-session", "-t", FLEET_SESSION_NAME],
-            capture_output=True,
-            text=True,
-            check=False,
-            timeout=10,
-        )
-    except Exception:
-        pass
-    try:
-        _write_fleet_unit()
-        _systemctl_user("daemon-reload")
-        res = _systemctl_user("enable", "--now", FLEET_UNIT)
-        if res.returncode == 0 and fleet_status():
-            _fleet_log("supervisor=systemd unit=arouter-fleet.service")
-            return True
-        _fleet_log(f"systemd start failed rc={res.returncode} {res.stderr.strip()}")
-    except Exception as exc:
-        _fleet_log(f"systemd start error {type(exc).__name__}: {exc}")
-    if _start_fleet_tmux():
-        _fleet_log("supervisor=tmux-loop (systemd unavailable)")
-        return True
-    return fleet_status()
-
-
-def stop_fleet() -> bool:
-    try:
-        from router.notify import delete_forum_topic, load_topics_registry, _session_meta_dir
-        topics = (load_topics_registry().get("topics") or {})
-        candidates = set(topics.keys())
-        meta = _session_meta_dir()
-        if meta.is_dir():
-            for p in meta.glob("*.tg_topic"):
-                candidates.add(p.name[: -len(".tg_topic")])
-        keep_sess = set()
-        for sess in sorted(candidates):
-            rec = topics.get(sess) if isinstance(topics.get(sess), dict) else {}
-            if rec.get("keep"):
-                keep_sess.add(sess)
-                continue
-            if rec.get("state") == "purged":
-                continue
-            try:
-                delete_forum_topic(sess)
-            except Exception:
-                pass
-        from router.notify import purge_unclosed_ledger_topics
-        purge_unclosed_ledger_topics(keep_sessions=keep_sess, pace_seconds=0.4)
-    except Exception:
-        pass
-    try:
-        _systemctl_user("disable", "--now", FLEET_UNIT)
-    except Exception:
-        pass
-    try:
-        subprocess.run(
-            ["tmux", "kill-session", "-t", FLEET_SESSION_NAME],
-            capture_output=True,
-            text=True,
-            check=False,
-            timeout=10,
-        )
-    except Exception:
-        pass
-    return not fleet_status()
 
 
 if __name__ == "__main__":
