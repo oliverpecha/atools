@@ -88,6 +88,13 @@ def _looks_empty_turn_idle(pane: str, goose_sid: str = "") -> str:
     last_lines = lines[-3:]
     if not any(ln.strip() == ">" or ln.strip().startswith("> Enter to send") for ln in last_lines):
         return ""
+    try:
+        from router.tg_daemon import extract_pane_error
+
+        if extract_pane_error(pane):
+            return ""
+    except Exception:
+        pass
     tail = "\n".join(lines[-8:])
     if _OUT_ZERO_RE.search(tail):
         m = _COST_LINE_RE.search(tail)

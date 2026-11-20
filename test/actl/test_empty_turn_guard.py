@@ -112,3 +112,28 @@ def test_find_goose_session_id_parses_banner():
         assert g._find_goose_session_id("xc4-6-r12-census-L0") == "20261119_6"
         args = mock_run.call_args[0][0]
         assert args[-2:] == ["-S", "-"]
+
+
+def test_empty_turn_guard_skips_when_pane_has_provider_error_or_credit_warning():
+    from router import empty_turn_guard as etg
+
+    spend_cap_pane = (
+        "error: Ran into this error: Rate limit exceeded: Your project has exceeded its monthly spending cap.\n"
+        "Cost: $0.0000 USD (0 tokens: in 0, out 0)\n"
+        "> \n"
+    )
+    credit_warn_pane = (
+        "warning: Please check your account with your provider to add more credits, "
+        "then resend your message to continue.\n"
+        "Cost: $0.0000 USD (0 tokens: in 0, out 0)\n"
+        "> \n"
+    )
+    true_empty_pane = (
+        "  ✓ extensions ready\n"
+        "Cost: $0.0000 USD (0 tokens: in 120, out 0)\n"
+        "> \n"
+    )
+
+    assert etg._looks_empty_turn_idle(spend_cap_pane) == ""
+    assert etg._looks_empty_turn_idle(credit_warn_pane) == ""
+    assert "out 0)" in etg._looks_empty_turn_idle(true_empty_pane)

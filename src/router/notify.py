@@ -2521,16 +2521,43 @@ def get_or_create_forum_topic(
     if not auto_topics and not str(chat_id).startswith("-100"):
         return None
 
-    url = f"https://api.telegram.org/bot{token}/createForumTopic"
-    payload: Dict[str, Any] = {
-        "chat_id": chat_id,
-        "name": forum_topic_title(session_name, icon, suffix),
-        "icon_color": _FORUM_ICON_COLOR_GREEN,
-    }
-    custom = _forum_icon_custom_emoji_id(icon, cfg)
-    if custom:
-        payload["icon_custom_emoji_id"] = custom
+    import fcntl
+
+    lock_path = _session_meta_dir() / f"{session_name}.tg_topic.lock"
+    lock_fh = None
     try:
+        lock_path.parent.mkdir(parents=True, exist_ok=True)
+        lock_fh = lock_path.open("w", encoding="utf-8")
+        fcntl.flock(lock_fh.fileno(), fcntl.LOCK_EX)
+
+        # Double-check after acquiring per-session lock so concurrent spawn + daemon never mint 2 topics
+        if tpath.is_file():
+            try:
+                val = int(tpath.read_text(encoding="utf-8").strip())
+                if val > 0:
+                    _ensure_topic_registry(session_name, val)
+                    return val
+            except Exception:
+                pass
+        rec2 = get_topic_record(session_name)
+        if rec2 and rec2.get("state") != "purged":
+            try:
+                existing2 = int(rec2.get("thread_id") or 0)
+            except (TypeError, ValueError):
+                existing2 = 0
+            if existing2 > 0:
+                _sync_tg_topic_file(session_name, existing2)
+                return existing2
+
+        url = f"https://api.telegram.org/bot{token}/createForumTopic"
+        payload: Dict[str, Any] = {
+            "chat_id": chat_id,
+            "name": forum_topic_title(session_name, icon, suffix),
+            "icon_color": _FORUM_ICON_COLOR_GREEN,
+        }
+        custom = _forum_icon_custom_emoji_id(icon, cfg)
+        if custom:
+            payload["icon_custom_emoji_id"] = custom
         raw = _post(url, json.dumps(payload).encode("utf-8"), {"Content-Type": "application/json; charset=utf-8"})
         data = json.loads(raw.decode("utf-8", errors="replace"))
         thread_id = (data.get("result") or {}).get("message_thread_id")
@@ -2540,7 +2567,7 @@ def get_or_create_forum_topic(
                 str(chat_id),
                 thread_id,
                 session_name,
-                title= str(payload.get("name") or ""),
+                title=str(payload.get("name") or ""),
             )
             tpath.parent.mkdir(parents=True, exist_ok=True)
             tpath.write_text(f"{thread_id}\n", encoding="utf-8")
@@ -2554,6 +2581,13 @@ def get_or_create_forum_topic(
             return thread_id
     except Exception:
         pass
+    finally:
+        if lock_fh is not None:
+            try:
+                fcntl.flock(lock_fh.fileno(), fcntl.LOCK_UN)
+                lock_fh.close()
+            except Exception:
+                pass
     return None
 
 
@@ -2648,7 +2682,9 @@ def update_forum_topic_status(session_name: str, icon: str = "✅", suffix: str 
             state = "ready"
         elif icon in ("⏳", "⚡️", "🧠", "✍️", "💻", "🔐", "💡", "👤", "📱", "🔄", "💭", "🖥", "🚀"):
             state = "working"
-        elif icon in ("🏁", "‼️", "❗️", "🚨", "⚠️", "🛑", "🏴‍☠️"):
+        elif icon in ("⚠️", "❗️") or str(suffix or "").strip().lower() == "error":
+            state = "error" if state != "purged" else state
+        elif icon in ("🏁", "‼️", "🚨", "🛑", "🏴‍☠️"):
             state = "closed" if state != "purged" else state
         upsert_topic_record(session_name, thread_id=thread_id, last_active_at=time.time(), state=state)
 
@@ -4154,6 +4190,39 @@ def notify_turn_ready(session_name: str, telemetry: Dict[str, Any]) -> bool:
         tab_icon, tab_suffix = "🔐", "max-turns"
         custom_keyboard = build_max_turns_keyboard(session_name, sha)
     elif is_error_turn:
+        smeta: Dict[str, Any] = {}
+        try:
+            from router.process import load_session_metadata
+            smeta = load_session_metadata(session_name) or {}
+        except Exception:
+            smeta = {}
+        err_engine = str(telemetry.get("engine") or smeta.get("engine") or "").strip()
+        raw_model = str(smeta.get("model") or telemetry.get("model") or "").strip()
+        err_provider = str(telemetry.get("provider") or smeta.get("provider") or "").strip()
+        err_model = raw_model
+        if ":" in raw_model:
+            _p, _m = raw_model.split(":", 1)
+            if not err_provider:
+                err_provider = _p.strip()
+            err_model = _m.strip()
+        if not err_provider and err_engine == "goose":
+            err_provider = "google"
+        err_tier = str(telemetry.get("tier") or smeta.get("tier") or "").strip()
+        meta_bits = []
+        if err_engine:
+            meta_bits.append(f"engine: `{err_engine}`")
+        if err_provider:
+            meta_bits.append(f"provider: `{err_provider}`")
+        if err_model:
+            meta_bits.append(f"model: `{err_model}`")
+        if err_tier:
+            meta_bits.append(f"tier: `{err_tier}`")
+        if meta_bits and "provider: `" not in raw_msg:
+            meta_line = " · ".join(meta_bits)
+            if "⚠️ **Engine / API Error**" in raw_msg:
+                raw_msg = raw_msg.replace("⚠️ **Engine / API Error**", f"⚠️ **Engine / API Error**\n{meta_line}", 1)
+            else:
+                raw_msg = f"{meta_line}\n\n{raw_msg}"
         footer = "❌ Error · turn blocked"
         tab_icon, tab_suffix = "⚠️", "error"
     else:

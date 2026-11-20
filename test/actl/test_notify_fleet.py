@@ -3421,7 +3421,7 @@ def test_max_turns_pause_card_and_callback(isolate_env, monkeypatch):
     assert topics[-1] == ("r12w4-r2ep2-L0", "🔐", "max-turns")
     assert len(sent) == 1
     _s, _sha, body, extra = sent[0]
-    assert "⏸️ **Turn Cap Reached — Awaiting Approval**" in body
+    assert "⏸️ **50-Turn Cap Reached — Awaiting Approval**" in body
     assert "Verified 14 of 16 mutants so far" in body
     assert "shell: pytest -q test/actl/test_s0.py" in body
     assert extra.get("footer") == "⏸️ Max turns reached · awaiting approval"
@@ -3558,3 +3558,41 @@ def test_watch_turns_notifies_provider_credit_exhaustion_warning(isolate_env, mo
     assert len(sent) == 1
     assert sent[0][1].get("is_error") is True
     assert "add more credits" in sent[0][1]["last_msg"]
+
+
+def test_goose_nvidia_idle_without_cost_line_and_error_topic_not_reopened(isolate_env, monkeypatch):
+    tg = need("router.tg_daemon")
+    notify = need("router.notify")
+
+    # 1. Nvidia Goose pane omits Cost: line and has old spinner above Thinking/answer/⏱/bar/>
+    nvidia_pane = (
+        "> Run git rev-parse\n"
+        "  ✓ extensions ready\n"
+        "◐  Importing insight ions...  (Ctrl+C to interrupt)\n"
+        "Thinking:\n"
+        "Let me run it.\n"
+        "6c632ff\n"
+        "  ⏱ 7.82s\n"
+        "  ━╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌ 3% 4k/128k\n"
+        "> \n"
+    )
+    assert tg.pane_looks_idle_at_followup(nvidia_pane, engine="goose") is True
+
+    # 2. Error topic stays in state='error' and reconcile_forum_topics does NOT reopen it
+    sess = "err-stay-L1"
+    isolate_env["sess"].joinpath(f"{sess}.tg_topic").write_text("555\n", encoding="utf-8")
+    notify.upsert_topic_record(sess, thread_id=555, state="working", sha="11223344")
+    monkeypatch.setattr(notify, "_configured", lambda _c=None: True)
+    monkeypatch.setattr(notify, "_telegram_creds", lambda _c=None: ("tok", "-100123"))
+    monkeypatch.setattr(notify, "_post", lambda *_a, **_k: b'{"ok":true}')
+    assert notify.update_forum_topic_status(sess, icon="⚠️", suffix="error") is True
+    assert notify.get_topic_record(sess)["state"] == "error"
+
+    reopened = []
+    monkeypatch.setattr(notify, "reopen_forum_topic", lambda s, **_k: reopened.append(s) or True)
+    monkeypatch.setattr(tg, "get_running_sessions", lambda: [{"session": sess, "sha": "11223344"}])
+    monkeypatch.setattr(tg, "_get_telemetry", lambda _s: {"sha": "11223344"})
+    summary = tg.reconcile_forum_topics(now=200.0, state={})
+    assert reopened == []
+    assert sess not in summary["reopened"]
+    assert notify.get_topic_record(sess)["state"] == "error"

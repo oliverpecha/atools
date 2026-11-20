@@ -365,7 +365,15 @@ def pane_looks_idle_at_followup(pane_text: str, engine: str = "") -> bool:
         last_ln = tail_goose[-1] if tail_goose else ""
         if _hud_looks_busy(last_ln):
             return False
-        has_cost_footer = any(ln.lower().startswith("cost:") for ln in tail_goose)
+        def _is_goose_footer(ln: str) -> bool:
+            low_l = ln.lower()
+            return (
+                low_l.startswith("cost:")
+                or ln.startswith("⏱")
+                or bool(re.match(r"^[━╌─]+\s+\d+%", ln))
+            )
+
+        has_cost_footer = any(_is_goose_footer(ln) for ln in tail_goose)
         at_goose_prompt = (
             last_ln in (">", "❯")
             or last_ln.startswith("> ")
@@ -373,8 +381,8 @@ def pane_looks_idle_at_followup(pane_text: str, engine: str = "") -> bool:
             or bool(re.match(r"^>\s*$", last_ln))
         )
         if at_goose_prompt and has_cost_footer:
-            # Ensure no spinner line appears AFTER the last Cost: line
-            last_cost_idx = max(i for i, ln in enumerate(tail_goose) if ln.lower().startswith("cost:"))
+            # Ensure no spinner line appears AFTER the last turn footer line
+            last_cost_idx = max(i for i, ln in enumerate(tail_goose) if _is_goose_footer(ln))
             after_cost = "\n".join(tail_goose[last_cost_idx + 1 :])
             if not _hud_looks_busy(after_cost):
                 return True
@@ -1268,7 +1276,7 @@ def reconcile_forum_topics(now: Optional[float] = None, state: Optional[dict] = 
             fields["state"] = "working"
             fields["closed_at"] = None
             result["reopened"].append(session)
-        elif prev_state not in ("working", "ready"):
+        elif prev_state not in ("working", "ready", "error"):
             fields["state"] = "working"
         upsert_topic_record(session, **fields)
 

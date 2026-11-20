@@ -148,22 +148,46 @@ fi
 PROMPT_BYTES="$(printf '%s' "$PROMPT" | wc -c)"
 if (( PROMPT_BYTES > 65536 )); then echo "prompt exceeds 65536-byte limit" >&2; exit 65; fi
 
-# Ensure provider credential and keyring suppression are available for L1 interactive sessions
-if [[ -z "${GOOGLE_API_KEY:-}" && -f /root/.env ]]; then
-  GOOGLE_API_KEY="$(python3 - /root/.env <<'PY'
+# Resolve provider (GOOSE_PROVIDER or provider:model prefix) and load matching credential
+PROVIDER="${GOOSE_PROVIDER:-google}"
+if [[ "$MODEL" == *:* ]]; then
+  PROVIDER="${MODEL%%:*}"
+  MODEL="${MODEL#*:}"
+fi
+export GOOSE_PROVIDER="$PROVIDER"
+export GOOSE_MODEL="$MODEL"
+
+case "$PROVIDER" in
+  google)     CRED_ENV_KEY="GOOGLE_API_KEY";     CRED_ENV_FALLBACKS="GOOGLE_API_KEY,GEMINI_API_KEY" ;;
+  nvidia)     CRED_ENV_KEY="NVIDIA_API_KEY";     CRED_ENV_FALLBACKS="NVIDIA_API_KEY,NGC_API_KEY" ;;
+  openrouter) CRED_ENV_KEY="OPENROUTER_API_KEY"; CRED_ENV_FALLBACKS="OPENROUTER_API_KEY" ;;
+  anthropic)  CRED_ENV_KEY="ANTHROPIC_API_KEY";  CRED_ENV_FALLBACKS="ANTHROPIC_API_KEY" ;;
+  openai)     CRED_ENV_KEY="OPENAI_API_KEY";     CRED_ENV_FALLBACKS="OPENAI_API_KEY" ;;
+  *)          CRED_ENV_KEY="${PROVIDER^^}_API_KEY"; CRED_ENV_FALLBACKS="$CRED_ENV_KEY" ;;
+esac
+
+if [[ -z "${!CRED_ENV_KEY:-}" && -f /root/.env ]]; then
+  _LOADED_KEY="$(python3 - /root/.env "$CRED_ENV_FALLBACKS" <<'PY'
 import sys
+want = [k.strip() for k in sys.argv[2].split(",") if k.strip()]
 for raw in open(sys.argv[1], encoding="utf-8", errors="replace"):
     s = raw.strip()
     s = s[7:].lstrip() if s.startswith("export ") else s
-    if "=" not in s: continue
+    if "=" not in s:
+        continue
     k, v = s.split("=", 1)
-    if k.strip() in ("GOOGLE_API_KEY", "GEMINI_API_KEY"):
+    if k.strip() in want:
         v = v.strip()
-        if len(v) >= 2 and v[0] == v[-1] and v[0] in "\"'": v = v[1:-1]
-        print(v); break
+        if len(v) >= 2 and v[0] == v[-1] and v[0] in ("'", '"'):
+            v = v[1:-1]
+        print(v)
+        break
 PY
 )"
-  export GOOGLE_API_KEY
+  if [[ -n "$_LOADED_KEY" ]]; then
+    export "${CRED_ENV_KEY}=${_LOADED_KEY}"
+  fi
+  unset _LOADED_KEY
 fi
 export GOOSE_DISABLE_KEYRING=1
 export GOOSE_CLI_SHOW_THINKING="${GOOSE_CLI_SHOW_THINKING:-1}"
@@ -303,7 +327,7 @@ if [[ "$IS_SUBWORKER" != true ]]; then
     fi
   fi
   set +e
-  "$GOOSE_BIN" session "${L1_NAME_FLAGS[@]}" "${RESUME_FLAGS[@]}" "${SYS_FLAGS[@]}" --provider google --model "$MODEL" --max-turns "$MAX_TURNS_VAL" --max-tool-repetitions 3
+  "$GOOSE_BIN" session "${L1_NAME_FLAGS[@]}" "${RESUME_FLAGS[@]}" "${SYS_FLAGS[@]}" --provider "$PROVIDER" --model "$MODEL" --max-turns "$MAX_TURNS_VAL" --max-tool-repetitions 3
   L1_EC=$?
   set -e
   if [[ -n "${SESSION_UUID:-}" ]]; then
@@ -534,9 +558,9 @@ GOOSE_MAX_TOKENS: 65536
 GOOSE_CLI_SHOW_COST: true
 GOOSE_TELEMETRY_ENABLED: false
 telemetry: false
-active_provider: google
+active_provider: ${PROVIDER}
 providers:
-  google:
+  ${PROVIDER}:
     enabled: true
     model: ${MODEL}
     configured: true
@@ -591,7 +615,7 @@ if [[ "${ATOOLS_TEST_MODE:-0}" == 1 ]]; then
   # Deterministic mock lanes must never read or receive the host's real key.
   API_KEY="${ATOOLS_TEST_API_KEY:-test-placeholder-only}"
 else
-  API_KEY="${GOOGLE_API_KEY:-${GEMINI_API_KEY:-}}"
+  API_KEY="${!CRED_ENV_KEY:-}"
   if [[ -z "$API_KEY" && -f /root/.env ]]; then
     API_KEY="$(python3 - /root/.env <<'PY'
 import sys
@@ -599,7 +623,7 @@ for raw in open(sys.argv[1],encoding="utf-8",errors="replace"):
     s=raw.strip(); s=s[7:].lstrip() if s.startswith("export ") else s
     if "=" not in s: continue
     k,v=s.split("=",1)
-    if k.strip() in ("GOOGLE_API_KEY","GEMINI_API_KEY"):
+    if k.strip() in [x.strip() for x in "${CRED_ENV_FALLBACKS}".split(",")]:
         v=v.strip()
         if len(v)>=2 and v[0]==v[-1] and v[0] in "\\\"'": v=v[1:-1]
         print(v); break
@@ -742,7 +766,7 @@ run_runner_service() {
     --setenv="HOME=${POD_HOME}" --setenv="XDG_CONFIG_HOME=${POD_CONFIG_HOME}" \
     --setenv="XDG_DATA_HOME=${POD_HOME}/.local/share" --setenv="XDG_CACHE_HOME=${POD_HOME}/.cache" \
     --setenv="XDG_STATE_HOME=${POD_HOME}/.local/state" --setenv="TMPDIR=${POD_TMP}" \
-    --setenv="PATH=${pod_path}" --setenv="GOOSE_PROVIDER=google" --setenv="GOOSE_MODEL=${MODEL}" \
+    --setenv="PATH=${pod_path}" --setenv="GOOSE_PROVIDER=${PROVIDER}" --setenv="ATOOLS_CRED_ENV_KEY=${CRED_ENV_KEY}" --setenv="GOOSE_MODEL=${MODEL}" \
     --setenv="GOOSE_DISABLE_KEYRING=1" --setenv="GOOSE_TELEMETRY=false" --setenv="GOOSE_TELEMETRY_ENABLED=false" \
     --setenv="GOOSE_AUTO_COMPACT_THRESHOLD=${GOOSE_AUTO_COMPACT_THRESHOLD:-0.50}" \
     --setenv="GOOSE_CONTEXT_STRATEGY=${GOOSE_CONTEXT_STRATEGY:-summarize}" \
@@ -750,7 +774,7 @@ run_runner_service() {
     --setenv="ATOOLS_NOTIFY_DISABLE=1" --setenv="ATOOLS_SESSION_LABEL=${SESSION_LABEL}" --setenv="ATOOLS_SESSION_NAME=${SESSION_LABEL}" \
     --setenv="ATOOLS_SLOT_ID=${SLOT}" --setenv="ATOOLS_POD_CONFIG=${POD_CONFIG_DIR}/config.yaml" -- \
     "${LIBEXEC}/credential_exec.sh" -- "$GOOSE_BIN" run "${SESS_ARGS[@]}" "${SYS_FLAGS[@]}" \
-    --provider google --model "$MODEL" --max-turns "$MAX_TURNS_VAL" --max-tool-repetitions 3 --text "$PROMPT"
+    --provider "$PROVIDER" --model "$MODEL" --max-turns "$MAX_TURNS_VAL" --max-tool-repetitions 3 --text "$PROMPT"
 }
 
 run_verify_service() {
@@ -785,9 +809,9 @@ run_retriever_service() {
   chmod 0555 "${ret_home}/.config" "$ret_cfg"
   chown "$ret_uid:$gid" "$ret_state" "$ret_cache" "$ret_tmp"; chmod 0700 "$ret_state" "$ret_cache" "$ret_tmp"
   cat > "${ret_cfg}/config.yaml" <<CFG
-active_provider: google
+active_provider: ${PROVIDER}
 providers:
-  google:
+  ${PROVIDER}:
     enabled: true
     model: ${MODEL}
     configured: true
@@ -806,7 +830,7 @@ CFG
       --setenv="XDG_DATA_HOME=${ret_home}/.local/share" --setenv="XDG_CACHE_HOME=${ret_cache}" \
       --setenv="TMPDIR=${ret_tmp}" --setenv="PATH=/usr/local/bin:/usr/bin:/bin" \
       --setenv="GOOSE_DISABLE_KEYRING=1" --setenv="GOOSE_TELEMETRY=false" -- \
-      "${LIBEXEC}/credential_exec.sh" -- "$GOOSE_BIN" run --no-session "${ret_sys_flags[@]}" --provider google --model "$MODEL" --max-turns 1 --text "$input" 2>/dev/null)"; then
+      "${LIBEXEC}/credential_exec.sh" -- "$GOOSE_BIN" run --no-session "${ret_sys_flags[@]}" --provider "$PROVIDER" --model "$MODEL" --max-turns 1 --text "$input" 2>/dev/null)"; then
       ret_rc=0
     else ret_rc=$?; fi
   else ret_rc=1; fi
