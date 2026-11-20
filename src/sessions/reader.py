@@ -467,6 +467,8 @@ def _resolve_session_transcript(session_name: str) -> tuple[Optional[str], Optio
         name_only=False,
         for_resume=False,
     )
+    m_data = None
+    canonical_meta_path: Optional[Path] = None
     if resolved_path:
         # Goose DB sessions are read by the explicit Goose fallback in the
         # public APIs, not opened as JSONL transcript paths here.
@@ -475,21 +477,38 @@ def _resolve_session_transcript(session_name: str) -> tuple[Optional[str], Optio
         candidate = Path(resolved_path)
         if candidate.is_file() and candidate.name == "transcript.jsonl":
             return str(candidate), str(resolved_id or candidate.parent.name)
-        # A resolved log/meta artifact is not a transcript. Do not search for
-        # an unrelated transcript using prompt or timestamp similarity.
-        return None, None
+        # Canonical Cursor session whose native engine_session_id has not been bound yet:
+        # match its unique Cursor transcript by prompt/start_time and bind engine_session_id.
+        meta_cand = candidate.parent / "meta.json"
+        if meta_cand.is_file():
+            try:
+                cm = json.loads(meta_cand.read_text(encoding="utf-8"))
+            except Exception:
+                cm = None
+            if (
+                isinstance(cm, dict)
+                and str(cm.get("engine") or "").strip().lower() in ("cursor", "cursor-agent")
+                and not str(cm.get("engine_session_id") or "").strip()
+            ):
+                m_data = cm
+                canonical_meta_path = meta_cand
+        if m_data is None:
+            # A resolved log/meta artifact is not a transcript. Do not search for
+            # an unrelated transcript using prompt or timestamp similarity.
+            return None, None
 
-    # Compatibility only: legacy Cursor metadata without a bound native ID.
-    meta_dir = os.environ.get("ATOOLS_SESSION_DIR") or os.path.expanduser("~/.cursor/sessions")
-    meta_file = Path(meta_dir) / f"{clean_target}.json"
-    if not meta_file.is_file():
-        return None, None
-    try:
-        m_data = json.loads(meta_file.read_text(encoding="utf-8"))
-    except Exception:
-        return None, None
-    if not isinstance(m_data, dict):
-        return None, None
+    if m_data is None:
+        # Compatibility only: legacy Cursor metadata without a bound native ID.
+        meta_dir = os.environ.get("ATOOLS_SESSION_DIR") or os.path.expanduser("~/.cursor/sessions")
+        meta_file = Path(meta_dir) / f"{clean_target}.json"
+        if not meta_file.is_file():
+            return None, None
+        try:
+            m_data = json.loads(meta_file.read_text(encoding="utf-8"))
+        except Exception:
+            return None, None
+        if not isinstance(m_data, dict):
+            return None, None
 
     files = get_unique_session_files()
     if not files:
@@ -529,7 +548,17 @@ def _resolve_session_transcript(session_name: str) -> tuple[Optional[str], Optio
             )
         if len(prompt_matches) == 1:
             chosen = prompt_matches[0]
-            return chosen, Path(chosen).parent.name
+            native_id = Path(chosen).parent.name
+            if canonical_meta_path is not None and native_id:
+                try:
+                    cm_upd = json.loads(canonical_meta_path.read_text(encoding="utf-8"))
+                    if isinstance(cm_upd, dict) and not cm_upd.get("engine_session_id"):
+                        cm_upd["engine_session_id"] = native_id
+                        cm_upd["chat_id"] = native_id
+                        canonical_meta_path.write_text(json.dumps(cm_upd, indent=2) + "\n", encoding="utf-8")
+                except Exception:
+                    pass
+            return chosen, native_id
 
     start_time_sec = _parse_record_start_time(m_data.get("start_time"))
     if start_time_sec is not None:
@@ -551,7 +580,17 @@ def _resolve_session_transcript(session_name: str) -> tuple[Optional[str], Optio
             )
         if len(timestamp_matches) == 1:
             chosen = timestamp_matches[0]
-            return chosen, Path(chosen).parent.name
+            native_id = Path(chosen).parent.name
+            if canonical_meta_path is not None and native_id:
+                try:
+                    cm_upd = json.loads(canonical_meta_path.read_text(encoding="utf-8"))
+                    if isinstance(cm_upd, dict) and not cm_upd.get("engine_session_id"):
+                        cm_upd["engine_session_id"] = native_id
+                        cm_upd["chat_id"] = native_id
+                        canonical_meta_path.write_text(json.dumps(cm_upd, indent=2) + "\n", encoding="utf-8")
+                except Exception:
+                    pass
+            return chosen, native_id
 
     return None, None
 def _normalize_turn_role(role: Any) -> str:
