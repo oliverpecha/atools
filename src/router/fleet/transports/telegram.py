@@ -236,3 +236,35 @@ def _register_bot_commands(token: str) -> bool:
         return False
 
 
+class TelegramTransport:
+    """Telegram Bot API implementation of the fleet Transport protocol."""
+
+    name: str = "telegram"
+
+    def __init__(self) -> None:
+        self._offset: int = 0
+
+    def start(self) -> None:
+        token = _tg_hook("_tg_token", _tg_token)()
+        if token:
+            try:
+                _tg_hook("_register_bot_commands", _register_bot_commands)(token)
+            except Exception as exc:
+                _tg_hook("_fleet_log", _fleet_log)(f"register_bot_commands failed: {exc}")
+        self._offset = _tg_hook("_load_tg_offset", _load_tg_offset)()
+        if self._offset <= 0:
+            # Drain backlog on first boot without executing stale commands
+            self._offset = _tg_hook("poll_telegram_once", poll_telegram_once)(0, timeout=0, apply=False)
+            if self._offset > 0:
+                _tg_hook("_save_tg_offset", _save_tg_offset)(self._offset)
+
+    def poll_tick(self, timeout: int = 2) -> None:
+        new_offset = _tg_hook("poll_telegram_once", poll_telegram_once)(
+            self._offset, timeout=timeout, apply=True
+        )
+        if new_offset > self._offset:
+            self._offset = new_offset
+            _tg_hook("_save_tg_offset", _save_tg_offset)(self._offset)
+
+    def route_update(self, update: dict[str, Any]) -> str:
+        return _tg_hook("route_telegram_update", route_telegram_update)(update)

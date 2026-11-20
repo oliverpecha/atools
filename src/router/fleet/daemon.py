@@ -5,18 +5,12 @@ from __future__ import annotations
 import os
 import sys
 import time
-from typing import Any, Dict
+from typing import List, Optional
 
 from router.fleet.core.reconciler import reconcile_forum_topics
-from router.fleet.supervisor import _fleet_log
-from router.fleet.transports.telegram import (
-    _load_tg_offset,
-    _save_tg_offset,
-    _register_bot_commands,
-    _tg_token,
-    poll_telegram_once,
-)
 from router.fleet.core.watcher import _WATCH_STATE, watch_turns_once
+from router.fleet.supervisor import _fleet_log
+from router.fleet.transports import Transport, default_transports
 
 
 def _tg_hook(name: str, default):
@@ -26,36 +20,50 @@ def _tg_hook(name: str, default):
     return default
 
 
-def run_fleet(loop_sleep: float = 2.0) -> None:
-    _tg_hook("_fleet_log", _fleet_log)(f"daemon pid={os.getpid()} unbuffered=1")
-    offset = _tg_hook("_load_tg_offset", _load_tg_offset)()
-    # Restart must not replay the last 100 topic messages as follow-ups.
-    if offset <= 0:
+def run_fleet(
+    loop_sleep: float = 2.0,
+    transports: Optional[List[Transport]] = None,
+    max_ticks: Optional[int] = None,
+) -> None:
+    """Main fleet loop: poll all active transports, watch agent turns, reconcile topics."""
+    active_transports = list(transports) if transports is not None else default_transports()
+    log = _tg_hook("_fleet_log", _fleet_log)
+    names = ", ".join(getattr(t, "name", type(t).__name__) for t in active_transports)
+    log(f"fleet daemon starting (pid={os.getpid()}, transports=[{names}])")
+
+    for transport in active_transports:
         try:
-            offset = _tg_hook("poll_telegram_once", poll_telegram_once)(0, timeout=0, apply=False)
-            _save_tg_offset(offset)
-        except Exception:
-            pass
-    sleep_for = float(loop_sleep)
+            transport.start()
+        except Exception as exc:
+            log(f"transport {getattr(transport, 'name', transport)} start error: {exc}")
+
+    last_reconcile = 0.0
+    ticks = 0
     while True:
-        started = time.time()
-        try:
-            _tg_hook("watch_turns_once", watch_turns_once)()
-        except Exception:
-            pass
-        tg_timeout = max(1, min(3, int(sleep_for)))
-        try:
-            offset = _tg_hook("poll_telegram_once", poll_telegram_once)(offset, timeout=tg_timeout)
-            if offset:
-                _save_tg_offset(offset)
-        except Exception:
-            pass
-        elapsed = time.time() - started
-        remain = sleep_for - elapsed
-        if remain > 0:
-            time.sleep(remain)
+        for transport in active_transports:
+            try:
+                transport.poll_tick(timeout=2)
+            except Exception as exc:
+                log(f"transport {getattr(transport, 'name', transport)} poll error: {exc}")
 
+        try:
+            _tg_hook("watch_turns_once", watch_turns_once)(state=_WATCH_STATE)
+        except Exception as exc:
+            log(f"watch_turns_once error: {exc}")
 
+        now = time.time()
+        if now - last_reconcile >= 15.0:
+            try:
+                _tg_hook("reconcile_forum_topics", reconcile_forum_topics)(now=now, state=_WATCH_STATE)
+            except Exception as exc:
+                log(f"reconcile_forum_topics error: {exc}")
+            last_reconcile = now
+
+        ticks += 1
+        if max_ticks is not None and ticks >= max_ticks:
+            break
+        if loop_sleep > 0:
+            time.sleep(loop_sleep)
 
 
 def main() -> None:
