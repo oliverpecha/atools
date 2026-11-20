@@ -33,6 +33,12 @@ from router.fleet.tmux_io import (
     tmux_session_attached,
 )
 
+from router.fleet.watcher import (
+    fingerprint_turn,
+    is_usable_turn_text,
+    watch_turns_once,
+)
+
 __all__ = [
     "BasePaneAdapter",
     "CursorPaneAdapter",
@@ -57,5 +63,8 @@ __all__ = [
     "reconcile_inbound_topic",
     "start_fleet",
     "stop_fleet",
+    "fingerprint_turn",
+    "is_usable_turn_text",
     "tmux_session_attached",
+    "watch_turns_once",
 ]
