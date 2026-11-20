@@ -1942,6 +1942,17 @@ def resume_tier_and_model(old: Optional[Dict[str, Any]]) -> tuple:
     model = str(old.get("model") or "").strip()
     if model in ("-", "default"):
         model = ""
+    prov = str(old.get("provider") or "").strip().lower()
+    if (
+        model
+        and ":" not in model
+        and prov
+        and prov != "native"
+        and str(old.get("engine") or "").strip().lower() == "goose"
+    ):
+        model = f"{prov}:{model}"
+    if raw == "direct":
+        return "direct", model, False
     return "none", model, False
 
 

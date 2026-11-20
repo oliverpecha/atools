@@ -363,6 +363,16 @@ def build_canonical_metadata(
         "name": str(extra.get("name") or base.get("name") or lbl),
         "parent_id": parent_id if parent_id is not None else base.get("parent_id"),
         "engine": eng_norm,
+        "provider": (
+            str(extra.get("provider") or base.get("provider") or "").strip()
+            or (
+                str(model or base.get("model") or "").split(":", 1)[0].strip().lower()
+                if ":" in str(model or base.get("model") or "")
+                and str(model or base.get("model") or "").split(":", 1)[0].strip().lower()
+                in ("nvidia", "google", "openrouter", "anthropic", "openai", "native")
+                else ("native" if eng_norm in ("cursor", "claude", "codex", "agy") else "")
+            )
+        ),
         "engine_session_id": native_id,
         "chat_id": native_id or "",
         "session_id": native_id or cid,

@@ -2739,7 +2739,7 @@ def handle_slash(
                 pass
         return f"clear: {deleted}"
 
-    if cmd in ("delete_all_topics", "deletealltopics", "nuke_topics", "cleartopics"):
+    if cmd in ("delete-all-topics", "delete_all_topics", "deletealltopics", "nuke_topics", "cleartopics"):
         from router.notify import delete_all_forum_topics, delete_telegram_message
         if isinstance(message_id, int) and message_id > 0:
             try:
@@ -2852,19 +2852,19 @@ def handle_slash(
         _send_telegram(FLEET_SESSION_NAME, "-", "\n".join(parts), extra={"mode": "system"})
         return "topics"
 
-    if cmd in ("gc", "gctopics"):
+    if cmd in ("garbage-collector", "garbage_collector", "gc", "gctopics"):
         try:
             summary = reconcile_forum_topics()
         except Exception as exc:
-            _send_telegram(FLEET_SESSION_NAME, "-", f"⚠️ GC failed: {exc}", extra={"mode": "system"})
-            return "gc failed"
+            _send_telegram(FLEET_SESSION_NAME, "-", f"⚠️ Garbage Collector failed: {exc}", extra={"mode": "system"})
+            return "garbage-collector failed"
         text = (
-            f"♻️ GC: closed {len(summary.get('closed') or [])}, "
+            f"♻️ Garbage Collector: closed {len(summary.get('closed') or [])}, "
             f"purged {len(summary.get('purged') or [])}, "
             f"reopened {len(summary.get('reopened') or [])}"
         )
         _send_telegram(FLEET_SESSION_NAME, "-", text, extra={"mode": "system"})
-        return "gc"
+        return "garbage-collector"
 
     if cmd == "kill":
         session = arg.split()[0] if arg else ""
