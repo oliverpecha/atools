@@ -43,6 +43,7 @@ EXECUTION OPTIONS:
   --label <tag>           arouter label (tmux/metadata; default: arun-<tier>-<ts>)
                           Alias: --name. Cursor chat title is NAME, not label.
   --timeout <dur>         Watchdog (e.g. 5s, 30m, 1h, 8h, off; new runs default 30m, resume 8h)
+  --model <spec>          Target a specific model or <provider>:<model> directly
 
 COMMAND USAGE:
   arouter                 Launch interactive TUI to reassign model tiers

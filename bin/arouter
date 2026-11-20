@@ -57,6 +57,7 @@ Execution Options:
                         Alias: --name. Cursor title is NAME, not the label.
   --timeout <dur>       Watchdog timeout (e.g. 5s, 30m, 1h, 8h, off; new runs default 30m, resume default 8h)
   --engine <adapter>    Engine adapter (cursor, codex, claude, agy, aider, vibe, goose)
+  --model <spec>        Target a specific model or <provider>:<model> directly (no tier required)
 
 Configuration Commands:
   --show                Show current tier mappings
@@ -205,6 +206,7 @@ parse_duration() {
 
 DETACH=0
 SESSION_LABEL=""
+EXPLICIT_MODEL=""
 FILTERED_ARGS=()
 
 while [[ $# -gt 0 ]]; do
@@ -238,6 +240,18 @@ while [[ $# -gt 0 ]]; do
             ENGINE="${1#*=}"
             EXPLICIT_ENGINE="${1#*=}"
             shift
+            ;;
+        --model)
+            EXPLICIT_MODEL="$2"
+            shift 2
+            ;;
+        --model=*)
+            EXPLICIT_MODEL="${1#*=}"
+            shift
+            ;;
+        -m|-m=*)
+            echo "🚨 [ERROR] Short flag '-m' is not supported. Use --model instead of -m." >&2
+            exit 2
             ;;
         --actions|--max-actions)
             ACTIONS="$2"
@@ -347,10 +361,19 @@ case "${FILTERED_ARGS[0]:-}" in
         ;;
 esac
 
-# Resolve tier model via router.config (engine-scoped; fail fast if tier is unsupported for engine)
-if ! MODEL=$(python3 -m router.config resolve "$TARGET" "$ENGINE" 2>&1); then
-    echo "🚨 [ERROR] $MODEL" >&2
-    exit 2
+# Resolve model: explicit --model via router.model_resolver, else tier via router.config
+if [[ -n "${EXPLICIT_MODEL:-}" ]]; then
+    if ! RESOLVED_LINE=$(python3 -m router.model_resolver resolve "$EXPLICIT_MODEL" "${EXPLICIT_ENGINE:-}" 2>&1); then
+        echo "🚨 [ERROR] $RESOLVED_LINE" >&2
+        exit 2
+    fi
+    IFS='|' read -r ENGINE MODEL RESOLVED_ROUTE <<< "$RESOLVED_LINE"
+    TARGET="direct"
+else
+    if ! MODEL=$(python3 -m router.config resolve "$TARGET" "$ENGINE" 2>&1); then
+        echo "🚨 [ERROR] $MODEL" >&2
+        exit 2
+    fi
 fi
 export ATOOLS_TIER="$TARGET"
 
