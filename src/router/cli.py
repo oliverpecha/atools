@@ -27,9 +27,9 @@ AVAILABLE TIERS:
 
 PROCESS MANAGEMENT & PERSISTENCE:
   arouter ps | list       List running background agent sessions
-  arouter attach <label>  Attach live Cursor Agent (tmux PTY). --stream|-S for
+  arouter attach <label>  Attach live Cursor Agent (tmux PTY). --stream for
                           log proxy (Ctrl+C → shell / resume / kill / asessions)
-  arouter logs <label> [-f] View or follow session log output
+  arouter logs <label> [--follow] View or follow session log output
   arouter kill <label>    Terminate an active session and clean process tree
   arouter resume <id|label> Resume a finished/timed-out chat (default watchdog 8h)
   arouter fleet [start|stop|status|run]
@@ -39,10 +39,10 @@ PROCESS MANAGEMENT & PERSISTENCE:
                           Probe Bark / Telegram / ntfy push channels
 
 EXECUTION OPTIONS:
-  -d, --detach            Launch detached (new run or resume)
-  -l, --label <tag>       arouter label (tmux/metadata; default: arun-<tier>-<ts>)
-                          Aliases: -n, --name. Cursor chat title is NAME, not label.
-  -t, --timeout <dur>     Watchdog (e.g. 5s, 30m, 1h, 8h, off; new runs default 30m, resume 8h)
+  --detach                Launch detached (new run or resume)
+  --label <tag>           arouter label (tmux/metadata; default: arun-<tier>-<ts>)
+                          Alias: --name. Cursor chat title is NAME, not label.
+  --timeout <dur>         Watchdog (e.g. 5s, 30m, 1h, 8h, off; new runs default 30m, resume 8h)
 
 COMMAND USAGE:
   arouter                 Launch interactive TUI to reassign model tiers
@@ -103,10 +103,20 @@ def print_active_tiers(tier_filter: str = None, raw: bool = False) -> None:
     print("======================================================================")
     print()
 
+def _reject_short_flag(flag: str, long_flag: str) -> int:
+    print(f"🚨 [ERROR] Short flag '{flag}' is not supported. Use {long_flag} instead of {flag}.", file=sys.stderr)
+    return 2
+
+
 def main() -> None:
     if len(sys.argv) > 1:
-        arg = sys.argv[1].lower()
-        if arg in ('--help', '-h', 'help'):
+        raw_arg = sys.argv[1]
+        arg = raw_arg.lower()
+        if raw_arg == '-h':
+            sys.exit(_reject_short_flag('-h', '--help'))
+        if raw_arg == '-s':
+            sys.exit(_reject_short_flag('-s', '--show'))
+        if arg in ('--help', 'help'):
             print_help()
             sys.exit(0)
         elif arg in ('--guide', 'guide'):
@@ -118,16 +128,21 @@ def main() -> None:
         elif arg in ('ps', 'list'):
             sys.exit(print_sessions())
         elif arg == 'attach':
-            # Default: real Cursor Agent tmux pane. --stream|-S = log proxy.
+            # Default: real Cursor Agent tmux pane. --stream = log proxy.
             force_tmux = None
-            if any(a in ("--stream", "-S") for a in sys.argv[2:]):
+            for a in sys.argv[2:]:
+                if a == "-S":
+                    sys.exit(_reject_short_flag("-S", "--stream"))
+                if a == "-t":
+                    sys.exit(_reject_short_flag("-t", "--tmux"))
+            if "--stream" in sys.argv[2:]:
                 force_tmux = False
-            if any(a in ("-t", "--tmux") for a in sys.argv[2:]):
+            if "--tmux" in sys.argv[2:]:
                 force_tmux = True
             targets = [a for a in sys.argv[2:] if not a.startswith('-')]
             session = targets[0] if targets else ""
             if not session:
-                print("Usage: arouter attach <session> [--stream|-S] [-t|--tmux]", file=sys.stderr)
+                print("Usage: arouter attach <session> [--stream] [--tmux]", file=sys.stderr)
                 sys.exit(1)
             sys.exit(
                 attach_session(
@@ -139,10 +154,12 @@ def main() -> None:
             )
         elif arg == 'logs':
             if len(sys.argv) < 3:
-                print("Usage: arouter logs <session> [-f]", file=sys.stderr)
+                print("Usage: arouter logs <session> [--follow]", file=sys.stderr)
                 sys.exit(1)
+            if '-f' in sys.argv[2:]:
+                sys.exit(_reject_short_flag('-f', '--follow'))
             session = sys.argv[2]
-            follow = '-f' in sys.argv[3:] or '--follow' in sys.argv[3:]
+            follow = '--follow' in sys.argv[3:]
             sys.exit(tail_logs(session, follow=follow))
         elif arg == 'kill':
             session = sys.argv[2] if len(sys.argv) > 2 else ""
@@ -161,15 +178,17 @@ def main() -> None:
             eng = None
             rest = sys.argv[2:]
             for idx_a, tok in enumerate(rest):
-                if tok in ('-e', '--engine') and idx_a + 1 < len(rest):
+                if tok == '-e' or tok.startswith('-e='):
+                    sys.exit(_reject_short_flag('-e', '--engine'))
+                if tok == '--engine' and idx_a + 1 < len(rest):
                     eng = rest[idx_a + 1]
-                elif tok.startswith('--engine=') or tok.startswith('-e='):
+                elif tok.startswith('--engine='):
                     eng = tok.split('=', 1)[1]
                 elif not tok.startswith('-') and eng is None:
                     eng = tok
             configure_interactive(eng)
             sys.exit(0)
-        elif arg in ('--show', '-s', 'show'):
+        elif arg in ('--show', 'show'):
             tier_target = None
             is_raw = '--raw' in sys.argv
             for token in sys.argv[2:]:
@@ -186,7 +205,7 @@ def main() -> None:
 
 
 def _cmd_resume(args: list) -> int:
-    """arouter resume <id|label> [-d] [-t dur] [-e engine]"""
+    """arouter resume <id|label> [--detach] [--timeout dur] [--engine engine]"""
     from core.duration import parse_duration
     from router.process import RESUME_WATCHDOG_DEFAULT
 
@@ -198,24 +217,34 @@ def _cmd_resume(args: list) -> int:
     i = 0
     while i < len(args):
         a = args[i]
-        if a in ("-d", "--detach"):
+        if a == "-d":
+            return _reject_short_flag("-d", "--detach")
+        if a == "-e" or a.startswith("-e="):
+            return _reject_short_flag("-e", "--engine")
+        if a == "-t" or a.startswith("-t="):
+            return _reject_short_flag("-t", "--timeout")
+        if a == "-l" or a.startswith("-l="):
+            return _reject_short_flag("-l", "--label")
+        if a == "-n" or a.startswith("-n="):
+            return _reject_short_flag("-n", "--name (or --label)")
+        if a == "--detach":
             detach = True
             i += 1
             continue
-        if a in ("-e", "--engine"):
+        if a == "--engine":
             if i + 1 >= len(args):
-                print("Usage: arouter resume <id|label> [-d] [-t dur] [-e engine]", file=sys.stderr)
+                print("Usage: arouter resume <id|label> [--detach] [--timeout dur] [--engine engine]", file=sys.stderr)
                 return 1
             engine = args[i + 1]
             i += 2
             continue
-        if a.startswith("--engine=") or a.startswith("-e="):
+        if a.startswith("--engine="):
             engine = a.split("=", 1)[1]
             i += 1
             continue
-        if a in ("-t", "--timeout"):
+        if a == "--timeout":
             if i + 1 >= len(args):
-                print("Usage: arouter resume <id|label> [-d] [-t dur]", file=sys.stderr)
+                print("Usage: arouter resume <id|label> [--detach] [--timeout dur]", file=sys.stderr)
                 return 1
             watchdog = parse_duration(args[i + 1])
             i += 2
@@ -224,9 +253,9 @@ def _cmd_resume(args: list) -> int:
             watchdog = parse_duration(a.split("=", 1)[1])
             i += 1
             continue
-        if a in ("-l", "--label", "-n", "--name"):
+        if a in ("--label", "--name"):
             if i + 1 >= len(args):
-                print("Usage: arouter resume -l <label> [-d] [-t dur]", file=sys.stderr)
+                print("Usage: arouter resume --label <label> [--detach] [--timeout dur]", file=sys.stderr)
                 return 1
             name_only = True
             positionals.append(args[i + 1])
@@ -238,12 +267,12 @@ def _cmd_resume(args: list) -> int:
             i += 1
             continue
         if a.startswith("-"):
-            print("Usage: arouter resume <id|label> [-d] [-t dur]", file=sys.stderr)
+            print("Usage: arouter resume <id|label> [--detach] [--timeout dur]", file=sys.stderr)
             return 1
         positionals.append(a)
         i += 1
     if not positionals:
-        print("Usage: arouter resume <id|label> [-d] [-t dur]", file=sys.stderr)
+        print("Usage: arouter resume <id|label> [--detach] [--timeout dur]", file=sys.stderr)
         return 1
     return resume_tracked_session(
         positionals[0],

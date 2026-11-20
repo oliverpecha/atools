@@ -27,7 +27,7 @@ BIN_AROUTER = REPO_ROOT / "bin" / "arouter"
 
 
 def test_r1_r2_arouter_resume_flag_routing_and_warm_workspace(tmp_path: Path) -> None:
-    """Rehearsals 1 & 2: arouter -e goose resume routes to router.cli resume; L2 defaults to warm workspace."""
+    """Rehearsals 1 & 2: arouter --engine goose resume routes to router.cli resume; L2 defaults to warm workspace."""
     arouter_text = BIN_AROUTER.read_text(encoding="utf-8")
     assert "router.cli resume" in arouter_text
 
@@ -51,7 +51,7 @@ exec "{real_py}" "$@"
     env = os.environ.copy()
     env["PATH"] = f"{stub_bin}:{env.get('PATH', '')}"
     res = subprocess.run(
-        ["bash", str(BIN_AROUTER), "-e", "goose", "resume", "-l", "r1-parser-L2", "--detach"],
+        ["bash", str(BIN_AROUTER), "--engine", "goose", "resume", "--label", "r1-parser-L2", "--detach"],
         env=env,
         capture_output=True,
         text=True,
@@ -62,7 +62,7 @@ exec "{real_py}" "$@"
     assert "-m" in args_list
     assert "router.cli" in args_list
     assert "resume" in args_list
-    assert "-l" in args_list
+    assert "--label" in args_list
     assert "r1-parser-L2" in args_list
 
     goose_text = GOOSE_SH.read_text(encoding="utf-8")
@@ -485,9 +485,9 @@ def test_r10_cli_log_typo_guard_and_config_defaults(tmp_path: Path) -> None:
     assert "9. RECONNAISSANCE VS DEEP WORK" in pacer_txt
     assert "ZERO POST-PASS CHURN:" in runner_txt
 
-    # 4. 'arouter -e goose auto' must fail fast with exit 2 because goose has no 'auto' tier
+    # 4. 'arouter --engine goose auto' must fail fast with exit 2 because goose has no 'auto' tier
     res_auto = subprocess.run(
-        ["bash", str(BIN_AROUTER), "-e", "goose", "auto", "test prompt"],
+        ["bash", str(BIN_AROUTER), "--engine", "goose", "auto", "test prompt"],
         env=env,
         capture_output=True,
         text=True,

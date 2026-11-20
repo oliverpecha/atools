@@ -3,7 +3,7 @@ set -euo pipefail
 
 if ! pwd -P >/dev/null 2>&1; then
     case "${1:-}" in
-        ""|ps|list|attach|logs|kill|resume|fleet|notify|config|--config|--show|-s|show|--get|--help|-h|help|--guide|guide|--readme|readme)
+        ""|ps|list|attach|logs|kill|resume|fleet|notify|config|--config|--show|show|--get|--help|help|--guide|guide|--readme|readme)
             cd /
             ;;
         *)
@@ -46,17 +46,17 @@ Tier resolution profiles:
 Process Management Commands:
   ps, list              List running background agent sessions
   attach <session>      Stream-attach (Ctrl+C → shell / resume / kill / asessions)
-                        -t|--tmux for raw tmux PTY
-  logs <session> [-f]   View or live-tail session log file
+                        --tmux for raw tmux PTY, --stream for log proxy
+  logs <session> [--follow] View or live-tail session log file
   kill <session>        Terminate an active agent session and clean up
   resume <id|label>     Resume a finished/timed-out chat (default watchdog 8h)
 
 Execution Options:
-  -d, --detach          Launch run inside headless tmux session
-  -l, --label <tag>     arouter label (tmux/metadata; default: arun-<tier>-<timestamp>)
-                        Aliases: -n, --name. Cursor title is NAME, not the label.
-  -t, --timeout <dur>   Watchdog timeout (e.g. 5s, 30m, 1h, 8h, off; new runs default 30m, resume default 8h)
-  --engine <adapter>    Engine adapter (cursor, codex, claude, agy, aider, vibe)
+  --detach              Launch run inside headless tmux session
+  --label <tag>         arouter label (tmux/metadata; default: arun-<tier>-<timestamp>)
+                        Alias: --name. Cursor title is NAME, not the label.
+  --timeout <dur>       Watchdog timeout (e.g. 5s, 30m, 1h, 8h, off; new runs default 30m, resume default 8h)
+  --engine <adapter>    Engine adapter (cursor, codex, claude, agy, aider, vibe, goose)
 
 Configuration Commands:
   --show                Show current tier mappings
@@ -64,7 +64,7 @@ Configuration Commands:
   --set <tier> <model>  Map tier to model
   --guide               Operator / LLM usage guide
   --readme              Maintainer extension contract
-  -h, --help            Show this help message
+  --help                Show this help message
 
 Device notifications (optional):
   Set ATOOLS_NOTIFY_URL or notify.url in ~/.atools/arouter/config.json
@@ -75,7 +75,7 @@ EOF
 
 # Global help interception across any flag position
 for arg in "$@"; do
-    if [[ "$arg" == "--help" || "$arg" == "-h" || "$arg" == "help" ]]; then
+    if [[ "$arg" == "--help" || "$arg" == "help" ]]; then
         show_help
         exit 0
     fi
@@ -94,9 +94,17 @@ fi
 
 
 case "${1:-}" in
-    --help|-h)
+    --help)
         show_help
         exit 0
+        ;;
+    -h)
+        echo "🚨 [ERROR] Short flag '-h' is not supported. Use --help instead of -h." >&2
+        exit 2
+        ;;
+    -s)
+        echo "🚨 [ERROR] Short flag '-s' is not supported. Use --show instead of -s." >&2
+        exit 2
         ;;
     ps|list)
         shift
@@ -201,19 +209,19 @@ FILTERED_ARGS=()
 
 while [[ $# -gt 0 ]]; do
     case "$1" in
-        -d|--detach)
+        --detach)
             DETACH=1
             shift
             ;;
-        -l|--label|-n|--name)
+        --label|--name)
             SESSION_LABEL="$2"
             shift 2
             ;;
-        -l=*|--label=*|-n=*|--name=*)
+        --label=*|--name=*)
             SESSION_LABEL="${1#*=}"
             shift
             ;;
-        -t|--timeout)
+        --timeout)
             WATCHDOG_TIMEOUT=$(parse_duration "$2"); EXPLICIT_TIMEOUT=1
             shift 2
             ;;
@@ -221,25 +229,65 @@ while [[ $# -gt 0 ]]; do
             WATCHDOG_TIMEOUT=$(parse_duration "${1#*=}"); EXPLICIT_TIMEOUT=1
             shift
             ;;
-        -e|--engine)
+        --engine)
             ENGINE="$2"
             EXPLICIT_ENGINE="$2"
             shift 2
             ;;
-        -e=*|--engine=*)
+        --engine=*)
             ENGINE="${1#*=}"
             EXPLICIT_ENGINE="${1#*=}"
             shift
             ;;
-        -a|--actions|--max-actions)
+        --actions|--max-actions)
             ACTIONS="$2"
             export ATOOLS_MAX_ACTIONS="$ACTIONS"
             shift 2
             ;;
-        -a=*|--actions=*|--max-actions=*)
+        --actions=*|--max-actions=*)
             ACTIONS="${1#*=}"
             export ATOOLS_MAX_ACTIONS="$ACTIONS"
             shift
+            ;;
+        -d)
+            echo "🚨 [ERROR] Short flag '-d' is not supported. Use --detach instead of -d." >&2
+            exit 2
+            ;;
+        -l|-l=*)
+            echo "🚨 [ERROR] Short flag '-l' is not supported. Use --label instead of -l." >&2
+            exit 2
+            ;;
+        -n|-n=*)
+            echo "🚨 [ERROR] Short flag '-n' is not supported. Use --name (or --label) instead of -n." >&2
+            exit 2
+            ;;
+        -t|-t=*)
+            echo "🚨 [ERROR] Short flag '-t' is not supported. Use --timeout instead of -t." >&2
+            exit 2
+            ;;
+        -e|-e=*)
+            echo "🚨 [ERROR] Short flag '-e' is not supported. Use --engine instead of -e." >&2
+            exit 2
+            ;;
+        -a|-a=*)
+            echo "🚨 [ERROR] Short flag '-a' is not supported. Use --actions (or --max-actions) instead of -a." >&2
+            exit 2
+            ;;
+        -h)
+            echo "🚨 [ERROR] Short flag '-h' is not supported. Use --help instead of -h." >&2
+            exit 2
+            ;;
+        -s)
+            echo "🚨 [ERROR] Short flag '-s' is not supported. Use --show instead of -s." >&2
+            exit 2
+            ;;
+        -f)
+            echo "🚨 [ERROR] Short flag '-f' is not supported. Use --follow instead of -f." >&2
+            exit 2
+            ;;
+        -S)
+            echo "🚨 [ERROR] Short flag '-S' is not supported. Use --stream instead of -S." >&2
+            exit 2
             ;;
         *)
             FILTERED_ARGS+=("$1")
@@ -257,11 +305,11 @@ fi
 
 if [[ ${#FILTERED_ARGS[@]} -gt 0 && "${FILTERED_ARGS[0]}" == "resume" ]]; then
     RESUME_CMD_ARGS=()
-    [[ "$DETACH" -eq 1 ]] && RESUME_CMD_ARGS+=(-d)
-    [[ -n "${EXPLICIT_ENGINE:-}" ]] && RESUME_CMD_ARGS+=(-e "$EXPLICIT_ENGINE")
-    [[ -n "${WATCHDOG_TIMEOUT:-}" && "${WATCHDOG_TIMEOUT}" != "30m" ]] && RESUME_CMD_ARGS+=(-t "$WATCHDOG_TIMEOUT")
+    [[ "$DETACH" -eq 1 ]] && RESUME_CMD_ARGS+=(--detach)
+    [[ -n "${EXPLICIT_ENGINE:-}" ]] && RESUME_CMD_ARGS+=(--engine "$EXPLICIT_ENGINE")
+    [[ -n "${WATCHDOG_TIMEOUT:-}" && "${WATCHDOG_TIMEOUT}" != "30m" ]] && RESUME_CMD_ARGS+=(--timeout "$WATCHDOG_TIMEOUT")
     if [[ -n "$SESSION_LABEL" ]]; then
-        RESUME_CMD_ARGS+=(-l "$SESSION_LABEL")
+        RESUME_CMD_ARGS+=(--label "$SESSION_LABEL")
     fi
     RESUME_CMD_ARGS+=("${FILTERED_ARGS[@]:1}")
     exec python3 -m router.cli resume "${RESUME_CMD_ARGS[@]}"
@@ -280,7 +328,7 @@ if [[ -z "${ATOOLS_MAX_TURNS:-}" && -n "${CFG_DEF_TURNS:-}" ]]; then
 fi
 
 if [[ -z "$ENGINE" ]]; then
-    echo "🚨 [ERROR] No engine specified. Pass -e or --engine (e.g. arouter -e goose cheap 'prompt' or arouter -e cursor cheap 'prompt')." >&2
+    echo "🚨 [ERROR] No engine specified. Pass --engine (e.g. arouter --engine goose cheap 'prompt' or arouter --engine cursor cheap 'prompt')." >&2
     exit 1
 fi
 

@@ -27,7 +27,7 @@ from typing import Any, Dict, List, Optional, Set, Tuple
 
 from core.config import ROUTER_CONFIG_PATH
 
-# Depth is encoded only in the arouter label (session id / -l). Telegram has no
+# Depth is encoded only in the arouter label (session id / --label). Telegram has no
 # separate label field. -L{n} with n > 1 stays off Telegram; -L0, -L1, and labels
 # without the suffix (including default sha / arun-*) still transmit.
 _LABEL_DEPTH_RE = re.compile(r"-L(\d+)$")

@@ -2704,9 +2704,9 @@ def _resolve_tier_cmd(tier: str, name: str, prompt: str) -> List[str]:
     if wrapper:
         path = shutil.which(wrapper) or f"/root/atools/bin/{wrapper}"
         if os.path.exists(path):
-            return [path, "-d", "-n", name, prompt]
+            return [path, "--detach", "--name", name, prompt]
     arouter = shutil.which("arouter") or "/root/atools/bin/arouter"
-    return [arouter, "-d", "-n", name, tier, prompt]
+    return [arouter, "--detach", "--name", name, tier, prompt]
 
 
 def handle_slash(

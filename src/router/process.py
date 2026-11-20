@@ -1703,7 +1703,7 @@ def spawn_detached_session(
         if existing_canon is not None:
             sys.stderr.write(
                 f"🚨 [ERROR] Label '{session_name}' already exists in canonical storage ({existing_canon.get('id')}). "
-                f"Use 'arouter resume -l {session_name}' to continue it, or choose a new unique label.\n"
+                f"Use 'arouter resume --label {session_name}' to continue it, or choose a new unique label.\n"
             )
             return 73
     ensure_environment()
