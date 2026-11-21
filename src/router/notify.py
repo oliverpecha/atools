@@ -569,14 +569,9 @@ def _load_notify_cfg() -> Dict[str, Any]:
 
 from router.fleet.notifiers.bark import bark_url as _bark_url
 
-def _telegram_creds(cfg: Dict[str, Any]) -> tuple[str, str]:
-    tg = cfg.get("telegram")
-    if not isinstance(tg, dict):
-        return "", ""
-    token = (tg.get("bot_token") or tg.get("token") or "").strip()
-    chat_id = tg.get("chat_id")
-    chat = str(chat_id).strip() if chat_id is not None else ""
-    return token, chat
+from router.fleet.transports.telegram import api as _tg_api
+
+_telegram_creds = _tg_api.telegram_creds
 
 
 def _configured(cfg: Optional[Dict[str, Any]] = None) -> bool:
@@ -1567,31 +1562,10 @@ def purge_unclosed_ledger_topics(
 
 
 def _post(url: str, body: bytes, headers: Dict[str, str], timeout: float = 8.0) -> bytes:
-    if "api.telegram.org" in url and _is_pytest_running():
-        if os.environ.get("ATOOLS_ALLOW_LIVE_TG_IN_PYTEST") != "1":
-            raise urllib.error.URLError("Live api.telegram.org calls are blocked under pytest")
-    req = urllib.request.Request(url, data=body, method="POST")
-    for k, v in headers.items():
-        req.add_header(k, v)
-    with urllib.request.urlopen(req, timeout=timeout) as resp:
-        raw = resp.read()
-    try:
-        data = json.loads(raw.decode("utf-8", errors="replace"))
-    except Exception:
-        return raw
-    if isinstance(data, dict) and data.get("ok") is False:
-        desc = str(data.get("description") or "telegram ok=false")
-        raise urllib.error.URLError(desc)
-    return raw
+    return _tg_api.post(url, body, headers, timeout=timeout, is_pytest_fn=_is_pytest_running)
 
 
-def _telegram_message_id(raw: bytes) -> Optional[int]:
-    try:
-        data = json.loads(raw.decode("utf-8", errors="replace"))
-        mid = (data.get("result") or {}).get("message_id")
-        return int(mid) if mid else None
-    except Exception:
-        return None
+_telegram_message_id = _tg_api.telegram_message_id
 
 
 def edit_telegram_reply_markup(
@@ -1599,52 +1573,24 @@ def edit_telegram_reply_markup(
     keyboard: Optional[List[List[Dict[str, str]]]] = None,
     cfg: Optional[Dict[str, Any]] = None,
 ) -> bool:
-    try:
-        mid = int(message_id)
-    except (TypeError, ValueError):
-        mid = 0
-    if mid <= 0:
-        return False
-    if cfg is None:
-        cfg = _load_notify_cfg()
-    token, chat_id = _telegram_creds(cfg)
-    if not token or not chat_id:
-        return False
-    url = f"https://api.telegram.org/bot{token}/editMessageReplyMarkup"
-    payload: Dict[str, Any] = {"chat_id": chat_id, "message_id": mid}
-    if keyboard:
-        payload["reply_markup"] = {"inline_keyboard": keyboard}
-    try:
-        _post(
-            url,
-            json.dumps(payload).encode("utf-8"),
-            {"Content-Type": "application/json; charset=utf-8"},
-            timeout=5.0,
-        )
-        return True
-    except Exception:
-        return False
+    return _tg_api.edit_telegram_reply_markup(
+        message_id,
+        keyboard=keyboard,
+        cfg=cfg,
+        cfg_loader=_load_notify_cfg,
+        creds_fn=_telegram_creds,
+        post_fn=_post,
+    )
 
 
 def delete_telegram_message(message_id: int, cfg: Optional[Dict[str, Any]] = None) -> bool:
-    try:
-        mid = int(message_id)
-    except (TypeError, ValueError):
-        return False
-    if mid <= 0:
-        return False
-    if cfg is None:
-        cfg = _load_notify_cfg()
-    token, chat_id = _telegram_creds(cfg)
-    if not token or not chat_id:
-        return False
-    url = f"https://api.telegram.org/bot{token}/deleteMessage"
-    payload = {"chat_id": chat_id, "message_id": mid}
-    try:
-        _post(url, json.dumps(payload).encode("utf-8"), {"Content-Type": "application/json; charset=utf-8"}, timeout=5.0)
-        return True
-    except Exception:
-        return False
+    return _tg_api.delete_telegram_message(
+        message_id,
+        cfg=cfg,
+        cfg_loader=_load_notify_cfg,
+        creds_fn=_telegram_creds,
+        post_fn=_post,
+    )
 
 
 _MAX_TOPIC_MSG_IDS = 4000
@@ -1765,40 +1711,14 @@ def delete_telegram_messages(
     message_ids: List[int],
     cfg: Optional[Dict[str, Any]] = None,
 ) -> int:
-    """Batch-delete Telegram messages; returns how many deletes succeeded."""
-    cleaned: List[int] = []
-    seen: Set[int] = set()
-    for item in message_ids or []:
-        try:
-            mid = int(item)
-        except (TypeError, ValueError):
-            continue
-        if mid > 0 and mid not in seen:
-            seen.add(mid)
-            cleaned.append(mid)
-    if not cleaned:
-        return 0
-    if cfg is None:
-        cfg = _load_notify_cfg()
-    token, chat_id = _telegram_creds(cfg)
-    if not token or not chat_id:
-        return 0
-    deleted = 0
-    headers = {"Content-Type": "application/json; charset=utf-8"}
-    for i in range(0, len(cleaned), 100):
-        chunk = cleaned[i : i + 100]
-        url = f"https://api.telegram.org/bot{token}/deleteMessages"
-        payload = {"chat_id": chat_id, "message_ids": chunk}
-        try:
-            _post(url, json.dumps(payload).encode("utf-8"), headers, timeout=8.0)
-            deleted += len(chunk)
-            continue
-        except Exception:
-            pass
-        for mid in chunk:
-            if delete_telegram_message(mid, cfg=cfg):
-                deleted += 1
-    return deleted
+    return _tg_api.delete_telegram_messages(
+        message_ids,
+        cfg=cfg,
+        cfg_loader=_load_notify_cfg,
+        creds_fn=_telegram_creds,
+        post_fn=_post,
+        delete_single_fn=delete_telegram_message,
+    )
 
 
 def _topic_owned_message_ids() -> Set[int]:
@@ -2307,27 +2227,15 @@ def update_forum_topic_status(session_name: str, icon: str = "✅", suffix: str 
 
 
 def send_chat_action(session_name: str, action: str = "typing", cfg: Optional[Dict[str, Any]] = None) -> bool:
-    """Send 'typing' only inside a dedicated per-session topic (never the shared chat)."""
-    thread_id = dedicated_topic_id(session_name)
-    if thread_id is None:
-        return False
-    if cfg is None:
-        cfg = _load_notify_cfg()
-    token, chat_id = _telegram_creds(cfg)
-    if not token or not chat_id:
-        return False
-    payload: Dict[str, Any] = {
-        "chat_id": chat_id,
-        "action": action,
-        "message_thread_id": thread_id,
-    }
-    url = f"https://api.telegram.org/bot{token}/sendChatAction"
-    try:
-        # Keep short: fleet may refresh typing every ~4s while busy.
-        _post(url, json.dumps(payload).encode("utf-8"), {"Content-Type": "application/json; charset=utf-8"}, timeout=2.0)
-        return True
-    except Exception:
-        return False
+    return _tg_api.send_chat_action(
+        session_name,
+        action=action,
+        cfg=cfg,
+        dedicated_topic_id_fn=dedicated_topic_id,
+        cfg_loader=_load_notify_cfg,
+        creds_fn=_telegram_creds,
+        post_fn=_post,
+    )
 
 
 # Telegram only accepts this closed reaction set. ⚡ must be U+26A1 (no VS16).
@@ -2335,72 +2243,25 @@ _REACTION_EMOJI = ("⚡", "🔥", "👍", "👀", "❤", "🎉")
 
 
 def react_to_message(message_id: int, emoji: str = "⚡", cfg: Optional[Dict[str, Any]] = None) -> bool:
-    """Place a native emoji reaction on an incoming prompt (user / VPS / phone)."""
-    try:
-        mid = int(message_id)
-    except (TypeError, ValueError):
-        mid = 0
-    if mid <= 0:
-        return False
-    if cfg is None:
-        cfg = _load_notify_cfg()
-    token, chat_id = _telegram_creds(cfg)
-    if not token or not chat_id:
-        return False
-    wanted = str(emoji or "⚡").replace("\uFE0F", "")
-    tried: List[str] = []
-    for cand in (wanted, *_REACTION_EMOJI):
-        if not cand or cand in tried:
-            continue
-        tried.append(cand)
-        url = f"https://api.telegram.org/bot{token}/setMessageReaction"
-        payload = {
-            "chat_id": chat_id,
-            "message_id": mid,
-            "reaction": [{"type": "emoji", "emoji": cand}],
-        }
-        try:
-            _post(
-                url,
-                json.dumps(payload).encode("utf-8"),
-                {"Content-Type": "application/json; charset=utf-8"},
-                timeout=5.0,
-            )
-            return True
-        except Exception:
-            continue
-    return False
+    return _tg_api.react_to_message(
+        message_id,
+        emoji=emoji,
+        cfg=cfg,
+        cfg_loader=_load_notify_cfg,
+        creds_fn=_telegram_creds,
+        post_fn=_post,
+        fallback_emojis=_REACTION_EMOJI,
+    )
 
 
 def pin_telegram_message(message_id: int, cfg: Optional[Dict[str, Any]] = None) -> bool:
-    """Pin an incoming prompt in its Forum Topic (disable_notification to skip pin spam)."""
-    try:
-        mid = int(message_id)
-    except (TypeError, ValueError):
-        mid = 0
-    if mid <= 0:
-        return False
-    if cfg is None:
-        cfg = _load_notify_cfg()
-    token, chat_id = _telegram_creds(cfg)
-    if not token or not chat_id:
-        return False
-    url = f"https://api.telegram.org/bot{token}/pinChatMessage"
-    payload = {
-        "chat_id": chat_id,
-        "message_id": mid,
-        "disable_notification": True,
-    }
-    try:
-        _post(
-            url,
-            json.dumps(payload).encode("utf-8"),
-            {"Content-Type": "application/json; charset=utf-8"},
-            timeout=5.0,
-        )
-        return True
-    except Exception:
-        return False
+    return _tg_api.pin_telegram_message(
+        message_id,
+        cfg=cfg,
+        cfg_loader=_load_notify_cfg,
+        creds_fn=_telegram_creds,
+        post_fn=_post,
+    )
 
 
 def acknowledge_incoming_message(
@@ -3461,122 +3322,28 @@ def send_telegram(
     sha: str,
     text: str,
     extra: Optional[Dict[str, Any]] = None,
-) -> bool:
-    if os.environ.get("ATOOLS_NOTIFY_DISABLE") == "1":
-        return False
-    if os.environ.get("ATOOLS_NOTIFY_DISABLE") == "1":
-        return False
-    cfg = _load_notify_cfg()
-    token, chat_id = _telegram_creds(cfg)
-    if not token or not chat_id:
-        return False
-
-    extra = extra or {}
-    mode = str(extra.get("mode") or "turn")
-    telemetry = extra.get("telemetry")
-
-    thread_id = extra.get("message_thread_id")
-    skip_topic = mode in ("system", "ps") or session_name in (
-        "arouter-fleet",
-        "notify-test",
-        "fleet",
+) -> Any:
+    return _tg_api.send_telegram(
+        session_name,
+        sha,
+        text,
+        extra=extra,
+        cfg_loader=_load_notify_cfg,
+        creds_fn=_telegram_creds,
+        transmit_allowed_fn=telegram_transmit_allowed,
+        get_or_create_topic_fn=get_or_create_forum_topic,
+        notify_fail_fn=_notify_fail,
+        strip_legacy_fn=_strip_legacy_turn_chrome,
+        chunk_text_fn=_chunk_text,
+        build_keyboard_fn=build_context_keyboard,
+        format_turn_fn=format_turn_message_first,
+        md_to_html_fn=markdown_to_telegram_html,
+        utf16_len_fn=_utf16_len,
+        post_fn=_post,
+        message_id_fn=_telegram_message_id,
+        remember_topic_message_fn=remember_topic_message,
+        acknowledge_fn=acknowledge_incoming_message,
     )
-    if not skip_topic and not telegram_transmit_allowed(session_name):
-        return False
-    if thread_id is None and not skip_topic:
-        thread_id = get_or_create_forum_topic(session_name, cfg=cfg)
-    if not skip_topic and not thread_id:
-        _notify_fail(f"send_telegram no forum thread session={session_name}")
-        return False
-
-    footer = str(extra.get("footer") or "").strip()
-    header = str(extra.get("header") or "").strip()
-    body_text = _strip_legacy_turn_chrome(text or "")
-    chunks = _chunk_text(body_text, max_chars=3600)
-    keyboard = extra.get("keyboard")
-    if keyboard is None:
-        keyboard = build_context_keyboard(session_name, sha, mode=mode, telemetry=telemetry)
-
-    forced_parse = extra.get("parse_mode")
-    url = f"https://api.telegram.org/bot{token}/sendMessage"
-    headers = {"Content-Type": "application/json; charset=utf-8"}
-    ok = False
-    last_mid: Optional[int] = None
-    for idx, chunk in enumerate(chunks):
-        is_last = idx == len(chunks) - 1
-        use_header = header if idx == 0 else ""
-        use_footer = footer if is_last else ""
-        plain = (
-            format_turn_message_first(chunk, use_footer, header=use_header)
-            if (use_header or use_footer)
-            else chunk
-        )
-        html_body = markdown_to_telegram_html(plain)
-        use_html = bool(html_body) and _utf16_len(html_body) <= 4096
-        if forced_parse and forced_parse != "HTML":
-            use_html = False
-            send_text = plain
-            send_mode = str(forced_parse)
-        elif use_html:
-            send_text = html_body
-            send_mode = "HTML"
-        else:
-            send_text = plain
-            send_mode = ""
-
-        payload: Dict[str, Any] = {
-            "chat_id": chat_id,
-            "text": send_text,
-            "disable_web_page_preview": True,
-        }
-        if thread_id:
-            payload["message_thread_id"] = int(thread_id)
-        if is_last and keyboard:
-            payload["reply_markup"] = {"inline_keyboard": keyboard}
-        if send_mode:
-            payload["parse_mode"] = send_mode
-        try:
-            raw = _post(url, json.dumps(payload).encode("utf-8"), headers)
-            ok = True
-            mid = _telegram_message_id(raw)
-            if mid:
-                last_mid = mid
-                remember_topic_message(session_name, mid, thread_id=thread_id)
-        except (urllib.error.HTTPError, urllib.error.URLError, TimeoutError, OSError, ValueError) as exc:
-            # Telegram often returns HTTP 200 + ok:false (URLError from _post),
-            # not HTTP 400. Retry plain text without HTML/keyboard or Ready is lost.
-            err = str(getattr(exc, "reason", "") or exc)
-            err_body = ""
-            if isinstance(exc, urllib.error.HTTPError):
-                try:
-                    err_body = exc.read().decode("utf-8", "replace") if exc.fp else ""
-                except Exception:
-                    err_body = ""
-            payload.pop("parse_mode", None)
-            payload.pop("reply_markup", None)
-            payload["text"] = plain
-            try:
-                raw = _post(url, json.dumps(payload).encode("utf-8"), headers)
-                ok = True
-                mid = _telegram_message_id(raw)
-                if mid:
-                    last_mid = mid
-                    remember_topic_message(session_name, mid, thread_id=thread_id)
-                continue
-            except (urllib.error.URLError, urllib.error.HTTPError, TimeoutError, OSError, ValueError) as exc2:
-                _notify_fail(
-                    f"sendMessage failed session={session_name} thread={thread_id} "
-                    f"err={err} body={err_body[:180]!r} retry={exc2}"
-                )
-                return False
-    if last_mid and mode == "user_turn":
-        try:
-            acknowledge_incoming_message(last_mid, emoji="⚡", cfg=cfg)
-        except Exception:
-            pass
-    if last_mid:
-        return last_mid
-    return ok
 
 
 def mirror_user_turn_if_needed(
