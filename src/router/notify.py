@@ -93,44 +93,24 @@ def launch_forum_icon_and_suffix(origin: str = "") -> Tuple[str, str]:
     )
 
 
+from router.fleet import cards as _fleet_cards
+
+
 def format_launch_header(session_name: str, source: str = "vps") -> str:
-    shown = display_session_label(session_name)
-    phone = str(source or "").strip().lower() == "phone"
-    origin_bit = "Phone📱" if phone else "VPS ☁️"
-    return f"{origin_bit}\n{shown} • started ⚡️"
+    return _fleet_cards.format_launch_header(session_name, source=source, display_label_fn=display_session_label)
 
 
-def format_launch_prompt_body(prompt: str) -> str:
-    inner = _strip_wrapping_quotes(prompt)
-    quoted = f"“{inner}”" if inner else ""
-    if quoted:
-        return f"👤\n{quoted}"
-    return "👤"
+format_launch_prompt_body = _fleet_cards.format_launch_prompt_body
 
 
 def format_launch_card(session_name: str, prompt: str, source: str = "vps") -> str:
-    head = format_launch_header(session_name, source)
-    body = format_launch_prompt_body(prompt)
-    return f"{head}\n──────\n{body}".strip()
+    return _fleet_cards.format_launch_card(session_name, prompt, source=source, display_label_fn=display_session_label)
 
 
-def format_vps_followup_card(prompt: str) -> str:
-    inner = _strip_wrapping_quotes(prompt)
-    quoted = f'"{inner}"' if inner else '""'
-    return f"VPS ☁️\n──────\n👤\n{quoted}"
+format_vps_followup_card = _fleet_cards.format_vps_followup_card
 
 
-def session_run_seconds(session_name: str) -> float:
-    try:
-        from router.process import load_session_metadata
-
-        meta = load_session_metadata(session_name) or {}
-        start = float(meta.get("start_time") or 0.0)
-        if start > 0:
-            return max(0.0, time.time() - start)
-    except Exception:
-        pass
-    return 0.0
+session_run_seconds = _fleet_cards.session_run_seconds
 
 
 def format_session_debrief(session_name: str, sha: str = "-") -> str:
@@ -406,14 +386,7 @@ def format_session_debrief(session_name: str, sha: str = "-") -> str:
 
 
 def format_hijacked_card(session_name: str, elapsed_s: float = 0.0) -> str:
-    from core.duration import format_pretty_span
-
-    shown = display_session_label(session_name)
-    span = format_pretty_span(elapsed_s) if elapsed_s > 0 else "its watchdog"
-    return (
-        f"🏴‍☠️ **{shown}** was hijacked at the end of **{span}**.\n\n"
-        "Resume by sending a follow-up message."
-    )
+    return _fleet_cards.format_hijacked_card(session_name, elapsed_s=elapsed_s, display_label_fn=display_session_label)
 
 
 from core.labels import label_depth_level
@@ -631,112 +604,13 @@ def _topic_ttl_seconds(cfg: Optional[Dict[str, Any]] = None) -> float:
     return _tg_topic_store.topic_ttl_seconds(cfg=cfg, cfg_loader=_load_notify_cfg)
 
 
-def _file_mtime(path: Path) -> float:
-    try:
-        if path.is_file():
-            return float(path.stat().st_mtime)
-    except Exception:
-        pass
-    return 0.0
+_file_mtime = _fleet_state.file_mtime
 
 
 def session_last_activity_ts(session_name: str) -> float:
-    """Last conversational activity, not adoption/.tg_topic/log-pipe stamps."""
-    if not session_name:
-        return 0.0
-    conv: List[float] = []
-    transcript_mtime = 0.0
-    try:
-        from sessions.reader import get_session_turn_telemetry
-
-        tel = get_session_turn_telemetry(session_name) or {}
-        sha = str(tel.get("sha") or "")
-        full_id = str(tel.get("full_id") or "")
-        chat_id = ""
-        meta_path = _session_meta_dir() / f"{session_name}.json"
-        if meta_path.is_file():
-            try:
-                meta = json.loads(meta_path.read_text(encoding="utf-8"))
-                if isinstance(meta, dict):
-                    chat_id = str(meta.get("chat_id") or meta.get("resumed_from") or "")
-            except Exception:
-                chat_id = ""
-        matched = bool(
-            (sha and (session_name == sha or session_name.startswith(sha) or sha.startswith(session_name)))
-            or (
-                full_id
-                and (
-                    session_name == full_id
-                    or session_name.startswith(full_id[:8])
-                    or full_id.startswith(session_name)
-                )
-            )
-            or (chat_id and sha and (chat_id.startswith(sha) or sha.startswith(chat_id[:8])))
-            or (chat_id and full_id and (full_id.startswith(chat_id) or chat_id.startswith(full_id[:8])))
-        )
-        transcript_mtime = float(tel.get("mtime") or 0.0) if matched else 0.0
-        if transcript_mtime > 0:
-            conv.append(transcript_mtime)
-    except Exception:
-        transcript_mtime = 0.0
-
-    mt = _file_mtime(_session_meta_dir() / f"{session_name}.turn_stamp")
-    if mt > 0:
-        conv.append(mt)
-    meta_path = _session_meta_dir() / f"{session_name}.json"
-    if meta_path.is_file():
-        try:
-            data = json.loads(meta_path.read_text(encoding="utf-8"))
-            if isinstance(data, dict):
-                start = float(data.get("start_time") or 0.0)
-                if start > 0:
-                    conv.append(start)
-        except Exception:
-            pass
-    try:
-        from router.process import load_session_metadata
-        cmeta = load_session_metadata(session_name) or {}
-        cstart = float(cmeta.get("start_time") or 0.0)
-        if cstart > 0:
-            conv.append(cstart)
-    except Exception:
-        pass
-    if conv:
-        return max(conv)
-
-    fallback: List[float] = []
-    exit_mtime = _file_mtime(_session_meta_dir() / f"{session_name}.exit")
-    if exit_mtime <= 0:
-        try:
-            from router.process import get_exit_path
-            exit_mtime = _file_mtime(get_exit_path(session_name))
-        except Exception:
-            exit_mtime = 0.0
-    if exit_mtime > 0:
-        fallback.append(exit_mtime)
-    json_mtime = _file_mtime(meta_path)
-    if json_mtime <= 0:
-        try:
-            from router.process import get_metadata_path
-            json_mtime = _file_mtime(get_metadata_path(session_name))
-        except Exception:
-            json_mtime = 0.0
-    if json_mtime > 0:
-        fallback.append(json_mtime)
-    try:
-        from router.process import get_log_path
-
-        log_mtime = _file_mtime(get_log_path(session_name))
-        if log_mtime > 0:
-            fallback.append(log_mtime)
-    except Exception:
-        pass
-    if fallback:
-        return max(fallback)
-    topic_mtime = _file_mtime(_topic_path(session_name))
-    if exit_mtime > 0 and topic_mtime > 0:
-        return min(topic_mtime, exit_mtime)
-    return topic_mtime
+    return _fleet_state.session_last_activity_ts(
+        session_name, meta_dir_fn=_session_meta_dir, topic_path_fn=_topic_path
+    )
 
 
 def clamp_stale_topic_timestamps(session_name: str, rec: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
@@ -1576,77 +1450,28 @@ _WRAP_QUOTES_RE = re.compile(
 )
 
 
-def _strip_wrapping_quotes(text: str) -> str:
-    raw = (text or "").strip()
-    if not raw:
-        return ""
-    m = _WRAP_QUOTES_RE.match(raw)
-    return (m.group(1).strip() if m else raw).strip()
+_strip_wrapping_quotes = _fleet_cards._strip_wrapping_quotes
 
 
-def _md_quote_block(text: str) -> str:
-    lines = (text or "—").splitlines() or ["—"]
-    return "\n".join(f"> {ln}" if ln.strip() else ">" for ln in lines)
+_md_quote_block = _fleet_cards._md_quote_block
 
 
-def format_kill_autoclose_card() -> str:
-    secs = int(KILL_AUTOCLOSE_S)
-    return (
-        f"⏱ **Auto-close in {secs}s**\n"
-        "This topic will be deleted unless you reopen it."
+format_kill_autoclose_card = _fleet_cards.format_kill_autoclose_card
+
+
+format_let_go_autoclose_card = _fleet_cards.format_let_go_autoclose_card
+
+
+def format_killed_topic_closed_card(session_name: str, user: str = "", ready: str = "") -> str:
+    return _fleet_cards.format_killed_topic_closed_card(
+        session_name, user=user, ready=ready, display_label_fn=display_session_label
     )
 
 
-def format_let_go_autoclose_card() -> str:
-    secs = int(KILL_AUTOCLOSE_S)
-    return (
-        f"💨 **Letting go in {secs}s**\n"
-        "This topic will be removed unless you abort."
+def format_let_go_topic_closed_card(session_name: str, user: str = "", ready: str = "") -> str:
+    return _fleet_cards.format_let_go_topic_closed_card(
+        session_name, user=user, ready=ready, display_label_fn=display_session_label
     )
-
-
-def format_killed_topic_closed_card(
-    session_name: str,
-    user: str = "",
-    ready: str = "",
-) -> str:
-    shown = display_session_label(session_name)
-    user_bit = _strip_wrapping_quotes(_excerpt(user, limit=800)) if user else ""
-    ready_bit = _excerpt(strip_tui_chrome_lines(ready or ""), limit=1200) if ready else ""
-    if not ready_bit and ready:
-        ready_bit = _excerpt(ready, limit=1200)
-    parts = [
-        f"`{shown}` • removed after kill 🪦",
-        "",
-        "👤 last request",
-        _md_quote_block(user_bit or "—"),
-        "",
-        "✅ last ready",
-        _md_quote_block(ready_bit or "—"),
-    ]
-    return "\n".join(parts).strip()
-
-
-def format_let_go_topic_closed_card(
-    session_name: str,
-    user: str = "",
-    ready: str = "",
-) -> str:
-    shown = display_session_label(session_name)
-    user_bit = _strip_wrapping_quotes(_excerpt(user, limit=800)) if user else ""
-    ready_bit = _excerpt(strip_tui_chrome_lines(ready or ""), limit=1200) if ready else ""
-    if not ready_bit and ready:
-        ready_bit = _excerpt(ready, limit=1200)
-    parts = [
-        f"`{shown}` • let go 💨",
-        "",
-        "👤 last request",
-        _md_quote_block(user_bit or "—"),
-        "",
-        "✅ last ready",
-        _md_quote_block(ready_bit or "—"),
-    ]
-    return "\n".join(parts).strip()
 
 
 def begin_telegram_kill(session_name: str, sha: str = "-") -> bool:
@@ -1872,8 +1697,7 @@ _MAX_TURNS_PROMPT_RE = re.compile(
 )
 
 
-def is_max_turns_prompt_text(text: str) -> bool:
-    return bool(_MAX_TURNS_PROMPT_RE.search(str(text or "")))
+is_max_turns_prompt_text = _fleet_cards.is_max_turns_prompt_text
 
 
 
@@ -1975,28 +1799,10 @@ def format_max_turns_pause_card(session_name: str, telemetry: Dict[str, Any]) ->
 
 
 
-def format_telegram_header(session_name: str, sha: str, mode: str = "turn", in_topic: bool = False) -> str:
-    """Visible [session | sha] chrome is never used; identity belongs in the footer / topic tab."""
-    return ""
+format_telegram_header = _fleet_cards.format_telegram_header
 
 
-def format_turn_message_first(
-    answer_text: str,
-    status_footer: str,
-    header: str = "",
-) -> str:
-    """Message body with optional header (above) and/or compact status footer (below)."""
-    core = _strip_legacy_turn_chrome(answer_text or "")
-    footer = (status_footer or "").strip()
-    head = (header or "").strip()
-    parts: List[str] = []
-    if head:
-        parts.append(f"{head}\n──────")
-    if core:
-        parts.append(core)
-    if footer:
-        parts.append(f"──────\n{footer}")
-    return "\n\n".join(parts).strip()
+format_turn_message_first = _fleet_cards.format_turn_message_first
 
 
 _LEGACY_TURN_PREFIX_RE = re.compile(
@@ -2053,74 +1859,13 @@ _READY_FOOTER_LINE_RE = re.compile(
 )
 
 
-def strip_tui_chrome_lines(text: str, engine: str = "") -> str:
-    """Drop tool-diff carets, HUD, activity summaries, and tool_use dumps from a turn body."""
-    eng = str(engine or "").strip().lower()
-    chunks: List[str] = []
-    buf: List[str] = []
-    for ln in (text or "").splitlines():
-        s = ln.strip()
-        if not s:
-            if buf:
-                chunks.append("\n".join(buf))
-                buf = []
-            continue
-        if eng == "goose":
-            if (
-                s.startswith("─")
-                or _NOISE_ONLY_RE.match(s)
-                or _HUD_LINE_RE.match(s)
-                or _READY_FOOTER_LINE_RE.match(s)
-            ):
-                continue
-        elif (
-            s.startswith("▎")
-            or s.startswith("─")
-            or s.startswith("→")
-            or s.startswith("❯")
-            or _NOISE_ONLY_RE.match(s)
-            or _TOOL_HEADER_RE.match(s)
-            or _TOOL_TRACE_RE.match(s)
-            or _ACTIVITY_SUMMARY_RE.match(s)
-            or _HUD_LINE_RE.match(s)
-            or _READY_FOOTER_LINE_RE.match(s)
-        ):
-            continue
-        buf.append(ln.rstrip())
-    if buf:
-        chunks.append("\n".join(buf))
-    kept = []
-    for chunk in chunks:
-        head = chunk.lstrip()[:240]
-        if _TOOL_PAYLOAD_RE.search(head) or (head.startswith("{") and "tool_use" in head):
-            continue
-        kept.append(chunk)
-    return "\n\n".join(kept).strip()
+strip_tui_chrome_lines = _fleet_cards.strip_tui_chrome_lines
 
 
-def is_usable_turn_text(text: str) -> bool:
-    """False only for empty leftovers after TUI chrome is stripped.
-
-    Length is not a signal: ``2``, ``ok``, and ``**2026.**`` are real answers.
-    Carets, HUD, tool dumps, and Ready-footer echoes are dropped first.
-    """
-    body = strip_tui_chrome_lines(text)
-    if not body:
-        return False
-    return not bool(_READY_FOOTER_LINE_RE.match(body.splitlines()[0].strip()))
+is_usable_turn_text = _fleet_cards.is_usable_turn_text
 
 
-def _strip_legacy_turn_chrome(text: str) -> str:
-    raw = (text or "").strip()
-    if not raw:
-        return ""
-    prev = None
-    while prev != raw:
-        prev = raw
-        raw = _LEGACY_BRACKET_HEADER_RE.sub("", raw)
-        raw = _LEGACY_TURN_PREFIX_RE.sub("", raw)
-        raw = raw.strip()
-    return raw
+_strip_legacy_turn_chrome = _fleet_cards.strip_legacy_turn_chrome
 
 
 from router.fleet.formatting import (
