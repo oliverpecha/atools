@@ -7,14 +7,14 @@ import sys
 import time
 from typing import List, Optional
 
-from router.fleet.core.reconciler import reconcile_forum_topics
-from router.fleet.core.watcher import _WATCH_STATE, watch_turns_once
-from router.fleet.supervisor import _fleet_log
-from router.fleet.transports import Transport, default_transports, set_active_transports
+from fleet.core.reconciler import reconcile_forum_topics
+from fleet.core.watcher import _WATCH_STATE, watch_turns_once
+from fleet.supervisor import _fleet_log
+from fleet.transports import Transport, default_transports, set_active_transports
 
 
 def _tg_hook(name: str, default):
-    mod = sys.modules.get("router.fleet")
+    mod = sys.modules.get("fleet")
     if mod is not None:
         return getattr(mod, name, default)
     return default

@@ -5,7 +5,7 @@ from __future__ import annotations
 import json
 
 from router import notify
-from router.fleet.transports.telegram import topics
+from fleet.transports.telegram import topics
 
 
 def test_topic_title_and_close_disabled():

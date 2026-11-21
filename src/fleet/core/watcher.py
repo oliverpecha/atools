@@ -11,7 +11,7 @@ import time
 from pathlib import Path
 from typing import Any, Dict, List, Optional
 
-from router.fleet.engines.pane import (
+from fleet.engines.pane import (
     _APPROVAL_ACTION_RE,
     _approval_overlay_live,
     _approval_snippet,
@@ -26,16 +26,16 @@ from router.fleet.engines.pane import (
     extract_pane_error,
     pane_looks_idle_at_followup,
 )
-from router.fleet.core.reconciler import reconcile_forum_topics
-from router.fleet.supervisor import FLEET_SESSION_NAME, _fleet_log
-from router.fleet.transports import (
+from fleet.core.reconciler import reconcile_forum_topics
+from fleet.supervisor import FLEET_SESSION_NAME, _fleet_log
+from fleet.transports import (
     broadcast_message,
     broadcast_mirror_user_turn,
     broadcast_status,
     broadcast_turn_ready,
     broadcast_typing,
 )
-from router.fleet.engines.tmux_io import (
+from fleet.engines.tmux_io import (
     _clear_stale_composer_draft,
     _dismiss_followups_panel,
     _unstall_approval_prompt,
@@ -46,7 +46,7 @@ from router.process import get_running_sessions, load_session_metadata
 
 
 def _tg_hook(name: str, default):
-    mod = sys.modules.get("router.fleet")
+    mod = sys.modules.get("fleet")
     if mod is not None:
         return getattr(mod, name, default)
     return default
@@ -71,7 +71,7 @@ def _session_engine(session_name: str) -> str:
     except Exception:
         pass
     try:
-        from router.fleet.state import session_meta_dir as _session_meta_dir
+        from fleet.state import session_meta_dir as _session_meta_dir
         p = _session_meta_dir() / f"{session_name}.json"
         if p.is_file():
             data = json.loads(p.read_text(encoding="utf-8"))
@@ -102,7 +102,7 @@ def _is_prompt_echo(body: str, prompt: str) -> bool:
     if last and b == last:
         return True
     try:
-        from router.fleet.state import prompts_match as _prompts_match
+        from fleet.state import prompts_match as _prompts_match
 
         if _prompts_match(b, p):
             return True
@@ -112,7 +112,7 @@ def _is_prompt_echo(body: str, prompt: str) -> bool:
 
 
 def is_usable_turn_text(text: str) -> bool:
-    from router.fleet.cards import is_usable_turn_text as _usable
+    from fleet.cards import is_usable_turn_text as _usable
 
     return _usable(text)
 
@@ -298,7 +298,7 @@ def _emit_status_card(
     kind: str,
     event_id: str,
 ) -> bool:
-    from router.fleet.state import outbox_has, outbox_record, turn_already_notified
+    from fleet.state import outbox_has, outbox_record, turn_already_notified
     from router.notify import send_telegram
 
     if not excerpt:
@@ -337,10 +337,10 @@ def _emit_plan_status(
     user_prompt: str = "",
 ) -> bool:
     """Pre-tool for the first bubble; Draft only on strict prefix growth. Not Ready."""
-    from router.fleet.cards import is_usable_turn_text, strip_tui_chrome_lines
-    from router.fleet.state import bubble_fingerprint, turn_already_notified
+    from fleet.cards import is_usable_turn_text, strip_tui_chrome_lines
+    from fleet.state import bubble_fingerprint, turn_already_notified
 
-    from router.fleet.cards import is_max_turns_prompt_text
+    from fleet.cards import is_max_turns_prompt_text
     bubbles = _turn_bubbles_from_telemetry(telemetry, user_prompt)
     if not bubbles:
         return False
@@ -370,7 +370,7 @@ def _emit_plan_status(
         session, tel_fp
     )
     if len(cleaned) == 1 and not already_ready and sess_state.get("pretool_turn") != user_turns:
-        from router.fleet.state import outbox_has
+        from fleet.state import outbox_has
 
         if outbox_has(session, pre_id):
             sess_state["pretool_turn"] = user_turns
@@ -455,7 +455,7 @@ def _approval_events_for_tick(
     pane_txt: str,
     telemetry: Dict[str, Any],
 ) -> List[Dict[str, str]]:
-    from router.fleet.state import bubble_fingerprint
+    from fleet.state import bubble_fingerprint
 
     events: List[Dict[str, str]] = []
     overlay = _approval_overlay_live(pane_txt)
@@ -522,7 +522,7 @@ def _emit_approval_status(
     sess_state: Dict[str, Any],
     telemetry: Dict[str, Any],
 ) -> bool:
-    from router.fleet.state import bubble_fingerprint, outbox_has, outbox_record
+    from fleet.state import bubble_fingerprint, outbox_has, outbox_record
     from router.notify import send_telegram
 
     events = _approval_events_for_tick(pane_txt, telemetry)
@@ -801,8 +801,8 @@ def watch_turns_once(
             _tg_hook("_flush_pending_followup", lambda *a, **k: False)(session, sess_state, str(telemetry.get("sha") or ""))
             continue
 
-        from router.fleet.cards import is_usable_turn_text as _usable_turn
-        from router.fleet.state import outbox_has, ready_outbox_id
+        from fleet.cards import is_usable_turn_text as _usable_turn
+        from fleet.state import outbox_has, ready_outbox_id
 
         ready_body = str(telemetry.get("last_msg") or "")
         if not _usable_turn(ready_body) or _is_prompt_echo(ready_body, user_prompt):

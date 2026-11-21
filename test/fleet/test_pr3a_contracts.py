@@ -5,7 +5,7 @@ from __future__ import annotations
 import dataclasses
 import pytest
 
-from router.fleet.core.contracts import FleetCommand, FleetEvent
+from fleet.core.contracts import FleetCommand, FleetEvent
 
 
 def test_fleet_event_and_command_are_immutable():

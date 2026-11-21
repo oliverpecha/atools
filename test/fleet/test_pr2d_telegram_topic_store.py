@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from router import notify
-from router.fleet.transports.telegram import topic_store
+from fleet.transports.telegram import topic_store
 
 
 def test_topic_registry_and_message_records_di(tmp_path):

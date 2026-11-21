@@ -68,7 +68,7 @@ _FORUM_ICON_COLOR_GREEN = 9367192  # 0x8EEE98
 _forum_icon_id_cache: Optional[Dict[str, str]] = None
 
 
-from router.fleet.transports.telegram import topics as _tg_topics
+from fleet.transports.telegram import topics as _tg_topics
 
 
 def _forum_topic_icon_ids(cfg: Optional[Dict[str, Any]] = None) -> Dict[str, str]:
@@ -93,7 +93,7 @@ def launch_forum_icon_and_suffix(origin: str = "") -> Tuple[str, str]:
     )
 
 
-from router.fleet import cards as _fleet_cards
+from fleet import cards as _fleet_cards
 
 
 def format_launch_header(session_name: str, source: str = "vps") -> str:
@@ -113,7 +113,7 @@ format_vps_followup_card = _fleet_cards.format_vps_followup_card
 session_run_seconds = _fleet_cards.session_run_seconds
 
 
-from router.fleet.debrief import (
+from fleet.debrief import (
     _git_dirty_count,
     format_max_turns_pause_card,
     format_session_debrief,
@@ -248,9 +248,9 @@ def _load_notify_cfg() -> Dict[str, Any]:
     return cfg
 
 
-from router.fleet.notifiers.bark import bark_url as _bark_url
+from fleet.notifiers.bark import bark_url as _bark_url
 
-from router.fleet.transports.telegram import api as _tg_api
+from fleet.transports.telegram import api as _tg_api
 
 _telegram_creds = _tg_api.telegram_creds
 
@@ -270,7 +270,7 @@ def _configured(cfg: Optional[Dict[str, Any]] = None) -> bool:
     return bool(token and chat)
 
 
-from router.fleet import state as _fleet_state
+from fleet import state as _fleet_state
 
 
 def _stamp_path(session_name: str) -> Path:
@@ -325,7 +325,7 @@ def _user_stamp_path(session_name: str) -> Path:
     return _fleet_state.user_stamp_path(session_name, meta_dir_fn=_session_meta_dir)
 
 
-from router.fleet.transports.telegram import topic_store as _tg_topic_store
+from fleet.transports.telegram import topic_store as _tg_topic_store
 
 
 def _topic_path(session_name: str) -> Path:
@@ -480,7 +480,7 @@ def turn_already_notified(session_name: str, telemetry: Dict[str, Any]) -> bool:
     return _fleet_state.turn_already_notified(session_name, telemetry, meta_dir_fn=_session_meta_dir)
 
 
-from router.fleet.formatting import (
+from fleet.formatting import (
     chunk_text as _chunk_text,
     excerpt as _excerpt,
     split_utf16 as _split_utf16,
@@ -506,7 +506,7 @@ def _is_pytest_running() -> bool:
     return bool(os.environ.get("PYTEST_CURRENT_TEST") or "pytest" in sys.modules)
 
 
-from router.fleet.transports.telegram import topic_ledger as _tg_topic_ledger
+from fleet.transports.telegram import topic_ledger as _tg_topic_ledger
 
 
 def _append_topic_ledger(
@@ -696,8 +696,8 @@ def clear_forum_topic_messages(
     )
 
 
-from router.fleet.transports.telegram import attachments as _tg_attach
-from router.fleet.transports.telegram import ephemeral as _tg_ephem
+from fleet.transports.telegram import attachments as _tg_attach
+from fleet.transports.telegram import ephemeral as _tg_ephem
 
 _safe_attach_file = _tg_attach.safe_attach_file
 extract_attachment_paths = _tg_attach.extract_attachment_paths
@@ -1125,7 +1125,7 @@ def resolve_session_by_topic(thread_id: int) -> Optional[str]:
     )
 
 
-from router.fleet.transports.telegram.keyboards import (
+from fleet.transports.telegram.keyboards import (
     build_context_keyboard,
     build_kill_autoclose_keyboard,
     build_let_go_autoclose_keyboard,
@@ -1474,12 +1474,12 @@ is_usable_turn_text = _fleet_cards.is_usable_turn_text
 _strip_legacy_turn_chrome = _fleet_cards.strip_legacy_turn_chrome
 
 
-from router.fleet.formatting import (
+from fleet.formatting import (
     html_esc as _html_esc,
     markdown_to_telegram_html,
 )
-from router.fleet.notifiers.bark import send_bark as _fleet_send_bark
-from router.fleet.notifiers.push import send_push as _fleet_send_push
+from fleet.notifiers.bark import send_bark as _fleet_send_bark
+from fleet.notifiers.push import send_push as _fleet_send_push
 
 
 def send_push(title: str, message: str, extra: Optional[Dict[str, str]] = None) -> bool:
@@ -1764,7 +1764,7 @@ def notify_session_finished(session_name: str, exit_code: Optional[int] = None) 
     if not final_msg:
         try:
             from router.process import get_log_path
-            from router.fleet.engines.pane import extract_pane_answer
+            from fleet.engines.pane import extract_pane_answer
             from core.terminal import _ANSI_ALL_RE
 
             log_p = get_log_path(session_name)

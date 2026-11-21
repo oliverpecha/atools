@@ -6,7 +6,7 @@ import re
 import time
 from typing import Callable, List
 
-from router.fleet.formatting import excerpt as _excerpt
+from fleet.formatting import excerpt as _excerpt
 
 KILL_AUTOCLOSE_S = 5.0
 

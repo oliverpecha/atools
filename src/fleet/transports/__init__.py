@@ -4,14 +4,14 @@ from __future__ import annotations
 
 from typing import Any, Dict, List, Optional
 
-from router.fleet.transports.base import Transport
+from fleet.transports.base import Transport
 
 _ACTIVE_TRANSPORTS: Optional[List[Transport]] = None
 
 
 def default_transports() -> List[Transport]:
     """Return the default messaging transports for the fleet daemon."""
-    from router.fleet.transports.telegram import TelegramTransport
+    from fleet.transports.telegram import TelegramTransport
     return [TelegramTransport()]
 
 
@@ -92,7 +92,7 @@ def broadcast_typing(session: str) -> None:
 
 def __getattr__(name: str) -> Any:
     if name == "TelegramTransport":
-        from router.fleet.transports.telegram import TelegramTransport
+        from fleet.transports.telegram import TelegramTransport
         return TelegramTransport
     raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
 

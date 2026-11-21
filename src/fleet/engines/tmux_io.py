@@ -13,7 +13,7 @@ from router.process import list_active_tmux_sessions, read_exit_code
 
 
 def _tg_hook(name: str, default):
-    mod = sys.modules.get("router.fleet")
+    mod = sys.modules.get("fleet")
     if mod is not None:
         return getattr(mod, name, default)
     return default
@@ -23,13 +23,13 @@ from router.process import list_active_tmux_sessions, read_exit_code
 
 
 def _tg_hook(name: str, default):
-    mod = sys.modules.get("router.fleet")
+    mod = sys.modules.get("fleet")
     if mod is not None:
         return getattr(mod, name, default)
     return default
 
 
-from router.fleet.engines.pane import (
+from fleet.engines.pane import (
     _FOLLOWUPS_PANEL_RE,
     _approval_overlay_live,
     _followup_composer_visible,

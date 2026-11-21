@@ -5,7 +5,7 @@ from __future__ import annotations
 from pathlib import Path
 
 from router import notify
-from router.fleet.transports.telegram import attachments, ephemeral
+from fleet.transports.telegram import attachments, ephemeral
 
 
 def test_extract_attachment_paths_and_multipart(tmp_path):

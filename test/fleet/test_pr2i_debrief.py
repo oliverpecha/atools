@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from router import notify
-from router.fleet import debrief
+from fleet import debrief
 
 
 def test_debrief_reexports_and_git_dirty_count(tmp_path):

@@ -16,14 +16,14 @@ FLEET_SESSION_NAME = "arouter-fleet"
 FLEET_UNIT = "arouter-fleet.service"
 
 def _tg_hook(name: str, default):
-    mod = sys.modules.get("router.fleet")
+    mod = sys.modules.get("fleet")
     if mod is not None:
         return getattr(mod, name, default)
     return default
 
 
 def _tg_hook(name: str, default):
-    mod = sys.modules.get("router.fleet")
+    mod = sys.modules.get("fleet")
     if mod is not None:
         return getattr(mod, name, default)
     return default
@@ -82,7 +82,7 @@ def _daemon_running() -> bool:
             if (
                 len(decoded) >= 3
                 and decoded[0].endswith(("python", "python3"))
-                and "router.fleet.daemon" in decoded
+                and "fleet.daemon" in decoded
             ):
                 return True
     except Exception:
@@ -136,7 +136,7 @@ def _write_fleet_unit() -> Path:
         "Environment=PYTHONUNBUFFERED=1\n"
         "Environment=PYTHONPATH=src\n"
         f"Environment=PATH={path_env}\n"
-        f"ExecStart={python} -m router.fleet.daemon\n"
+        f"ExecStart={python} -m fleet.daemon\n"
         "Restart=always\n"
         "RestartSec=2\n"
         f"StandardOutput=append:{log}\n"
@@ -162,7 +162,7 @@ def _start_fleet_tmux() -> bool:
     cmd = (
         f"while true; do "
         f"echo \"$(date -u +%Y-%m-%dT%H:%M:%SZ) fleet start\" >> {log_q}; "
-        f"PATH={path_q} PYTHONUNBUFFERED=1 PYTHONPATH=src python3 -m router.fleet.daemon >> {log_q} 2>&1; "
+        f"PATH={path_q} PYTHONUNBUFFERED=1 PYTHONPATH=src python3 -m fleet.daemon >> {log_q} 2>&1; "
         f"ec=$?; "
         f"echo \"$(date -u +%Y-%m-%dT%H:%M:%SZ) fleet exit $ec\" >> {log_q}; "
         f"sleep 2; "

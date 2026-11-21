@@ -5,7 +5,7 @@ from __future__ import annotations
 import json
 
 from router import notify
-from router.fleet.transports.telegram import api
+from fleet.transports.telegram import api
 
 
 def test_telegram_creds_and_message_id():

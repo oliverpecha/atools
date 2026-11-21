@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from router import notify
-from router.fleet import state
+from fleet import state
 
 
 def test_outbox_and_claims_di(tmp_path):

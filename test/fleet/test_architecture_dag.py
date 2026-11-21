@@ -35,19 +35,19 @@ def test_router_process_has_no_notify_imports():
 
 def test_fleet_leaf_modules_do_not_import_router_notify():
     leaf_paths = [
-        SRC / "router/fleet/core/contracts.py",
-        SRC / "router/fleet/formatting.py",
-        SRC / "router/fleet/cards.py",
-        SRC / "router/fleet/notifiers/bark.py",
-        SRC / "router/fleet/notifiers/push.py",
-        SRC / "router/fleet/transports/base.py",
-        SRC / "router/fleet/transports/telegram/api.py",
-        SRC / "router/fleet/transports/telegram/attachments.py",
-        SRC / "router/fleet/transports/telegram/ephemeral.py",
-        SRC / "router/fleet/transports/telegram/keyboards.py",
-        SRC / "router/fleet/transports/telegram/topic_store.py",
-        SRC / "router/fleet/transports/telegram/topic_ledger.py",
-        SRC / "router/fleet/transports/telegram/topics.py",
+        SRC / "fleet/core/contracts.py",
+        SRC / "fleet/formatting.py",
+        SRC / "fleet/cards.py",
+        SRC / "fleet/notifiers/bark.py",
+        SRC / "fleet/notifiers/push.py",
+        SRC / "fleet/transports/base.py",
+        SRC / "fleet/transports/telegram/api.py",
+        SRC / "fleet/transports/telegram/attachments.py",
+        SRC / "fleet/transports/telegram/ephemeral.py",
+        SRC / "fleet/transports/telegram/keyboards.py",
+        SRC / "fleet/transports/telegram/topic_store.py",
+        SRC / "fleet/transports/telegram/topic_ledger.py",
+        SRC / "fleet/transports/telegram/topics.py",
     ]
     for p in leaf_paths:
         assert p.is_file(), f"Missing expected module: {p}"

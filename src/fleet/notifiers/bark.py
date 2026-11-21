@@ -7,7 +7,7 @@ import os
 import urllib.error
 from typing import Any, Callable, Dict, Optional
 
-from router.fleet.formatting import excerpt as _default_excerpt
+from fleet.formatting import excerpt as _default_excerpt
 
 
 def bark_url(bark: Any) -> str:

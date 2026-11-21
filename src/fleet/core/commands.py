@@ -13,7 +13,7 @@ import time
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
 
-from router.fleet.engines.pane import (
+from fleet.engines.pane import (
     _approval_overlay_live,
     _followup_composer_visible,
     composer_ready_for_inject,
@@ -21,10 +21,10 @@ from router.fleet.engines.pane import (
     extract_pane_answer,
     pane_looks_idle_at_followup,
 )
-from router.fleet.core.reconciler import reconcile_forum_topics
-from router.fleet.supervisor import FLEET_SESSION_NAME, _fleet_log
-from router.fleet.transports import broadcast_message
-from router.fleet.engines.tmux_io import (
+from fleet.core.reconciler import reconcile_forum_topics
+from fleet.supervisor import FLEET_SESSION_NAME, _fleet_log
+from fleet.transports import broadcast_message
+from fleet.engines.tmux_io import (
     _session_alive_for_inject,
     _tmux_send_hex,
     capture_pane,
@@ -32,7 +32,7 @@ from router.fleet.engines.tmux_io import (
     inject_live_reply,
     inject_steer_reply,
 )
-from router.fleet.core.watcher import (
+from fleet.core.watcher import (
     _WATCH_STATE,
     _get_telemetry,
     _is_goose_session,
@@ -48,7 +48,7 @@ from router.process import (
 
 
 def _tg_hook(name: str, default):
-    mod = sys.modules.get("router.fleet")
+    mod = sys.modules.get("fleet")
     if mod is not None:
         return getattr(mod, name, default)
     return default
@@ -153,7 +153,7 @@ def _arm_live_followup(sess_state: Dict[str, Any], text: str) -> None:
 
 
 def _pending_path(session: str) -> Path:
-    from router.fleet.state import session_meta_dir as _session_meta_dir
+    from fleet.state import session_meta_dir as _session_meta_dir
     return _session_meta_dir() / f"{session}.pending_followups"
 
 
@@ -241,7 +241,7 @@ def handle_swipe_reply(session_name: str, sha: str, text: str, message_id: Optio
         _hydrate_pending(session_name, sess_state)
         sess_state["last_tg_user_prompt"] = text.strip()
         try:
-            from router.fleet.state import remember_user_prompt
+            from fleet.state import remember_user_prompt
 
             remember_user_prompt(session_name, text)
         except Exception:
@@ -480,7 +480,7 @@ def _sessions_all_text() -> str:
 
     meta_dir = None
     try:
-        from router.fleet.state import session_meta_dir as _session_meta_dir
+        from fleet.state import session_meta_dir as _session_meta_dir
 
         meta_dir = _session_meta_dir()
     except Exception:
@@ -613,7 +613,7 @@ def handle_callback(data: str, message_id: Optional[int] = None) -> str:
         sha = (parts[1] if len(parts) > 1 else "-") or "-"
         if session:
             try:
-                from router.fleet.transports.telegram.keyboards import build_purged_topic_keyboard
+                from fleet.transports.telegram.keyboards import build_purged_topic_keyboard
 
                 excerpt = _session_log_excerpt(session, sha)
                 _tg_hook("_send_telegram", _send_telegram)(

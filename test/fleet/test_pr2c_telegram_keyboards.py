@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from router import notify
-from router.fleet.transports.telegram import keyboards
+from fleet.transports.telegram import keyboards
 
 
 def test_keyboards_and_notify_reexports():

@@ -7,12 +7,12 @@ import sys
 import time
 from typing import Any, Dict, List, Optional
 
-from router.fleet.supervisor import FLEET_SESSION_NAME, _fleet_log
+from fleet.supervisor import FLEET_SESSION_NAME, _fleet_log
 from router.process import get_running_sessions, list_active_tmux_sessions, read_exit_code
 
 
 def _tg_hook(name: str, default):
-    mod = sys.modules.get("router.fleet")
+    mod = sys.modules.get("fleet")
     if mod is not None:
         return getattr(mod, name, default)
     return default

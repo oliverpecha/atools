@@ -257,11 +257,11 @@ def test_wait_followup_forwards_keys_on_tick(monkeypatch):
     ticks = []
     monkeypatch.setattr(proc, "list_active_tmux_sessions", lambda: {"sess": 1})
     monkeypatch.setattr(
-        "router.fleet.engines.tmux_io.capture_pane",
+        "fleet.engines.tmux_io.capture_pane",
         lambda n: "→ Add a follow-up",
     )
     monkeypatch.setattr(
-        "router.fleet.engines.pane.pane_looks_idle_at_followup",
+        "fleet.engines.pane.pane_looks_idle_at_followup",
         lambda p: ticks.append("idle") or True,
     )
     assert proc.wait_for_followup_prompt("sess", timeout=1, on_tick=lambda: ticks.append("tick")) is True
@@ -273,7 +273,7 @@ def test_pane_snapshot_strips_csi_and_prints(monkeypatch, capsys):
     from router import process as proc
 
     monkeypatch.setattr(
-        "router.fleet.engines.tmux_io.capture_pane",
+        "fleet.engines.tmux_io.capture_pane",
         lambda n: "\x1b[H\x1b[2J🤖 AGENT\nhello\n→ Add a follow-up\n",
     )
     text = proc.pane_snapshot_text("sess")

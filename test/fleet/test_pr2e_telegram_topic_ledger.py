@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from router import notify
-from router.fleet.transports.telegram import topic_ledger
+from fleet.transports.telegram import topic_ledger
 
 
 def test_ledger_append_and_load_unclosed(tmp_path, monkeypatch):

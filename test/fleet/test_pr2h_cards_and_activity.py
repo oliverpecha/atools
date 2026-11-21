@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from router import notify
-from router.fleet import cards, state
+from fleet import cards, state
 
 
 def test_cards_and_chrome_strippers():

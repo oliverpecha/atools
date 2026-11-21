@@ -8,7 +8,7 @@ import subprocess
 import time
 from typing import Any, Dict, List, Optional, Tuple
 
-from router.fleet.cards import (
+from fleet.cards import (
     _md_quote_block,
     _strip_wrapping_quotes,
     is_max_turns_prompt_text,
@@ -16,9 +16,9 @@ from router.fleet.cards import (
     strip_legacy_turn_chrome as _strip_legacy_turn_chrome,
     strip_tui_chrome_lines,
 )
-from router.fleet.formatting import excerpt as _excerpt
-from router.fleet.state import get_session_origin, session_meta_dir
-from router.fleet.transports.telegram.attachments import session_cwd as _tg_session_cwd
+from fleet.formatting import excerpt as _excerpt
+from fleet.state import get_session_origin, session_meta_dir
+from fleet.transports.telegram.attachments import session_cwd as _tg_session_cwd
 
 
 def _session_cwd(session_name: str) -> str:

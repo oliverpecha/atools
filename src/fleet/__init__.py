@@ -33,7 +33,7 @@ from router.process import (
     list_active_tmux_sessions,
     read_exit_code,
 )
-from router.fleet.engines.pane import (
+from fleet.engines.pane import (
     BasePaneAdapter,
     CursorPaneAdapter,
     GenericPaneAdapter,
@@ -81,11 +81,11 @@ from router.fleet.engines.pane import (
     get_pane_adapter,
     pane_looks_idle_at_followup,
 )
-from router.fleet.core.reconciler import (
+from fleet.core.reconciler import (
     reconcile_forum_topics,
     reconcile_inbound_topic,
 )
-from router.fleet.supervisor import (
+from fleet.supervisor import (
     FLEET_SESSION_NAME,
     FLEET_UNIT,
     _atools_root,
@@ -101,7 +101,7 @@ from router.fleet.supervisor import (
     start_fleet,
     stop_fleet,
 )
-from router.fleet.core.watcher import (
+from fleet.core.watcher import (
     _RATE_LIMIT_BACKOFF_SCHEDULE,
     _WATCH_STATE,
     _approval_events_for_tick,
@@ -131,7 +131,7 @@ from router.fleet.core.watcher import (
     is_usable_turn_text,
     watch_turns_once,
 )
-from router.fleet.engines.tmux_io import (
+from fleet.engines.tmux_io import (
     _clear_stale_composer_draft,
     _descendant_cmds,
     _dismiss_followups_panel,
@@ -150,7 +150,7 @@ from router.fleet.engines.tmux_io import (
 
 
 # Footer identity: "🟢 Ready · turn 1 · grok-4.6 · tg-message_edit · 5c8ba4c3"
-from router.fleet.core.commands import (
+from fleet.core.commands import (
     _FOOTER_ID_RE,
     _HEADER_RE,
     _IDLE_HINTS,
@@ -173,11 +173,11 @@ from router.fleet.core.commands import (
     parse_session_sha_header,
     spawn_resume_reply,
 )
-from router.fleet.daemon import (
+from fleet.daemon import (
     main,
     run_fleet,
 )
-from router.fleet.transports.telegram import (
+from fleet.transports.telegram import (
     _answer_callback_query,
     _configured_chat_id,
     _load_tg_offset,

@@ -9,7 +9,7 @@ import pytest
 
 from core.labels import label_depth_level
 from router import notify
-from router.fleet.formatting import (
+from fleet.formatting import (
     chunk_text,
     excerpt,
     html_esc,
@@ -17,8 +17,8 @@ from router.fleet.formatting import (
     split_utf16,
     utf16_len,
 )
-from router.fleet.notifiers.bark import bark_url, send_bark
-from router.fleet.notifiers.push import send_push
+from fleet.notifiers.bark import bark_url, send_bark
+from fleet.notifiers.push import send_push
 
 
 def test_label_depth_level_and_sessions_decoupled():
