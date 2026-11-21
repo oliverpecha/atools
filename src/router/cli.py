@@ -310,7 +310,7 @@ def _cmd_notify(args: list) -> int:
         print("Usage: arouter notify test [msg]", file=sys.stderr)
         return 1
 
-    from router.notify import (
+    from fleet.notify import (
         _configured,
         send_bark,
         send_push,
@@ -362,17 +362,17 @@ def _cmd_fleet(args: list) -> int:
         run_fleet()
         return 0
     if action in ("delete-all-topics", "delete_all_topics", "cleartopics", "nuke-topics"):
-        from router.notify import delete_all_forum_topics
+        from fleet.notify import delete_all_forum_topics
         deleted = delete_all_forum_topics(include_kept=True)
         print(f"Deleted {len(deleted)} forum topic(s): {deleted}")
         return 0
     if action in ("clear", "clear-general"):
-        from router.notify import clear_forum_topic_messages
+        from fleet.notify import clear_forum_topic_messages
         count = clear_forum_topic_messages("arouter-fleet")
         print(f"Cleared {count} message(s) in General.")
         return 0
     if action in ("ledger", "topics-ledger"):
-        from router.notify import cross_check_ledger_sessions
+        from fleet.notify import cross_check_ledger_sessions
         rows = cross_check_ledger_sessions()
         print(f"Unclosed ledger topics: {len(rows)}")
         for r in rows:

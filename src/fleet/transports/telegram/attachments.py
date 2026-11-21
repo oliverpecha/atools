@@ -428,8 +428,7 @@ def send_telegram_documents(
     sent = 0
     extra = extra or {}
     for path in paths:
-        resolved = safe_attach_file(Path(path)) or Path(path)
-        cap = str(resolved)
+        cap = str(_lexical_abs(Path(path)) or Path(path))
         if send_document_fn(session_name, path, caption=cap, extra=extra):
             sent += 1
     return sent

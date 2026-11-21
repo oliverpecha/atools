@@ -1891,7 +1891,7 @@ def main() -> int:
         return 0
 
     if len(sys.argv) < 2:
-        print("Usage: python3 -m router.notify <session> [exit_code]", file=sys.stderr)
+        print("Usage: python3 -m fleet.notify <session> [exit_code]", file=sys.stderr)
         return 2
     session = sys.argv[1]
     code = None

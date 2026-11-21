@@ -484,7 +484,7 @@ run_supervised() {
             echo >&2 "🚨 [TIMEOUT] Execution exceeded watchdog limit of $WATCHDOG_TIMEOUT (kill grace: $KILL_GRACE) and was terminated (exit $ec)."
         fi
         if [[ -n "$sup_label" && "${ATOOLS_NOTIFY_DISABLE:-0}" != "1" && ! "$sup_label" =~ -L([2-9]|[1-9][0-9]+)$ ]]; then
-            python3 -m router.notify "$sup_label" "$ec" >/dev/null 2>&1 || true
+            python3 -m fleet.notify "$sup_label" "$ec" >/dev/null 2>&1 || true
         fi
         exit $ec
     else
@@ -493,7 +493,7 @@ run_supervised() {
         ec=$?
         set -e
         if [[ -n "$sup_label" && "${ATOOLS_NOTIFY_DISABLE:-0}" != "1" && ! "$sup_label" =~ -L([2-9]|[1-9][0-9]+)$ ]]; then
-            python3 -m router.notify "$sup_label" "$ec" >/dev/null 2>&1 || true
+            python3 -m fleet.notify "$sup_label" "$ec" >/dev/null 2>&1 || true
         fi
         exit $ec
     fi

@@ -490,6 +490,27 @@ def test_v34_http_error_body_recognized_as_already_deleted(tmp_path):
     assert not tfile.exists()
     assert upserts and upserts[0][1].get("state") == "purged"
 
+    # 3. Non-already-deleted HTTPError (500) must return False and preserve local state
+    err500 = urllib.error.HTTPError("https://api.telegram.org/bot/test", 500, "Internal Server Error", None, io.BytesIO(b'{"ok":false,"description":"Internal Server Error"}'))
+    assert api.delete_telegram_message(
+        100, cfg={"telegram": {"bot_token": "t", "chat_id": "1"}}, cfg_loader=lambda: {}, creds_fn=lambda _c: ("t", "1"),
+        post_fn=lambda *_a, **_k: (_ for _ in ()).throw(err500),
+    ) is False
+    tfile_keep = tmp_path / "sess-500.tg_topic"
+    tfile_keep.write_text("888\n", encoding="utf-8")
+    upserts_500 = []
+    err500_topic = urllib.error.HTTPError("https://api.telegram.org/bot/test", 500, "Internal Server Error", None, io.BytesIO(b'{"ok":false,"description":"Internal Server Error"}'))
+    assert topics.delete_forum_topic(
+        "sess-500", cfg={"telegram": {"bot_token": "t", "chat_id": "1"}},
+        dedicated_topic_id_fn=lambda _s: 888, get_record_fn=lambda _s: {"thread_id": 888, "state": "working"},
+        load_unclosed_fn=lambda: {}, cfg_loader=lambda: {}, creds_fn=lambda _c: ("t", "1"),
+        post_fn=lambda *_a, **_k: (_ for _ in ()).throw(err500_topic),
+        append_ledger_fn=lambda *_a, **_k: None, aliases_for_thread_fn=lambda _tid: ["sess-500"],
+        topic_path_fn=lambda _s: tfile_keep, upsert_record_fn=lambda *a, **k: upserts_500.append((a, k)) or {},
+    ) is False
+    assert tfile_keep.is_file()
+    assert upserts_500 == []
+
 
 # P2-3 (v3.4): Failing registered listener emits diagnostic to stderr while later listeners still run
 def test_v34_failing_hook_listener_logs_to_stderr_and_continues():
