@@ -7,6 +7,7 @@ import json
 import sys
 import time
 import urllib.error
+import urllib.error
 from pathlib import Path
 from typing import Any, Callable, Dict, List, Optional, Tuple
 
@@ -404,6 +405,17 @@ def delete_forum_topic(
             ok = True
             confirmed_gone = True
             append_ledger_fn("deleted", str(chat_id), int(thread_id), session_name)
+        except urllib.error.HTTPError as exc:
+            body = ""
+            try:
+                body = exc.read().decode("utf-8", errors="replace")
+            except Exception:
+                pass
+            err_s = f"{exc} {body}"
+            if "TOPIC_ID_INVALID" in err_s or "TOPIC_DELETED" in err_s:
+                append_ledger_fn("invalid", str(chat_id), int(thread_id), session_name)
+                confirmed_gone = True
+            ok = False
         except Exception as exc:
             err_s = str(exc)
             if "TOPIC_ID_INVALID" in err_s or "TOPIC_DELETED" in err_s:
@@ -422,7 +434,7 @@ def delete_forum_topic(
             except Exception:
                 pass
             upsert_record_fn(alias, thread_id=thread_id, state="purged")
-    return ok
+    return confirmed_gone
 
 
 def purge_deep_level_topics(
@@ -467,16 +479,11 @@ def purge_deep_level_topics(
             if tid <= 0:
                 continue
         try:
-            delete_topic_fn(session, cfg=cfg)
+            confirmed = bool(delete_topic_fn(session, cfg=cfg))
         except Exception:
-            upsert_record_fn(session, state="purged")
-            tpath = topic_path_fn(session)
-            try:
-                if tpath.is_file():
-                    tpath.unlink()
-            except Exception:
-                pass
-        purged.append(session)
+            continue
+        if confirmed:
+            purged.append(session)
     return purged
 
 

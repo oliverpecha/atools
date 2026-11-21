@@ -8,6 +8,7 @@ When no listener is registered, emissions are pure no-ops. Composition roots
 from __future__ import annotations
 
 import os
+import sys
 from typing import Any, Callable, Dict, List
 
 HookFn = Callable[[Dict[str, Any]], None]
@@ -39,8 +40,8 @@ def _dispatch(event: str, payload: Dict[str, Any]) -> None:
     for fn in list(_HOOKS.get(event) or ()):
         try:
             fn(payload)
-        except Exception:
-            pass
+        except Exception as exc:
+            print(f"warning: router hook '{event}' failed: {exc}", file=sys.stderr)
 
 
 def emit_session_finished(session_name: str) -> None:

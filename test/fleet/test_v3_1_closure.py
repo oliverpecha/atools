@@ -348,8 +348,8 @@ def test_f01_missing_internal_dependency_surfaces_warning_to_stderr():
     assert res_absent.stderr == ""
 
 
-# F-03 (v3.3): Approved-root symlink replacement (both pre-open and mid-resolution race)
-def test_f03_approved_root_symlink_replacement_toctou_blocked(tmp_path, monkeypatch):
+# F-03 (v3.4): Approved-root symlink replacement blocked in safe_attach_file, read, and send
+def test_f03_approved_root_symlink_replacement_toctou_blocked(tmp_path):
     parent = tmp_path / "parent"
     workspace = parent / "workspace"
     sub = workspace / "sub"
@@ -364,28 +364,16 @@ def test_f03_approved_root_symlink_replacement_toctou_blocked(tmp_path, monkeypa
     secret.write_text("SECRET-OUTSIDE", encoding="utf-8")
 
     validated = attachments.safe_attach_file(legit, allowed_roots=(workspace,))
-    assert validated == legit.resolve()
+    assert validated == legit
     assert attachments._read_attach_bytes_safely(validated, allowed_roots=(workspace,)) == b"safe-data"
 
-    # Case 1: Mid-call race — swap `workspace` with a symlink to `outside` RIGHT AFTER
-    # Path.resolve() returns and BEFORE os.open() acquires the root directory fd.
-    orig_resolve = pathlib.Path.resolve
-    swapped = {"done": False}
-
-    def racing_resolve(self, *args, **kwargs):
-        res = orig_resolve(self, *args, **kwargs)
-        if not swapped["done"] and res == orig_resolve(workspace):
-            swapped["done"] = True
-            legit.unlink()
-            sub.rmdir()
-            workspace.rmdir()
-            workspace.symlink_to(outside)
-        return res
-
-    monkeypatch.setattr(pathlib.Path, "resolve", racing_resolve)
-    assert attachments._read_attach_bytes_safely(validated, allowed_roots=(workspace,)) is None
-    assert swapped["done"] is True
-    monkeypatch.undo()
+    # Case 1: Workspace root itself replaced with a symlink -> outside BEFORE validation/send
+    legit.unlink()
+    sub.rmdir()
+    workspace.rmdir()
+    workspace.symlink_to(outside)
+    assert attachments.safe_attach_file(workspace / "sub" / "report.txt", allowed_roots=(workspace,)) is None
+    assert attachments._read_attach_bytes_safely(workspace / "sub" / "report.txt", allowed_roots=(workspace,)) is None
 
     # Case 2: Ancestor directory (`parent`) swapped with a symlink -> outside_parent
     outside_parent = tmp_path / "outside_parent"
@@ -394,4 +382,128 @@ def test_f03_approved_root_symlink_replacement_toctou_blocked(tmp_path, monkeypa
     workspace.unlink()
     parent.rmdir()
     parent.symlink_to(outside_parent)
-    assert attachments._read_attach_bytes_safely(validated, allowed_roots=(parent / "workspace",)) is None
+    assert attachments.safe_attach_file(parent / "workspace" / "sub" / "report.txt", allowed_roots=(parent / "workspace",)) is None
+    assert attachments._read_attach_bytes_safely(parent / "workspace" / "sub" / "report.txt", allowed_roots=(parent / "workspace",)) is None
+
+
+# P1-2 (v3.4): purge_deep_level_topics preserves local state when delete_topic_fn raises or returns False
+def test_v34_purge_deep_level_preserves_state_on_raise_and_false(tmp_path):
+    tfile_err = tmp_path / "job-L2.tg_topic"
+    tfile_err.write_text("1001\n", encoding="utf-8")
+    tfile_false = tmp_path / "job-L3.tg_topic"
+    tfile_false.write_text("1002\n", encoding="utf-8")
+    upserts = []
+
+    def fake_delete(session, cfg=None):
+        if session == "job-L2":
+            raise RuntimeError("boom during delete")
+        return False
+
+    purged = topics.purge_deep_level_topics(
+        cfg={},
+        cfg_loader=lambda: {},
+        load_registry_fn=lambda: {
+            "topics": {
+                "job-L2": {"session": "job-L2", "thread_id": 1001, "state": "working"},
+                "job-L3": {"session": "job-L3", "thread_id": 1002, "state": "working"},
+            }
+        },
+        meta_dir_fn=lambda: tmp_path,
+        transmit_allowed_fn=lambda _s: False,
+        get_record_fn=lambda s: {"session": s, "thread_id": 1001, "state": "working"},
+        topic_path_fn=lambda s: tmp_path / f"{s}.tg_topic",
+        delete_topic_fn=fake_delete,
+        upsert_record_fn=lambda *a, **k: upserts.append((a, k)) or {},
+    )
+    assert purged == []
+    assert tfile_err.is_file()
+    assert tfile_false.is_file()
+    assert upserts == []
+
+
+# P2-1 (v3.4): consume_attach_sidecar rejects symlinked metadata parent directory
+def test_v34_sidecar_rejects_symlinked_meta_parent_directory(tmp_path, monkeypatch):
+    workspace = tmp_path / "workspace"
+    real_meta = tmp_path / "real_meta"
+    inbox = tmp_path / "inbox"
+    for d in (workspace, real_meta, inbox):
+        d.mkdir()
+    monkeypatch.setenv("ATOOLS_TG_INBOX", str(inbox))
+    good = workspace / "ok.txt"
+    good.write_text("hello", encoding="utf-8")
+    (real_meta / "s1.json").write_text(f'{{"cwd": "{workspace}"}}\n', encoding="utf-8")
+    (real_meta / "s1.tg_attach").write_text(f"{good}\n", encoding="utf-8")
+
+    sym_meta = tmp_path / "sym_meta"
+    sym_meta.symlink_to(real_meta)
+    assert attachments.consume_attach_sidecar("s1", meta_dir_fn=lambda: sym_meta) == []
+    assert (real_meta / "s1.tg_attach").is_file()
+
+
+# P2-2 (v3.4): Actual urllib.error.HTTPError bodies recognized for already-deleted message & topic
+def test_v34_http_error_body_recognized_as_already_deleted(tmp_path):
+    import io
+    import urllib.error
+
+    def http_err(body_bytes: bytes) -> urllib.error.HTTPError:
+        return urllib.error.HTTPError(
+            url="https://api.telegram.org/bot/test",
+            code=400,
+            msg="Bad Request",
+            hdrs=None,
+            fp=io.BytesIO(body_bytes),
+        )
+
+    # 1. delete_telegram_message with HTTPError JSON body
+    ok_msg = api.delete_telegram_message(
+        99,
+        cfg={"telegram": {"bot_token": "t", "chat_id": "1"}},
+        cfg_loader=lambda: {},
+        creds_fn=lambda _c: ("t", "1"),
+        post_fn=lambda *_a, **_k: (_ for _ in ()).throw(
+            http_err(b'{"ok":false,"error_code":400,"description":"Bad Request: message to delete not found"}')
+        ),
+    )
+    assert ok_msg is True
+
+    # 2. delete_forum_topic with HTTPError JSON body -> confirmed_gone=True and purges local state
+    tfile = tmp_path / "sess-gone.tg_topic"
+    tfile.write_text("777\n", encoding="utf-8")
+    upserts = []
+    ok_topic = topics.delete_forum_topic(
+        "sess-gone",
+        cfg={"telegram": {"bot_token": "t", "chat_id": "1"}},
+        dedicated_topic_id_fn=lambda _s: 777,
+        get_record_fn=lambda _s: {"thread_id": 777, "state": "working"},
+        load_unclosed_fn=lambda: {},
+        cfg_loader=lambda: {},
+        creds_fn=lambda _c: ("t", "1"),
+        post_fn=lambda *_a, **_k: (_ for _ in ()).throw(
+            http_err(b'{"ok":false,"error_code":400,"description":"Bad Request: TOPIC_ID_INVALID"}')
+        ),
+        append_ledger_fn=lambda *_a, **_k: None,
+        aliases_for_thread_fn=lambda _tid: ["sess-gone"],
+        topic_path_fn=lambda _s: tfile,
+        upsert_record_fn=lambda *a, **k: upserts.append((a, k)) or {},
+    )
+    assert ok_topic is True
+    assert not tfile.exists()
+    assert upserts and upserts[0][1].get("state") == "purged"
+
+
+# P2-3 (v3.4): Failing registered listener emits diagnostic to stderr while later listeners still run
+def test_v34_failing_hook_listener_logs_to_stderr_and_continues():
+    code = (
+        "import router.hooks as hooks\n"
+        "seen = []\n"
+        "hooks.clear_hooks()\n"
+        "def bad(_p): raise RuntimeError('listener exploded')\n"
+        "def good(p): seen.append(p['session'])\n"
+        "hooks.register_hook('session_finished', bad)\n"
+        "hooks.register_hook('session_finished', good)\n"
+        "hooks.emit_session_finished('sess-obs')\n"
+        "assert seen == ['sess-obs'], seen\n"
+    )
+    res = _run_py(code, extra_env={"ATOOLS_NOTIFY_DISABLE": "0"})
+    assert res.returncode == 0, res.stderr
+    assert "warning: router hook 'session_finished' failed: listener exploded" in res.stderr

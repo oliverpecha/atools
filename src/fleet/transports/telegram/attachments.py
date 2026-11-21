@@ -43,27 +43,119 @@ def session_cwd(session_name: str, *, meta_dir_fn: Callable[[], Path]) -> str:
     return os.getcwd()
 
 
-def _has_symlink_component(raw: Path, *, stop_at: Optional[Sequence[Path]] = None) -> bool:
-    """Return True if raw or any non-root ancestor (below approved root) is a symlink."""
-    if raw.is_symlink():
-        return True
-    root_prefixes: List[Path] = []
-    for r in stop_at or ():
+def _lexical_abs(path: Path) -> Optional[Path]:
+    """Normalize a path lexically without following symlinks on disk."""
+    try:
+        raw = path.expanduser()
+        if not raw.is_absolute():
+            raw = Path.cwd() / raw
+        norm = Path(os.path.normpath(str(raw)))
+        if not norm.is_absolute():
+            return None
+        return norm
+    except Exception:
+        return None
+
+
+def _open_dir_nofollow(dir_path: Path) -> int:
+    """Open dir_path by walking every component from '/' with O_DIRECTORY | O_NOFOLLOW."""
+    nofollow = getattr(os, "O_NOFOLLOW", 0)
+    o_dir = getattr(os, "O_DIRECTORY", 0)
+    norm = _lexical_abs(dir_path)
+    if norm is None or not norm.parts:
+        raise OSError("invalid directory path")
+    cur_fd = os.open(norm.parts[0], os.O_RDONLY | o_dir)
+    try:
+        for part in norm.parts[1:]:
+            if not part or part in (".", ".."):
+                raise OSError("invalid path component")
+            next_fd = os.open(part, os.O_RDONLY | o_dir | nofollow, dir_fd=cur_fd)
+            os.close(cur_fd)
+            cur_fd = next_fd
+        return cur_fd
+    except Exception:
         try:
-            root_prefixes.append(Path(r).expanduser())
+            os.close(cur_fd)
+        except Exception:
+            pass
+        raise
+
+
+def _open_attach_fd_anchored(
+    path: Path,
+    *,
+    allowed_roots: Optional[Sequence[Path]] = None,
+) -> Optional[Tuple[int, Path]]:
+    """Validate and open an attachment in one descriptor-anchored O_NOFOLLOW walk.
+
+    Never calls Path.resolve() on mutable workspace roots or candidates. Anchors
+    the approved root from '/' with O_DIRECTORY | O_NOFOLLOW, keeps that root
+    descriptor open, walks relative components with O_DIRECTORY | O_NOFOLLOW,
+    opens the final file with O_NOFOLLOW, and verifies fstat regular-file + size.
+    """
+    nofollow = getattr(os, "O_NOFOLLOW", 0)
+    o_dir = getattr(os, "O_DIRECTORY", 0)
+    norm_cand = _lexical_abs(path)
+    if norm_cand is None or len(norm_cand.parts) < 2:
+        return None
+    parts_lower = {p.lower() for p in norm_cand.parts}
+    if parts_lower & {"proc", "sys", "dev"}:
+        return None
+
+    anchor_pairs: List[Tuple[Path, Tuple[str, ...]]] = []
+    if allowed_roots is not None:
+        for root in allowed_roots:
+            norm_root = _lexical_abs(Path(root))
+            if norm_root is None:
+                continue
+            try:
+                rel = norm_cand.relative_to(norm_root)
+            except ValueError:
+                continue
+            if rel.parts:
+                anchor_pairs.append((norm_root, rel.parts))
+        if not anchor_pairs:
+            return None
+    else:
+        anchor_pairs.append((Path(norm_cand.parts[0]), norm_cand.parts[1:]))
+
+    for anchor_root, rel_parts in anchor_pairs:
+        cur_fd = -1
+        file_fd = -1
+        try:
+            cur_fd = _open_dir_nofollow(anchor_root)
+            for part in rel_parts[:-1]:
+                if not part or part in (".", ".."):
+                    raise OSError("invalid intermediate component")
+                next_fd = os.open(part, os.O_RDONLY | o_dir | nofollow, dir_fd=cur_fd)
+                os.close(cur_fd)
+                cur_fd = next_fd
+            final_name = rel_parts[-1]
+            if not final_name or final_name in (".", ".."):
+                raise OSError("invalid final component")
+            file_fd = os.open(final_name, os.O_RDONLY | nofollow, dir_fd=cur_fd)
+            st = os.fstat(file_fd)
+            if not stat.S_ISREG(st.st_mode):
+                raise OSError("not a regular file")
+            if st.st_size <= 0 or st.st_size > _MAX_TG_ATTACH_BYTES:
+                raise OSError("size out of bounds")
+            ret_fd = file_fd
+            file_fd = -1
+            return (ret_fd, norm_cand)
         except Exception:
             continue
-    cur = raw
-    while True:
-        if cur.is_symlink():
-            return True
-        if any(cur == rp for rp in root_prefixes):
-            break
-        parent = cur.parent
-        if parent == cur:
-            break
-        cur = parent
-    return False
+        finally:
+            if file_fd >= 0:
+                try:
+                    os.close(file_fd)
+                except Exception:
+                    pass
+            if cur_fd >= 0:
+                try:
+                    os.close(cur_fd)
+                except Exception:
+                    pass
+    return None
 
 
 def _approved_roots_for_session(session_name: str, *, meta_dir_fn: Callable[[], Path]) -> Tuple[Path, ...]:
@@ -75,105 +167,29 @@ def safe_attach_file(
     *,
     allowed_roots: Optional[Sequence[Path]] = None,
 ) -> Optional[Path]:
+    opened = _open_attach_fd_anchored(path, allowed_roots=allowed_roots)
+    if opened is None:
+        return None
+    fd, norm_path = opened
     try:
-        raw = path.expanduser()
-        if not raw.is_absolute():
-            raw = Path.cwd() / raw
-        if _has_symlink_component(raw, stop_at=allowed_roots):
-            return None
-        resolved = raw.resolve()
+        os.close(fd)
     except Exception:
-        return None
-    if not resolved.is_file():
-        return None
-    parts = {p.lower() for p in resolved.parts}
-    if parts & {"proc", "sys", "dev"}:
-        return None
-    if allowed_roots is not None:
-        in_root = False
-        for root in allowed_roots:
-            try:
-                rroot = Path(root).expanduser().resolve()
-                if resolved == rroot or rroot in resolved.parents:
-                    in_root = True
-                    break
-            except Exception:
-                continue
-        if not in_root:
-            return None
-    try:
-        st = os.lstat(resolved)
-    except Exception:
-        return None
-    if not stat.S_ISREG(st.st_mode):
-        return None
-    if st.st_size <= 0 or st.st_size > _MAX_TG_ATTACH_BYTES:
-        return None
-    return resolved
+        pass
+    return norm_path
 
 
 def _read_attach_bytes_safely(
-    resolved: Path,
+    path: Path,
     *,
     allowed_roots: Optional[Sequence[Path]] = None,
 ) -> Optional[bytes]:
-    """Anchor open beneath an approved-root dir_fd, walking each component with O_NOFOLLOW.
-
-    Prevents both final-component and intermediate-directory symlink TOCTOU swaps.
-    """
-    nofollow = getattr(os, 'O_NOFOLLOW', 0)
-    o_dir = getattr(os, 'O_DIRECTORY', 0)
-    anchor_root: Optional[Path] = None
-    rel_parts: Tuple[str, ...] = ()
-    if allowed_roots is not None:
-        for root in allowed_roots:
-            try:
-                rroot = Path(root).expanduser().resolve()
-                rel = resolved.relative_to(rroot)
-                if rel.parts:
-                    anchor_root = rroot
-                    rel_parts = rel.parts
-                    break
-            except Exception:
-                continue
-        if anchor_root is None or not rel_parts:
-            return None
-    else:
-        if not resolved.is_absolute() or len(resolved.parts) < 2:
-            return None
-        anchor_root = Path(resolved.parts[0])
-        rel_parts = resolved.parts[1:]
-
-    cur_fd = -1
-    file_fd = -1
+    """Validate and read attachment bytes in one descriptor-anchored operation."""
+    opened = _open_attach_fd_anchored(path, allowed_roots=allowed_roots)
+    if opened is None:
+        return None
+    file_fd, _ = opened
     try:
-        # Walk from filesystem root '/' with O_DIRECTORY | O_NOFOLLOW so neither
-        # the approved root nor any ancestor can be swapped with a symlink.
-        if not anchor_root.is_absolute():
-            return None
-        cur_fd = os.open(anchor_root.parts[0], os.O_RDONLY | o_dir)
-        for root_part in anchor_root.parts[1:]:
-            if not root_part or root_part in ('.', '..'):
-                return None
-            next_fd = os.open(root_part, os.O_RDONLY | o_dir | nofollow, dir_fd=cur_fd)
-            os.close(cur_fd)
-            cur_fd = next_fd
-        for part in rel_parts[:-1]:
-            if not part or part in ('.', '..'):
-                return None
-            next_fd = os.open(part, os.O_RDONLY | o_dir | nofollow, dir_fd=cur_fd)
-            os.close(cur_fd)
-            cur_fd = next_fd
-        final_name = rel_parts[-1]
-        if not final_name or final_name in ('.', '..'):
-            return None
-        file_fd = os.open(final_name, os.O_RDONLY | nofollow, dir_fd=cur_fd)
-        st = os.fstat(file_fd)
-        if not stat.S_ISREG(st.st_mode):
-            return None
-        if st.st_size <= 0 or st.st_size > _MAX_TG_ATTACH_BYTES:
-            return None
-        with os.fdopen(file_fd, 'rb') as fh:
+        with os.fdopen(file_fd, "rb") as fh:
             file_fd = -1
             data = fh.read(_MAX_TG_ATTACH_BYTES + 1)
         if not data or len(data) > _MAX_TG_ATTACH_BYTES:
@@ -187,27 +203,42 @@ def _read_attach_bytes_safely(
                 os.close(file_fd)
             except Exception:
                 pass
-        if cur_fd >= 0:
-            try:
-                os.close(cur_fd)
-            except Exception:
-                pass
 
 
 def consume_attach_sidecar(session_name: str, *, meta_dir_fn: Callable[[], Path]) -> List[Path]:
     path = tg_attach_path(session_name, meta_dir_fn=meta_dir_fn)
-    if path.is_symlink() or not path.is_file():
+    norm = _lexical_abs(path)
+    if norm is None or len(norm.parts) < 2:
         return []
+    nofollow = getattr(os, "O_NOFOLLOW", 0)
+    dir_fd = -1
+    file_fd = -1
     try:
-        fd = os.open(str(path), os.O_RDONLY | getattr(os, 'O_NOFOLLOW', 0))
-        with os.fdopen(fd, 'r', encoding='utf-8') as fh:
+        dir_fd = _open_dir_nofollow(norm.parent)
+        file_fd = os.open(norm.name, os.O_RDONLY | nofollow, dir_fd=dir_fd)
+        st = os.fstat(file_fd)
+        if not stat.S_ISREG(st.st_mode):
+            return []
+        with os.fdopen(file_fd, "r", encoding="utf-8") as fh:
+            file_fd = -1
             raw = fh.read()
+        try:
+            os.unlink(norm.name, dir_fd=dir_fd)
+        except Exception:
+            pass
     except Exception:
         return []
-    try:
-        path.unlink()
-    except Exception:
-        pass
+    finally:
+        if file_fd >= 0:
+            try:
+                os.close(file_fd)
+            except Exception:
+                pass
+        if dir_fd >= 0:
+            try:
+                os.close(dir_fd)
+            except Exception:
+                pass
     roots = _approved_roots_for_session(session_name, meta_dir_fn=meta_dir_fn)
     base = roots[0]
     out: List[Path] = []
@@ -349,11 +380,22 @@ def send_telegram_document(
             roots = _approved_roots_for_session(session_name, meta_dir_fn=meta_dir_fn)
         else:
             roots = (Path.cwd(), telegram_inbound_dir())
-    found = safe_attach_file(Path(path), allowed_roots=roots)
-    if not found:
+    opened = _open_attach_fd_anchored(Path(path), allowed_roots=roots)
+    if opened is None:
         return False
-    data = _read_attach_bytes_safely(found, allowed_roots=roots)
-    if data is None:
+    file_fd, found = opened
+    try:
+        with os.fdopen(file_fd, "rb") as fh:
+            file_fd = -1
+            data = fh.read(_MAX_TG_ATTACH_BYTES + 1)
+    except Exception:
+        if file_fd >= 0:
+            try:
+                os.close(file_fd)
+            except Exception:
+                pass
+        return False
+    if not data or len(data) > _MAX_TG_ATTACH_BYTES:
         return False
     ctype = mimetypes.guess_type(found.name)[0] or "application/octet-stream"
     fields: Dict[str, str] = {"chat_id": str(chat_id)}

@@ -126,6 +126,16 @@ def delete_telegram_message(
             timeout=5.0,
         )
         return True
+    except urllib.error.HTTPError as exc:
+        body = ""
+        try:
+            body = exc.read().decode("utf-8", errors="replace")
+        except Exception:
+            pass
+        err_s = f"{exc} {body}".lower()
+        if "message to delete not found" in err_s or "message_id_invalid" in err_s:
+            return True
+        return False
     except Exception as exc:
         err_s = str(exc).lower()
         if "message to delete not found" in err_s or "message_id_invalid" in err_s:
