@@ -112,19 +112,59 @@ def safe_attach_file(
     return resolved
 
 
-def _read_attach_bytes_safely(resolved: Path) -> Optional[bytes]:
-    """Open with O_NOFOLLOW and verify fstat regular-file + size to prevent TOCTOU swaps."""
-    flags = os.O_RDONLY | getattr(os, 'O_NOFOLLOW', 0)
-    fd = -1
+def _read_attach_bytes_safely(
+    resolved: Path,
+    *,
+    allowed_roots: Optional[Sequence[Path]] = None,
+) -> Optional[bytes]:
+    """Anchor open beneath an approved-root dir_fd, walking each component with O_NOFOLLOW.
+
+    Prevents both final-component and intermediate-directory symlink TOCTOU swaps.
+    """
+    nofollow = getattr(os, 'O_NOFOLLOW', 0)
+    o_dir = getattr(os, 'O_DIRECTORY', 0)
+    anchor_root: Optional[Path] = None
+    rel_parts: Tuple[str, ...] = ()
+    if allowed_roots is not None:
+        for root in allowed_roots:
+            try:
+                rroot = Path(root).expanduser().resolve()
+                rel = resolved.relative_to(rroot)
+                if rel.parts:
+                    anchor_root = rroot
+                    rel_parts = rel.parts
+                    break
+            except Exception:
+                continue
+        if anchor_root is None or not rel_parts:
+            return None
+    else:
+        if not resolved.is_absolute() or len(resolved.parts) < 2:
+            return None
+        anchor_root = Path(resolved.parts[0])
+        rel_parts = resolved.parts[1:]
+
+    cur_fd = -1
+    file_fd = -1
     try:
-        fd = os.open(str(resolved), flags)
-        st = os.fstat(fd)
+        cur_fd = os.open(str(anchor_root), os.O_RDONLY | o_dir)
+        for part in rel_parts[:-1]:
+            if not part or part in ('.', '..'):
+                return None
+            next_fd = os.open(part, os.O_RDONLY | o_dir | nofollow, dir_fd=cur_fd)
+            os.close(cur_fd)
+            cur_fd = next_fd
+        final_name = rel_parts[-1]
+        if not final_name or final_name in ('.', '..'):
+            return None
+        file_fd = os.open(final_name, os.O_RDONLY | nofollow, dir_fd=cur_fd)
+        st = os.fstat(file_fd)
         if not stat.S_ISREG(st.st_mode):
             return None
         if st.st_size <= 0 or st.st_size > _MAX_TG_ATTACH_BYTES:
             return None
-        with os.fdopen(fd, 'rb') as fh:
-            fd = -1
+        with os.fdopen(file_fd, 'rb') as fh:
+            file_fd = -1
             data = fh.read(_MAX_TG_ATTACH_BYTES + 1)
         if not data or len(data) > _MAX_TG_ATTACH_BYTES:
             return None
@@ -132,9 +172,14 @@ def _read_attach_bytes_safely(resolved: Path) -> Optional[bytes]:
     except Exception:
         return None
     finally:
-        if fd >= 0:
+        if file_fd >= 0:
             try:
-                os.close(fd)
+                os.close(file_fd)
+            except Exception:
+                pass
+        if cur_fd >= 0:
+            try:
+                os.close(cur_fd)
             except Exception:
                 pass
 
@@ -297,7 +342,7 @@ def send_telegram_document(
     found = safe_attach_file(Path(path), allowed_roots=roots)
     if not found:
         return False
-    data = _read_attach_bytes_safely(found)
+    data = _read_attach_bytes_safely(found, allowed_roots=roots)
     if data is None:
         return False
     ctype = mimetypes.guess_type(found.name)[0] or "application/octet-stream"

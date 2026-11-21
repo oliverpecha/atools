@@ -253,3 +253,61 @@ def test_f07_module_launch_has_no_runpy_warning():
         check=False,
     )
     assert res.returncode == 0, res.stderr
+
+
+# F-01 (v3.2): Production CLI & bin/arouter launch composition roots wire fleet hooks
+def test_f01_production_cli_wiring_delivers_lifecycle_events():
+    res = _run_py(
+        "import router.cli as cli, router.hooks as hooks, fleet.notify as fn; "
+        "seen = []; "
+        "fn.announce_session_started = lambda s, p='', **k: seen.append(('started', s, p)); "
+        "fn.mirror_user_turn_if_needed = lambda s, t, **k: seen.append(('user_turn', s, t)); "
+        "fn.notify_session_finished = lambda s, **k: seen.append(('finished', s)); "
+        "hooks.clear_hooks(); "
+        "cli._wire_optional_fleet_hooks(); "
+        "hooks.emit_session_started('launch-1', 'hello', origin='vps'); "
+        "hooks.emit_user_turn('launch-1', 'next', sha='deadbeef'); "
+        "hooks.emit_session_finished('launch-1'); "
+        "assert seen == [('started', 'launch-1', 'hello'), ('user_turn', 'launch-1', 'next'), ('finished', 'launch-1')], seen",
+        extra_env={"ATOOLS_NOTIFY_DISABLE": "0"},
+    )
+    assert res.returncode == 0, res.stderr
+
+
+def test_f01_bin_arouter_wires_fleet_hooks_before_spawn():
+    arouter_src = (ROOT / "bin" / "arouter").read_text(encoding="utf-8")
+    hook_idx = arouter_src.find("register_fleet_hooks()")
+    spawn_idx = arouter_src.find("from router.process import spawn_detached_session")
+    assert hook_idx != -1 and spawn_idx != -1 and hook_idx < spawn_idx, (
+        "bin/arouter must wire register_fleet_hooks() before calling spawn_detached_session"
+    )
+
+
+# F-03 (v3.2): Adversarial parent-directory symlink swap AFTER validation and BEFORE open
+def test_f03_parent_directory_symlink_swap_toctou_blocked(tmp_path):
+    workspace = tmp_path / "workspace"
+    outside = tmp_path / "outside"
+    sub = workspace / "sub"
+    workspace.mkdir()
+    outside.mkdir()
+    sub.mkdir()
+
+    legit = sub / "report.txt"
+    legit.write_text("safe-workspace-data", encoding="utf-8")
+    secret = outside / "report.txt"
+    secret.write_text("TOP-SECRET-OUTSIDE-DATA", encoding="utf-8")
+
+    # Step 1: Path passes initial validation under approved workspace root
+    validated = attachments.safe_attach_file(legit, allowed_roots=(workspace,))
+    assert validated == legit.resolve()
+
+    # Baseline: reading before swap succeeds
+    assert attachments._read_attach_bytes_safely(validated, allowed_roots=(workspace,)) == b"safe-workspace-data"
+
+    # Step 2: Attacker replaces intermediate directory `sub` with symlink -> `outside`
+    legit.unlink()
+    sub.rmdir()
+    sub.symlink_to(outside)
+
+    # Step 3: Anchored dir_fd + O_DIRECTORY|O_NOFOLLOW walk must reject the swapped parent
+    assert attachments._read_attach_bytes_safely(validated, allowed_roots=(workspace,)) is None

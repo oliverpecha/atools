@@ -203,6 +203,7 @@ def main() -> None:
             print_active_tiers(sys.argv[2].lower(), raw=True)
             sys.exit(0)
 
+    _wire_optional_fleet_hooks()
     display_interactive_menu()
 
 
@@ -213,8 +214,10 @@ def _wire_optional_fleet_hooks() -> None:
     try:
         from fleet.daemon import register_fleet_hooks
         register_fleet_hooks()
-    except Exception:
+    except ModuleNotFoundError:
         pass
+    except Exception as exc:
+        print(f"warning: register_fleet_hooks failed: {exc}", file=sys.stderr)
 
 
 def _cmd_resume(args: list) -> int:

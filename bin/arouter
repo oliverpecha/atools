@@ -420,7 +420,15 @@ if [[ "$DETACH" -eq 1 || -t 1 ]]; then
     fi
     SERIALIZED_ARGS=$(python3 -c "import json, sys; print(json.dumps(sys.argv[1:]))" "${DISPATCH_ARGS[@]}")
     python3 -c "
-import sys, json
+import os, sys, json
+if os.environ.get('ATOOLS_NOTIFY_DISABLE') != '1':
+    try:
+        from fleet.daemon import register_fleet_hooks
+        register_fleet_hooks()
+    except ModuleNotFoundError:
+        pass
+    except Exception as exc:
+        print(f'warning: register_fleet_hooks failed: {exc}', file=sys.stderr)
 from router.process import spawn_detached_session
 
 session_name = sys.argv[1]
@@ -461,7 +469,7 @@ run_supervised() {
 
     local sup_label="${SESSION_LABEL:-}"
     if [[ -n "$sup_label" && "${ATOOLS_NOTIFY_DISABLE:-0}" != "1" && ! "$sup_label" =~ -L([2-9]|[1-9][0-9]+)$ ]]; then
-        python3 -c 'import sys; from router.notify import announce_session_started; announce_session_started(sys.argv[1], sys.argv[2] if len(sys.argv) > 2 else "")' "$sup_label" "${PROMPT_ARGS[*]:-}" >/dev/null 2>&1 || true
+        python3 -c 'import sys; from fleet.notify import announce_session_started; announce_session_started(sys.argv[1], sys.argv[2] if len(sys.argv) > 2 else "")' "$sup_label" "${PROMPT_ARGS[*]:-}" >/dev/null 2>&1 || true
     fi
     if [[ "$WATCHDOG_TIMEOUT" != "0" && "$WATCHDOG_TIMEOUT" != "off" && -x /usr/bin/timeout ]]; then
         set +e
