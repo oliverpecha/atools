@@ -1143,7 +1143,7 @@ def explorer_record_label(rec: Dict[str, Any]) -> str:
 
 
 def explorer_depth_level(rec: Dict[str, Any]) -> Optional[int]:
-    from router.notify import label_depth_level
+    from core.labels import label_depth_level
     return label_depth_level(explorer_record_label(rec))
 
 

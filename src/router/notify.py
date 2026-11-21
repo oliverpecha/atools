@@ -438,13 +438,7 @@ def format_hijacked_card(session_name: str, elapsed_s: float = 0.0) -> str:
     )
 
 
-def label_depth_level(session_name: str) -> Optional[int]:
-    """Return n when the arouter label ends with -Ln; otherwise None."""
-    m = _LABEL_DEPTH_RE.search(str(session_name or "").strip())
-    if not m:
-        return None
-    return int(m.group(1))
-
+from core.labels import label_depth_level
 
 def telegram_transmit_allowed(session_name: str) -> bool:
     """Gate Forum Topics / TG posts by arouter label. -L{n} with n > 1 → False; -L0/-L1/untagged transmit."""
@@ -573,21 +567,7 @@ def _load_notify_cfg() -> Dict[str, Any]:
     return cfg
 
 
-def _bark_url(bark: Any) -> str:
-    if isinstance(bark, str):
-        return bark.strip()
-    if not isinstance(bark, dict):
-        return ""
-    url = (bark.get("url") or "").strip()
-    if not url:
-        return ""
-    device_key = (bark.get("device_key") or bark.get("key") or "").strip()
-    if device_key:
-        tail = url.rstrip("/").rsplit("/", 1)[-1]
-        if tail != device_key:
-            url = url.rstrip("/") + "/" + device_key
-    return url
-
+from router.fleet.notifiers.bark import bark_url as _bark_url
 
 def _telegram_creds(cfg: Dict[str, Any]) -> tuple[str, str]:
     tg = cfg.get("telegram")
@@ -1235,81 +1215,12 @@ def turn_already_notified(session_name: str, telemetry: Dict[str, Any]) -> bool:
         return False
 
 
-def _excerpt(text: str, limit: int = 3400) -> str:
-    raw = (text or "").strip()
-    if not raw:
-        return ""
-    if len(raw) <= limit:
-        return raw
-    if limit >= 1000:
-        head_len = 450
-        tail_len = limit - head_len - 40
-        head = raw[:head_len].rstrip()
-        tail = raw[-tail_len:].lstrip()
-        return f"{head}\n\n… [middle truncated] …\n\n{tail}"
-    return "…" + raw[-(limit - 1) :].lstrip()
-
-
-def _utf16_len(text: str) -> int:
-    """Telegram message limits are counted in UTF-16 code units, not Python chars."""
-    return len((text or "").encode("utf-16-le")) // 2
-
-
-def _split_utf16(text: str, max_chars: int) -> List[str]:
-    parts: List[str] = []
-    buf: List[str] = []
-    n = 0
-    for ch in text:
-        cl = 1 if ord(ch) <= 0xFFFF else 2
-        if n + cl > max_chars and buf:
-            parts.append("".join(buf))
-            buf = [ch]
-            n = cl
-        else:
-            buf.append(ch)
-            n += cl
-    if buf:
-        parts.append("".join(buf))
-    return parts or [""]
-
-
-def _chunk_text(text: str, max_chars: int = 3600) -> List[str]:
-    """Split long text on line boundaries so full tables/logs arrive intact across 1-3 messages."""
-    raw = (text or "").strip()
-    if not raw:
-        return [""]
-    if _utf16_len(raw) <= max_chars:
-        return [raw]
-    chunks: List[str] = []
-    current: List[str] = []
-    cur_len = 0
-    for line in raw.splitlines():
-        line_len = _utf16_len(line)
-        if line_len > max_chars:
-            if current:
-                chunks.append("\n".join(current))
-                current = []
-                cur_len = 0
-            chunks.extend(_split_utf16(line, max_chars))
-            continue
-        # +1 for the newline that join() will reinsert
-        if current and cur_len + 1 + line_len > max_chars:
-            chunks.append("\n".join(current))
-            current = [line]
-            cur_len = line_len
-        else:
-            if current:
-                cur_len += 1 + line_len
-            else:
-                cur_len = line_len
-            current.append(line)
-    if current:
-        chunks.append("\n".join(current))
-    # Cap at 4 chunks max so runaway logs don't flood Telegram
-    if len(chunks) > 4:
-        return chunks[:1] + ["… [middle chunks omitted] …"] + chunks[-2:]
-    return chunks
-
+from router.fleet.formatting import (
+    chunk_text as _chunk_text,
+    excerpt as _excerpt,
+    split_utf16 as _split_utf16,
+    utf16_len as _utf16_len,
+)
 
 def _notify_fail(msg: str) -> None:
     line = f"{time.strftime('%Y-%m-%dT%H:%M:%SZ', time.gmtime())} {msg}\n"
@@ -3839,148 +3750,33 @@ def _strip_legacy_turn_chrome(text: str) -> str:
     return raw
 
 
-def _html_esc(text: str) -> str:
-    return (text or "").replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
-
-
-def markdown_to_telegram_html(text: str) -> str:
-    """Convert common Markdown (bold/italic/code/links/headings) to Telegram HTML."""
-    raw = text or ""
-    if not raw:
-        return ""
-    saved: List[str] = []
-
-    def stash(fragment: str) -> str:
-        saved.append(fragment)
-        return f"\x00PH{len(saved) - 1}\x00"
-
-    def fence_sub(match: re.Match[str]) -> str:
-        body = match.group(1).rstrip("\n")
-        return stash(f"<pre><code>{_html_esc(body)}</code></pre>")
-
-    s = re.sub(r"```[^\n`]*\n(.*?)```", fence_sub, raw, flags=re.S)
-
-    def code_sub(match: re.Match[str]) -> str:
-        return stash(f"<code>{_html_esc(match.group(1))}</code>")
-
-    s = re.sub(r"`([^`\n]+)`", code_sub, s)
-
-    def link_sub(match: re.Match[str]) -> str:
-        href = match.group(2).replace('"', "%22")
-        return stash(f'<a href="{_html_esc(href)}">{_html_esc(match.group(1))}</a>')
-
-    s = re.sub(r"\[([^\]]+)\]\((https?://[^)\s]+)\)", link_sub, s)
-    s = re.sub(
-        r"^(#{1,6})\s+(.+)$",
-        lambda m: stash(f"<b>{_html_esc(m.group(2).strip())}</b>"),
-        s,
-        flags=re.M,
-    )
-    s = re.sub(r"^(\s*)[*+-]\s+", r"\1• ", s, flags=re.M)
-
-    def bold_sub(match: re.Match[str]) -> str:
-        inner = match.group(1) if match.group(1) is not None else match.group(2)
-        return stash(f"<b>{inner}</b>")
-
-    s = re.sub(r"\*\*(.+?)\*\*|__(.+?)__", bold_sub, s)
-    s = re.sub(r"~~(.+?)~~", lambda m: stash(f"<s>{m.group(1)}</s>"), s)
-    s = re.sub(
-        r"(?<!\*)\*(?!\s)(.+?)(?<!\s)\*(?!\*)",
-        lambda m: stash(f"<i>{m.group(1)}</i>"),
-        s,
-    )
-    s = re.sub(
-        r"(?<![A-Za-z0-9_])_(?!_)(.+?)(?<!_)_(?![A-Za-z0-9_])",
-        lambda m: stash(f"<i>{m.group(1)}</i>"),
-        s,
-    )
-
-    def blockquote_sub(match: re.Match[str]) -> str:
-        inner_lines = [
-            re.sub(r"^>\s?", "", ln) for ln in match.group(0).rstrip("\n").splitlines()
-        ]
-        inner = "\n".join(inner_lines)
-        tag = "blockquote expandable" if len(inner) > 280 else "blockquote"
-        return stash(f"<{tag}>{inner}</{tag.split()[0]}>")
-
-    s = re.sub(r"(?:^>\s?.*(?:\n|$))+", blockquote_sub, s, flags=re.M)
-    s = _html_esc(s)
-    for i in range(len(saved) - 1, -1, -1):
-        frag = saved[i]
-        for j in range(i - 1, -1, -1):
-            if f"\x00PH{j}\x00" in frag:
-                frag = frag.replace(f"\x00PH{j}\x00", saved[j])
-        s = s.replace(f"\x00PH{i}\x00", frag)
-    return s
+from router.fleet.formatting import (
+    html_esc as _html_esc,
+    markdown_to_telegram_html,
+)
+from router.fleet.notifiers.bark import send_bark as _fleet_send_bark
+from router.fleet.notifiers.push import send_push as _fleet_send_push
 
 
 def send_push(title: str, message: str, extra: Optional[Dict[str, str]] = None) -> bool:
-    if os.environ.get("ATOOLS_NOTIFY_DISABLE") == "1":
-        return False
-    if os.environ.get("ATOOLS_NOTIFY_DISABLE") == "1":
-        return False
-    cfg = _load_notify_cfg()
-    url = (cfg.get("url") or "").strip()
-    if not url:
-        return False
-    token = (cfg.get("token") or "").strip()
-    kind = (cfg.get("kind") or os.environ.get("ATOOLS_NOTIFY_KIND") or "").strip().lower()
-    extra = extra or {}
-
-    try:
-        if kind == "json" or url.rstrip("/").endswith("/json"):
-            payload = {"title": title, "message": message, **extra}
-            headers = {"Content-Type": "application/json"}
-            if token:
-                headers["Authorization"] = f"Bearer {token}"
-            _post(url, json.dumps(payload).encode("utf-8"), headers)
-            return True
-
-        headers = {
-            "Title": title[:120],
-            "Tags": extra.get("tags", "robot_face"),
-            "Priority": extra.get("priority", "default"),
-        }
-        if token:
-            headers["Authorization"] = f"Bearer {token}"
-        _post(url, message.encode("utf-8"), headers)
-        return True
-    except (urllib.error.URLError, urllib.error.HTTPError, TimeoutError, OSError, ValueError):
-        return False
+    return _fleet_send_push(
+        title,
+        message,
+        extra=extra,
+        cfg_loader=_load_notify_cfg,
+        post_fn=_post,
+    )
 
 
 def send_bark(title: str, message: str, extra: Optional[Dict[str, Any]] = None) -> bool:
-    if os.environ.get("ATOOLS_NOTIFY_DISABLE") == "1":
-        return False
-    if os.environ.get("ATOOLS_NOTIFY_DISABLE") == "1":
-        return False
-    cfg = _load_notify_cfg()
-    url = _bark_url(cfg.get("bark"))
-    if not url:
-        return False
-    extra = extra or {}
-    payload: Dict[str, Any] = {
-        "title": title,
-        "body": _excerpt(message, limit=600),
-        "group": extra.get("group", "arouter"),
-        "isArchive": extra.get("isArchive", 1),
-    }
-    if extra.get("copy"):
-        payload["copy"] = str(extra["copy"])
-    if extra.get("subtitle"):
-        payload["subtitle"] = str(extra["subtitle"])
-    bark = cfg.get("bark")
-    if isinstance(bark, dict):
-        for key in ("sound", "icon", "level", "volume", "badge", "category", "call"):
-            if key in bark and key not in payload:
-                payload[key] = bark[key]
-    try:
-        headers = {"Content-Type": "application/json; charset=utf-8"}
-        _post(url, json.dumps(payload).encode("utf-8"), headers)
-        return True
-    except (urllib.error.URLError, urllib.error.HTTPError, TimeoutError, OSError, ValueError):
-        return False
-
+    return _fleet_send_bark(
+        title,
+        message,
+        extra=extra,
+        cfg_loader=_load_notify_cfg,
+        post_fn=_post,
+        excerpt_fn=_excerpt,
+    )
 
 def send_telegram(
     session_name: str,
