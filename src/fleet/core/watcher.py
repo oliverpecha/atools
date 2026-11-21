@@ -149,8 +149,6 @@ def _get_telemetry(session: str, engine: str = "") -> Dict[str, Any]:
 
 def _notify_turn(session: str, telemetry: Dict[str, Any]) -> bool:
     try:
-        from router.notify import notify_turn_ready
-
         return broadcast_turn_ready(session, telemetry)
     except Exception:
         return False
@@ -164,7 +162,7 @@ def _mirror_user_prompt(
     launch: Optional[bool] = None,
 ) -> bool:
     try:
-        from router.notify import launch_prompt_already_mirrored, mirror_user_turn_if_needed
+        from fleet.notify import launch_prompt_already_mirrored, mirror_user_turn_if_needed
 
         is_launch = launch if launch is not None else (not launch_prompt_already_mirrored(session))
         return bool(
@@ -193,7 +191,7 @@ def _set_topic_phase(session: str, sess_state: Dict[str, Any], icon: str, suffix
     if sess_state.get("topic_phase") == key:
         return False
     try:
-        from router.notify import dedicated_topic_id, update_forum_topic_status
+        from fleet.notify import dedicated_topic_id, update_forum_topic_status
 
         if dedicated_topic_id(session) is None:
             return False
@@ -207,7 +205,7 @@ def _set_topic_phase(session: str, sess_state: Dict[str, Any], icon: str, suffix
 def _emit_typing(session: str, sess_state: Dict[str, Any], ts: float) -> None:
     """One typing pulse per phase change — not a 5s loop (that hangs the topic)."""
     try:
-        from router.notify import dedicated_topic_id, send_chat_action
+        from fleet.notify import dedicated_topic_id, send_chat_action
 
         if dedicated_topic_id(session) is None:
             return
@@ -299,7 +297,7 @@ def _emit_status_card(
     event_id: str,
 ) -> bool:
     from fleet.state import outbox_has, outbox_record, turn_already_notified
-    from router.notify import send_telegram
+    from fleet.notify import send_telegram
 
     if not excerpt:
         return False
@@ -421,7 +419,7 @@ def _emit_pane_chrome(
     sess_state["last_chrome_ts"] = now
     sess_state["last_status_kind"] = "pane"
     try:
-        from router.notify import send_telegram
+        from fleet.notify import send_telegram
 
         send_telegram(
             session,
@@ -523,7 +521,7 @@ def _emit_approval_status(
     telemetry: Dict[str, Any],
 ) -> bool:
     from fleet.state import bubble_fingerprint, outbox_has, outbox_record
-    from router.notify import send_telegram
+    from fleet.notify import send_telegram
 
     events = _approval_events_for_tick(pane_txt, telemetry)
     if not events:

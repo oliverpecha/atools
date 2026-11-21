@@ -175,6 +175,7 @@ from fleet.core.commands import (
 )
 from fleet.daemon import (
     main,
+    register_fleet_hooks,
     run_fleet,
 )
 from fleet.transports.telegram import (

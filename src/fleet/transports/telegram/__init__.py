@@ -32,7 +32,7 @@ def _tg_hook(name: str, default):
 
 def _configured_chat_id() -> Optional[str]:
     try:
-        from router.notify import _load_notify_cfg
+        from fleet.notify import _load_notify_cfg
 
         cfg = _load_notify_cfg() or {}
         tg = cfg.get("telegram") or {}
@@ -48,7 +48,7 @@ def _configured_chat_id() -> Optional[str]:
 
 def _tg_token() -> str:
     try:
-        from router.notify import _load_notify_cfg
+        from fleet.notify import _load_notify_cfg
 
         cfg = _load_notify_cfg() or {}
         tg = cfg.get("telegram") or {}
@@ -111,7 +111,7 @@ def route_telegram_update(update: dict) -> str:
             pass
     if isinstance(msg_id, int) and msg_id > 0 and (thread_id is None or int(thread_id or 0) <= 1):
         try:
-            from router.notify import remember_topic_message
+            from fleet.notify import remember_topic_message
             remember_topic_message(FLEET_SESSION_NAME, msg_id, thread_id=0)
         except Exception:
             pass
@@ -130,7 +130,7 @@ def route_telegram_update(update: dict) -> str:
     # 1. Forum Topic Thread Routing (if inside a dedicated session topic, route directly!)
     thread_id = message.get("message_thread_id")
     if isinstance(thread_id, int) and thread_id > 0 and isinstance(text, str) and text.strip():
-        from router.notify import resolve_session_by_topic
+        from fleet.notify import resolve_session_by_topic
         topic_sess = resolve_session_by_topic(thread_id)
         if topic_sess:
             tel = _tg_hook("_get_telemetry", _get_telemetry)(topic_sess)
@@ -149,7 +149,7 @@ def route_telegram_update(update: dict) -> str:
 
 
 def _tg_offset_path():
-    from router.notify import _session_meta_dir
+    from fleet.notify import _session_meta_dir
     return _session_meta_dir() / "arouter-fleet.tg_offset"
 
 
@@ -276,11 +276,11 @@ class TelegramTransport:
         text: str,
         extra: Optional[Dict[str, Any]] = None,
     ) -> bool:
-        from router.notify import send_telegram
+        from fleet.notify import send_telegram
         return bool(send_telegram(session, sha, text, extra=extra))
 
     def notify_turn_ready(self, session: str, telemetry: Dict[str, Any]) -> bool:
-        from router.notify import notify_turn_ready
+        from fleet.notify import notify_turn_ready
         return bool(notify_turn_ready(session, telemetry))
 
     def mirror_user_turn(
@@ -290,13 +290,13 @@ class TelegramTransport:
         sha: str = "",
         skip_text: Optional[str] = None,
     ) -> bool:
-        from router.notify import mirror_user_turn_if_needed
+        from fleet.notify import mirror_user_turn_if_needed
         return bool(mirror_user_turn_if_needed(session, user_text, sha=sha, skip_text=skip_text))
 
     def update_status(self, session: str, icon: str = "", suffix: str = "") -> bool:
-        from router.notify import update_forum_topic_status
+        from fleet.notify import update_forum_topic_status
         return bool(update_forum_topic_status(session, icon=icon, suffix=suffix))
 
     def send_typing(self, session: str) -> None:
-        from router.notify import send_chat_action
+        from fleet.notify import send_chat_action
         send_chat_action(session, "typing")

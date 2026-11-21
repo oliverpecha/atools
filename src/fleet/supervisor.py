@@ -227,7 +227,7 @@ def start_fleet() -> bool:
 
 def stop_fleet() -> bool:
     try:
-        from router.notify import delete_forum_topic, load_topics_registry, _session_meta_dir
+        from fleet.notify import delete_forum_topic, load_topics_registry, _session_meta_dir
         topics = (load_topics_registry().get("topics") or {})
         candidates = set(topics.keys())
         meta = _session_meta_dir()
@@ -246,7 +246,7 @@ def stop_fleet() -> bool:
                 delete_forum_topic(sess)
             except Exception:
                 pass
-        from router.notify import purge_unclosed_ledger_topics
+        from fleet.notify import purge_unclosed_ledger_topics
         purge_unclosed_ledger_topics(keep_sessions=keep_sess, pace_seconds=0.4)
     except Exception:
         pass

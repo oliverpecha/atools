@@ -19,7 +19,9 @@ _HOOKS: Dict[str, List[HookFn]] = {
 
 
 def register_hook(event: str, fn: HookFn) -> None:
-    _HOOKS.setdefault(event, []).append(fn)
+    lst = _HOOKS.setdefault(event, [])
+    if fn not in lst:
+        lst.append(fn)
 
 
 def clear_hooks(event: str | None = None) -> None:
@@ -31,6 +33,8 @@ def clear_hooks(event: str | None = None) -> None:
 
 
 def emit_session_finished(session_name: str) -> None:
+    if os.environ.get("ATOOLS_NOTIFY_DISABLE") == "1":
+        return
     payload = {"session": session_name}
     handlers = list(_HOOKS.get("session_finished") or ())
     if handlers:

@@ -43,7 +43,7 @@ def reconcile_inbound_topic(message: Dict[str, Any], chat_id: Any) -> Optional[s
     if not isinstance(thread_id, int) or thread_id <= 0:
         return None
 
-    from router.notify import (
+    from fleet.notify import (
         _append_topic_ledger,
         resolve_session_by_topic,
         upsert_topic_record,
@@ -73,7 +73,7 @@ def reconcile_inbound_topic(message: Dict[str, Any], chat_id: Any) -> Optional[s
 
 def reconcile_forum_topics(now: Optional[float] = None, state: Optional[dict] = None) -> Dict[str, List[str]]:
     """Sync Forum Topics to asessions: adopt/reopen live, close exited, purge expired."""
-    from router.notify import (
+    from fleet.notify import (
         bind_resumed_topic,
         clamp_stale_topic_timestamps,
         close_forum_topic,

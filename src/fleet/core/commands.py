@@ -256,7 +256,7 @@ def handle_swipe_reply(session_name: str, sha: str, text: str, message_id: Optio
             if composer_ready_for_steer(pane_txt) and _tg_hook("inject_steer_reply", inject_steer_reply)(session_name, text):
                 _arm_live_followup(sess_state, text)
                 try:
-                    from router.notify import react_to_message, send_chat_action
+                    from fleet.notify import react_to_message, send_chat_action
 
                     if message_id:
                         react_to_message(message_id, emoji="⚡")
@@ -266,7 +266,7 @@ def handle_swipe_reply(session_name: str, sha: str, text: str, message_id: Optio
                 return "steered"
             _tg_hook("_queue_followup", _queue_followup)(sess_state, text, session=session_name)
             try:
-                from router.notify import react_to_message, send_chat_action
+                from fleet.notify import react_to_message, send_chat_action
 
                 if message_id:
                     react_to_message(message_id, emoji="⚡")
@@ -277,7 +277,7 @@ def handle_swipe_reply(session_name: str, sha: str, text: str, message_id: Optio
         _arm_live_followup(sess_state, text)
         if _tg_hook("inject_live_reply", inject_live_reply)(session_name, text):
             try:
-                from router.notify import react_to_message, send_chat_action
+                from fleet.notify import react_to_message, send_chat_action
 
                 if message_id:
                     react_to_message(message_id, emoji="⚡")
@@ -299,7 +299,7 @@ def handle_swipe_reply(session_name: str, sha: str, text: str, message_id: Optio
     target = sha if (sha and sha != "-") else session_name
     full_id = ""
     try:
-        from router.notify import get_topic_record
+        from fleet.notify import get_topic_record
 
         rec = get_topic_record(session_name) or {}
         full_id = str(rec.get("full_id") or "").strip()
@@ -308,7 +308,7 @@ def handle_swipe_reply(session_name: str, sha: str, text: str, message_id: Optio
     resume_key = full_id or target
     if _tg_hook("spawn_resume_reply", spawn_resume_reply)(target, text, full_id=full_id or None):
         try:
-            from router.notify import bind_resumed_topic, react_to_message, reopen_forum_topic
+            from fleet.notify import bind_resumed_topic, react_to_message, reopen_forum_topic
 
             if message_id:
                 react_to_message(message_id, emoji="🔥")
@@ -340,7 +340,7 @@ def _send_telegram(
     extra: Optional[Dict[str, Any]] = None,
 ) -> bool:
     try:
-        from router.notify import send_telegram
+        from fleet.notify import send_telegram
 
         return bool(send_telegram(session_name, sha, text, extra=extra))
     except Exception:
@@ -426,7 +426,7 @@ def _format_session_age(seconds: float) -> str:
 
 
 def _sessions_all_text() -> str:
-    from router.notify import load_topics_registry, session_last_activity_ts
+    from fleet.notify import load_topics_registry, session_last_activity_ts
     from router.process import load_session_metadata
 
     now_ts = time.time()
@@ -520,7 +520,7 @@ def _sessions_all_text() -> str:
 def handle_approval_callback(session_name: str, action: str, message_id: Optional[int] = None) -> str:
     """Executes y, tab, or n on a live Cursor DecisionSurface from Telegram callback."""
     pane = _tg_hook("capture_pane", capture_pane)(session_name)
-    from router.notify import edit_telegram_reply_markup
+    from fleet.notify import edit_telegram_reply_markup
     if _followup_composer_visible(pane) or not _approval_overlay_live(pane):
         if message_id:
             edit_telegram_reply_markup(message_id, keyboard=[])
@@ -557,7 +557,7 @@ def handle_callback(data: str, message_id: Optional[int] = None) -> str:
         if len(parts) == 3:
             _, act, sess = parts
             if act == "yes" and sess:
-                from router.notify import edit_telegram_reply_markup
+                from fleet.notify import edit_telegram_reply_markup
                 tel = _tg_hook("_get_telemetry", _get_telemetry)(sess)
                 sha = str(tel.get("sha") or "-")
                 res = _tg_hook("handle_swipe_reply", handle_swipe_reply)(sess, sha, "Yes", message_id=message_id)
@@ -578,7 +578,7 @@ def handle_callback(data: str, message_id: Optional[int] = None) -> str:
         sha = (parts[1] if len(parts) > 1 else "-") or "-"
         if session:
             try:
-                from router.notify import get_or_create_forum_topic, upsert_topic_record
+                from fleet.notify import get_or_create_forum_topic, upsert_topic_record
 
                 upsert_topic_record(
                     session,
@@ -680,7 +680,6 @@ def handle_callback(data: str, message_id: Optional[int] = None) -> str:
         if session:
             try:
                 _tg_hook("kill_session", kill_session)(session)
-                from router.notify import close_forum_topic
                 # close_forum_topic permanently disabled
                 _tg_hook("_send_telegram", _send_telegram)(FLEET_SESSION_NAME, "-", f"🛑 Terminated session `{session}`.", extra={"mode": "system"})
             except Exception:
@@ -691,12 +690,12 @@ def handle_callback(data: str, message_id: Optional[int] = None) -> str:
         session = raw[5:].strip()
         if session:
             try:
-                from router.notify import set_topic_keep
+                from fleet.notify import set_topic_keep
 
                 set_topic_keep(session)
                 rec_keep = False
                 try:
-                    from router.notify import get_topic_record
+                    from fleet.notify import get_topic_record
 
                     rec_keep = bool((get_topic_record(session) or {}).get("keep"))
                 except Exception:
@@ -716,7 +715,7 @@ def handle_callback(data: str, message_id: Optional[int] = None) -> str:
         session = raw[9:].strip()
         if session:
             try:
-                from router.notify import delete_forum_topic
+                from fleet.notify import delete_forum_topic
 
                 delete_forum_topic(session)
                 _tg_hook("_send_telegram", _send_telegram)(
@@ -752,7 +751,7 @@ def handle_slash(
     arg = (args or "").strip()
 
     if cmd in ("clear", "cls"):
-        from router.notify import (
+        from fleet.notify import (
             clear_forum_topic_messages,
             delete_telegram_message,
             resolve_session_by_topic,
@@ -773,7 +772,7 @@ def handle_slash(
         return f"clear: {deleted}"
 
     if cmd in ("delete-all-topics", "delete_all_topics", "deletealltopics", "nuke_topics", "cleartopics"):
-        from router.notify import delete_all_forum_topics, delete_telegram_message
+        from fleet.notify import delete_all_forum_topics, delete_telegram_message
         if isinstance(message_id, int) and message_id > 0:
             try:
                 delete_telegram_message(int(message_id))
@@ -823,7 +822,7 @@ def handle_slash(
                 # Record user prompt in state & user_stamp so the initial prompt shows once at the top of the new topic
                 sess_state = _WATCH_STATE.setdefault(name, {})
                 sess_state["last_tg_user_prompt"] = arg
-                from router.notify import remember_user_prompt, send_chat_action
+                from fleet.notify import remember_user_prompt, send_chat_action
 
                 remember_user_prompt(name, arg)
                 _tg_hook("_send_telegram", _send_telegram)(
@@ -846,7 +845,7 @@ def handle_slash(
 
     if cmd == "topics":
         try:
-            from router.notify import load_topics_registry
+            from fleet.notify import load_topics_registry
 
             topics = (load_topics_registry().get("topics") or {})
         except Exception:
@@ -906,7 +905,6 @@ def handle_slash(
             return "usage: /kill <session>"
         try:
             code = _tg_hook("kill_session", kill_session)(session)
-            from router.notify import close_forum_topic
             # close_forum_topic permanently disabled
         except Exception as exc:
             return f"kill failed: {exc}"

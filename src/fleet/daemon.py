@@ -20,12 +20,50 @@ def _tg_hook(name: str, default):
     return default
 
 
+def _on_session_started(payload: dict) -> None:
+    from fleet.notify import announce_session_started
+
+    announce_session_started(
+        str(payload.get("session") or ""),
+        str(payload.get("prompt") or ""),
+        origin=str(payload.get("origin") or ""),
+        resumed_from=str(payload.get("resumed_from") or ""),
+    )
+
+
+def _on_user_turn(payload: dict) -> None:
+    from fleet.notify import mirror_user_turn_if_needed
+
+    mirror_user_turn_if_needed(
+        str(payload.get("session") or ""),
+        str(payload.get("text") or ""),
+        sha=str(payload.get("sha") or ""),
+        launch=bool(payload.get("launch")),
+    )
+
+
+def _on_session_finished(payload: dict) -> None:
+    from fleet.notify import notify_session_finished
+
+    notify_session_finished(str(payload.get("session") or ""))
+
+
+def register_fleet_hooks() -> None:
+    """Idempotently wire fleet notification handlers into router.hooks."""
+    from router.hooks import register_hook
+
+    register_hook("session_started", _on_session_started)
+    register_hook("user_turn", _on_user_turn)
+    register_hook("session_finished", _on_session_finished)
+
+
 def run_fleet(
     loop_sleep: float = 2.0,
     transports: Optional[List[Transport]] = None,
     max_ticks: Optional[int] = None,
 ) -> None:
     """Main fleet loop: poll all active transports, watch agent turns, reconcile topics."""
+    register_fleet_hooks()
     active_transports = list(transports) if transports is not None else default_transports()
     set_active_transports(active_transports)
     log = _tg_hook("_fleet_log", _fleet_log)
