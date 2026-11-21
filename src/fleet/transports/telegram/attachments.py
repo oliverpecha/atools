@@ -6,6 +6,7 @@ import json
 import mimetypes
 import os
 import re
+import stat
 import time
 import urllib.request
 from pathlib import Path
@@ -42,6 +43,33 @@ def session_cwd(session_name: str, *, meta_dir_fn: Callable[[], Path]) -> str:
     return os.getcwd()
 
 
+def _has_symlink_component(raw: Path, *, stop_at: Optional[Sequence[Path]] = None) -> bool:
+    """Return True if raw or any non-root ancestor (below approved root) is a symlink."""
+    if raw.is_symlink():
+        return True
+    root_prefixes: List[Path] = []
+    for r in stop_at or ():
+        try:
+            root_prefixes.append(Path(r).expanduser())
+        except Exception:
+            continue
+    cur = raw
+    while True:
+        if cur.is_symlink():
+            return True
+        if any(cur == rp for rp in root_prefixes):
+            break
+        parent = cur.parent
+        if parent == cur:
+            break
+        cur = parent
+    return False
+
+
+def _approved_roots_for_session(session_name: str, *, meta_dir_fn: Callable[[], Path]) -> Tuple[Path, ...]:
+    return (Path(session_cwd(session_name, meta_dir_fn=meta_dir_fn)), telegram_inbound_dir())
+
+
 def safe_attach_file(
     path: Path,
     *,
@@ -49,7 +77,9 @@ def safe_attach_file(
 ) -> Optional[Path]:
     try:
         raw = path.expanduser()
-        if raw.is_symlink():
+        if not raw.is_absolute():
+            raw = Path.cwd() / raw
+        if _has_symlink_component(raw, stop_at=allowed_roots):
             return None
         resolved = raw.resolve()
     except Exception:
@@ -72,32 +102,68 @@ def safe_attach_file(
         if not in_root:
             return None
     try:
-        size = resolved.stat().st_size
+        st = os.lstat(resolved)
     except Exception:
         return None
-    if size <= 0 or size > _MAX_TG_ATTACH_BYTES:
+    if not stat.S_ISREG(st.st_mode):
+        return None
+    if st.st_size <= 0 or st.st_size > _MAX_TG_ATTACH_BYTES:
         return None
     return resolved
 
 
+def _read_attach_bytes_safely(resolved: Path) -> Optional[bytes]:
+    """Open with O_NOFOLLOW and verify fstat regular-file + size to prevent TOCTOU swaps."""
+    flags = os.O_RDONLY | getattr(os, 'O_NOFOLLOW', 0)
+    fd = -1
+    try:
+        fd = os.open(str(resolved), flags)
+        st = os.fstat(fd)
+        if not stat.S_ISREG(st.st_mode):
+            return None
+        if st.st_size <= 0 or st.st_size > _MAX_TG_ATTACH_BYTES:
+            return None
+        with os.fdopen(fd, 'rb') as fh:
+            fd = -1
+            data = fh.read(_MAX_TG_ATTACH_BYTES + 1)
+        if not data or len(data) > _MAX_TG_ATTACH_BYTES:
+            return None
+        return data
+    except Exception:
+        return None
+    finally:
+        if fd >= 0:
+            try:
+                os.close(fd)
+            except Exception:
+                pass
+
+
 def consume_attach_sidecar(session_name: str, *, meta_dir_fn: Callable[[], Path]) -> List[Path]:
     path = tg_attach_path(session_name, meta_dir_fn=meta_dir_fn)
-    if not path.is_file():
+    if path.is_symlink() or not path.is_file():
         return []
     try:
-        raw = path.read_text(encoding="utf-8")
+        fd = os.open(str(path), os.O_RDONLY | getattr(os, 'O_NOFOLLOW', 0))
+        with os.fdopen(fd, 'r', encoding='utf-8') as fh:
+            raw = fh.read()
     except Exception:
         return []
     try:
         path.unlink()
     except Exception:
         pass
+    roots = _approved_roots_for_session(session_name, meta_dir_fn=meta_dir_fn)
+    base = roots[0]
     out: List[Path] = []
     for line in raw.splitlines():
         line = line.strip()
         if not line or line.startswith("#"):
             continue
-        found = safe_attach_file(Path(line))
+        cand = Path(line)
+        if not cand.is_absolute():
+            cand = base / cand
+        found = safe_attach_file(cand, allowed_roots=roots)
         if found:
             out.append(found)
     return out
@@ -201,6 +267,8 @@ def send_telegram_document(
     notify_fail_fn: Callable[[str], None],
     message_id_fn: Callable[[bytes], Optional[int]],
     remember_topic_message_fn: Callable[..., None],
+    meta_dir_fn: Optional[Callable[[], Path]] = None,
+    allowed_roots: Optional[Sequence[Path]] = None,
 ) -> bool:
     cfg = cfg_loader()
     token, chat_id = creds_fn(cfg)
@@ -220,12 +288,17 @@ def send_telegram_document(
         thread_id = get_or_create_topic_fn(session_name, cfg=cfg)
     if not skip_topic and not thread_id:
         return False
-    found = safe_attach_file(Path(path))
+    roots = allowed_roots
+    if roots is None:
+        if meta_dir_fn is not None:
+            roots = _approved_roots_for_session(session_name, meta_dir_fn=meta_dir_fn)
+        else:
+            roots = (Path.cwd(), telegram_inbound_dir())
+    found = safe_attach_file(Path(path), allowed_roots=roots)
     if not found:
         return False
-    try:
-        data = found.read_bytes()
-    except Exception:
+    data = _read_attach_bytes_safely(found)
+    if data is None:
         return False
     ctype = mimetypes.guess_type(found.name)[0] or "application/octet-stream"
     fields: Dict[str, str] = {"chat_id": str(chat_id)}

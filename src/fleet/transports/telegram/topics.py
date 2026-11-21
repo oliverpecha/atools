@@ -395,7 +395,7 @@ def delete_forum_topic(
         cfg = cfg_loader()
     token, chat_id = creds_fn(cfg)
     ok = False
-    confirmed_gone = not (token and chat_id)
+    confirmed_gone = False
     if token and chat_id:
         url = f"https://api.telegram.org/bot{token}/deleteForumTopic"
         payload = {"chat_id": chat_id, "message_thread_id": thread_id}

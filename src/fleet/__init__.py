@@ -173,11 +173,11 @@ from fleet.core.commands import (
     parse_session_sha_header,
     spawn_resume_reply,
 )
-from fleet.daemon import (
-    main,
-    register_fleet_hooks,
-    run_fleet,
-)
+def __getattr__(name: str):
+    if name in ("main", "register_fleet_hooks", "run_fleet"):
+        from fleet import daemon as _daemon
+        return getattr(_daemon, name)
+    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
 from fleet.transports.telegram import (
     _answer_callback_query,
     _configured_chat_id,

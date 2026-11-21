@@ -66,7 +66,7 @@ def _registry_lock_path(*, meta_dir_fn: Callable[[], Path]) -> Path:
     return topics_registry_path(meta_dir_fn=meta_dir_fn).with_suffix(".json.lock")
 
 
-def save_topics_registry(data: Dict[str, Any], *, meta_dir_fn: Callable[[], Path]) -> None:
+def _save_topics_registry_unlocked(data: Dict[str, Any], *, meta_dir_fn: Callable[[], Path]) -> None:
     path = topics_registry_path(meta_dir_fn=meta_dir_fn)
     payload = data if isinstance(data, dict) else {"topics": {}}
     if not isinstance(payload.get("topics"), dict):
@@ -78,6 +78,25 @@ def save_topics_registry(data: Dict[str, Any], *, meta_dir_fn: Callable[[], Path
         tmp.replace(path)
     except Exception:
         pass
+
+
+def save_topics_registry(data: Dict[str, Any], *, meta_dir_fn: Callable[[], Path]) -> None:
+    lock_path = _registry_lock_path(meta_dir_fn=meta_dir_fn)
+    lock_fh = None
+    try:
+        lock_path.parent.mkdir(parents=True, exist_ok=True)
+        lock_fh = lock_path.open("w", encoding="utf-8")
+        fcntl.flock(lock_fh.fileno(), fcntl.LOCK_EX)
+        _save_topics_registry_unlocked(data, meta_dir_fn=meta_dir_fn)
+    except Exception:
+        pass
+    finally:
+        if lock_fh is not None:
+            try:
+                fcntl.flock(lock_fh.fileno(), fcntl.LOCK_UN)
+                lock_fh.close()
+            except Exception:
+                pass
 
 
 def get_topic_record(
@@ -125,7 +144,7 @@ def upsert_topic_record(
         rec.update(fields)
         rec["session"] = session_name
         topics[session_name] = rec
-        save_topics_registry(data, meta_dir_fn=meta_dir_fn)
+        _save_topics_registry_unlocked(data, meta_dir_fn=meta_dir_fn)
         return dict(rec)
     finally:
         if lock_fh is not None:
@@ -414,7 +433,7 @@ def clear_forum_topic_messages(
     meta_dir_fn: Callable[[], Path],
     cfg_loader: Callable[[], Dict[str, Any]],
     dedicated_topic_id_fn: Callable[[str], Optional[int]],
-    delete_messages_fn: Callable[..., int],
+    delete_messages_fn: Callable[..., Any],
     load_ephemeral_fn: Callable[[], List[Dict[str, Any]]],
     save_ephemeral_fn: Callable[[List[Dict[str, Any]]], None],
 ) -> int:
@@ -459,8 +478,13 @@ def clear_forum_topic_messages(
             if mid not in skip_owned and mid not in seen:
                 seen.add(mid)
                 wipe.append(mid)
-        deleted = delete_messages_fn(wipe, cfg=cfg)
-        confirmed_wiped = set(wipe) if (wipe and deleted >= len(wipe)) else set()
+        res = delete_messages_fn(wipe, cfg=cfg)
+        if isinstance(res, (list, set, tuple)):
+            confirmed_wiped = {int(x) for x in res if int(x) in seen}
+            deleted = len(confirmed_wiped)
+        else:
+            deleted = int(res or 0)
+            confirmed_wiped = set(wipe) if (wipe and deleted >= len(wipe)) else set()
         if confirmed_wiped:
             remaining = [
                 row
@@ -486,8 +510,14 @@ def clear_forum_topic_messages(
             recs.append({"id": mid, "thread": skip})
             have.add(mid)
     wipe = [row["id"] for row in recs if row["id"] != skip]
-    deleted = delete_messages_fn(wipe, cfg=cfg)
-    wiped = set(wipe) if deleted >= len(wipe) else set()
+    res = delete_messages_fn(wipe, cfg=cfg)
+    wipe_set = set(wipe)
+    if isinstance(res, (list, set, tuple)):
+        wiped = {int(x) for x in res if int(x) in wipe_set}
+        deleted = len(wiped)
+    else:
+        deleted = int(res or 0)
+        wiped = wipe_set if (wipe and deleted >= len(wipe)) else set()
     remaining = [row for row in recs if row["id"] not in wiped]
     save_topic_message_records(session_name, remaining, meta_dir_fn=meta_dir_fn)
     return deleted

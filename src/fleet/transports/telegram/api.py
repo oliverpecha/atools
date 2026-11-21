@@ -126,8 +126,56 @@ def delete_telegram_message(
             timeout=5.0,
         )
         return True
-    except Exception:
+    except Exception as exc:
+        err_s = str(exc).lower()
+        if "message to delete not found" in err_s or "message_id_invalid" in err_s:
+            return True
         return False
+
+
+def delete_telegram_messages_ids(
+    message_ids: List[int],
+    cfg: Optional[Dict[str, Any]] = None,
+    *,
+    cfg_loader: Callable[[], Dict[str, Any]],
+    creds_fn: Callable[[Dict[str, Any]], Tuple[str, str]],
+    post_fn: Callable[..., bytes],
+    delete_single_fn: Callable[..., bool],
+) -> List[int]:
+    """Batch-delete Telegram messages; returns list of confirmed-deleted message IDs."""
+    cleaned: List[int] = []
+    seen: Set[int] = set()
+    for item in message_ids or []:
+        try:
+            mid = int(item)
+        except (TypeError, ValueError):
+            continue
+        if mid > 0 and mid not in seen:
+            seen.add(mid)
+            cleaned.append(mid)
+    if not cleaned:
+        return []
+    if cfg is None:
+        cfg = cfg_loader()
+    token, chat_id = creds_fn(cfg)
+    if not token or not chat_id:
+        return []
+    confirmed: List[int] = []
+    headers = {"Content-Type": "application/json; charset=utf-8"}
+    for i in range(0, len(cleaned), 100):
+        chunk = cleaned[i : i + 100]
+        url = f"https://api.telegram.org/bot{token}/deleteMessages"
+        payload = {"chat_id": chat_id, "message_ids": chunk}
+        try:
+            post_fn(url, json.dumps(payload).encode("utf-8"), headers, timeout=8.0)
+            confirmed.extend(chunk)
+            continue
+        except Exception:
+            pass
+        for mid in chunk:
+            if delete_single_fn(mid, cfg=cfg):
+                confirmed.append(mid)
+    return confirmed
 
 
 def delete_telegram_messages(

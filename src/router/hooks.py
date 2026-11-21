@@ -1,7 +1,8 @@
 """Lightweight lifecycle hook dispatcher for router.process.
 
-Keeps router/process.py free of direct router.notify or fleet imports while
-preserving default notification behavior for standalone CLI invocations.
+Keeps router/process.py completely free of fleet or notification imports.
+When no listener is registered, emissions are pure no-ops. Composition roots
+(such as router.cli or fleet.daemon) may optionally register fleet handlers.
 """
 
 from __future__ import annotations
@@ -32,23 +33,18 @@ def clear_hooks(event: str | None = None) -> None:
         _HOOKS[event].clear()
 
 
-def emit_session_finished(session_name: str) -> None:
+def _dispatch(event: str, payload: Dict[str, Any]) -> None:
     if os.environ.get("ATOOLS_NOTIFY_DISABLE") == "1":
         return
-    payload = {"session": session_name}
-    handlers = list(_HOOKS.get("session_finished") or ())
-    if handlers:
-        for fn in handlers:
-            try:
-                fn(payload)
-            except Exception:
-                pass
-        return
-    try:
-        from router.notify import notify_session_finished
-        notify_session_finished(session_name)
-    except Exception:
-        pass
+    for fn in list(_HOOKS.get(event) or ()):
+        try:
+            fn(payload)
+        except Exception:
+            pass
+
+
+def emit_session_finished(session_name: str) -> None:
+    _dispatch("session_finished", {"session": session_name})
 
 
 def emit_session_started(
@@ -58,32 +54,15 @@ def emit_session_started(
     origin: str = "",
     resumed_from: str = "",
 ) -> None:
-    if os.environ.get("ATOOLS_NOTIFY_DISABLE") == "1":
-        return
-    payload = {
-        "session": session_name,
-        "prompt": prompt,
-        "origin": origin,
-        "resumed_from": resumed_from,
-    }
-    handlers = list(_HOOKS.get("session_started") or ())
-    if handlers:
-        for fn in handlers:
-            try:
-                fn(payload)
-            except Exception:
-                pass
-        return
-    try:
-        from router.notify import announce_session_started
-        announce_session_started(
-            session_name,
-            prompt,
-            origin=origin,
-            resumed_from=resumed_from,
-        )
-    except Exception:
-        pass
+    _dispatch(
+        "session_started",
+        {
+            "session": session_name,
+            "prompt": prompt,
+            "origin": origin,
+            "resumed_from": resumed_from,
+        },
+    )
 
 
 def emit_user_turn(
@@ -93,29 +72,12 @@ def emit_user_turn(
     sha: str = "",
     launch: bool = False,
 ) -> None:
-    if os.environ.get("ATOOLS_NOTIFY_DISABLE") == "1":
-        return
-    payload = {
-        "session": session_name,
-        "text": text,
-        "sha": sha,
-        "launch": launch,
-    }
-    handlers = list(_HOOKS.get("user_turn") or ())
-    if handlers:
-        for fn in handlers:
-            try:
-                fn(payload)
-            except Exception:
-                pass
-        return
-    try:
-        from router.notify import mirror_user_turn_if_needed
-        mirror_user_turn_if_needed(
-            session_name,
-            text,
-            sha=sha,
-            launch=launch,
-        )
-    except Exception:
-        pass
+    _dispatch(
+        "user_turn",
+        {
+            "session": session_name,
+            "text": text,
+            "sha": sha,
+            "launch": launch,
+        },
+    )

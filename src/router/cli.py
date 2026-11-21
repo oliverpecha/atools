@@ -145,6 +145,7 @@ def main() -> None:
             if not session:
                 print("Usage: arouter attach <session> [--stream] [--tmux]", file=sys.stderr)
                 sys.exit(1)
+            _wire_optional_fleet_hooks()
             sys.exit(
                 attach_session(
                     session,
@@ -205,8 +206,20 @@ def main() -> None:
     display_interactive_menu()
 
 
+def _wire_optional_fleet_hooks() -> None:
+    """Register fleet notification hooks in the CLI process when notifications are enabled."""
+    if os.environ.get("ATOOLS_NOTIFY_DISABLE") == "1":
+        return
+    try:
+        from fleet.daemon import register_fleet_hooks
+        register_fleet_hooks()
+    except Exception:
+        pass
+
+
 def _cmd_resume(args: list) -> int:
     """arouter resume <id|label> [--detach] [--timeout dur] [--engine engine]"""
+    _wire_optional_fleet_hooks()
     from core.duration import parse_duration
     from router.process import RESUME_WATCHDOG_DEFAULT
 

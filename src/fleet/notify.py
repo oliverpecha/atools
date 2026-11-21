@@ -688,7 +688,14 @@ def clear_forum_topic_messages(
         meta_dir_fn=_session_meta_dir,
         cfg_loader=_load_notify_cfg,
         dedicated_topic_id_fn=dedicated_topic_id,
-        delete_messages_fn=delete_telegram_messages,
+        delete_messages_fn=lambda ids, cfg=None: _tg_api.delete_telegram_messages_ids(
+            ids,
+            cfg=cfg,
+            cfg_loader=_load_notify_cfg,
+            creds_fn=_telegram_creds,
+            post_fn=_post,
+            delete_single_fn=delete_telegram_message,
+        ),
         load_ephemeral_fn=_load_ephemeral_messages,
         save_ephemeral_fn=_save_ephemeral_messages,
     )
@@ -739,6 +746,7 @@ def send_telegram_document(
         notify_fail_fn=_notify_fail,
         message_id_fn=_telegram_message_id,
         remember_topic_message_fn=remember_topic_message,
+        meta_dir_fn=_session_meta_dir,
     )
 
 

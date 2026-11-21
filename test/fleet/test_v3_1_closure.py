@@ -1,0 +1,255 @@
+"""v3.1 closure regression tests covering F-01 through F-07."""
+
+from __future__ import annotations
+
+import multiprocessing
+import os
+import pathlib
+import subprocess
+import sys
+
+from fleet.transports.telegram import api, attachments, topic_store, topics
+
+ROOT = pathlib.Path(__file__).resolve().parents[2]
+SRC = ROOT / "src"
+
+
+def _run_py(code: str, extra_env: dict | None = None) -> subprocess.CompletedProcess:
+    env = os.environ.copy()
+    env["PYTHONPATH"] = str(SRC)
+    if extra_env:
+        env.update(extra_env)
+    return subprocess.run(
+        [sys.executable, "-c", code],
+        capture_output=True,
+        text=True,
+        env=env,
+        check=False,
+    )
+
+
+# F-01: Standalone router emits all lifecycle events with 0 fleet modules loaded
+def test_f01_standalone_router_hooks_emit_without_loading_fleet():
+    res = _run_py(
+        "import sys; "
+        "import router.process, router.hooks; "
+        "router.hooks.clear_hooks(); "
+        "router.hooks.emit_session_started('s1', 'hello', origin='vps'); "
+        "router.hooks.emit_user_turn('s1', 'follow', sha='abc'); "
+        "router.hooks.emit_session_finished('s1'); "
+        "loaded = [m for m in sys.modules if m == 'fleet' or m.startswith('fleet.') or m == 'router.notify']; "
+        "assert not loaded, f'unexpectedly loaded: {loaded}'",
+        extra_env={"ATOOLS_NOTIFY_DISABLE": "0"},
+    )
+    assert res.returncode == 0, res.stderr
+
+
+# F-02: Missing Telegram credentials must NOT purge local topic file or registry
+def test_f02_delete_forum_topic_missing_creds_preserves_local_state(tmp_path):
+    tfile = tmp_path / "sess-nocreds.tg_topic"
+    tfile.write_text("4242\n", encoding="utf-8")
+    upserts = []
+
+    res = topics.delete_forum_topic(
+        "sess-nocreds",
+        cfg={},
+        dedicated_topic_id_fn=lambda _s: 4242,
+        get_record_fn=lambda _s: {"thread_id": 4242, "state": "working"},
+        load_unclosed_fn=lambda: {},
+        cfg_loader=lambda: {},
+        creds_fn=lambda _c: ("", ""),
+        post_fn=lambda *_a, **_k: (_ for _ in ()).throw(AssertionError("post must not be called")),
+        append_ledger_fn=lambda *_a, **_k: None,
+        aliases_for_thread_fn=lambda _tid: ["sess-nocreds"],
+        topic_path_fn=lambda _s: tfile,
+        upsert_record_fn=lambda *a, **k: upserts.append((a, k)) or {},
+    )
+    assert res is False
+    assert tfile.is_file()
+    assert upserts == []
+
+
+# F-03: Sidecar traversal, outside root, symlinked parent, symlinked sidecar, and direct send_telegram_document
+def test_f03_sidecar_and_direct_send_enforce_approved_roots(tmp_path, monkeypatch):
+    workspace = tmp_path / "workspace"
+    outside = tmp_path / "outside"
+    inbox = tmp_path / "inbox"
+    meta_dir = tmp_path / "meta"
+    for d in (workspace, outside, inbox, meta_dir):
+        d.mkdir()
+    monkeypatch.setenv("ATOOLS_TG_INBOX", str(inbox))
+    (meta_dir / "s1.json").write_text(f'{{"cwd": "{workspace}"}}\n', encoding="utf-8")
+
+    good = workspace / "ok.txt"
+    good.write_text("good", encoding="utf-8")
+    secret = outside / "id_ed25519"
+    secret.write_text("private-key", encoding="utf-8")
+
+    # Symlinked parent directory inside workspace pointing outside
+    sym_dir = workspace / "escape_dir"
+    sym_dir.symlink_to(outside)
+
+    sidecar = meta_dir / "s1.tg_attach"
+    sidecar.write_text(
+        f"{good}\n"
+        f"{secret}\n"
+        f"../outside/id_ed25519\n"
+        f"{sym_dir / 'id_ed25519'}\n",
+        encoding="utf-8",
+    )
+    found = attachments.consume_attach_sidecar("s1", meta_dir_fn=lambda: meta_dir)
+    assert found == [good.resolve()]
+
+    # Symlinked .tg_attach file itself is rejected
+    real_sc = workspace / "real_sc.txt"
+    real_sc.write_text(f"{good}\n", encoding="utf-8")
+    sidecar.symlink_to(real_sc)
+    assert attachments.consume_attach_sidecar("s1", meta_dir_fn=lambda: meta_dir) == []
+
+    # Direct send_telegram_document with external file is blocked
+    posted = []
+    ok = attachments.send_telegram_document(
+        "s1",
+        secret,
+        cfg_loader=lambda: {"telegram": {"bot_token": "t", "chat_id": "1"}},
+        creds_fn=lambda _c: ("t", "1"),
+        transmit_allowed_fn=lambda _s: True,
+        get_or_create_topic_fn=lambda _s, cfg=None: 10,
+        post_fn=lambda *a, **k: posted.append(a) or b'{"ok":true,"result":{"message_id":1}}',
+        notify_fail_fn=lambda _m: None,
+        message_id_fn=lambda _r: 1,
+        remember_topic_message_fn=lambda *_a, **_k: None,
+        meta_dir_fn=lambda: meta_dir,
+    )
+    assert ok is False
+    assert posted == []
+
+
+def test_f03_read_attach_bytes_safely_rejects_symlink_swap(tmp_path):
+    target = tmp_path / "secret.txt"
+    target.write_text("secret", encoding="utf-8")
+    link = tmp_path / "swapped.txt"
+    link.symlink_to(target)
+    assert attachments._read_attach_bytes_safely(link) is None
+
+
+# F-05: Two-pass partial deletion converges per message ID
+def test_f05_partial_delete_converges_across_two_passes(tmp_path):
+    meta_fn = lambda: tmp_path
+    topic_store.save_topic_message_records(
+        "arouter-fleet",
+        [{"id": 10, "thread": 0}, {"id": 20, "thread": 0}],
+        meta_dir_fn=meta_fn,
+    )
+    eph = [{"id": 10, "kind": "panel"}, {"id": 20, "kind": "panel"}]
+
+    # Pass 1: batch fails, single delete succeeds for 10, fails transiently for 20
+    def post_pass1(url, body, headers, timeout=8.0):
+        if "deleteMessages" in url:
+            raise RuntimeError("batch failed")
+        if b'"message_id": 10' in body:
+            return b'{"ok":true}'
+        raise RuntimeError("transient 502")
+
+    d1 = topic_store.clear_forum_topic_messages(
+        "arouter-fleet",
+        cfg={"telegram": {"bot_token": "t", "chat_id": "1"}},
+        meta_dir_fn=meta_fn,
+        cfg_loader=lambda: {"telegram": {"bot_token": "t", "chat_id": "1"}},
+        dedicated_topic_id_fn=lambda _s: None,
+        delete_messages_fn=lambda ids, cfg=None: api.delete_telegram_messages_ids(
+            ids,
+            cfg=cfg,
+            cfg_loader=lambda: {"telegram": {"bot_token": "t", "chat_id": "1"}},
+            creds_fn=lambda _c: ("t", "1"),
+            post_fn=post_pass1,
+            delete_single_fn=lambda mid, cfg=None: api.delete_telegram_message(
+                mid,
+                cfg=cfg,
+                cfg_loader=lambda: {"telegram": {"bot_token": "t", "chat_id": "1"}},
+                creds_fn=lambda _c: ("t", "1"),
+                post_fn=post_pass1,
+            ),
+        ),
+        load_ephemeral_fn=lambda: list(eph),
+        save_ephemeral_fn=lambda rows: (eph.clear(), eph.extend(rows)),
+    )
+    assert d1 == 1
+    assert topic_store.load_topic_message_ids("arouter-fleet", meta_dir_fn=meta_fn) == [20]
+    assert [r["id"] for r in eph] == [20]
+
+    # Pass 2: 20 now succeeds -> converges to empty
+    def post_pass2(url, body, headers, timeout=8.0):
+        return b'{"ok":true}'
+
+    d2 = topic_store.clear_forum_topic_messages(
+        "arouter-fleet",
+        cfg={"telegram": {"bot_token": "t", "chat_id": "1"}},
+        meta_dir_fn=meta_fn,
+        cfg_loader=lambda: {"telegram": {"bot_token": "t", "chat_id": "1"}},
+        dedicated_topic_id_fn=lambda _s: None,
+        delete_messages_fn=lambda ids, cfg=None: api.delete_telegram_messages_ids(
+            ids,
+            cfg=cfg,
+            cfg_loader=lambda: {"telegram": {"bot_token": "t", "chat_id": "1"}},
+            creds_fn=lambda _c: ("t", "1"),
+            post_fn=post_pass2,
+            delete_single_fn=lambda mid, cfg=None: True,
+        ),
+        load_ephemeral_fn=lambda: list(eph),
+        save_ephemeral_fn=lambda rows: (eph.clear(), eph.extend(rows)),
+    )
+    assert d2 == 1
+    assert topic_store.load_topic_message_ids("arouter-fleet", meta_dir_fn=meta_fn) == []
+    assert eph == []
+
+
+# F-06: Multiprocess concurrent registry writes preserve all records
+def _worker_upsert(meta_dir_str: str, worker_id: int) -> None:
+    meta_p = pathlib.Path(meta_dir_str)
+    for j in range(10):
+        topic_store.upsert_topic_record(
+            f"sess-w{worker_id}-{j}",
+            meta_dir_fn=lambda: meta_p,
+            thread_id=worker_id * 100 + j,
+            state="working",
+        )
+
+
+def test_f06_multiprocess_registry_writes_preserve_all_records(tmp_path):
+    ctx = multiprocessing.get_context("spawn")
+    procs = [ctx.Process(target=_worker_upsert, args=(str(tmp_path), w)) for w in range(4)]
+    for p in procs:
+        p.start()
+    for p in procs:
+        p.join(timeout=30)
+        assert p.exitcode == 0
+
+    reg = topic_store.load_topics_registry(meta_dir_fn=lambda: tmp_path)
+    topics_map = reg.get("topics") or {}
+    assert len(topics_map) == 40
+    for w in range(4):
+        for j in range(10):
+            assert f"sess-w{w}-{j}" in topics_map
+
+
+# F-07: Clean module execution of `python3 -m fleet` produces zero runpy RuntimeWarning
+def test_f07_module_launch_has_no_runpy_warning():
+    env = os.environ.copy()
+    env["PYTHONPATH"] = str(SRC)
+    res = subprocess.run(
+        [
+            sys.executable,
+            "-W",
+            "error::RuntimeWarning",
+            "-c",
+            "import runpy, fleet.daemon; "
+            "fleet.daemon.main = lambda: None; "
+            "runpy.run_module('fleet', run_name='__main__')",
+        ],
+        capture_output=True,
+        text=True,
+        env=env,
+        check=False,
+    )
+    assert res.returncode == 0, res.stderr
