@@ -1895,153 +1895,30 @@ def clear_forum_topic_messages(
     return deleted
 
 
+from router.fleet.transports.telegram import attachments as _tg_attach
+from router.fleet.transports.telegram import ephemeral as _tg_ephem
+
+_safe_attach_file = _tg_attach.safe_attach_file
+extract_attachment_paths = _tg_attach.extract_attachment_paths
+_encode_multipart = _tg_attach.encode_multipart
+_get_bytes = _tg_attach.get_bytes
+telegram_inbound_dir = _tg_attach.telegram_inbound_dir
+
+
 def _tg_attach_path(session_name: str) -> Path:
-    return _session_meta_dir() / f"{session_name}.tg_attach"
+    return _tg_attach.tg_attach_path(session_name, meta_dir_fn=_session_meta_dir)
 
 
 def _session_cwd(session_name: str) -> str:
-    try:
-        from router.process import load_session_metadata
-        cmeta = load_session_metadata(session_name) or {}
-        ccwd = str(cmeta.get("cwd") or "").strip()
-        if ccwd and os.path.isdir(ccwd):
-            return ccwd
-    except Exception:
-        pass
-    meta = _session_meta_dir() / f"{session_name}.json"
-    try:
-        data = json.loads(meta.read_text(encoding="utf-8"))
-        cwd = str((data or {}).get("cwd") or "").strip()
-        if cwd and os.path.isdir(cwd):
-            return cwd
-    except Exception:
-        pass
-    return os.getcwd()
-
-
-def _safe_attach_file(path: Path) -> Optional[Path]:
-    try:
-        resolved = path.expanduser().resolve()
-    except Exception:
-        return None
-    if not resolved.is_file() or resolved.is_symlink():
-        try:
-            if not resolved.is_file():
-                return None
-        except Exception:
-            return None
-    parts = {p.lower() for p in resolved.parts}
-    if parts & {"proc", "sys", "dev"}:
-        return None
-    try:
-        size = resolved.stat().st_size
-    except Exception:
-        return None
-    if size <= 0 or size > _MAX_TG_ATTACH_BYTES:
-        return None
-    return resolved
+    return _tg_attach.session_cwd(session_name, meta_dir_fn=_session_meta_dir)
 
 
 def _consume_attach_sidecar(session_name: str) -> List[Path]:
-    path = _tg_attach_path(session_name)
-    if not path.is_file():
-        return []
-    try:
-        raw = path.read_text(encoding="utf-8")
-    except Exception:
-        return []
-    try:
-        path.unlink()
-    except Exception:
-        pass
-    out: List[Path] = []
-    for line in raw.splitlines():
-        line = line.strip()
-        if not line or line.startswith("#"):
-            continue
-        found = _safe_attach_file(Path(line))
-        if found:
-            out.append(found)
-    return out
-
-
-def extract_attachment_paths(text: str, cwd: Optional[str] = None) -> List[Path]:
-    """Local files mentioned in assistant text (markdown, backticks, absolute paths)."""
-    blob = str(text or "")
-    if not blob.strip():
-        return []
-    base = Path(cwd) if cwd and os.path.isdir(cwd) else Path.cwd()
-    candidates: List[str] = []
-    for match in _MD_LINK_RE.finditer(blob):
-        candidates.append(match.group(1).strip())
-    for match in _BACKTICK_RE.finditer(blob):
-        candidates.append(match.group(1).strip())
-    for match in _ABS_PATH_RE.finditer(blob):
-        candidates.append(match.group(1).strip())
-    out: List[Path] = []
-    seen: Set[str] = set()
-    for raw in candidates:
-        token = raw.split()[0] if raw else ""
-        if not token or "://" in token or token.startswith("mailto:"):
-            continue
-        token = token.strip(".,);]\"'")
-        path = Path(token)
-        if not path.is_absolute():
-            path = base / token
-        found = _safe_attach_file(path)
-        if not found:
-            continue
-        key = str(found)
-        if key in seen:
-            continue
-        seen.add(key)
-        out.append(found)
-        if len(out) >= _MAX_TG_ATTACH_COUNT:
-            break
-    return out
+    return _tg_attach.consume_attach_sidecar(session_name, meta_dir_fn=_session_meta_dir)
 
 
 def collect_turn_attachments(session_name: str, text: str) -> List[Path]:
-    files = _consume_attach_sidecar(session_name)
-    seen = {str(p) for p in files}
-    for path in extract_attachment_paths(text, cwd=_session_cwd(session_name)):
-        key = str(path)
-        if key in seen:
-            continue
-        seen.add(key)
-        files.append(path)
-        if len(files) >= _MAX_TG_ATTACH_COUNT:
-            break
-    return files[:_MAX_TG_ATTACH_COUNT]
-
-
-def _encode_multipart(
-    fields: Dict[str, str],
-    filename: str,
-    data: bytes,
-    content_type: str,
-    field: str = "document",
-) -> Tuple[bytes, str]:
-    boundary = f"----atools{os.urandom(8).hex()}"
-    chunks: List[bytes] = []
-    for name, value in fields.items():
-        chunks.append(f"--{boundary}\r\n".encode("utf-8"))
-        chunks.append(
-            f'Content-Disposition: form-data; name="{name}"\r\n\r\n'.encode("utf-8")
-        )
-        chunks.append(str(value).encode("utf-8") + b"\r\n")
-    safe_name = filename.replace('"', "_").replace("\r", "_").replace("\n", "_")
-    chunks.append(f"--{boundary}\r\n".encode("utf-8"))
-    chunks.append(
-        (
-            f'Content-Disposition: form-data; name="{field}"; filename="{safe_name}"\r\n'
-            f"Content-Type: {content_type}\r\n\r\n"
-        ).encode("utf-8")
-    )
-    chunks.append(data)
-    chunks.append(b"\r\n")
-    chunks.append(f"--{boundary}--\r\n".encode("utf-8"))
-    return b"".join(chunks), f"multipart/form-data; boundary={boundary}"
+    return _tg_attach.collect_turn_attachments(session_name, text, meta_dir_fn=_session_meta_dir)
 
 
 def send_telegram_document(
@@ -2050,49 +1927,20 @@ def send_telegram_document(
     caption: str = "",
     extra: Optional[Dict[str, Any]] = None,
 ) -> bool:
-    cfg = _load_notify_cfg()
-    token, chat_id = _telegram_creds(cfg)
-    if not token or not chat_id:
-        return False
-    extra = extra or {}
-    mode = str(extra.get("mode") or "turn")
-    skip_topic = mode in ("system", "ps") or session_name in (
-        "arouter-fleet",
-        "notify-test",
-        "fleet",
+    return _tg_attach.send_telegram_document(
+        session_name,
+        path,
+        caption=caption,
+        extra=extra,
+        cfg_loader=_load_notify_cfg,
+        creds_fn=_telegram_creds,
+        transmit_allowed_fn=telegram_transmit_allowed,
+        get_or_create_topic_fn=get_or_create_forum_topic,
+        post_fn=_post,
+        notify_fail_fn=_notify_fail,
+        message_id_fn=_telegram_message_id,
+        remember_topic_message_fn=remember_topic_message,
     )
-    if not skip_topic and not telegram_transmit_allowed(session_name):
-        return False
-    thread_id = extra.get("message_thread_id")
-    if thread_id is None and not skip_topic:
-        thread_id = get_or_create_forum_topic(session_name, cfg=cfg)
-    if not skip_topic and not thread_id:
-        return False
-    found = _safe_attach_file(Path(path))
-    if not found:
-        return False
-    try:
-        data = found.read_bytes()
-    except Exception:
-        return False
-    ctype = mimetypes.guess_type(found.name)[0] or "application/octet-stream"
-    fields: Dict[str, str] = {"chat_id": str(chat_id)}
-    if thread_id:
-        fields["message_thread_id"] = str(int(thread_id))
-    cap = str(caption or found)[:1024]
-    if cap:
-        fields["caption"] = cap
-    body, content_type = _encode_multipart(fields, found.name, data, ctype)
-    url = f"https://api.telegram.org/bot{token}/sendDocument"
-    try:
-        raw = _post(url, body, {"Content-Type": content_type}, timeout=60.0)
-    except Exception as exc:
-        _notify_fail(f"sendDocument failed session={session_name} err={exc}")
-        return False
-    mid = _telegram_message_id(raw)
-    if mid:
-        remember_topic_message(session_name, mid, thread_id=thread_id)
-    return True
 
 
 def send_telegram_documents(
@@ -2101,20 +1949,13 @@ def send_telegram_documents(
     paths: List[Path],
     extra: Optional[Dict[str, Any]] = None,
 ) -> int:
-    sent = 0
-    extra = extra or {}
-    for path in paths:
-        resolved = _safe_attach_file(Path(path)) or Path(path)
-        cap = str(resolved)
-        if send_telegram_document(session_name, path, caption=cap, extra=extra):
-            sent += 1
-    return sent
-
-
-def _get_bytes(url: str, timeout: float = 20.0) -> bytes:
-    req = urllib.request.Request(url, method="GET")
-    with urllib.request.urlopen(req, timeout=timeout) as resp:
-        return resp.read()
+    return _tg_attach.send_telegram_documents(
+        session_name,
+        sha,
+        paths,
+        extra=extra,
+        send_document_fn=send_telegram_document,
+    )
 
 
 def save_inbound_telegram_file(
@@ -2123,125 +1964,37 @@ def save_inbound_telegram_file(
     session_name: str,
     cfg: Optional[Dict[str, Any]] = None,
 ) -> Optional[Path]:
-    """Download a Telegram file into the session inbox; return local path."""
-    file_id = str(file_id or "").strip()
-    if not file_id:
-        return None
-    if cfg is None:
-        cfg = _load_notify_cfg()
-    token, _chat = _telegram_creds(cfg)
-    if not token:
-        return None
-    url = f"https://api.telegram.org/bot{token}/getFile"
-    headers = {"Content-Type": "application/json; charset=utf-8"}
-    try:
-        raw = _post(url, json.dumps({"file_id": file_id}).encode("utf-8"), headers, timeout=12.0)
-        data = json.loads(raw.decode("utf-8", errors="replace"))
-        file_path = str(((data.get("result") or {}).get("file_path") or "")).strip()
-    except Exception:
-        return None
-    if not file_path:
-        return None
-    safe = os.path.basename(dest_name or file_path) or "attachment"
-    safe = re.sub(r"[^A-Za-z0-9._-]+", "_", safe)[:120]
-    folder = telegram_inbound_dir()
-    try:
-        folder.mkdir(parents=True, exist_ok=True)
-        dest = folder / safe
-        if dest.exists():
-            stem, suffix = dest.stem, dest.suffix
-            dest = folder / f"{stem}_{session_name or 'general'}_{int(time.time())}{suffix}"
-        blob = _get_bytes(f"https://api.telegram.org/file/bot{token}/{file_path}")
-        dest.write_bytes(blob)
-        return dest.resolve()
-    except Exception:
-        return None
-
-
-def telegram_inbound_dir() -> Path:
-    env = (os.environ.get("ATOOLS_TG_INBOX") or "").strip()
-    if env:
-        return Path(env)
-    return Path("/home/syncer/Sync/fleet")
+    return _tg_attach.save_inbound_telegram_file(
+        file_id,
+        dest_name,
+        session_name,
+        cfg=cfg,
+        cfg_loader=_load_notify_cfg,
+        creds_fn=_telegram_creds,
+        post_fn=_post,
+        get_bytes_fn=_get_bytes,
+        inbound_dir_fn=telegram_inbound_dir,
+    )
 
 
 def ingest_telegram_media(message: Dict[str, Any], session_name: str) -> str:
-    """Persist inbound Telegram files and return text to inject, or empty."""
-    if not isinstance(message, dict):
-        return ""
-    session = session_name or "arouter-fleet"
-    items: List[Tuple[str, str]] = []
-    doc = message.get("document")
-    if isinstance(doc, dict) and doc.get("file_id"):
-        items.append((str(doc.get("file_id")), str(doc.get("file_name") or "document")))
-    photos = message.get("photo")
-    if isinstance(photos, list) and photos:
-        best = photos[-1] if isinstance(photos[-1], dict) else {}
-        if best.get("file_id"):
-            items.append((str(best.get("file_id")), "photo.jpg"))
-    for key, default in (
-        ("video", "video.mp4"),
-        ("audio", "audio"),
-        ("voice", "voice.ogg"),
-        ("animation", "animation.gif"),
-    ):
-        blob = message.get(key)
-        if isinstance(blob, dict) and blob.get("file_id"):
-            items.append((str(blob.get("file_id")), str(blob.get("file_name") or default)))
-    if not items:
-        return ""
-    lines: List[str] = []
-    for file_id, name in items[:_MAX_TG_ATTACH_COUNT]:
-        saved = save_inbound_telegram_file(file_id, name, session)
-        if saved:
-            lines.append(str(Path(saved).resolve()))
-    if not lines:
-        return ""
-    joined = "\n".join(lines)
-    return f"[Telegram attachment]\n{joined}"
+    return _tg_attach.ingest_telegram_media(
+        message,
+        session_name,
+        save_file_fn=save_inbound_telegram_file,
+    )
 
 
 def _ephemeral_messages_path() -> Path:
-    return _session_meta_dir() / "tg_ephemeral.json"
+    return _tg_ephem.ephemeral_messages_path(meta_dir_fn=_session_meta_dir)
 
 
 def _load_ephemeral_messages() -> List[Dict[str, Any]]:
-    path = _ephemeral_messages_path()
-    try:
-        data = json.loads(path.read_text(encoding="utf-8"))
-    except Exception:
-        return []
-    rows = data.get("messages") if isinstance(data, dict) else data
-    if not isinstance(rows, list):
-        return []
-    out: List[Dict[str, Any]] = []
-    for row in rows:
-        if not isinstance(row, dict):
-            continue
-        try:
-            mid = int(row.get("id") or 0)
-            delete_at = float(row.get("delete_at") or 0.0)
-        except (TypeError, ValueError):
-            continue
-        if mid > 0:
-            item = {
-                "id": mid,
-                "delete_at": delete_at,
-                "kind": str(row.get("kind") or "panel"),
-            }
-            if row.get("emoji"):
-                item["emoji"] = str(row.get("emoji"))
-            out.append(item)
-    return out
+    return _tg_ephem.load_ephemeral_messages(meta_dir_fn=_session_meta_dir)
 
 
 def _save_ephemeral_messages(rows: List[Dict[str, Any]]) -> None:
-    path = _ephemeral_messages_path()
-    try:
-        path.parent.mkdir(parents=True, exist_ok=True)
-        path.write_text(json.dumps({"messages": rows}, indent=2) + "\n", encoding="utf-8")
-    except Exception:
-        pass
+    _tg_ephem.save_ephemeral_messages(rows, meta_dir_fn=_session_meta_dir)
 
 
 def schedule_telegram_message_delete(
@@ -2251,29 +2004,9 @@ def schedule_telegram_message_delete(
     kind: str = "panel",
     now: Optional[float] = None,
 ) -> None:
-    try:
-        mid = int(message_id)
-    except (TypeError, ValueError):
-        return
-    if mid <= 0:
-        return
-    ts = time.time() if now is None else float(now)
-    delete_at = ts + max(0.0, float(delay_s))
-    rows = _load_ephemeral_messages()
-    found = False
-    want_kind = str(kind or "panel")
-    for row in rows:
-        if int(row.get("id") or 0) != mid:
-            continue
-        if str(row.get("kind") or "panel") != want_kind:
-            continue
-        found = True
-        prev = float(row.get("delete_at") or 0.0)
-        row["delete_at"] = delete_at if prev <= 0 else min(prev, delete_at)
-        row["kind"] = want_kind
-    if not found:
-        rows.append({"id": mid, "delete_at": delete_at, "kind": want_kind})
-    _save_ephemeral_messages(rows)
+    _tg_ephem.schedule_telegram_message_delete(
+        message_id, delay_s, kind=kind, now=now, meta_dir_fn=_session_meta_dir
+    )
 
 
 def schedule_telegram_reaction(
@@ -2283,81 +2016,26 @@ def schedule_telegram_reaction(
     *,
     now: Optional[float] = None,
 ) -> None:
-    try:
-        mid = int(message_id)
-    except (TypeError, ValueError):
-        return
-    if mid <= 0:
-        return
-    ts = time.time() if now is None else float(now)
-    delay = REACTION_DELAY_S if delay_s is None else float(delay_s)
-    fire_at = ts + max(0.0, delay)
-    want = str(emoji or "⚡").replace("\uFE0F", "") or "⚡"
-    rows = _load_ephemeral_messages()
-    found = False
-    for row in rows:
-        if int(row.get("id") or 0) != mid:
-            continue
-        if str(row.get("kind") or "") != "react":
-            continue
-        found = True
-        row["emoji"] = want
-        prev = float(row.get("delete_at") or 0.0)
-        if prev <= 0:
-            row["delete_at"] = fire_at
-    if not found:
-        rows.append({"id": mid, "delete_at": fire_at, "kind": "react", "emoji": want})
-    _save_ephemeral_messages(rows)
+    _tg_ephem.schedule_telegram_reaction(
+        message_id, emoji=emoji, delay_s=delay_s, now=now, meta_dir_fn=_session_meta_dir
+    )
 
 
 def note_sessions_panel(message_id: int, ttl_s: Optional[float] = None, now: Optional[float] = None) -> None:
-    delay = SESSION_PANEL_TTL_S if ttl_s is None else float(ttl_s)
-    schedule_telegram_message_delete(message_id, delay, kind="panel", now=now)
+    _tg_ephem.note_sessions_panel(message_id, ttl_s=ttl_s, now=now, meta_dir_fn=_session_meta_dir)
 
 
 def retire_sessions_panels(delay_s: Optional[float] = None, now: Optional[float] = None) -> None:
-    delay = SESSION_PANEL_SAFETY_S if delay_s is None else float(delay_s)
-    ts = time.time() if now is None else float(now)
-    rows = _load_ephemeral_messages()
-    if not rows:
-        return
-    for row in rows:
-        if str(row.get("kind") or "panel") != "panel":
-            continue
-        prev = float(row.get("delete_at") or 0.0)
-        soon = ts + max(0.0, delay)
-        row["delete_at"] = soon if prev <= 0 else min(prev, soon)
-    _save_ephemeral_messages(rows)
+    _tg_ephem.retire_sessions_panels(delay_s=delay_s, now=now, meta_dir_fn=_session_meta_dir)
 
 
 def finalize_ephemeral_messages(now: Optional[float] = None) -> List[int]:
-    ts = time.time() if now is None else float(now)
-    rows = _load_ephemeral_messages()
-    keep: List[Dict[str, Any]] = []
-    gone: List[int] = []
-    for row in rows:
-        try:
-            mid = int(row.get("id") or 0)
-            delete_at = float(row.get("delete_at") or 0.0)
-        except (TypeError, ValueError):
-            continue
-        if mid <= 0:
-            continue
-        if delete_at > 0 and ts >= delete_at:
-            kind = str(row.get("kind") or "panel")
-            try:
-                if kind == "react":
-                    react_to_message(mid, emoji=str(row.get("emoji") or "⚡"))
-                else:
-                    delete_telegram_message(mid)
-            except Exception:
-                pass
-            gone.append(mid)
-        else:
-            keep.append(row)
-    _save_ephemeral_messages(keep)
-    return gone
-
+    return _tg_ephem.finalize_ephemeral_messages(
+        now=now,
+        meta_dir_fn=_session_meta_dir,
+        react_fn=react_to_message,
+        delete_fn=delete_telegram_message,
+    )
 
 def _git_dirty_count(cwd: Optional[str] = None) -> int:
     work_dir = cwd if (cwd and os.path.isdir(cwd)) else "/root/atools"
