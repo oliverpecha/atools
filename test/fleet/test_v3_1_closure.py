@@ -556,8 +556,8 @@ def test_v35_empty_turn_guard_exhausted_standalone_blocks_fleet():
 
 # P2 (v3.5): Even when batch deleteMessages returns ok=true, unconfirmed IDs are NOT dropped
 def test_v35_batch_ok_does_not_drop_unconfirmed_message_ids(tmp_path):
-    topic_store.remember_topic_message("sess-batch", 101, thread_id=55, meta_dir_fn=lambda: tmp_path)
-    topic_store.remember_topic_message("sess-batch", 202, thread_id=55, meta_dir_fn=lambda: tmp_path)
+    topic_store.remember_topic_message("arouter-fleet", 101, thread_id=0, meta_dir_fn=lambda: tmp_path)
+    topic_store.remember_topic_message("arouter-fleet", 202, thread_id=0, meta_dir_fn=lambda: tmp_path)
 
     # Simulate batch post_fn returning HTTP 200 {"ok": true, "result": true}
     # while individual deleteMessage fails transiently for ID 202 on pass 1 and succeeds on pass 2.
@@ -573,14 +573,22 @@ def test_v35_batch_ok_does_not_drop_unconfirmed_message_ids(tmp_path):
     def ok_batch_post(url, data, headers, timeout=8.0):
         return b'{"ok":true,"result":true}'
 
-    # Pass 1: 101 confirmed, 202 unconfirmed -> 202 MUST remain in .tg_msgs
+    ephemeral_store = [
+        {"id": 101, "delete_at": 9999999999},
+        {"id": 202, "delete_at": 9999999999},
+    ]
+
+    def _save_ephemeral(entries):
+        ephemeral_store[:] = list(entries)
+
+    # Pass 1: 101 confirmed, 202 unconfirmed -> 202 MUST remain in .tg_msgs AND ephemeral schedule
     deleted_p1 = topic_store.clear_forum_topic_messages(
-        "sess-batch",
+        "arouter-fleet",
         cfg={"telegram": {"bot_token": "t", "chat_id": "1"}},
         cfg_loader=lambda: {},
-        load_ephemeral_fn=lambda: [],
-        save_ephemeral_fn=lambda _entries: None,
-        dedicated_topic_id_fn=lambda _s: 55,
+        load_ephemeral_fn=lambda: list(ephemeral_store),
+        save_ephemeral_fn=_save_ephemeral,
+        dedicated_topic_id_fn=lambda _s: None,
         delete_messages_fn=lambda ids, cfg=None: api.delete_telegram_messages_ids(
             ids,
             cfg=cfg,
@@ -592,17 +600,18 @@ def test_v35_batch_ok_does_not_drop_unconfirmed_message_ids(tmp_path):
         meta_dir_fn=lambda: tmp_path,
     )
     assert deleted_p1 == 1
-    assert topic_store.load_topic_message_ids("sess-batch", meta_dir_fn=lambda: tmp_path) == [202]
+    assert topic_store.load_topic_message_ids("arouter-fleet", meta_dir_fn=lambda: tmp_path) == [202]
+    assert [e["id"] for e in ephemeral_store] == [202]
 
-    # Pass 2: 202 now confirms -> store empties completely
+    # Pass 2: 202 now confirms -> both .tg_msgs and ephemeral schedule empty completely
     pass_state["attempt"] = 2
     deleted_p2 = topic_store.clear_forum_topic_messages(
-        "sess-batch",
+        "arouter-fleet",
         cfg={"telegram": {"bot_token": "t", "chat_id": "1"}},
         cfg_loader=lambda: {},
-        load_ephemeral_fn=lambda: [],
-        save_ephemeral_fn=lambda _entries: None,
-        dedicated_topic_id_fn=lambda _s: 55,
+        load_ephemeral_fn=lambda: list(ephemeral_store),
+        save_ephemeral_fn=_save_ephemeral,
+        dedicated_topic_id_fn=lambda _s: None,
         delete_messages_fn=lambda ids, cfg=None: api.delete_telegram_messages_ids(
             ids,
             cfg=cfg,
@@ -614,4 +623,31 @@ def test_v35_batch_ok_does_not_drop_unconfirmed_message_ids(tmp_path):
         meta_dir_fn=lambda: tmp_path,
     )
     assert deleted_p2 == 1
-    assert topic_store.load_topic_message_ids("sess-batch", meta_dir_fn=lambda: tmp_path) == []
+    assert topic_store.load_topic_message_ids("arouter-fleet", meta_dir_fn=lambda: tmp_path) == []
+    assert ephemeral_store == []
+
+
+# P1 (v3.5): Verify fleet.daemon.register_fleet_hooks() wires empty_turn_exhausted end-to-end
+def test_v35_empty_turn_guard_exhausted_wired_to_fleet_notify():
+    code = (
+        "import json\n"
+        "import fleet.daemon as daemon\n"
+        "import fleet.notify as fn\n"
+        "import router.empty_turn_guard as g\n"
+        "import router.hooks as hooks\n"
+        "posted = []\n"
+        "fn._load_notify_cfg = lambda: {'telegram': {'bot_token': 'tok', 'chat_id': '42'}}\n"
+        "fn._telegram_creds = lambda cfg: ('tok', '42')\n"
+        "fn.dedicated_topic_id = lambda s: 77\n"
+        "fn._post = lambda url, data, headers, timeout=8.0: posted.append((url, json.loads(data.decode('utf-8'))))\n"
+        "hooks.clear_hooks()\n"
+        "daemon.register_fleet_hooks()\n"
+        "g._notify_exhausted('wired-goose-1', 3)\n"
+        "assert len(posted) == 1, posted\n"
+        "url, body = posted[0]\n"
+        "assert url.endswith('/sendMessage'), url\n"
+        "assert body['chat_id'] == '42' and body['message_thread_id'] == 77, body\n"
+        "assert 'wired-goose-1' in body['text'] and '3x' in body['text'], body\n"
+    )
+    res = _run_py(code, extra_env={"ATOOLS_NOTIFY_DISABLE": "0"})
+    assert res.returncode == 0, res.stderr
