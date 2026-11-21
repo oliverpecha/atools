@@ -295,11 +295,13 @@ def delete_all_forum_topics(
     for tid in sorted(tid_to_sess.keys(), reverse=True):
         sess = tid_to_sess[tid]
         payload = json.dumps({"chat_id": chat_id, "message_thread_id": tid}).encode("utf-8")
+        confirmed_gone = False
         for attempt in range(3):
             try:
                 post_fn(url, payload, headers, timeout=8.0)
                 append_ledger_fn("deleted", str(chat_id), tid, sess, extra={"reason": "delete_all_topics"})
                 deleted_tids.append(tid)
+                confirmed_gone = True
                 if pace_seconds > 0:
                     sleep_fn(pace_seconds)
                 break
@@ -318,23 +320,26 @@ def delete_all_forum_topics(
                     continue
                 if "TOPIC_ID_INVALID" in body or "TOPIC_DELETED" in body:
                     append_ledger_fn("invalid", str(chat_id), tid, sess, extra={"reason": "already_gone"})
+                    confirmed_gone = True
                 break
             except urllib.error.URLError as exc:
                 reason = str(getattr(exc, "reason", "") or exc)
                 if "TOPIC_ID_INVALID" in reason or "TOPIC_DELETED" in reason:
                     append_ledger_fn("invalid", str(chat_id), tid, sess, extra={"reason": "already_gone"})
+                    confirmed_gone = True
                 break
             except Exception:
                 break
 
-        for alias in aliases_for_thread_fn(tid) + ([sess] if sess else []):
-            if not alias:
-                continue
-            try:
-                topic_path_fn(alias).unlink(missing_ok=True)
-            except Exception:
-                pass
-            upsert_record_fn(alias, thread_id=tid, state="purged")
+        if confirmed_gone:
+            for alias in aliases_for_thread_fn(tid) + ([sess] if sess else []):
+                if not alias:
+                    continue
+                try:
+                    topic_path_fn(alias).unlink(missing_ok=True)
+                except Exception:
+                    pass
+                upsert_record_fn(alias, thread_id=tid, state="purged")
 
     return deleted_tids
 

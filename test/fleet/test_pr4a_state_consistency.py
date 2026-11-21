@@ -76,7 +76,7 @@ def test_delete_forum_topic_preserves_state_on_transient_error(tmp_path):
         cfg={"telegram": {"bot_token": "T", "chat_id": "-1001"}},
         dedicated_topic_id_fn=lambda _s: 555,
         get_record_fn=lambda _s: {"thread_id": 555, "state": "working"},
-        load_unclosed_fn=lambda: {},
+        load_unclosed_fn=lambda **_kw: {},
         cfg_loader=lambda: {},
         creds_fn=lambda _c: ("T", "-1001"),
         post_fn=failing_post,
@@ -86,5 +86,35 @@ def test_delete_forum_topic_preserves_state_on_transient_error(tmp_path):
         upsert_record_fn=lambda *a, **kw: upserts.append((a, kw)) or {},
     )
     assert ok is False
+    assert tpath.is_file()
+    assert upserts == []
+
+
+def test_bulk_purge_preserves_state_on_transient_error(tmp_path):
+    from fleet.transports.telegram import topic_ledger
+
+    tpath = tmp_path / "sess-z.tg_topic"
+    tpath.write_text("777\n", encoding="utf-8")
+    upserts = []
+
+    def failing_post(*_a, **_kw):
+        raise RuntimeError("503 Service Unavailable")
+
+    deleted = topic_ledger.delete_all_forum_topics(
+        pace_seconds=0.0,
+        cfg={"telegram": {"bot_token": "T", "chat_id": "-1001"}},
+        cfg_loader=lambda: {},
+        creds_fn=lambda _c: ("T", "-1001"),
+        load_registry_fn=lambda: {"topics": {"sess-z": {"thread_id": 777, "state": "working"}}},
+        meta_dir_fn=lambda: tmp_path,
+        load_unclosed_fn=lambda **_kw: {},
+        post_fn=failing_post,
+        append_ledger_fn=lambda *_a, **_kw: None,
+        aliases_for_thread_fn=lambda _tid: ["sess-z"],
+        topic_path_fn=lambda _s: tpath,
+        upsert_record_fn=lambda *a, **kw: upserts.append((a, kw)) or {},
+        sleep_fn=lambda _s: None,
+    )
+    assert deleted == []
     assert tpath.is_file()
     assert upserts == []
