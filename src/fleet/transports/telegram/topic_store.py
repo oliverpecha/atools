@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
+import fcntl
 import json
+import os
 import os
 import time
 from pathlib import Path
@@ -60,6 +62,10 @@ def load_topics_registry(*, meta_dir_fn: Callable[[], Path]) -> Dict[str, Any]:
     return {"topics": {}}
 
 
+def _registry_lock_path(*, meta_dir_fn: Callable[[], Path]) -> Path:
+    return topics_registry_path(meta_dir_fn=meta_dir_fn).with_suffix(".json.lock")
+
+
 def save_topics_registry(data: Dict[str, Any], *, meta_dir_fn: Callable[[], Path]) -> None:
     path = topics_registry_path(meta_dir_fn=meta_dir_fn)
     payload = data if isinstance(data, dict) else {"topics": {}}
@@ -67,7 +73,7 @@ def save_topics_registry(data: Dict[str, Any], *, meta_dir_fn: Callable[[], Path
         payload["topics"] = {}
     try:
         path.parent.mkdir(parents=True, exist_ok=True)
-        tmp = path.with_suffix(".json.tmp")
+        tmp = path.with_name(f"{path.name}.{os.getpid()}.{time.time_ns()}.tmp")
         tmp.write_text(json.dumps(payload, indent=2, sort_keys=True) + "\n", encoding="utf-8")
         tmp.replace(path)
     except Exception:
@@ -93,28 +99,41 @@ def upsert_topic_record(
 ) -> Dict[str, Any]:
     if not session_name:
         return {}
-    data = load_topics_registry(meta_dir_fn=meta_dir_fn)
-    topics = data.setdefault("topics", {})
-    rec = topics.get(session_name)
-    now = time.time()
-    if not isinstance(rec, dict):
-        rec = {
-            "session": session_name,
-            "thread_id": 0,
-            "sha": "",
-            "full_id": "",
-            "state": "working",
-            "exit_code": None,
-            "keep": False,
-            "created_at": now,
-            "last_active_at": now,
-            "closed_at": None,
-        }
-    rec.update(fields)
-    rec["session"] = session_name
-    topics[session_name] = rec
-    save_topics_registry(data, meta_dir_fn=meta_dir_fn)
-    return dict(rec)
+    lock_path = _registry_lock_path(meta_dir_fn=meta_dir_fn)
+    lock_fh = None
+    try:
+        lock_path.parent.mkdir(parents=True, exist_ok=True)
+        lock_fh = lock_path.open("w", encoding="utf-8")
+        fcntl.flock(lock_fh.fileno(), fcntl.LOCK_EX)
+        data = load_topics_registry(meta_dir_fn=meta_dir_fn)
+        topics = data.setdefault("topics", {})
+        rec = topics.get(session_name)
+        now = time.time()
+        if not isinstance(rec, dict):
+            rec = {
+                "session": session_name,
+                "thread_id": 0,
+                "sha": "",
+                "full_id": "",
+                "state": "working",
+                "exit_code": None,
+                "keep": False,
+                "created_at": now,
+                "last_active_at": now,
+                "closed_at": None,
+            }
+        rec.update(fields)
+        rec["session"] = session_name
+        topics[session_name] = rec
+        save_topics_registry(data, meta_dir_fn=meta_dir_fn)
+        return dict(rec)
+    finally:
+        if lock_fh is not None:
+            try:
+                fcntl.flock(lock_fh.fileno(), fcntl.LOCK_UN)
+                lock_fh.close()
+            except Exception:
+                pass
 
 
 def clamp_stale_topic_timestamps(
@@ -441,17 +460,17 @@ def clear_forum_topic_messages(
                 seen.add(mid)
                 wipe.append(mid)
         deleted = delete_messages_fn(wipe, cfg=cfg)
-        remaining = [
-            row
-            for row in load_topic_message_records(session_name, meta_dir_fn=meta_dir_fn)
-            if row["id"] not in seen
-        ]
-        save_topic_message_records(session_name, remaining, meta_dir_fn=meta_dir_fn)
-        if deleted:
+        confirmed_wiped = set(wipe) if (wipe and deleted >= len(wipe)) else set()
+        if confirmed_wiped:
+            remaining = [
+                row
+                for row in load_topic_message_records(session_name, meta_dir_fn=meta_dir_fn)
+                if row["id"] not in confirmed_wiped
+            ]
+            save_topic_message_records(session_name, remaining, meta_dir_fn=meta_dir_fn)
             keep_eph = []
-            wiped = set(wipe)
             for row in load_ephemeral_fn():
-                if int(row.get("id") or 0) not in wiped:
+                if int(row.get("id") or 0) not in confirmed_wiped:
                     keep_eph.append(row)
             save_ephemeral_fn(keep_eph)
         return deleted

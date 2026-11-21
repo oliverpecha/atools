@@ -179,14 +179,19 @@ def finalize_ephemeral_messages(
             continue
         if delete_at > 0 and ts >= delete_at:
             kind = str(row.get("kind") or "panel")
+            succeeded = False
             try:
                 if kind == "react":
-                    react_fn(mid, emoji=str(row.get("emoji") or "⚡"))
+                    res = react_fn(mid, emoji=str(row.get("emoji") or "⚡"))
                 else:
-                    delete_fn(mid)
+                    res = delete_fn(mid)
+                succeeded = res is not False
             except Exception:
-                pass
-            gone.append(mid)
+                succeeded = False
+            if succeeded:
+                gone.append(mid)
+            else:
+                keep.append(row)
         else:
             keep.append(row)
     save_ephemeral_messages(keep, meta_dir_fn=meta_dir_fn)

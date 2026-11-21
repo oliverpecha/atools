@@ -395,29 +395,33 @@ def delete_forum_topic(
         cfg = cfg_loader()
     token, chat_id = creds_fn(cfg)
     ok = False
+    confirmed_gone = not (token and chat_id)
     if token and chat_id:
         url = f"https://api.telegram.org/bot{token}/deleteForumTopic"
         payload = {"chat_id": chat_id, "message_thread_id": thread_id}
         try:
             post_fn(url, json.dumps(payload).encode("utf-8"), {"Content-Type": "application/json; charset=utf-8"})
             ok = True
+            confirmed_gone = True
             append_ledger_fn("deleted", str(chat_id), int(thread_id), session_name)
         except Exception as exc:
             err_s = str(exc)
             if "TOPIC_ID_INVALID" in err_s or "TOPIC_DELETED" in err_s:
                 append_ledger_fn("invalid", str(chat_id), int(thread_id), session_name)
+                confirmed_gone = True
             ok = False
-    aliases = aliases_for_thread_fn(thread_id)
-    if session_name not in aliases:
-        aliases.append(session_name)
-    for alias in aliases:
-        tpath = topic_path_fn(alias)
-        try:
-            if tpath.is_file():
-                tpath.unlink()
-        except Exception:
-            pass
-        upsert_record_fn(alias, thread_id=thread_id, state="purged")
+    if confirmed_gone:
+        aliases = aliases_for_thread_fn(thread_id)
+        if session_name not in aliases:
+            aliases.append(session_name)
+        for alias in aliases:
+            tpath = topic_path_fn(alias)
+            try:
+                if tpath.is_file():
+                    tpath.unlink()
+            except Exception:
+                pass
+            upsert_record_fn(alias, thread_id=thread_id, state="purged")
     return ok
 
 
