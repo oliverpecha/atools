@@ -684,35 +684,19 @@ def _user_stamp_path(session_name: str) -> Path:
     return _session_meta_dir() / f"{session_name}.user_stamp"
 
 
+from router.fleet.transports.telegram import topic_store as _tg_topic_store
+
+
 def _topic_path(session_name: str) -> Path:
-    return _session_meta_dir() / f"{session_name}.tg_topic"
+    return _tg_topic_store.topic_path(session_name, meta_dir_fn=_session_meta_dir)
 
 
 def _topics_registry_path() -> Path:
-    return _session_meta_dir() / "arouter-fleet.topics.json"
+    return _tg_topic_store.topics_registry_path(meta_dir_fn=_session_meta_dir)
 
 
 def _topic_ttl_seconds(cfg: Optional[Dict[str, Any]] = None) -> float:
-    """Hours → seconds. Env ATOOLS_TOPIC_TTL_HOURS wins; <= 0 disables auto-purge."""
-    hours: Optional[float] = None
-    env_raw = os.environ.get("ATOOLS_TOPIC_TTL_HOURS")
-    if env_raw is not None and str(env_raw).strip() != "":
-        try:
-            hours = float(env_raw)
-        except (TypeError, ValueError):
-            hours = None
-    if hours is None:
-        if cfg is None:
-            cfg = _load_notify_cfg()
-        tg = cfg.get("telegram") if isinstance(cfg, dict) else None
-        raw = tg.get("topic_ttl_hours") if isinstance(tg, dict) else None
-        try:
-            hours = float(raw) if raw is not None else 3.0
-        except (TypeError, ValueError):
-            hours = 3.0
-    if hours <= 0:
-        return 0.0
-    return float(hours) * 3600.0
+    return _tg_topic_store.topic_ttl_seconds(cfg=cfg, cfg_loader=_load_notify_cfg)
 
 
 def _file_mtime(path: Path) -> float:
@@ -824,118 +808,33 @@ def session_last_activity_ts(session_name: str) -> float:
 
 
 def clamp_stale_topic_timestamps(session_name: str, rec: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
-    """If registry stamps are newer than filesystem activity, pull them back to real mtime."""
-    if rec is None:
-        rec = get_topic_record(session_name)
-    if not isinstance(rec, dict) or not session_name:
-        return dict(rec) if isinstance(rec, dict) else {}
-    rec = dict(rec)
-    activity = session_last_activity_ts(session_name)
-    if activity <= 0:
-        return rec
-    fields: Dict[str, Any] = {}
-    for key in ("last_active_at", "closed_at"):
-        raw = rec.get(key)
-        if raw is None or raw == "":
-            continue
-        try:
-            val = float(raw)
-        except (TypeError, ValueError):
-            continue
-        if val > activity + 60.0:
-            fields[key] = activity
-            rec[key] = activity
-    if fields:
-        upsert_topic_record(session_name, **fields)
-    return rec
+    return _tg_topic_store.clamp_stale_topic_timestamps(
+        session_name, rec=rec, meta_dir_fn=_session_meta_dir, last_activity_fn=session_last_activity_ts
+    )
 
 
 def load_topics_registry() -> Dict[str, Any]:
-    path = _topics_registry_path()
-    try:
-        data = json.loads(path.read_text(encoding="utf-8"))
-        if isinstance(data, dict):
-            topics = data.get("topics")
-            if not isinstance(topics, dict):
-                data["topics"] = {}
-            return data
-    except Exception:
-        pass
-    return {"topics": {}}
+    return _tg_topic_store.load_topics_registry(meta_dir_fn=_session_meta_dir)
 
 
 def save_topics_registry(data: Dict[str, Any]) -> None:
-    path = _topics_registry_path()
-    payload = data if isinstance(data, dict) else {"topics": {}}
-    if not isinstance(payload.get("topics"), dict):
-        payload["topics"] = {}
-    try:
-        path.parent.mkdir(parents=True, exist_ok=True)
-        tmp = path.with_suffix(".json.tmp")
-        tmp.write_text(json.dumps(payload, indent=2, sort_keys=True) + "\n", encoding="utf-8")
-        tmp.replace(path)
-    except Exception:
-        pass
+    _tg_topic_store.save_topics_registry(data, meta_dir_fn=_session_meta_dir)
 
 
 def get_topic_record(session_name: str) -> Optional[Dict[str, Any]]:
-    if not session_name:
-        return None
-    rec = (load_topics_registry().get("topics") or {}).get(session_name)
-    return dict(rec) if isinstance(rec, dict) else None
+    return _tg_topic_store.get_topic_record(session_name, meta_dir_fn=_session_meta_dir)
 
 
 def upsert_topic_record(session_name: str, **fields: Any) -> Dict[str, Any]:
-    if not session_name:
-        return {}
-    data = load_topics_registry()
-    topics = data.setdefault("topics", {})
-    rec = topics.get(session_name)
-    now = time.time()
-    if not isinstance(rec, dict):
-        rec = {
-            "session": session_name,
-            "thread_id": 0,
-            "sha": "",
-            "full_id": "",
-            "state": "working",
-            "exit_code": None,
-            "keep": False,
-            "created_at": now,
-            "last_active_at": now,
-            "closed_at": None,
-        }
-    rec.update(fields)
-    rec["session"] = session_name
-    topics[session_name] = rec
-    save_topics_registry(data)
-    return dict(rec)
+    return _tg_topic_store.upsert_topic_record(session_name, meta_dir_fn=_session_meta_dir, **fields)
 
 
 def _sync_tg_topic_file(session_name: str, thread_id: int) -> None:
-    if not session_name or not thread_id:
-        return
-    tpath = _topic_path(session_name)
-    try:
-        tpath.parent.mkdir(parents=True, exist_ok=True)
-        tpath.write_text(f"{int(thread_id)}\n", encoding="utf-8")
-    except Exception:
-        pass
+    _tg_topic_store.sync_tg_topic_file(session_name, thread_id, meta_dir_fn=_session_meta_dir)
 
 
 def _ensure_topic_registry(session_name: str, thread_id: int, **extra: Any) -> None:
-    if not session_name or not thread_id:
-        return
-    rec = get_topic_record(session_name)
-    fields: Dict[str, Any] = {"thread_id": int(thread_id)}
-    if rec is None:
-        fields["state"] = extra.get("state") or "working"
-        fields["created_at"] = time.time()
-        fields["last_active_at"] = time.time()
-    elif int(rec.get("thread_id") or 0) != int(thread_id):
-        fields["thread_id"] = int(thread_id)
-    fields.update(extra)
-    upsert_topic_record(session_name, **fields)
+    _tg_topic_store.ensure_topic_registry(session_name, thread_id, meta_dir_fn=_session_meta_dir, **extra)
 
 
 def _aliases_for_thread(thread_id: int) -> List[str]:
@@ -1050,40 +949,13 @@ def ready_outbox_id(telemetry: Dict[str, Any]) -> str:
 
 
 def dedicated_topic_id(session_name: str) -> Optional[int]:
-    """Return the per-session Forum Topic id written to *.tg_topic, if any."""
-    if not session_name:
-        return None
-    tpath = _topic_path(session_name)
-    if tpath.is_file():
-        try:
-            val = int(tpath.read_text(encoding="utf-8").strip())
-        except Exception:
-            val = 0
-        if val > 0:
-            _ensure_topic_registry(session_name, val)
-            return val
-    rec = get_topic_record(session_name)
-    if rec and rec.get("state") != "purged":
-        try:
-            val = int(rec.get("thread_id") or 0)
-        except (TypeError, ValueError):
-            val = 0
-        if val > 0:
-            _sync_tg_topic_file(session_name, val)
-            return val
-    return None
+    return _tg_topic_store.dedicated_topic_id(session_name, meta_dir_fn=_session_meta_dir)
 
 
 def _is_dedicated_topic(session_name: str, thread_id: Any) -> bool:
-    if thread_id is None or thread_id == "":
-        return False
-    stored = dedicated_topic_id(session_name)
-    if stored is None:
-        return False
-    try:
-        return int(thread_id) == stored
-    except (TypeError, ValueError):
-        return False
+    return _tg_topic_store.is_dedicated_topic(
+        session_name, thread_id, dedicated_topic_id_fn=dedicated_topic_id
+    )
 
 
 def _prompts_match(a: str, b: str) -> bool:
@@ -1602,79 +1474,23 @@ _ABS_PATH_RE = re.compile(r"(/(?:[^\s`'\"<>]+)+)")
 
 
 def _topic_msgs_path(session_name: str) -> Path:
-    return _session_meta_dir() / f"{session_name}.tg_msgs"
+    return _tg_topic_store.topic_msgs_path(session_name, meta_dir_fn=_session_meta_dir)
 
 
 def load_topic_message_records(session_name: str) -> List[Dict[str, int]]:
-    if not session_name:
-        return []
-    try:
-        data = json.loads(_topic_msgs_path(session_name).read_text(encoding="utf-8"))
-    except Exception:
-        return []
-    rows: List[Any]
-    if isinstance(data, dict) and isinstance(data.get("messages"), list):
-        rows = data["messages"]
-    elif isinstance(data, dict) and isinstance(data.get("ids"), list):
-        threads = data.get("threads") if isinstance(data.get("threads"), dict) else {}
-        rows = [{"id": item, "thread": threads.get(str(item), 0)} for item in data["ids"]]
-    elif isinstance(data, list):
-        rows = data
-    else:
-        return []
-    out: List[Dict[str, int]] = []
-    seen: Set[int] = set()
-    for item in rows:
-        if isinstance(item, dict):
-            try:
-                mid = int(item.get("id") or 0)
-                thread = int(item.get("thread") or 0)
-            except (TypeError, ValueError):
-                continue
-        else:
-            try:
-                mid = int(item)
-            except (TypeError, ValueError):
-                continue
-            thread = 0
-        if mid > 0 and mid not in seen:
-            seen.add(mid)
-            out.append({"id": mid, "thread": thread if thread > 0 else 0})
-    return out
+    return _tg_topic_store.load_topic_message_records(session_name, meta_dir_fn=_session_meta_dir)
 
 
 def load_topic_message_ids(session_name: str) -> List[int]:
-    return [row["id"] for row in load_topic_message_records(session_name)]
+    return _tg_topic_store.load_topic_message_ids(session_name, meta_dir_fn=_session_meta_dir)
 
 
 def save_topic_message_records(session_name: str, rows: List[Dict[str, int]]) -> None:
-    if not session_name:
-        return
-    uniq: List[Dict[str, int]] = []
-    seen: Set[int] = set()
-    for item in rows or []:
-        try:
-            mid = int(item.get("id") or 0)
-            thread = int(item.get("thread") or 0)
-        except (TypeError, ValueError, AttributeError):
-            continue
-        if mid > 0 and mid not in seen:
-            seen.add(mid)
-            uniq.append({"id": mid, "thread": thread if thread > 0 else 0})
-    if len(uniq) > _MAX_TOPIC_MSG_IDS:
-        uniq = uniq[-_MAX_TOPIC_MSG_IDS:]
-    try:
-        path = _topic_msgs_path(session_name)
-        path.parent.mkdir(parents=True, exist_ok=True)
-        path.write_text(json.dumps({"messages": uniq}) + "\n", encoding="utf-8")
-    except Exception:
-        pass
+    _tg_topic_store.save_topic_message_records(session_name, rows, meta_dir_fn=_session_meta_dir)
 
 
 def save_topic_message_ids(session_name: str, ids: List[int]) -> None:
-    existing = {row["id"]: row.get("thread", 0) for row in load_topic_message_records(session_name)}
-    rows = [{"id": int(mid), "thread": int(existing.get(int(mid), 0) or 0)} for mid in ids]
-    save_topic_message_records(session_name, rows)
+    _tg_topic_store.save_topic_message_ids(session_name, ids, meta_dir_fn=_session_meta_dir)
 
 
 def remember_topic_message(
@@ -1682,29 +1498,9 @@ def remember_topic_message(
     message_id: int,
     thread_id: Optional[int] = None,
 ) -> None:
-    try:
-        mid = int(message_id)
-    except (TypeError, ValueError):
-        return
-    if not session_name or mid <= 0:
-        return
-    thread = 0
-    if thread_id is not None:
-        try:
-            thread = int(thread_id)
-        except (TypeError, ValueError):
-            thread = 0
-        if thread < 0:
-            thread = 0
-    rows = load_topic_message_records(session_name)
-    for row in rows:
-        if row["id"] == mid:
-            if thread_id is not None:
-                row["thread"] = thread
-                save_topic_message_records(session_name, rows)
-            return
-    rows.append({"id": mid, "thread": thread})
-    save_topic_message_records(session_name, rows)
+    _tg_topic_store.remember_topic_message(
+        session_name, message_id, thread_id=thread_id, meta_dir_fn=_session_meta_dir
+    )
 
 
 def delete_telegram_messages(
@@ -1722,24 +1518,9 @@ def delete_telegram_messages(
 
 
 def _topic_owned_message_ids() -> Set[int]:
-    owned: Set[int] = set()
-    meta = _session_meta_dir()
-    names: Set[str] = set()
-    if meta.is_dir():
-        for path in meta.glob("*.tg_msgs"):
-            name = path.name[: -len(".tg_msgs")]
-            if name and name not in ("arouter-fleet", "notify-test", "fleet"):
-                names.add(name)
-    for name in names:
-        try:
-            skip = int(dedicated_topic_id(name) or 0)
-        except (TypeError, ValueError):
-            skip = 0
-        if skip > 0:
-            owned.add(skip)
-        for row in load_topic_message_records(name):
-            owned.add(int(row["id"]))
-    return owned
+    return _tg_topic_store.topic_owned_message_ids(
+        meta_dir_fn=_session_meta_dir, dedicated_topic_id_fn=dedicated_topic_id
+    )
 
 
 def clear_forum_topic_messages(
@@ -1747,72 +1528,17 @@ def clear_forum_topic_messages(
     extra_ids: Optional[List[int]] = None,
     cfg: Optional[Dict[str, Any]] = None,
 ) -> int:
-    """Delete tracked messages in a Forum Topic tab; keep the topic itself."""
-    if not session_name:
-        return 0
-    if cfg is None:
-        cfg = _load_notify_cfg()
-    extras: List[int] = []
-    for extra in extra_ids or []:
-        try:
-            mid = int(extra)
-        except (TypeError, ValueError):
-            continue
-        if mid > 0:
-            extras.append(mid)
-    general = session_name in ("arouter-fleet", "notify-test", "fleet")
-    if general:
-        skip_owned = _topic_owned_message_ids()
-        wipe: List[int] = []
-        seen: Set[int] = set()
-        for row in load_topic_message_records(session_name):
-            mid = int(row["id"])
-            thread = int(row.get("thread") or 0)
-            if mid in skip_owned or thread > 1:
-                continue
-            if mid not in seen:
-                seen.add(mid)
-                wipe.append(mid)
-        for row in _load_ephemeral_messages():
-            try:
-                mid = int(row.get("id") or 0)
-            except (TypeError, ValueError):
-                continue
-            if mid > 0 and mid not in skip_owned and mid not in seen:
-                seen.add(mid)
-                wipe.append(mid)
-        for mid in extras:
-            if mid not in skip_owned and mid not in seen:
-                seen.add(mid)
-                wipe.append(mid)
-        deleted = delete_telegram_messages(wipe, cfg=cfg)
-        remaining = [row for row in load_topic_message_records(session_name) if row["id"] not in seen]
-        save_topic_message_records(session_name, remaining)
-        if deleted:
-            keep_eph = []
-            wiped = set(wipe)
-            for row in _load_ephemeral_messages():
-                if int(row.get("id") or 0) not in wiped:
-                    keep_eph.append(row)
-            _save_ephemeral_messages(keep_eph)
-        return deleted
-    skip = 0
-    try:
-        skip = int(dedicated_topic_id(session_name) or 0)
-    except (TypeError, ValueError):
-        skip = 0
-    recs = load_topic_message_records(session_name)
-    have = {row["id"] for row in recs}
-    for mid in extras:
-        if mid not in have:
-            recs.append({"id": mid, "thread": skip})
-            have.add(mid)
-    wipe = [row["id"] for row in recs if row["id"] != skip]
-    deleted = delete_telegram_messages(wipe, cfg=cfg)
-    wiped = set(wipe) if deleted >= len(wipe) else set()
-    remaining = [row for row in recs if row["id"] not in wiped]
-    save_topic_message_records(session_name, remaining)
-    return deleted
+    return _tg_topic_store.clear_forum_topic_messages(
+        session_name,
+        extra_ids=extra_ids,
+        cfg=cfg,
+        meta_dir_fn=_session_meta_dir,
+        cfg_loader=_load_notify_cfg,
+        dedicated_topic_id_fn=dedicated_topic_id,
+        delete_messages_fn=delete_telegram_messages,
+        load_ephemeral_fn=_load_ephemeral_messages,
+        save_ephemeral_fn=_save_ephemeral_messages,
+    )
 
 
 from router.fleet.transports.telegram import attachments as _tg_attach
