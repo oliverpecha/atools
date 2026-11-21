@@ -824,8 +824,8 @@ def handle_post_session_flow(session_name: str) -> None:
         print(f"\nIf you change your mind, you may run asessions {target_cmd_id}\n")
 
     try:
-        from router.notify import notify_session_finished
-        notify_session_finished(session_name)
+        from router.hooks import emit_session_finished
+        emit_session_finished(session_name)
     except Exception:
         pass
 
@@ -1830,12 +1830,12 @@ def spawn_detached_session(
 
     if os.environ.get("ATOOLS_NOTIFY_DISABLE") != "1":
         try:
-            from router.notify import announce_session_started
+            from router.hooks import emit_session_started, emit_user_turn
 
             extra_meta = extra or {}
             origin = str(extra_meta.get("origin") or os.environ.get("ATOOLS_SESSION_ORIGIN") or "")
             resumed_from_s = str(extra_meta.get("resumed_from") or "")
-            announce_session_started(
+            emit_session_started(
                 session_name,
                 str(extra_meta.get("prompt") or prompt_text or ""),
                 origin=origin,
@@ -1843,8 +1843,7 @@ def spawn_detached_session(
             )
             followup_s = str(extra_meta.get("followup") or "").strip()
             if resumed_from_s and followup_s and origin.strip().lower() != "telegram":
-                from router.notify import mirror_user_turn_if_needed
-                mirror_user_turn_if_needed(
+                emit_user_turn(
                     session_name,
                     followup_s,
                     sha=str(extra_meta.get("chat_id") or resumed_from_s)[:8],
