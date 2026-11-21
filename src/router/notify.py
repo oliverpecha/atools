@@ -561,33 +561,26 @@ def _configured(cfg: Optional[Dict[str, Any]] = None) -> bool:
     return bool(token and chat)
 
 
+from router.fleet import state as _fleet_state
+
+
 def _stamp_path(session_name: str) -> Path:
-    from router.process import get_exit_path
-
-    p = get_exit_path(session_name).with_suffix(".notified")
-    if p.parent.is_dir():
-        return p
-    return _session_meta_dir() / f"{session_name}.notified"
+    return _fleet_state.stamp_path(session_name, meta_dir_fn=_session_meta_dir)
 
 
-def _session_meta_dir() -> Path:
-    env_dir = os.environ.get("ATOOLS_SESSION_DIR")
-    if env_dir:
-        return Path(env_dir)
-    from sessions.storage import get_sessions_root
-    return get_sessions_root()
+_session_meta_dir = _fleet_state.session_meta_dir
 
 
 def _turn_stamp_path(session_name: str) -> Path:
-    return _session_meta_dir() / f"{session_name}.turn_stamp"
+    return _fleet_state.turn_stamp_path(session_name, meta_dir_fn=_session_meta_dir)
 
 
 def _origin_path(session_name: str) -> Path:
-    return _session_meta_dir() / f"{session_name}.origin"
+    return _fleet_state.origin_path(session_name, meta_dir_fn=_session_meta_dir)
 
 
 def _killed_path(session_name: str) -> Path:
-    return _session_meta_dir() / f"{session_name}.killed"
+    return _fleet_state.killed_path(session_name, meta_dir_fn=_session_meta_dir)
 
 
 KILL_AUTOCLOSE_S = 5.0
@@ -598,62 +591,29 @@ _AUTOCLOSE_PENDING_STATES = ("killed", "letting_go")
 
 
 def set_session_origin(session_name: str, origin: str) -> None:
-    raw = str(origin or "").strip().lower()
-    if not session_name or not raw:
-        return
-    path = _origin_path(session_name)
-    try:
-        path.parent.mkdir(parents=True, exist_ok=True)
-        path.write_text(raw + "\n", encoding="utf-8")
-    except Exception:
-        pass
+    _fleet_state.set_session_origin(session_name, origin, meta_dir_fn=_session_meta_dir)
 
 
 def get_session_origin(session_name: str) -> str:
-    if session_name:
-        try:
-            path = _origin_path(session_name)
-            if path.is_file():
-                return path.read_text(encoding="utf-8").strip().lower()
-        except Exception:
-            pass
-    return str(os.environ.get("ATOOLS_SESSION_ORIGIN") or "").strip().lower()
+    return _fleet_state.get_session_origin(session_name, meta_dir_fn=_session_meta_dir)
 
 
 def is_session_killed(session_name: str) -> bool:
-    if not session_name:
-        return False
-    rec = get_topic_record(session_name) or {}
-    if str(rec.get("state") or "") == "killed":
-        return True
-    try:
-        return _killed_path(session_name).is_file()
-    except Exception:
-        return False
+    return _fleet_state.is_session_killed(
+        session_name, meta_dir_fn=_session_meta_dir, get_topic_record_fn=get_topic_record
+    )
 
 
 def mark_session_killed(session_name: str) -> None:
-    if not session_name:
-        return
-    path = _killed_path(session_name)
-    try:
-        path.parent.mkdir(parents=True, exist_ok=True)
-        path.write_text("1\n", encoding="utf-8")
-    except Exception:
-        pass
+    _fleet_state.mark_session_killed(session_name, meta_dir_fn=_session_meta_dir)
 
 
 def clear_session_killed(session_name: str) -> None:
-    if not session_name:
-        return
-    try:
-        _killed_path(session_name).unlink()
-    except Exception:
-        pass
+    _fleet_state.clear_session_killed(session_name, meta_dir_fn=_session_meta_dir)
 
 
 def _user_stamp_path(session_name: str) -> Path:
-    return _session_meta_dir() / f"{session_name}.user_stamp"
+    return _fleet_state.user_stamp_path(session_name, meta_dir_fn=_session_meta_dir)
 
 
 from router.fleet.transports.telegram import topic_store as _tg_topic_store
@@ -842,82 +802,28 @@ def _aliases_for_thread(thread_id: int) -> List[str]:
     return out
 
 
-def _user_prompt_hash(text: str) -> str:
-    norm = re.sub(r"\s+", " ", (text or "").strip())
-    return hashlib.sha256(norm.encode("utf-8")).hexdigest()[:16]
+_user_prompt_hash = _fleet_state.user_prompt_hash
 
 
 def _outbox_path(session_name: str) -> Path:
-    return _session_meta_dir() / f"{session_name}.outbox"
+    return _fleet_state.outbox_path(session_name, meta_dir_fn=_session_meta_dir)
 
 
-_OUTBOX_CACHE: Dict[str, set] = {}
+_OUTBOX_CACHE = _fleet_state._OUTBOX_CACHE
 
 
-def bubble_fingerprint(text: str) -> str:
-    return hashlib.sha256((text or "").encode("utf-8")).hexdigest()[:16]
+bubble_fingerprint = _fleet_state.bubble_fingerprint
 
 
 def outbox_has(session: str, event_id: str) -> bool:
-    """True when this (session, event_id) was already delivered."""
-    if not session or not event_id:
-        return False
-    path = _outbox_path(session)
-    key = str(path)
-    ids = _OUTBOX_CACHE.get(key)
-    if ids is None:
-        ids = set()
-        try:
-            if path.is_file():
-                for line in path.read_text(encoding="utf-8").splitlines():
-                    item = line.strip()
-                    if item:
-                        ids.add(item)
-        except Exception:
-            pass
-        _OUTBOX_CACHE[key] = ids
-    if event_id in ids:
-        return True
-    parts = event_id.split(":")
-    if len(parts) >= 4 and parts[0] in ("ready", "pretool", "draft"):
-        ev_sha = parts[1]
-        suffix = ":" + ":".join(parts[2:])
-        prefix = parts[0] + ":"
-        for existing in ids:
-            if existing.startswith(prefix) and existing.endswith(suffix):
-                ex_parts = existing.split(":")
-                ex_sha = ex_parts[1] if len(ex_parts) >= 4 else ""
-                if ev_sha in ("", "-", "None") or ex_sha in ("", "-", "None"):
-                    return True
-    return False
+    return _fleet_state.outbox_has(session, event_id, meta_dir_fn=_session_meta_dir)
 
 
 def outbox_record(session: str, event_id: str) -> None:
-    """Append event_id after a successful send. No-op if already recorded."""
-    if not session or not event_id:
-        return
-    if outbox_has(session, event_id):
-        return
-    path = _outbox_path(session)
-    try:
-        path.parent.mkdir(parents=True, exist_ok=True)
-        with path.open("a", encoding="utf-8") as fp:
-            fp.write(event_id + "\n")
-        _OUTBOX_CACHE.setdefault(str(path), set()).add(event_id)
-    except Exception:
-        pass
+    _fleet_state.outbox_record(session, event_id, meta_dir_fn=_session_meta_dir)
 
 
-def ready_outbox_id(telemetry: Dict[str, Any]) -> str:
-    tel = telemetry or {}
-    sha = str(tel.get("sha") or "")
-    user_turns = tel.get("user_turns") or 0
-    bubbles = tel.get("turn_bubbles")
-    if isinstance(bubbles, list) and bubbles:
-        final = str(bubbles[-1] or "")
-    else:
-        final = str(tel.get("last_msg") or "")
-    return f"ready:{sha}:{user_turns}:{bubble_fingerprint(final.strip())}"
+ready_outbox_id = _fleet_state.ready_outbox_id
 
 
 def dedicated_topic_id(session_name: str) -> Optional[int]:
@@ -930,128 +836,38 @@ def _is_dedicated_topic(session_name: str, thread_id: Any) -> bool:
     )
 
 
-def _prompts_match(a: str, b: str) -> bool:
-    na = re.sub(r"\s+", " ", (a or "").strip())
-    nb = re.sub(r"\s+", " ", (b or "").strip())
-    if not na or not nb:
-        return False
-    if na == nb:
-        return True
-    return len(na) > 40 and len(nb) > 40 and (na in nb or nb in na)
+_prompts_match = _fleet_state.prompts_match
 
 
 def remember_user_prompt(session_name: str, user_text: str) -> bool:
-    """Record that this prompt is already in Telegram (sent by us, or typed there)."""
-    clean_u = (user_text or "").strip()
-    if not session_name or not clean_u:
-        return False
-    ustamp = _user_stamp_path(session_name)
-    try:
-        ustamp.parent.mkdir(parents=True, exist_ok=True)
-        ustamp.write_text(_user_prompt_hash(clean_u) + "\n", encoding="utf-8")
-        return True
-    except Exception:
-        return False
+    return _fleet_state.remember_user_prompt(session_name, user_text, meta_dir_fn=_session_meta_dir)
 
 
 def launch_prompt_already_mirrored(session_name: str) -> bool:
-    """True when this session already posted its VPS launch prompt."""
-    if not session_name:
-        return False
-    try:
-        return _user_stamp_path(session_name).is_file()
-    except Exception:
-        return False
+    return _fleet_state.launch_prompt_already_mirrored(session_name, meta_dir_fn=_session_meta_dir)
 
 
 def _user_turn_claim_path(session_name: str, user_text: str) -> Path:
-    return _session_meta_dir() / f"{session_name}.user_turn.{_user_prompt_hash(user_text)}"
+    return _fleet_state.user_turn_claim_path(session_name, user_text, meta_dir_fn=_session_meta_dir)
 
 
 def claim_user_prompt(session_name: str, user_text: str) -> bool:
-    """Atomically claim a VPS prompt so spawn and fleet cannot both post it."""
-    clean_u = (user_text or "").strip()
-    if not session_name or not clean_u:
-        return False
-    if _user_prompt_recorded(session_name, clean_u):
-        return False
-    marker = _user_turn_claim_path(session_name, clean_u)
-    try:
-        marker.parent.mkdir(parents=True, exist_ok=True)
-        fd = os.open(str(marker), os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o644)
-        os.write(fd, b"1\n")
-        os.close(fd)
-    except FileExistsError:
-        return False
-    except Exception:
-        return False
-    remember_user_prompt(session_name, clean_u)
-    return True
+    return _fleet_state.claim_user_prompt(session_name, user_text, meta_dir_fn=_session_meta_dir)
 
 
 def release_user_prompt(session_name: str, user_text: str) -> None:
-    """Drop a failed claim so a later tick can post the same VPS prompt."""
-    clean_u = (user_text or "").strip()
-    if not session_name or not clean_u:
-        return
-    try:
-        _user_turn_claim_path(session_name, clean_u).unlink()
-    except Exception:
-        pass
-    ustamp = _user_stamp_path(session_name)
-    try:
-        if ustamp.is_file() and ustamp.read_text(encoding="utf-8").strip() == _user_prompt_hash(clean_u):
-            ustamp.unlink()
-    except Exception:
-        pass
+    _fleet_state.release_user_prompt(session_name, user_text, meta_dir_fn=_session_meta_dir)
 
 
 def _user_prompt_recorded(session_name: str, user_text: str) -> bool:
-    clean_u = (user_text or "").strip()
-    if not clean_u:
-        return True
-    if launch_prompt_already_mirrored(session_name):
-        ustamp = _user_stamp_path(session_name)
-        try:
-            stored = ustamp.read_text(encoding="utf-8").strip()
-        except Exception:
-            stored = ""
-        if stored == _user_prompt_hash(clean_u):
-            return True
-        # Different later VPS turn — fall through to hash marker.
-    try:
-        return _user_turn_claim_path(session_name, clean_u).is_file()
-    except Exception:
-        return False
+    return _fleet_state.user_prompt_recorded(session_name, user_text, meta_dir_fn=_session_meta_dir)
 
 
-def _turn_fingerprint(telemetry: Dict[str, Any]) -> str:
-    sha = str(telemetry.get("sha") or "")
-    last_msg = str(telemetry.get("last_msg") or "")
-    if last_msg:
-        msg_part = hashlib.sha256(last_msg.encode("utf-8")).hexdigest()[:16]
-    else:
-        msg_part = ""
-    try:
-        user_turns = int(telemetry.get("user_turns") or 0)
-    except (TypeError, ValueError):
-        user_turns = 0
-    if user_turns > 0:
-        blob = f"{sha}|u{user_turns}|{msg_part}"
-    else:
-        blob = f"{sha}|{msg_part}"
-    return hashlib.sha256(blob.encode("utf-8")).hexdigest()
+_turn_fingerprint = _fleet_state.turn_fingerprint
 
 
 def turn_already_notified(session_name: str, telemetry: Dict[str, Any]) -> bool:
-    """True when this answer was already sent as Ready (survives fleet restart)."""
-    try:
-        stamp = _turn_stamp_path(session_name)
-        if not stamp.is_file():
-            return False
-        return stamp.read_text(encoding="utf-8").strip() == _turn_fingerprint(telemetry or {})
-    except Exception:
-        return False
+    return _fleet_state.turn_already_notified(session_name, telemetry, meta_dir_fn=_session_meta_dir)
 
 
 from router.fleet.formatting import (
