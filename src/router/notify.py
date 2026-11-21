@@ -68,51 +68,29 @@ _FORUM_ICON_COLOR_GREEN = 9367192  # 0x8EEE98
 _forum_icon_id_cache: Optional[Dict[str, str]] = None
 
 
+from router.fleet.transports.telegram import topics as _tg_topics
+
+
 def _forum_topic_icon_ids(cfg: Optional[Dict[str, Any]] = None) -> Dict[str, str]:
-    """emoji → custom_emoji_id for forum topic chips (cached)."""
     global _forum_icon_id_cache
     if _forum_icon_id_cache is not None:
         return _forum_icon_id_cache
-    out: Dict[str, str] = {}
-    if cfg is None:
-        cfg = _load_notify_cfg()
-    token, _chat = _telegram_creds(cfg)
-    if not token:
-        _forum_icon_id_cache = out
-        return out
-    url = f"https://api.telegram.org/bot{token}/getForumTopicIconStickers"
-    try:
-        raw = _post(url, b"{}", {"Content-Type": "application/json; charset=utf-8"}, timeout=5.0)
-        data = json.loads(raw.decode("utf-8", errors="replace"))
-        for sticker in data.get("result") or []:
-            if not isinstance(sticker, dict):
-                continue
-            em = str(sticker.get("emoji") or "")
-            cid = str(sticker.get("custom_emoji_id") or "")
-            if em and cid and em not in out:
-                out[em] = cid
-    except Exception:
-        pass
-    _forum_icon_id_cache = out
-    return out
+    _forum_icon_id_cache = _tg_topics.fetch_forum_topic_icon_ids(
+        cfg=cfg, cfg_loader=_load_notify_cfg, creds_fn=_telegram_creds, post_fn=_post
+    )
+    return _forum_icon_id_cache
 
 
 def _forum_icon_custom_emoji_id(status_icon: str, cfg: Optional[Dict[str, Any]] = None) -> Optional[str]:
-    sticker_emoji = _FORUM_ICON_STICKER_EMOJI.get(status_icon) or status_icon
-    ids = _forum_topic_icon_ids(cfg)
-    return ids.get(sticker_emoji) or ids.get(status_icon)
+    return _tg_topics.forum_icon_custom_emoji_id(
+        status_icon, cfg=cfg, sticker_map=_FORUM_ICON_STICKER_EMOJI, icon_ids_fn=_forum_topic_icon_ids
+    )
 
 
 def launch_forum_icon_and_suffix(origin: str = "") -> Tuple[str, str]:
-    """Chip prefers ⚡️ when Telegram exposes it; tab suffix stays Phone/VPS."""
-    phone = str(origin or "").strip().lower() == "telegram"
-    suffix = "Phone" if phone else "VPS"
-    fallback = "📱" if phone else "👤"
-    if _forum_icon_custom_emoji_id("⚡️"):
-        return "⚡️", suffix
-    if _forum_icon_custom_emoji_id("🚀"):
-        return "🚀", suffix
-    return fallback, suffix
+    return _tg_topics.launch_forum_icon_and_suffix(
+        origin=origin, custom_emoji_id_fn=_forum_icon_custom_emoji_id
+    )
 
 
 def format_launch_header(session_name: str, source: str = "vps") -> str:
@@ -472,15 +450,9 @@ def display_session_label(session_name: str) -> str:
 
 
 def forum_topic_title(session_name: str, icon: str = "", suffix: str = "") -> str:
-    """Forum tab text: `{name} · {status}`. Chip emoji is `icon_custom_emoji_id` only."""
-    _ = icon
-    name = display_session_label(session_name)
-    su = (suffix or "").strip()
-    if name and su:
-        title = f"{name} · {su}"
-    else:
-        title = name or su
-    return title[:120]
+    return _tg_topics.forum_topic_title(
+        session_name, icon=icon, suffix=suffix, display_label_fn=display_session_label
+    )
 
 
 def initial_vps_prompt_to_mirror(
@@ -1467,131 +1439,25 @@ def get_or_create_forum_topic(
     icon: str = "⏳",
     suffix: str = "vibing",
 ) -> Optional[int]:
-    if not session_name or session_name in ("arouter-fleet", "notify-test", "fleet"):
-        return None
-    if not telegram_transmit_allowed(session_name):
-        return None
-    tpath = _topic_path(session_name)
-    if tpath.is_file():
-        try:
-            val = int(tpath.read_text(encoding="utf-8").strip())
-            if val > 0:
-                _ensure_topic_registry(session_name, val)
-                return val
-        except Exception:
-            pass
-    rec = get_topic_record(session_name)
-    if rec and rec.get("state") != "purged":
-        try:
-            existing = int(rec.get("thread_id") or 0)
-        except (TypeError, ValueError):
-            existing = 0
-        if existing > 0:
-            _sync_tg_topic_file(session_name, existing)
-            return existing
-
-    if cfg is None:
-        cfg = _load_notify_cfg()
-    tg = cfg.get("telegram")
-    if not isinstance(tg, dict):
-        return None
-
-    static_topic = tg.get("topic_id") or tg.get("message_thread_id")
-    if static_topic is not None and not tg.get("auto_topics"):
-        try:
-            return int(static_topic)
-        except (ValueError, TypeError):
-            return None
-
-    token, chat_id = _telegram_creds(cfg)
-    if not token or not chat_id:
-        return None
-
-    auto_topics = tg.get("auto_topics")
-    if auto_topics is False:
-        return None
-    if not auto_topics and not str(chat_id).startswith("-100"):
-        return None
-
-    import fcntl
-
-    lock_path = _session_meta_dir() / f"{session_name}.tg_topic.lock"
-    lock_fh = None
-    try:
-        lock_path.parent.mkdir(parents=True, exist_ok=True)
-        lock_fh = lock_path.open("w", encoding="utf-8")
-        fcntl.flock(lock_fh.fileno(), fcntl.LOCK_EX)
-
-        # Double-check after acquiring per-session lock so concurrent spawn + daemon never mint 2 topics
-        if tpath.is_file():
-            try:
-                val = int(tpath.read_text(encoding="utf-8").strip())
-                if val > 0:
-                    _ensure_topic_registry(session_name, val)
-                    return val
-            except Exception:
-                pass
-        rec2 = get_topic_record(session_name)
-        if rec2 and rec2.get("state") != "purged":
-            try:
-                existing2 = int(rec2.get("thread_id") or 0)
-            except (TypeError, ValueError):
-                existing2 = 0
-            if existing2 > 0:
-                _sync_tg_topic_file(session_name, existing2)
-                return existing2
-
-        url = f"https://api.telegram.org/bot{token}/createForumTopic"
-        payload: Dict[str, Any] = {
-            "chat_id": chat_id,
-            "name": forum_topic_title(session_name, icon, suffix),
-            "icon_color": _FORUM_ICON_COLOR_GREEN,
-        }
-        custom = _forum_icon_custom_emoji_id(icon, cfg)
-        if custom:
-            payload["icon_custom_emoji_id"] = custom
-        try:
-            raw = _post(
-                url,
-                json.dumps(payload).encode("utf-8"),
-                {"Content-Type": "application/json; charset=utf-8"},
-                timeout=25.0,
-            )
-        except Exception as exc:
-            sys.stderr.write(
-                f"[arouter notify] createForumTopic failed for {session_name!r} (chat={chat_id}): {exc}\n"
-            )
-            raise
-        data = json.loads(raw.decode("utf-8", errors="replace"))
-        thread_id = (data.get("result") or {}).get("message_thread_id")
-        if isinstance(thread_id, int) and thread_id > 0:
-            _append_topic_ledger(
-                "created",
-                str(chat_id),
-                thread_id,
-                session_name,
-                title=str(payload.get("name") or ""),
-            )
-            tpath.parent.mkdir(parents=True, exist_ok=True)
-            tpath.write_text(f"{thread_id}\n", encoding="utf-8")
-            upsert_topic_record(
-                session_name,
-                thread_id=thread_id,
-                state="working",
-                closed_at=None,
-                last_active_at=time.time(),
-            )
-            return thread_id
-    except Exception:
-        pass
-    finally:
-        if lock_fh is not None:
-            try:
-                fcntl.flock(lock_fh.fileno(), fcntl.LOCK_UN)
-                lock_fh.close()
-            except Exception:
-                pass
-    return None
+    return _tg_topics.get_or_create_forum_topic(
+        session_name,
+        cfg=cfg,
+        icon=icon,
+        suffix=suffix,
+        transmit_allowed_fn=telegram_transmit_allowed,
+        topic_path_fn=_topic_path,
+        ensure_registry_fn=_ensure_topic_registry,
+        get_record_fn=get_topic_record,
+        sync_topic_file_fn=_sync_tg_topic_file,
+        cfg_loader=_load_notify_cfg,
+        creds_fn=_telegram_creds,
+        meta_dir_fn=_session_meta_dir,
+        topic_title_fn=forum_topic_title,
+        custom_emoji_id_fn=_forum_icon_custom_emoji_id,
+        post_fn=_post,
+        append_ledger_fn=_append_topic_ledger,
+        upsert_record_fn=upsert_topic_record,
+    )
 
 
 def announce_session_started(
@@ -1649,64 +1515,27 @@ def announce_session_started(
     return True
 
 
-def update_forum_topic_status(session_name: str, icon: str = "✅", suffix: str = "", cfg: Optional[Dict[str, Any]] = None) -> bool:
-    """Update Forum Topic title (text only) and chip (sticker emoji)."""
-    thread_id = dedicated_topic_id(session_name)
-    if not thread_id:
-        tpath = _topic_path(session_name)
-        if not tpath.is_file():
-            return False
-        try:
-            thread_id = int(tpath.read_text(encoding="utf-8").strip())
-        except Exception:
-            return False
-        if thread_id <= 0:
-            return False
-    if cfg is None:
-        cfg = _load_notify_cfg()
-    token, chat_id = _telegram_creds(cfg)
-    if not token or not chat_id:
-        return False
-    label = forum_topic_title(session_name, icon, suffix)
-    url = f"https://api.telegram.org/bot{token}/editForumTopic"
-    payload: Dict[str, Any] = {
-        "chat_id": chat_id,
-        "message_thread_id": thread_id,
-        "name": label[:120],
-    }
-    custom = _forum_icon_custom_emoji_id(icon, cfg)
-    if custom:
-        payload["icon_custom_emoji_id"] = custom
-
-    def _record_state() -> None:
-        rec = get_topic_record(session_name) or {}
-        state = rec.get("state") or "working"
-        if icon in ("✅", "🟢"):
-            state = "ready"
-        elif icon in ("⏳", "⚡️", "🧠", "✍️", "💻", "🔐", "💡", "👤", "📱", "🔄", "💭", "🖥", "🚀"):
-            state = "working"
-        elif icon in ("⚠️", "❗️") or str(suffix or "").strip().lower() == "error":
-            state = "error" if state != "purged" else state
-        elif icon in ("🏁", "‼️", "🚨", "🛑", "🏴‍☠️"):
-            state = "closed" if state != "purged" else state
-        upsert_topic_record(session_name, thread_id=thread_id, last_active_at=time.time(), state=state)
-
-    try:
-        _post(url, json.dumps(payload).encode("utf-8"), {"Content-Type": "application/json; charset=utf-8"}, timeout=5.0)
-        _record_state()
-        return True
-    except urllib.error.HTTPError as exc:
-        # Same title already set — still sync local registry.
-        try:
-            err_body = exc.read().decode("utf-8", "replace")
-        except Exception:
-            err_body = ""
-        if exc.code == 400 and "TOPIC_NOT_MODIFIED" in err_body:
-            _record_state()
-            return True
-        return False
-    except Exception:
-        return False
+def update_forum_topic_status(
+    session_name: str,
+    icon: str = "✅",
+    suffix: str = "",
+    cfg: Optional[Dict[str, Any]] = None,
+) -> bool:
+    return _tg_topics.update_forum_topic_status(
+        session_name,
+        icon=icon,
+        suffix=suffix,
+        cfg=cfg,
+        dedicated_topic_id_fn=dedicated_topic_id,
+        topic_path_fn=_topic_path,
+        cfg_loader=_load_notify_cfg,
+        creds_fn=_telegram_creds,
+        topic_title_fn=forum_topic_title,
+        custom_emoji_id_fn=_forum_icon_custom_emoji_id,
+        get_record_fn=get_topic_record,
+        upsert_record_fn=upsert_topic_record,
+        post_fn=_post,
+    )
 
 
 def send_chat_action(session_name: str, action: str = "typing", cfg: Optional[Dict[str, Any]] = None) -> bool:
@@ -1765,40 +1594,7 @@ def acknowledge_incoming_message(
     return True
 
 
-def close_forum_topic(session_name: str, icon: str = "🏁", cfg: Optional[Dict[str, Any]] = None) -> bool:
-    # TOPIC CLOSING IS PERMANENTLY DISABLED BY DESIGN
-    return False
-    thread_id = dedicated_topic_id(session_name)
-    if thread_id is None:
-        rec = get_topic_record(session_name)
-        try:
-            thread_id = int((rec or {}).get("thread_id") or 0) or None
-        except (TypeError, ValueError):
-            thread_id = None
-    if not thread_id:
-        return False
-    if cfg is None:
-        cfg = _load_notify_cfg()
-    token, chat_id = _telegram_creds(cfg)
-    ok = False
-    if token and chat_id:
-        update_forum_topic_status(session_name, icon=icon, cfg=cfg)
-        url = f"https://api.telegram.org/bot{token}/closeForumTopic"
-        payload = {"chat_id": chat_id, "message_thread_id": thread_id}
-        try:
-            _post(url, json.dumps(payload).encode("utf-8"), {"Content-Type": "application/json; charset=utf-8"})
-            ok = True
-        except Exception:
-            ok = False
-    rec = get_topic_record(session_name) or {}
-    upsert_topic_record(
-        session_name,
-        thread_id=thread_id,
-        state="closed",
-        closed_at=rec.get("closed_at") or time.time(),
-        last_active_at=rec.get("last_active_at") or time.time(),
-    )
-    return ok
+close_forum_topic = _tg_topics.close_forum_topic
 
 
 def reopen_forum_topic(
@@ -1807,131 +1603,52 @@ def reopen_forum_topic(
     suffix: str = "Reopened",
     cfg: Optional[Dict[str, Any]] = None,
 ) -> bool:
-    if not telegram_transmit_allowed(session_name):
-        return False
-    thread_id = dedicated_topic_id(session_name)
-    if thread_id is None:
-        rec = get_topic_record(session_name)
-        try:
-            thread_id = int((rec or {}).get("thread_id") or 0) or None
-        except (TypeError, ValueError):
-            thread_id = None
-    if not thread_id:
-        return False
-    if cfg is None:
-        cfg = _load_notify_cfg()
-    token, chat_id = _telegram_creds(cfg)
-    ok = False
-    if token and chat_id:
-        url = f"https://api.telegram.org/bot{token}/reopenForumTopic"
-        payload = {"chat_id": chat_id, "message_thread_id": thread_id}
-        try:
-            _post(url, json.dumps(payload).encode("utf-8"), {"Content-Type": "application/json; charset=utf-8"})
-            ok = True
-        except Exception:
-            ok = False
-    _sync_tg_topic_file(session_name, thread_id)
-    upsert_topic_record(
+    return _tg_topics.reopen_forum_topic(
         session_name,
-        thread_id=thread_id,
-        state="working",
-        closed_at=None,
-        last_active_at=time.time(),
+        icon=icon,
+        suffix=suffix,
+        cfg=cfg,
+        transmit_allowed_fn=telegram_transmit_allowed,
+        dedicated_topic_id_fn=dedicated_topic_id,
+        get_record_fn=get_topic_record,
+        cfg_loader=_load_notify_cfg,
+        creds_fn=_telegram_creds,
+        post_fn=_post,
+        sync_topic_file_fn=_sync_tg_topic_file,
+        upsert_record_fn=upsert_topic_record,
+        update_status_fn=update_forum_topic_status,
     )
-    update_forum_topic_status(session_name, icon=icon, suffix=suffix, cfg=cfg)
-    return ok
 
 
 def delete_forum_topic(session_name: str, cfg: Optional[Dict[str, Any]] = None) -> bool:
-    thread_id = dedicated_topic_id(session_name)
-    if thread_id is None:
-        rec = get_topic_record(session_name)
-        try:
-            thread_id = int((rec or {}).get("thread_id") or 0) or None
-        except (TypeError, ValueError):
-            thread_id = None
-    if not thread_id:
-        for ltid, lrec in load_unclosed_ledger_topics().items():
-            if str(lrec.get("session") or "") == session_name and ltid > 1:
-                thread_id = ltid
-    if not thread_id:
-        return False
-    if cfg is None:
-        cfg = _load_notify_cfg()
-    token, chat_id = _telegram_creds(cfg)
-    ok = False
-    if token and chat_id:
-        url = f"https://api.telegram.org/bot{token}/deleteForumTopic"
-        payload = {"chat_id": chat_id, "message_thread_id": thread_id}
-        try:
-            _post(url, json.dumps(payload).encode("utf-8"), {"Content-Type": "application/json; charset=utf-8"})
-            ok = True
-            _append_topic_ledger("deleted", str(chat_id), int(thread_id), session_name)
-        except Exception as exc:
-            err_s = str(exc)
-            if "TOPIC_ID_INVALID" in err_s or "TOPIC_DELETED" in err_s:
-                _append_topic_ledger("invalid", str(chat_id), int(thread_id), session_name)
-            ok = False
-    aliases = _aliases_for_thread(thread_id)
-    if session_name not in aliases:
-        aliases.append(session_name)
-    for alias in aliases:
-        tpath = _topic_path(alias)
-        try:
-            if tpath.is_file():
-                tpath.unlink()
-        except Exception:
-            pass
-        upsert_topic_record(alias, thread_id=thread_id, state="purged")
-    return ok
+    return _tg_topics.delete_forum_topic(
+        session_name,
+        cfg=cfg,
+        dedicated_topic_id_fn=dedicated_topic_id,
+        get_record_fn=get_topic_record,
+        load_unclosed_fn=load_unclosed_ledger_topics,
+        cfg_loader=_load_notify_cfg,
+        creds_fn=_telegram_creds,
+        post_fn=_post,
+        append_ledger_fn=_append_topic_ledger,
+        aliases_for_thread_fn=_aliases_for_thread,
+        topic_path_fn=_topic_path,
+        upsert_record_fn=upsert_topic_record,
+    )
 
 
 def purge_deep_level_topics(cfg: Optional[Dict[str, Any]] = None) -> List[str]:
-    """Swipe Telegram Forum Topics for labels ending -L{n} with n > 1.
-
-    Leaves -L1 and non-level labels alone. Marks registry rows purged even when
-    Telegram delete fails so fleet stops reopening them.
-    """
-    if cfg is None:
-        cfg = _load_notify_cfg()
-    purged: List[str] = []
-    seen: set[str] = set()
-    names: List[str] = []
-    for name, rec in (load_topics_registry().get("topics") or {}).items():
-        if isinstance(rec, dict):
-            names.append(str(rec.get("session") or name))
-        else:
-            names.append(str(name))
-    meta = _session_meta_dir()
-    if meta.is_dir():
-        for p in meta.glob("*.tg_topic"):
-            names.append(p.name[: -len(".tg_topic")])
-    for session in names:
-        if not session or session in seen:
-            continue
-        seen.add(session)
-        if telegram_transmit_allowed(session):
-            continue
-        rec = get_topic_record(session) or {}
-        if str(rec.get("state") or "") == "purged" and not _topic_path(session).is_file():
-            try:
-                tid = int(rec.get("thread_id") or 0)
-            except (TypeError, ValueError):
-                tid = 0
-            if tid <= 0:
-                continue
-        try:
-            delete_forum_topic(session, cfg=cfg)
-        except Exception:
-            upsert_topic_record(session, state="purged")
-            tpath = _topic_path(session)
-            try:
-                if tpath.is_file():
-                    tpath.unlink()
-            except Exception:
-                pass
-        purged.append(session)
-    return purged
+    return _tg_topics.purge_deep_level_topics(
+        cfg=cfg,
+        cfg_loader=_load_notify_cfg,
+        load_registry_fn=load_topics_registry,
+        meta_dir_fn=_session_meta_dir,
+        transmit_allowed_fn=telegram_transmit_allowed,
+        get_record_fn=get_topic_record,
+        topic_path_fn=_topic_path,
+        delete_topic_fn=delete_forum_topic,
+        upsert_record_fn=upsert_topic_record,
+    )
 
 
 def _exit_code_int(rec: Optional[Dict[str, Any]]) -> Optional[int]:
@@ -1949,22 +1666,7 @@ def topic_tab_icon_suffix(
     *,
     keep: Optional[bool] = None,
 ) -> Tuple[str, str]:
-    """Chip + tab suffix. Starred topics are ⭐️ starred — Hijacked/Finished drop off."""
-    rec = rec or {}
-    state = str(rec.get("state") or "closed")
-    kept = bool(rec.get("keep") if keep is None else keep)
-    code = _exit_code_int(rec)
-    if state == "working":
-        icon, base = "⏳", "vibing"
-    elif state == "ready":
-        icon, base = "✅", "ready"
-    elif code in (124, 137):
-        icon, base = "🏴‍☠️", "Hijacked"
-    else:
-        icon, base = "🏁", "Finished"
-    if kept:
-        return "⭐️", "starred"
-    return icon, base
+    return _tg_topics.topic_tab_icon_suffix(rec=rec, keep=keep, exit_code_int_fn=_exit_code_int)
 
 
 def set_topic_keep(
@@ -1972,43 +1674,19 @@ def set_topic_keep(
     keep: Optional[bool] = None,
     cfg: Optional[Dict[str, Any]] = None,
 ) -> bool:
-    rec = get_topic_record(session_name)
-    thread_id = dedicated_topic_id(session_name)
-    if thread_id is None and rec:
-        try:
-            thread_id = int(rec.get("thread_id") or 0) or None
-        except (TypeError, ValueError):
-            thread_id = None
-    if rec is None and not thread_id:
-        return False
-    if str((rec or {}).get("state") or "") == "letting_go":
-        cancel_let_go_autoclose(session_name)
-        rec = get_topic_record(session_name) or rec
-    if rec is not None and _exit_code_int(rec) is None:
-        try:
-            from router.process import read_exit_code
-
-            code = read_exit_code(session_name)
-        except Exception:
-            code = None
-        if code is not None:
-            upsert_topic_record(session_name, exit_code=code)
-            rec = dict(rec)
-            rec["exit_code"] = code
-    current = bool((rec or {}).get("keep"))
-    new_keep = (not current) if keep is None else bool(keep)
-    names = _aliases_for_thread(thread_id) if thread_id else [session_name]
-    if session_name not in names:
-        names.append(session_name)
-    for name in names:
-        fields: Dict[str, Any] = {"keep": new_keep}
-        if thread_id:
-            fields["thread_id"] = thread_id
-        upsert_topic_record(name, **fields)
-    rec = get_topic_record(session_name) or {}
-    icon, suffix = topic_tab_icon_suffix(rec, keep=new_keep)
-    update_forum_topic_status(session_name, icon=icon, suffix=suffix, cfg=cfg)
-    return True
+    return _tg_topics.set_topic_keep(
+        session_name,
+        keep=keep,
+        cfg=cfg,
+        get_record_fn=get_topic_record,
+        dedicated_topic_id_fn=dedicated_topic_id,
+        cancel_let_go_fn=cancel_let_go_autoclose,
+        exit_code_int_fn=_exit_code_int,
+        upsert_record_fn=upsert_topic_record,
+        aliases_for_thread_fn=_aliases_for_thread,
+        tab_icon_suffix_fn=topic_tab_icon_suffix,
+        update_status_fn=update_forum_topic_status,
+    )
 
 
 def bind_resumed_topic(
@@ -2016,106 +1694,27 @@ def bind_resumed_topic(
     resumed_from: str,
     cfg: Optional[Dict[str, Any]] = None,
 ) -> Optional[int]:
-    rf = (resumed_from or "").strip()
-    if not new_session or not rf:
-        return None
-    if not telegram_transmit_allowed(new_session):
-        return None
-    found_tid: Optional[int] = None
-    data = load_topics_registry()
-    best_ts = -1.0
-    for name, rec in (data.get("topics") or {}).items():
-        if not isinstance(rec, dict) or rec.get("state") == "purged":
-            continue
-        session = str(rec.get("session") or name)
-        sha = str(rec.get("sha") or "")
-        full_id = str(rec.get("full_id") or "")
-        matched = (
-            session == rf
-            or (sha and (sha == rf or sha == rf[:8] or rf.startswith(sha)))
-            or (full_id and (full_id == rf or full_id.startswith(rf) or rf.startswith(full_id)))
-        )
-        if not matched:
-            continue
-        try:
-            tid = int(rec.get("thread_id") or 0)
-        except (TypeError, ValueError):
-            continue
-        if tid <= 0:
-            continue
-        ts = float(rec.get("last_active_at") or rec.get("created_at") or 0.0)
-        if ts >= best_ts:
-            found_tid = tid
-            best_ts = ts
-    if found_tid is None:
-        tpath = _topic_path(rf)
-        if tpath.is_file():
-            try:
-                tid = int(tpath.read_text(encoding="utf-8").strip())
-                if tid > 0:
-                    found_tid = tid
-            except Exception:
-                found_tid = None
-        if found_tid is None:
-            file_id = dedicated_topic_id(rf)
-            if file_id:
-                found_tid = file_id
-    if not found_tid:
-        return None
-    _sync_tg_topic_file(new_session, found_tid)
-    upsert_topic_record(
+    return _tg_topics.bind_resumed_topic(
         new_session,
-        thread_id=found_tid,
-        state="working",
-        closed_at=None,
-        last_active_at=time.time(),
-        sha=rf[:8],
-        full_id=rf if len(rf) > 8 else "",
+        resumed_from,
+        cfg=cfg,
+        transmit_allowed_fn=telegram_transmit_allowed,
+        load_registry_fn=load_topics_registry,
+        topic_path_fn=_topic_path,
+        dedicated_topic_id_fn=dedicated_topic_id,
+        sync_topic_file_fn=_sync_tg_topic_file,
+        upsert_record_fn=upsert_topic_record,
+        reopen_topic_fn=reopen_forum_topic,
     )
-    reopen_forum_topic(new_session, cfg=cfg)
-    return found_tid
 
 
 def resolve_session_by_topic(thread_id: int) -> Optional[str]:
-    if not thread_id or thread_id <= 0:
-        return None
-    try:
-        tid = int(thread_id)
-    except (TypeError, ValueError):
-        return None
-    best_name: Optional[str] = None
-    best_ts = -1.0
-    for name, rec in (load_topics_registry().get("topics") or {}).items():
-        if not isinstance(rec, dict) or rec.get("state") == "purged":
-            continue
-        try:
-            if int(rec.get("thread_id") or 0) != tid:
-                continue
-        except (TypeError, ValueError):
-            continue
-        ts = float(rec.get("last_active_at") or rec.get("created_at") or 0.0)
-        if ts >= best_ts:
-            best_name = str(rec.get("session") or name)
-            best_ts = ts
-    meta_dir = _session_meta_dir()
-    if meta_dir.is_dir():
-        for p in meta_dir.glob("*.tg_topic"):
-            try:
-                val = int(p.read_text(encoding="utf-8").strip())
-            except Exception:
-                continue
-            if val != tid:
-                continue
-            name = p.name[: -len(".tg_topic")]
-            rec = get_topic_record(name)
-            if rec and rec.get("state") != "purged":
-                ts = float(rec.get("last_active_at") or rec.get("created_at") or 0.0)
-                if ts >= best_ts:
-                    best_name = name
-                    best_ts = ts
-            elif best_name is None:
-                best_name = name
-    return best_name
+    return _tg_topics.resolve_session_by_topic(
+        thread_id,
+        load_registry_fn=load_topics_registry,
+        meta_dir_fn=_session_meta_dir,
+        get_record_fn=get_topic_record,
+    )
 
 
 from router.fleet.transports.telegram.keyboards import (
