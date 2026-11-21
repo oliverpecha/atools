@@ -1108,6 +1108,9 @@ def _is_pytest_running() -> bool:
     return bool(os.environ.get("PYTEST_CURRENT_TEST") or "pytest" in sys.modules)
 
 
+from router.fleet.transports.telegram import topic_ledger as _tg_topic_ledger
+
+
 def _append_topic_ledger(
     event: str,
     chat_id: str,
@@ -1116,166 +1119,34 @@ def _append_topic_ledger(
     title: str = "",
     extra: Optional[Dict[str, Any]] = None,
 ) -> None:
-    """Append-only host ledger of every real Telegram Forum Topic created/deleted."""
-    custom_ledger = os.environ.get("ATOOLS_TOPIC_LEDGER_PATH")
-    if _is_pytest_running() and not custom_ledger:
-        return
-    ledger_file = Path(custom_ledger or TOPIC_LEDGER_PATH)
-    sha = ""
-    full_id = ""
-    canonical_id = ""
-    meta_path = ""
-    router_cfg_snapshot: Dict[str, Any] = {}
-    try:
-        from router.process import load_session_metadata
-        meta = load_session_metadata(session_name) if session_name else {}
-        if not isinstance(meta, dict):
-            meta = {}
-        sroot = _session_meta_dir()
-        cdirs = [d for d in sroot.iterdir() if d.is_dir() and (d.name == session_name or d.name.startswith(session_name + "-"))] if sroot.is_dir() and session_name else []
-        if not cdirs and session_name:
-            try:
-                from router.process import _find_canonical_dirs_by_label
-                cdirs = [d for d in _find_canonical_dirs_by_label(session_name) if d.is_dir()]
-            except Exception:
-                pass
-        if cdirs:
-            cdirs.sort(key=lambda x: x.stat().st_mtime)
-            canonical_id = cdirs[-1].name
-            mfile = cdirs[-1] / "meta.json"
-            meta_path = str(mfile)
-            if not meta and mfile.is_file():
-                try:
-                    loaded = json.loads(mfile.read_text(encoding="utf-8"))
-                    if isinstance(loaded, dict):
-                        meta = loaded
-                except Exception:
-                    pass
-        full_id = str(meta.get("id") or meta.get("chat_id") or meta.get("goose_session_id") or canonical_id or "")
-        if not meta_path and full_id and (sroot / full_id / "meta.json").is_file():
-            meta_path = str(sroot / full_id / "meta.json")
-            if not canonical_id:
-                canonical_id = full_id
-        suffix_sha = canonical_id[len(session_name) + 1:] if (canonical_id and session_name and canonical_id.startswith(session_name + "-")) else ""
-        sha = str(meta.get("sha") or suffix_sha or (full_id[:8] if full_id else ""))
-        from router.config import load_tier_config
-        tcfg = load_tier_config()
-        router_cfg_snapshot = {
-            "config_path": str(os.environ.get("ATOOLS_CONFIG") or ROUTER_CONFIG_PATH),
-            "engine": str(meta.get("engine") or tcfg.get("default_engine") or "cursor"),
-            "tier": str(meta.get("tier") or ""),
-            "model": str(meta.get("model") or ""),
-            "watchdog_timeout": str(meta.get("watchdog_timeout") or ""),
-            "tiers": {k: tcfg.get(k) for k in ("cheap", "balanced", "smart") if k in tcfg},
-        }
-    except Exception:
-        pass
-    record: Dict[str, Any] = {
-        "ts": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
-        "epoch": round(time.time(), 3),
-        "event": event,
-        "chat_id": str(chat_id),
-        "thread_id": int(thread_id),
-        "session": str(session_name),
-        "canonical_id": canonical_id or full_id or str(session_name),
-        "sha": sha,
-        "full_id": full_id,
-        "meta_path": meta_path,
-        "router_config": router_cfg_snapshot,
-        "title": str(title),
-        "pid": os.getpid(),
-        "session_dir": str(_session_meta_dir()),
-    }
-    if extra:
-        record.update(extra)
-    try:
-        ledger_file.parent.mkdir(parents=True, exist_ok=True)
-        with ledger_file.open("a", encoding="utf-8") as fh:
-            fh.write(json.dumps(record, sort_keys=False) + "\n")
-            fh.flush()
-    except Exception:
-        pass
+    _tg_topic_ledger.append_topic_ledger(
+        event,
+        chat_id,
+        thread_id,
+        session_name,
+        title=title,
+        extra=extra,
+        is_pytest_fn=_is_pytest_running,
+        meta_dir_fn=_session_meta_dir,
+        topic_ledger_path=TOPIC_LEDGER_PATH,
+        router_config_path=ROUTER_CONFIG_PATH,
+    )
 
 
 def cross_check_ledger_sessions(chat_id: Optional[str] = None) -> List[Dict[str, Any]]:
-    """Cross-check unclosed ledger topics against canonical /var/log/atools/sessions and registry."""
-    unclosed = load_unclosed_ledger_topics(chat_id=chat_id)
-    reg_topics = (load_topics_registry().get("topics") or {})
-    live_tmux: Set[str] = set()
-    try:
-        from router.process import list_active_tmux_sessions
-        live_tmux = set(list_active_tmux_sessions())
-    except Exception:
-        pass
-
-    sroot = _session_meta_dir()
-    report: List[Dict[str, Any]] = []
-    for tid, rec in sorted(unclosed.items()):
-        sess = str(rec.get("session") or "")
-        cid = str(rec.get("canonical_id") or "")
-        cdirs = [d for d in sroot.iterdir() if d.is_dir() and (d.name == sess or d.name.startswith(sess + "-") or (cid and d.name == cid))] if sroot.is_dir() and (sess or cid) else []
-        if not cdirs and sess:
-            try:
-                from router.process import _find_canonical_dirs_by_label
-                cdirs = [d for d in _find_canonical_dirs_by_label(sess) if d.is_dir()]
-            except Exception:
-                pass
-        if cdirs:
-            cdirs.sort(key=lambda x: x.stat().st_mtime)
-            if not cid:
-                cid = cdirs[-1].name
-        mpath_str = str(rec.get("meta_path") or "")
-        has_meta = bool((cdirs and (cdirs[-1] / "meta.json").is_file()) or (cid and (sroot / cid / "meta.json").is_file()) or (mpath_str and Path(mpath_str).is_file()))
-        in_reg = sess in reg_topics
-        is_live = sess in live_tmux
-        status = "BOUND_LIVE" if is_live else ("BOUND_EXITED" if (has_meta or in_reg) else "ORPHANED_NO_SESSION")
-        rcfg = rec.get("router_config") if isinstance(rec.get("router_config"), dict) else {}
-        report.append({
-            "thread_id": tid,
-            "session": sess,
-            "canonical_id": cid or "-",
-            "sha": str(rec.get("sha") or "-"),
-            "engine": str(rcfg.get("engine") or "-"),
-            "tier": str(rcfg.get("tier") or "-"),
-            "model": str(rcfg.get("model") or "-"),
-            "router_config": rcfg,
-            "in_registry": in_reg,
-            "has_canonical_meta": has_meta,
-            "status": status,
-            "created": str(rec.get("ts") or ""),
-        })
-    return report
+    return _tg_topic_ledger.cross_check_ledger_sessions(
+        chat_id=chat_id,
+        load_unclosed_fn=load_unclosed_ledger_topics,
+        load_registry_fn=load_topics_registry,
+        meta_dir_fn=_session_meta_dir,
+    )
 
 
 def load_unclosed_ledger_topics(chat_id: Optional[str] = None) -> Dict[int, Dict[str, Any]]:
-    """Return {thread_id: latest_created_record} for topics not yet confirmed deleted in the ledger."""
-    ledger_file = Path(os.environ.get("ATOOLS_TOPIC_LEDGER_PATH") or TOPIC_LEDGER_PATH)
-    active: Dict[int, Dict[str, Any]] = {}
-    if not ledger_file.is_file():
-        return active
-    try:
-        for line in ledger_file.read_text(encoding="utf-8", errors="replace").splitlines():
-            if not line.strip():
-                continue
-            try:
-                rec = json.loads(line)
-            except Exception:
-                continue
-            if not isinstance(rec, dict):
-                continue
-            if chat_id and str(rec.get("chat_id") or "") != str(chat_id):
-                continue
-            tid = int(rec.get("thread_id") or 0)
-            if tid <= 1:
-                continue
-            ev = str(rec.get("event") or "")
-            if ev == "created":
-                active[tid] = rec
-            elif ev in ("deleted", "invalid"):
-                active.pop(tid, None)
-    except Exception:
-        pass
-    return active
+    return _tg_topic_ledger.load_unclosed_ledger_topics(
+        chat_id=chat_id,
+        topic_ledger_path=TOPIC_LEDGER_PATH,
+    )
 
 
 def delete_all_forum_topics(
@@ -1283,109 +1154,22 @@ def delete_all_forum_topics(
     pace_seconds: float = 0.65,
     cfg: Optional[Dict[str, Any]] = None,
 ) -> List[int]:
-    """Delete ALL known forum topics across registry, *.tg_topic files, and permanent ledger at a client-safe pace."""
-    if cfg is None:
-        cfg = _load_notify_cfg()
-    token, chat_id = _telegram_creds(cfg)
-    if not token or not chat_id:
-        return []
-
-    # 1. Gather all known (thread_id -> session_name) from registry, *.tg_topic, and ledger
-    tid_to_sess: Dict[int, str] = {}
-    reg = load_topics_registry()
-    topics = reg.get("topics") if isinstance(reg.get("topics"), dict) else {}
-    keep_sessions: Set[str] = set()
-    for name, rec in list(topics.items()):
-        if not isinstance(rec, dict):
-            continue
-        sess = str(rec.get("session") or name)
-        if not include_kept and rec.get("keep"):
-            keep_sessions.add(sess)
-            continue
-        try:
-            from router.process import list_active_tmux_sessions
-            if sess in list_active_tmux_sessions():
-                keep_sessions.add(sess)
-                continue
-        except Exception:
-            pass
-        try:
-            tid = int(rec.get("thread_id") or 0)
-        except (TypeError, ValueError):
-            tid = 0
-        if tid > 1:
-            tid_to_sess[tid] = sess
-
-    meta = _session_meta_dir()
-    if meta.is_dir():
-        for p in meta.glob("*.tg_topic"):
-            sess = p.name[: -len(".tg_topic")]
-            if not include_kept and sess in keep_sessions:
-                continue
-            try:
-                tid = int(p.read_text(encoding="utf-8").strip())
-            except Exception:
-                tid = 0
-            if tid > 1:
-                tid_to_sess.setdefault(tid, sess)
-
-    for tid, lrec in load_unclosed_ledger_topics(chat_id=chat_id).items():
-        sess = str(lrec.get("session") or "")
-        if not include_kept and sess in keep_sessions:
-            continue
-        if tid > 1:
-            tid_to_sess.setdefault(tid, sess)
-
-    url = f"https://api.telegram.org/bot{token}/deleteForumTopic"
-    headers = {"Content-Type": "application/json; charset=utf-8"}
-    deleted_tids: List[int] = []
-
-    for tid in sorted(tid_to_sess.keys(), reverse=True):
-        sess = tid_to_sess[tid]
-        payload = json.dumps({"chat_id": chat_id, "message_thread_id": tid}).encode("utf-8")
-        for attempt in range(3):
-            try:
-                _post(url, payload, headers, timeout=8.0)
-                _append_topic_ledger("deleted", str(chat_id), tid, sess, extra={"reason": "delete_all_topics"})
-                deleted_tids.append(tid)
-                if pace_seconds > 0:
-                    time.sleep(pace_seconds)
-                break
-            except urllib.error.HTTPError as exc:
-                body = ""
-                try:
-                    body = exc.read().decode("utf-8", "replace")
-                except Exception:
-                    pass
-                if exc.code == 429:
-                    try:
-                        wait_s = float(json.loads(body).get("parameters", {}).get("retry_after", 5))
-                    except Exception:
-                        wait_s = 5.0
-                    time.sleep(wait_s + 0.5)
-                    continue
-                if "TOPIC_ID_INVALID" in body or "TOPIC_DELETED" in body:
-                    _append_topic_ledger("invalid", str(chat_id), tid, sess, extra={"reason": "already_gone"})
-                break
-            except urllib.error.URLError as exc:
-                reason = str(getattr(exc, "reason", "") or exc)
-                if "TOPIC_ID_INVALID" in reason or "TOPIC_DELETED" in reason:
-                    _append_topic_ledger("invalid", str(chat_id), tid, sess, extra={"reason": "already_gone"})
-                break
-            except Exception:
-                break
-
-        # Clean local *.tg_topic & mark purged in registry
-        for alias in _aliases_for_thread(tid) + ([sess] if sess else []):
-            if not alias:
-                continue
-            try:
-                _topic_path(alias).unlink(missing_ok=True)
-            except Exception:
-                pass
-            upsert_topic_record(alias, thread_id=tid, state="purged")
-
-    return deleted_tids
+    return _tg_topic_ledger.delete_all_forum_topics(
+        include_kept=include_kept,
+        pace_seconds=pace_seconds,
+        cfg=cfg,
+        cfg_loader=_load_notify_cfg,
+        creds_fn=_telegram_creds,
+        load_registry_fn=load_topics_registry,
+        meta_dir_fn=_session_meta_dir,
+        load_unclosed_fn=load_unclosed_ledger_topics,
+        post_fn=_post,
+        append_ledger_fn=_append_topic_ledger,
+        aliases_for_thread_fn=_aliases_for_thread,
+        topic_path_fn=_topic_path,
+        upsert_record_fn=upsert_topic_record,
+        sleep_fn=time.sleep,
+    )
 
 
 def purge_unclosed_ledger_topics(
@@ -1393,44 +1177,17 @@ def purge_unclosed_ledger_topics(
     pace_seconds: float = 0.6,
     cfg: Optional[Dict[str, Any]] = None,
 ) -> List[int]:
-    """Delete all unclosed topics tracked in the permanent ledger at a client-safe pace."""
-    if cfg is None:
-        cfg = _load_notify_cfg()
-    token, chat_id = _telegram_creds(cfg)
-    if not token or not chat_id:
-        return []
-    keep = set(keep_sessions or set())
-    unclosed = load_unclosed_ledger_topics(chat_id=chat_id)
-    purged: List[int] = []
-    url = f"https://api.telegram.org/bot{token}/deleteForumTopic"
-    headers = {"Content-Type": "application/json; charset=utf-8"}
-    for tid in sorted(unclosed.keys(), reverse=True):
-        rec = unclosed[tid]
-        sess = str(rec.get("session") or "")
-        if sess and sess in keep:
-            continue
-        payload = json.dumps({"chat_id": chat_id, "message_thread_id": tid}).encode("utf-8")
-        try:
-            _post(url, payload, headers, timeout=8.0)
-            _append_topic_ledger("deleted", chat_id, tid, sess, extra={"reason": "ledger_purge"})
-            purged.append(tid)
-            if pace_seconds > 0:
-                time.sleep(pace_seconds)
-        except urllib.error.HTTPError as exc:
-            body = ""
-            try:
-                body = exc.read().decode("utf-8", "replace")
-            except Exception:
-                pass
-            if "TOPIC_ID_INVALID" in body or "TOPIC_DELETED" in body:
-                _append_topic_ledger("invalid", chat_id, tid, sess, extra={"reason": "already_gone"})
-        except urllib.error.URLError as exc:
-            reason = str(getattr(exc, "reason", "") or exc)
-            if "TOPIC_ID_INVALID" in reason or "TOPIC_DELETED" in reason:
-                _append_topic_ledger("invalid", chat_id, tid, sess, extra={"reason": "already_gone"})
-        except Exception:
-            pass
-    return purged
+    return _tg_topic_ledger.purge_unclosed_ledger_topics(
+        keep_sessions=keep_sessions,
+        pace_seconds=pace_seconds,
+        cfg=cfg,
+        cfg_loader=_load_notify_cfg,
+        creds_fn=_telegram_creds,
+        load_unclosed_fn=load_unclosed_ledger_topics,
+        post_fn=_post,
+        append_ledger_fn=_append_topic_ledger,
+        sleep_fn=time.sleep,
+    )
 
 
 def _post(url: str, body: bytes, headers: Dict[str, str], timeout: float = 8.0) -> bytes:
