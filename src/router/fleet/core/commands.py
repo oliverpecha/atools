@@ -153,7 +153,7 @@ def _arm_live_followup(sess_state: Dict[str, Any], text: str) -> None:
 
 
 def _pending_path(session: str) -> Path:
-    from router.notify import _session_meta_dir
+    from router.fleet.state import session_meta_dir as _session_meta_dir
     return _session_meta_dir() / f"{session}.pending_followups"
 
 
@@ -241,7 +241,7 @@ def handle_swipe_reply(session_name: str, sha: str, text: str, message_id: Optio
         _hydrate_pending(session_name, sess_state)
         sess_state["last_tg_user_prompt"] = text.strip()
         try:
-            from router.notify import remember_user_prompt
+            from router.fleet.state import remember_user_prompt
 
             remember_user_prompt(session_name, text)
         except Exception:
@@ -480,7 +480,7 @@ def _sessions_all_text() -> str:
 
     meta_dir = None
     try:
-        from router.notify import _session_meta_dir
+        from router.fleet.state import session_meta_dir as _session_meta_dir
 
         meta_dir = _session_meta_dir()
     except Exception:
@@ -613,7 +613,7 @@ def handle_callback(data: str, message_id: Optional[int] = None) -> str:
         sha = (parts[1] if len(parts) > 1 else "-") or "-"
         if session:
             try:
-                from router.notify import build_purged_topic_keyboard
+                from router.fleet.transports.telegram.keyboards import build_purged_topic_keyboard
 
                 excerpt = _session_log_excerpt(session, sha)
                 _tg_hook("_send_telegram", _send_telegram)(
