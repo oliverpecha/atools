@@ -60,21 +60,20 @@ def _imported_modules(py_file: pathlib.Path, *, resolve_aliases: bool = True) ->
         if isinstance(node, ast.ImportFrom):
             if node.level and node.level > 0:
                 base = _resolve_relative(current_mod, is_pkg, node.level, node.module)
-                if base:
-                    mods.add(base)
-                if node.module is None:
-                    for alias in node.names:
-                        if alias.name != "*":
-                            mods.add(f"{base}.{alias.name}" if base else alias.name)
-            elif node.module:
-                mods.add(node.module)
+            else:
+                base = node.module or ""
+            if base:
+                mods.add(base)
+            for alias in node.names:
+                if alias.name != "*":
+                    mods.add(f"{base}.{alias.name}" if base else alias.name)
         elif isinstance(node, ast.Import):
             for alias in node.names:
                 mods.add(alias.name)
         elif isinstance(node, ast.Call):
             fn = node.func
             is_dyn = (
-                (isinstance(fn, ast.Name) and fn.id == "__import__")
+                (isinstance(fn, ast.Name) and fn.id in ("__import__", "import_module"))
                 or (isinstance(fn, ast.Attribute) and fn.attr == "import_module")
             )
             if is_dyn and node.args and isinstance(node.args[0], ast.Constant) and isinstance(node.args[0].value, str):
@@ -119,6 +118,12 @@ def test_router_process_has_no_notify_or_fleet_imports():
     mods = _imported_modules(SRC / "router/process.py", resolve_aliases=True)
     bad = [m for m in mods if "notify" in m or m == "fleet" or m.startswith("fleet.")]
     assert not bad, f"router/process.py must not import notify or fleet: {bad}"
+
+
+def test_router_empty_turn_guard_has_no_notify_or_fleet_imports():
+    mods = _imported_modules(SRC / "router/empty_turn_guard.py", resolve_aliases=True)
+    bad = [m for m in mods if "notify" in m or m == "fleet" or m.startswith("fleet.")]
+    assert not bad, f"router/empty_turn_guard.py must not import notify or fleet: {bad}"
 
 
 def test_fleet_package_has_no_router_notify_imports():

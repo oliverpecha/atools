@@ -82,3 +82,10 @@ def emit_user_turn(
             "launch": launch,
         },
     )
+
+
+def emit_empty_turn_exhausted(session_name: str, retries: int) -> None:
+    _dispatch(
+        "empty_turn_exhausted",
+        {"session": session_name, "retries": int(retries)},
+    )

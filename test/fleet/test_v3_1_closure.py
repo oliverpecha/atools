@@ -528,3 +528,90 @@ def test_v34_failing_hook_listener_logs_to_stderr_and_continues():
     res = _run_py(code, extra_env={"ATOOLS_NOTIFY_DISABLE": "0"})
     assert res.returncode == 0, res.stderr
     assert "warning: router hook 'session_finished' failed: listener exploded" in res.stderr
+
+
+# P1 (v3.5): router.empty_turn_guard retry-exhaustion path loads 0 fleet / router.notify modules
+def test_v35_empty_turn_guard_exhausted_standalone_blocks_fleet():
+    code = (
+        "import builtins, sys\n"
+        "real_import = builtins.__import__\n"
+        "def guard_import(name, *a, **k):\n"
+        "    if name == 'fleet' or name.startswith('fleet.') or name == 'router.notify' or name.startswith('router.notify.'):\n"
+        "        raise AssertionError(f'forbidden import attempted: {name}')\n"
+        "    return real_import(name, *a, **k)\n"
+        "builtins.__import__ = guard_import\n"
+        "import router.empty_turn_guard as g\n"
+        "import router.hooks as hooks\n"
+        "hooks.clear_hooks()\n"
+        "g._notify_exhausted('standalone-goose-1', 2)\n"
+        "loaded = [m for m in sys.modules if m == 'fleet' or m.startswith('fleet.') or m == 'router.notify']\n"
+        "assert not loaded, f'unexpectedly loaded: {loaded}'\n"
+        "seen = []\n"
+        "g._notify_exhausted('standalone-goose-1', 2, on_exhausted=lambda s, r: seen.append((s, r)))\n"
+        "assert seen == [('standalone-goose-1', 2)], seen\n"
+    )
+    res = _run_py(code, extra_env={"ATOOLS_NOTIFY_DISABLE": "0"})
+    assert res.returncode == 0, res.stderr
+
+
+# P2 (v3.5): Even when batch deleteMessages returns ok=true, unconfirmed IDs are NOT dropped
+def test_v35_batch_ok_does_not_drop_unconfirmed_message_ids(tmp_path):
+    topic_store.remember_topic_message("sess-batch", 101, thread_id=55, meta_dir_fn=lambda: tmp_path)
+    topic_store.remember_topic_message("sess-batch", 202, thread_id=55, meta_dir_fn=lambda: tmp_path)
+
+    # Simulate batch post_fn returning HTTP 200 {"ok": true, "result": true}
+    # while individual deleteMessage fails transiently for ID 202 on pass 1 and succeeds on pass 2.
+    pass_state = {"attempt": 1}
+
+    def single_delete(mid, cfg=None):
+        if mid == 101:
+            return True
+        if mid == 202:
+            return pass_state["attempt"] >= 2
+        return False
+
+    def ok_batch_post(url, data, headers, timeout=8.0):
+        return b'{"ok":true,"result":true}'
+
+    # Pass 1: 101 confirmed, 202 unconfirmed -> 202 MUST remain in .tg_msgs
+    deleted_p1 = topic_store.clear_forum_topic_messages(
+        "sess-batch",
+        cfg={"telegram": {"bot_token": "t", "chat_id": "1"}},
+        cfg_loader=lambda: {},
+        load_ephemeral_fn=lambda: [],
+        save_ephemeral_fn=lambda _entries: None,
+        dedicated_topic_id_fn=lambda _s: 55,
+        delete_messages_fn=lambda ids, cfg=None: api.delete_telegram_messages_ids(
+            ids,
+            cfg=cfg,
+            cfg_loader=lambda: cfg or {},
+            creds_fn=lambda _c: ("t", "1"),
+            post_fn=ok_batch_post,
+            delete_single_fn=single_delete,
+        ),
+        meta_dir_fn=lambda: tmp_path,
+    )
+    assert deleted_p1 == 1
+    assert topic_store.load_topic_message_ids("sess-batch", meta_dir_fn=lambda: tmp_path) == [202]
+
+    # Pass 2: 202 now confirms -> store empties completely
+    pass_state["attempt"] = 2
+    deleted_p2 = topic_store.clear_forum_topic_messages(
+        "sess-batch",
+        cfg={"telegram": {"bot_token": "t", "chat_id": "1"}},
+        cfg_loader=lambda: {},
+        load_ephemeral_fn=lambda: [],
+        save_ephemeral_fn=lambda _entries: None,
+        dedicated_topic_id_fn=lambda _s: 55,
+        delete_messages_fn=lambda ids, cfg=None: api.delete_telegram_messages_ids(
+            ids,
+            cfg=cfg,
+            cfg_loader=lambda: cfg or {},
+            creds_fn=lambda _c: ("t", "1"),
+            post_fn=ok_batch_post,
+            delete_single_fn=single_delete,
+        ),
+        meta_dir_fn=lambda: tmp_path,
+    )
+    assert deleted_p2 == 1
+    assert topic_store.load_topic_message_ids("sess-batch", meta_dir_fn=lambda: tmp_path) == []

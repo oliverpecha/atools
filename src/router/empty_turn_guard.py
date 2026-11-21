@@ -116,30 +116,17 @@ def _send_nudge(session: str) -> bool:
 
 
 
-def _notify_exhausted(session: str, retries: int) -> None:
-    try:
-        import json
-        from router import notify
-        cfg = notify._load_notify_cfg()
-        token, chat_id = notify._telegram_creds(cfg)
-        if not token or not chat_id:
-            return
-        payload = {
-            "chat_id": chat_id,
-            "text": f"⚠️ [{session}] Goose returned an empty assistant turn ({retries}x retries exhausted) — paused at prompt.",
-        }
-        tid = notify.dedicated_topic_id(session)
-        if tid:
-            payload["message_thread_id"] = int(tid)
-        url = f"https://api.telegram.org/bot{token}/sendMessage"
-        notify._post(
-            url,
-            json.dumps(payload).encode("utf-8"),
-            {"Content-Type": "application/json; charset=utf-8"},
-            timeout=8.0,
-        )
-    except Exception:
-        pass
+def _notify_exhausted(session: str, retries: int, *, on_exhausted=None) -> None:
+    """Emit a router-neutral exhaustion event without importing fleet or router.notify."""
+    if on_exhausted is not None:
+        try:
+            on_exhausted(session, retries)
+        except Exception as exc:
+            print(f"warning: empty_turn_guard callback failed: {exc}", file=sys.stderr)
+        return
+    from router.hooks import emit_empty_turn_exhausted
+
+    emit_empty_turn_exhausted(session, retries)
 
 
 def main() -> int:

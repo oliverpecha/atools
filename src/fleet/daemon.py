@@ -48,6 +48,34 @@ def _on_session_finished(payload: dict) -> None:
     notify_session_finished(str(payload.get("session") or ""))
 
 
+def _on_empty_turn_exhausted(payload: dict) -> None:
+    import json
+    from fleet import notify
+
+    session = str(payload.get("session") or "")
+    retries = int(payload.get("retries") or 0)
+    if not session:
+        return
+    cfg = notify._load_notify_cfg()
+    token, chat_id = notify._telegram_creds(cfg)
+    if not token or not chat_id:
+        return
+    body = {
+        "chat_id": chat_id,
+        "text": f"⚠️ [{session}] Goose returned an empty assistant turn ({retries}x retries exhausted) — paused at prompt.",
+    }
+    tid = notify.dedicated_topic_id(session)
+    if tid:
+        body["message_thread_id"] = int(tid)
+    url = f"https://api.telegram.org/bot{token}/sendMessage"
+    notify._post(
+        url,
+        json.dumps(body).encode("utf-8"),
+        {"Content-Type": "application/json; charset=utf-8"},
+        timeout=8.0,
+    )
+
+
 def register_fleet_hooks() -> None:
     """Idempotently wire fleet notification handlers into router.hooks."""
     from router.hooks import register_hook
@@ -55,6 +83,7 @@ def register_fleet_hooks() -> None:
     register_hook("session_started", _on_session_started)
     register_hook("user_turn", _on_user_turn)
     register_hook("session_finished", _on_session_finished)
+    register_hook("empty_turn_exhausted", _on_empty_turn_exhausted)
 
 
 def run_fleet(

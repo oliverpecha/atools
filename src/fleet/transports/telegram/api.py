@@ -170,21 +170,14 @@ def delete_telegram_messages_ids(
     token, chat_id = creds_fn(cfg)
     if not token or not chat_id:
         return []
+    # Telegram's batch deleteMessages API silently skips undeletable messages while
+    # returning ok=true, providing no per-ID confirmation. Confirm each ID explicitly
+    # via delete_single_fn so unconfirmed IDs remain tracked for retry.
+    _ = post_fn
     confirmed: List[int] = []
-    headers = {"Content-Type": "application/json; charset=utf-8"}
-    for i in range(0, len(cleaned), 100):
-        chunk = cleaned[i : i + 100]
-        url = f"https://api.telegram.org/bot{token}/deleteMessages"
-        payload = {"chat_id": chat_id, "message_ids": chunk}
-        try:
-            post_fn(url, json.dumps(payload).encode("utf-8"), headers, timeout=8.0)
-            confirmed.extend(chunk)
-            continue
-        except Exception:
-            pass
-        for mid in chunk:
-            if delete_single_fn(mid, cfg=cfg):
-                confirmed.append(mid)
+    for mid in cleaned:
+        if delete_single_fn(mid, cfg=cfg):
+            confirmed.append(mid)
     return confirmed
 
 
