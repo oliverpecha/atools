@@ -27,7 +27,7 @@ def test_label_depth_level_and_sessions_decoupled():
     assert label_depth_level("plain-session") is None
     assert notify.label_depth_level("x-L3") == 3
 
-    sessions_cli = pathlib.Path("/root/atools/src/sessions/cli.py").read_text(encoding="utf-8")
+    sessions_cli = (pathlib.Path(__file__).resolve().parents[2] / "src" / "sessions" / "cli.py").read_text(encoding="utf-8")
     assert "from router.notify import" not in sessions_cli
 
 

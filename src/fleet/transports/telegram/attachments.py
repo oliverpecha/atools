@@ -9,7 +9,7 @@ import re
 import time
 import urllib.request
 from pathlib import Path
-from typing import Any, Callable, Dict, List, Optional, Set, Tuple
+from typing import Any, Callable, Dict, List, Optional, Sequence, Set, Tuple
 
 _MAX_TG_ATTACH_BYTES = 49 * 1024 * 1024
 _MAX_TG_ATTACH_COUNT = 8
@@ -42,20 +42,35 @@ def session_cwd(session_name: str, *, meta_dir_fn: Callable[[], Path]) -> str:
     return os.getcwd()
 
 
-def safe_attach_file(path: Path) -> Optional[Path]:
+def safe_attach_file(
+    path: Path,
+    *,
+    allowed_roots: Optional[Sequence[Path]] = None,
+) -> Optional[Path]:
     try:
-        resolved = path.expanduser().resolve()
+        raw = path.expanduser()
+        if raw.is_symlink():
+            return None
+        resolved = raw.resolve()
     except Exception:
         return None
-    if not resolved.is_file() or resolved.is_symlink():
-        try:
-            if not resolved.is_file():
-                return None
-        except Exception:
-            return None
+    if not resolved.is_file():
+        return None
     parts = {p.lower() for p in resolved.parts}
     if parts & {"proc", "sys", "dev"}:
         return None
+    if allowed_roots is not None:
+        in_root = False
+        for root in allowed_roots:
+            try:
+                rroot = Path(root).expanduser().resolve()
+                if resolved == rroot or rroot in resolved.parents:
+                    in_root = True
+                    break
+            except Exception:
+                continue
+        if not in_root:
+            return None
     try:
         size = resolved.stat().st_size
     except Exception:
@@ -111,7 +126,7 @@ def extract_attachment_paths(text: str, cwd: Optional[str] = None) -> List[Path]
         path = Path(token)
         if not path.is_absolute():
             path = base / token
-        found = safe_attach_file(path)
+        found = safe_attach_file(path, allowed_roots=(base, telegram_inbound_dir()))
         if not found:
             continue
         key = str(found)
