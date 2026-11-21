@@ -311,3 +311,87 @@ def test_f03_parent_directory_symlink_swap_toctou_blocked(tmp_path):
 
     # Step 3: Anchored dir_fd + O_DIRECTORY|O_NOFOLLOW walk must reject the swapped parent
     assert attachments._read_attach_bytes_safely(validated, allowed_roots=(workspace,)) is None
+
+
+# F-01 (v3.3): Missing internal dependency inside fleet surfaces warning to stderr;
+# absent top-level 'fleet' package stays silent.
+def test_f01_missing_internal_dependency_surfaces_warning_to_stderr():
+    # 1. Internal missing module inside fleet -> warning printed to stderr
+    code_internal = (
+        "import builtins, router.cli as cli\n"
+        "real_import = builtins.__import__\n"
+        "def fake_import(name, *a, **k):\n"
+        "    if name == 'fleet.daemon':\n"
+        "        raise ModuleNotFoundError('No module named broken_dep', name='broken_dep')\n"
+        "    return real_import(name, *a, **k)\n"
+        "builtins.__import__ = fake_import\n"
+        "cli._wire_optional_fleet_hooks()\n"
+    )
+    res_internal = _run_py(code_internal, extra_env={"ATOOLS_NOTIFY_DISABLE": "0"})
+    assert res_internal.returncode == 0, res_internal.stderr
+    assert "warning: register_fleet_hooks failed:" in res_internal.stderr
+    assert "broken_dep" in res_internal.stderr
+
+    # 2. Absent optional top-level 'fleet' package -> silent no-op
+    code_absent = (
+        "import builtins, router.cli as cli\n"
+        "real_import = builtins.__import__\n"
+        "def fake_import(name, *a, **k):\n"
+        "    if name == 'fleet.daemon':\n"
+        "        raise ModuleNotFoundError('No module named fleet', name='fleet')\n"
+        "    return real_import(name, *a, **k)\n"
+        "builtins.__import__ = fake_import\n"
+        "cli._wire_optional_fleet_hooks()\n"
+    )
+    res_absent = _run_py(code_absent, extra_env={"ATOOLS_NOTIFY_DISABLE": "0"})
+    assert res_absent.returncode == 0, res_absent.stderr
+    assert res_absent.stderr == ""
+
+
+# F-03 (v3.3): Approved-root symlink replacement (both pre-open and mid-resolution race)
+def test_f03_approved_root_symlink_replacement_toctou_blocked(tmp_path, monkeypatch):
+    parent = tmp_path / "parent"
+    workspace = parent / "workspace"
+    sub = workspace / "sub"
+    outside = tmp_path / "outside"
+    outside_sub = outside / "sub"
+    for d in (parent, workspace, sub, outside, outside_sub):
+        d.mkdir()
+
+    legit = sub / "report.txt"
+    legit.write_text("safe-data", encoding="utf-8")
+    secret = outside_sub / "report.txt"
+    secret.write_text("SECRET-OUTSIDE", encoding="utf-8")
+
+    validated = attachments.safe_attach_file(legit, allowed_roots=(workspace,))
+    assert validated == legit.resolve()
+    assert attachments._read_attach_bytes_safely(validated, allowed_roots=(workspace,)) == b"safe-data"
+
+    # Case 1: Mid-call race — swap `workspace` with a symlink to `outside` RIGHT AFTER
+    # Path.resolve() returns and BEFORE os.open() acquires the root directory fd.
+    orig_resolve = pathlib.Path.resolve
+    swapped = {"done": False}
+
+    def racing_resolve(self, *args, **kwargs):
+        res = orig_resolve(self, *args, **kwargs)
+        if not swapped["done"] and res == orig_resolve(workspace):
+            swapped["done"] = True
+            legit.unlink()
+            sub.rmdir()
+            workspace.rmdir()
+            workspace.symlink_to(outside)
+        return res
+
+    monkeypatch.setattr(pathlib.Path, "resolve", racing_resolve)
+    assert attachments._read_attach_bytes_safely(validated, allowed_roots=(workspace,)) is None
+    assert swapped["done"] is True
+    monkeypatch.undo()
+
+    # Case 2: Ancestor directory (`parent`) swapped with a symlink -> outside_parent
+    outside_parent = tmp_path / "outside_parent"
+    (outside_parent / "workspace" / "sub").mkdir(parents=True)
+    (outside_parent / "workspace" / "sub" / "report.txt").write_text("ANCESTOR-SECRET", encoding="utf-8")
+    workspace.unlink()
+    parent.rmdir()
+    parent.symlink_to(outside_parent)
+    assert attachments._read_attach_bytes_safely(validated, allowed_roots=(parent / "workspace",)) is None

@@ -214,8 +214,11 @@ def _wire_optional_fleet_hooks() -> None:
     try:
         from fleet.daemon import register_fleet_hooks
         register_fleet_hooks()
-    except ModuleNotFoundError:
-        pass
+    except ModuleNotFoundError as exc:
+        if exc.name == "fleet":
+            pass
+        else:
+            print(f"warning: register_fleet_hooks failed: {exc}", file=sys.stderr)
     except Exception as exc:
         print(f"warning: register_fleet_hooks failed: {exc}", file=sys.stderr)
 

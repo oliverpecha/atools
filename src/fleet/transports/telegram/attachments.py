@@ -147,7 +147,17 @@ def _read_attach_bytes_safely(
     cur_fd = -1
     file_fd = -1
     try:
-        cur_fd = os.open(str(anchor_root), os.O_RDONLY | o_dir)
+        # Walk from filesystem root '/' with O_DIRECTORY | O_NOFOLLOW so neither
+        # the approved root nor any ancestor can be swapped with a symlink.
+        if not anchor_root.is_absolute():
+            return None
+        cur_fd = os.open(anchor_root.parts[0], os.O_RDONLY | o_dir)
+        for root_part in anchor_root.parts[1:]:
+            if not root_part or root_part in ('.', '..'):
+                return None
+            next_fd = os.open(root_part, os.O_RDONLY | o_dir | nofollow, dir_fd=cur_fd)
+            os.close(cur_fd)
+            cur_fd = next_fd
         for part in rel_parts[:-1]:
             if not part or part in ('.', '..'):
                 return None
