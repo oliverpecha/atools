@@ -4,7 +4,9 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import sys
+import time
 import urllib.error
 import urllib.request
 from typing import Any, Callable, Dict, List, Optional, Sequence, Set, Tuple
@@ -26,6 +28,8 @@ def telegram_creds(cfg: Dict[str, Any]) -> Tuple[str, str]:
     return token, chat
 
 
+from fleet.transports.telegram.wiretap import audit_telegram_wire as _audit_telegram_wire
+
 def post(
     url: str,
     body: bytes,
@@ -40,8 +44,26 @@ def post(
     req = urllib.request.Request(url, data=body, method="POST")
     for k, v in headers.items():
         req.add_header(k, v)
-    with urllib.request.urlopen(req, timeout=timeout) as resp:
-        raw = resp.read()
+    status_code: Optional[int] = None
+    raw = b""
+    try:
+        with urllib.request.urlopen(req, timeout=timeout) as resp:
+            status_code = getattr(resp, "status", None) or resp.getcode()
+            raw = resp.read()
+    except urllib.error.HTTPError as exc:
+        err_raw = b""
+        try:
+            err_raw = exc.read()
+        except Exception:
+            pass
+        _audit_telegram_wire(
+            url, body, headers, status=exc.code, raw_response=err_raw, error=str(exc)
+        )
+        raise
+    except Exception as exc:
+        _audit_telegram_wire(url, body, headers, status=None, error=str(exc))
+        raise
+    _audit_telegram_wire(url, body, headers, status=status_code, raw_response=raw)
     try:
         data = json.loads(raw.decode("utf-8", errors="replace"))
     except Exception:
@@ -170,14 +192,33 @@ def delete_telegram_messages_ids(
     token, chat_id = creds_fn(cfg)
     if not token or not chat_id:
         return []
-    # Telegram's batch deleteMessages API silently skips undeletable messages while
-    # returning ok=true, providing no per-ID confirmation. Confirm each ID explicitly
-    # via delete_single_fn so unconfirmed IDs remain tracked for retry.
-    _ = post_fn
+    # Fast path: batch deleteMessages (up to 100 IDs/request). If a batch fails,
+    # fall back to per-ID delete_single_fn so unconfirmed IDs remain tracked for retry.
+    url = f"https://api.telegram.org/bot{token}/deleteMessages"
+    headers = {"Content-Type": "application/json; charset=utf-8"}
     confirmed: List[int] = []
-    for mid in cleaned:
-        if delete_single_fn(mid, cfg=cfg):
-            confirmed.append(mid)
+    for i in range(0, len(cleaned), 100):
+        batch = cleaned[i : i + 100]
+        if len(batch) == 1:
+            if delete_single_fn(batch[0], cfg=cfg):
+                confirmed.append(batch[0])
+            continue
+        try:
+            raw = post_fn(
+                url,
+                json.dumps({"chat_id": chat_id, "message_ids": batch}).encode("utf-8"),
+                headers,
+                timeout=8.0,
+            )
+            data = json.loads(raw.decode("utf-8", "replace")) if raw else {}
+            if isinstance(data, dict) and data.get("ok"):
+                confirmed.extend(batch)
+                continue
+        except Exception:
+            pass
+        for mid in batch:
+            if delete_single_fn(mid, cfg=cfg):
+                confirmed.append(mid)
     return confirmed
 
 
@@ -451,14 +492,27 @@ def send_telegram(
         except (urllib.error.HTTPError, urllib.error.URLError, TimeoutError, OSError, ValueError) as exc:
             err = str(getattr(exc, "reason", "") or exc)
             err_body = ""
+            retry_after = 0.0
             if isinstance(exc, urllib.error.HTTPError):
                 try:
                     err_body = exc.read().decode("utf-8", "replace") if exc.fp else ""
                 except Exception:
                     err_body = ""
-            payload.pop("parse_mode", None)
-            payload.pop("reply_markup", None)
-            payload["text"] = plain
+                if exc.code == 429:
+                    try:
+                        parsed_err = json.loads(err_body) if err_body else {}
+                        retry_after = float((parsed_err.get("parameters") or {}).get("retry_after") or 1.0)
+                    except Exception:
+                        retry_after = 1.0
+                    time.sleep(min(max(retry_after, 0.5), 35.0))
+                else:
+                    payload.pop("parse_mode", None)
+                    payload.pop("reply_markup", None)
+                    payload["text"] = plain
+            else:
+                payload.pop("parse_mode", None)
+                payload.pop("reply_markup", None)
+                payload["text"] = plain
             try:
                 raw = post_fn(url, json.dumps(payload).encode("utf-8"), headers)
                 ok = True

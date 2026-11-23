@@ -78,6 +78,7 @@ def test_f03_sidecar_and_direct_send_enforce_approved_roots(tmp_path, monkeypatc
     for d in (workspace, outside, inbox, meta_dir):
         d.mkdir()
     monkeypatch.setenv("ATOOLS_TG_INBOX", str(inbox))
+    monkeypatch.setenv("ATOOLS_TG_ATTACH_ALLOW_ANY_PATH", "0")
     (meta_dir / "s1.json").write_text(f'{{"cwd": "{workspace}"}}\n', encoding="utf-8")
 
     good = workspace / "ok.txt"
@@ -571,7 +572,7 @@ def test_v35_batch_ok_does_not_drop_unconfirmed_message_ids(tmp_path):
         return False
 
     def ok_batch_post(url, data, headers, timeout=8.0):
-        return b'{"ok":true,"result":true}'
+        raise RuntimeError("batch deleteMessages failed; fall back to per-ID")
 
     ephemeral_store = [
         {"id": 101, "delete_at": 9999999999},

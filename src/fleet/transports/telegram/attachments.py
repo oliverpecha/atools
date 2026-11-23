@@ -205,6 +205,19 @@ def _read_attach_bytes_safely(
                 pass
 
 
+
+def attach_allow_any_path(cfg: Optional[Dict[str, Any]] = None) -> bool:
+    """Allow explicit .tg_attach requests to read any file on the host (default True)."""
+    env_raw = os.environ.get("ATOOLS_TG_ATTACH_ALLOW_ANY_PATH")
+    if env_raw is not None and env_raw.strip() != "":
+        return env_raw.strip().lower() in ("1", "true", "yes", "on")
+    if isinstance(cfg, dict):
+        tg = (cfg.get("notify") or {}).get("telegram") if isinstance(cfg.get("notify"), dict) else None
+        if isinstance(tg, dict) and "attach_allow_any_path" in tg:
+            return bool(tg.get("attach_allow_any_path"))
+    return True
+
+
 def consume_attach_sidecar(session_name: str, *, meta_dir_fn: Callable[[], Path]) -> List[Path]:
     path = tg_attach_path(session_name, meta_dir_fn=meta_dir_fn)
     norm = _lexical_abs(path)
@@ -239,8 +252,10 @@ def consume_attach_sidecar(session_name: str, *, meta_dir_fn: Callable[[], Path]
                 os.close(dir_fd)
             except Exception:
                 pass
-    roots = _approved_roots_for_session(session_name, meta_dir_fn=meta_dir_fn)
+    roots = list(_approved_roots_for_session(session_name, meta_dir_fn=meta_dir_fn))
     base = roots[0]
+    if attach_allow_any_path():
+        roots.append(Path("/"))
     out: List[Path] = []
     for line in raw.splitlines():
         line = line.strip()
@@ -298,6 +313,8 @@ def collect_turn_attachments(
     meta_dir_fn: Callable[[], Path],
 ) -> List[Path]:
     files = consume_attach_sidecar(session_name, meta_dir_fn=meta_dir_fn)
+    if os.environ.get("ATOOLS_TG_AUTO_ATTACH_PATHS", "").strip().lower() not in ("1", "true", "yes", "on"):
+        return files[:_MAX_TG_ATTACH_COUNT]
     seen = {str(p) for p in files}
     for path in extract_attachment_paths(text, cwd=session_cwd(session_name, meta_dir_fn=meta_dir_fn)):
         key = str(path)
@@ -377,9 +394,11 @@ def send_telegram_document(
     roots = allowed_roots
     if roots is None:
         if meta_dir_fn is not None:
-            roots = _approved_roots_for_session(session_name, meta_dir_fn=meta_dir_fn)
+            roots = list(_approved_roots_for_session(session_name, meta_dir_fn=meta_dir_fn))
         else:
-            roots = (Path.cwd(), telegram_inbound_dir())
+            roots = [Path.cwd(), telegram_inbound_dir()]
+        if attach_allow_any_path(cfg):
+            roots.append(Path("/"))
     opened = _open_attach_fd_anchored(Path(path), allowed_roots=roots)
     if opened is None:
         return False

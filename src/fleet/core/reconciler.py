@@ -153,10 +153,8 @@ def reconcile_forum_topics(now: Optional[float] = None, state: Optional[dict] = 
         if tid:
             fields["thread_id"] = tid
         if prev_state == "closed":
-            try:
-                reopen_forum_topic(session)
-            except Exception:
-                pass
+            # close_forum_topic is permanently disabled, so calling reopenForumTopic
+            # on an already-open topic triggers Telegram HTTP 400.
             fields["state"] = "working"
             fields["closed_at"] = None
             result["reopened"].append(session)
@@ -191,8 +189,13 @@ def reconcile_forum_topics(now: Optional[float] = None, state: Optional[dict] = 
         if isinstance(rec, dict) and rec.get("state") in ("working", "ready"):
             candidates.add(str(rec.get("session") or name))
 
+    try:
+        active_tmux = set(_tg_hook("list_active_tmux_sessions", list_active_tmux_sessions)() or [])
+    except Exception:
+        active_tmux = set()
+
     for session in sorted(candidates):
-        if session == FLEET_SESSION_NAME or session in running_names:
+        if session == FLEET_SESSION_NAME or session in running_names or session in active_tmux:
             continue
         rec = clamp_stale_topic_timestamps(session, get_topic_record(session) or {})
         try:
@@ -208,6 +211,21 @@ def reconcile_forum_topics(now: Optional[float] = None, state: Optional[dict] = 
             code = _tg_hook("read_exit_code", read_exit_code)(session)
         except Exception:
             code = None
+        if code is None:
+            # Startup grace window: do not prematurely fire Finished if the topic was
+            # just created (< 30s) and no .exit file has been written yet.
+            try:
+                created_ref = float(rec.get("created_at") or rec.get("last_active_at") or 0.0)
+            except (TypeError, ValueError):
+                created_ref = 0.0
+            tpath = _topic_path(session)
+            if created_ref <= 0 and tpath.is_file():
+                try:
+                    created_ref = float(tpath.stat().st_mtime)
+                except Exception:
+                    created_ref = 0.0
+            if created_ref > 0 and (ts - created_ref) < 30.0:
+                continue
         try:
             notify_session_finished(session, exit_code=code)
         except Exception:

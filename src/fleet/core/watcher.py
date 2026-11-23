@@ -312,6 +312,11 @@ def _emit_status_card(
         return False
     if turn_already_notified(session, tel_fp):
         return False
+    if kind in _STATUS_PHASE:
+        try:
+            _emit_kind_feedback(session, sess_state, time.time(), kind)
+        except Exception:
+            pass
     try:
         ok = send_telegram(
             session,
