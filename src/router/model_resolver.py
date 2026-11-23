@@ -440,6 +440,20 @@ def main(argv: Optional[List[str]] = None) -> int:
         for r, ms in cat.get("routes", {}).items():
             print(f"{r}: {len(ms)} models")
         return 0
+    if cmd == "thinking":
+        import json as _json
+        spec = sys.argv[2] if len(sys.argv) > 2 else ""
+        tier = sys.argv[3] if len(sys.argv) > 3 else "balanced"
+        req = sys.argv[4] if len(sys.argv) > 4 else ""
+        role = sys.argv[5] if len(sys.argv) > 5 else ""
+        prov = ""
+        mod = spec
+        if ":" in spec:
+            prov, mod = spec.split(":", 1)
+        res = resolve_reasoning_effort(prov, mod, tier=tier, requested=req or None, role=role or None)
+        print(_json.dumps(res))
+        return 0
+
     if cmd == "resolve":
         if len(args) < 2:
             print("Usage: python3 -m router.model_resolver resolve <model> [engine]", file=sys.stderr)
@@ -455,6 +469,198 @@ def main(argv: Optional[List[str]] = None) -> int:
         return 0
     print(f"Unknown subcommand: {cmd}", file=sys.stderr)
     return 1
+
+
+
+
+# ---------------------------------------------------------------------------
+# Model reasoning / thinking capability registry
+# ---------------------------------------------------------------------------
+
+_EFFORT_ALIASES: Dict[str, str] = {
+    "off": "none",
+    "disable": "none",
+    "disabled": "none",
+    "false": "none",
+    "0": "none",
+    "none": "none",
+    "minimal": "minimal",
+    "min": "minimal",
+    "low": "low",
+    "med": "medium",
+    "medium": "medium",
+    "high": "high",
+    "max": "high",
+    "xhigh": "high",
+}
+
+_TIER_DEFAULT_EFFORT: Dict[str, str] = {
+    "cheap": "low",
+    "balanced": "medium",
+    "smart": "high",
+    "auto": "medium",
+}
+
+# Ordered prefix/substring rules: (provider_or_star, model_substring, capability_dict)
+_REASONING_CAPABILITIES: List[Tuple[str, str, Dict[str, Any]]] = [
+    (
+        "nvidia",
+        "mistral-large-4",
+        {
+            "levels": ("low", "medium", "high"),
+            "floor": "low",
+            "can_disable": False,
+            "transport": "openai_reasoning_effort",
+        },
+    ),
+    (
+        "google",
+        "gemini-3",
+        {
+            "levels": ("none", "minimal", "low", "medium", "high"),
+            "floor": "none",
+            "can_disable": True,
+            "transport": "gemini_env",
+        },
+    ),
+    (
+        "openai",
+        "o1",
+        {
+            "levels": ("low", "medium", "high"),
+            "floor": "low",
+            "can_disable": False,
+            "transport": "openai_reasoning_effort",
+        },
+    ),
+    (
+        "openai",
+        "o3",
+        {
+            "levels": ("low", "medium", "high"),
+            "floor": "low",
+            "can_disable": False,
+            "transport": "openai_reasoning_effort",
+        },
+    ),
+    (
+        "*",
+        "deepseek-r1",
+        {
+            "levels": ("low", "medium", "high"),
+            "floor": "low",
+            "can_disable": False,
+            "transport": "openai_reasoning_effort",
+        },
+    ),
+]
+
+_DEFAULT_REASONING_CAP: Dict[str, Any] = {
+    "supported": False,
+    "levels": (),
+    "floor": None,
+    "can_disable": True,
+    "transport": "none",
+    "level_map": {},
+}
+
+
+def get_reasoning_capability(provider: str, model: str) -> Dict[str, Any]:
+    """Return the reasoning capability spec for (provider, model)."""
+    prov = (provider or "").strip().lower()
+    mod = (model or "").strip().lower()
+    if ":" in mod and not prov:
+        prov, mod = mod.split(":", 1)
+    for rule_prov, rule_sub, cap in _REASONING_CAPABILITIES:
+        if rule_prov != "*" and rule_prov != prov:
+            continue
+        if rule_sub in mod:
+            return dict(cap)
+    return dict(_DEFAULT_REASONING_CAP)
+
+
+def resolve_reasoning_effort(
+    provider: str,
+    model: str,
+    tier: str = "balanced",
+    requested: Optional[str] = None,
+    role: Optional[str] = None,
+) -> Dict[str, Any]:
+    """Resolve effective reasoning_effort with graceful floor clamping and env export."""
+    prov = (provider or "").strip().lower()
+    mod = (model or "").strip()
+    if ":" in mod and not prov:
+        prov, mod = mod.split(":", 1)
+        prov = prov.strip().lower()
+
+    cap = get_reasoning_capability(prov, mod)
+    supported = cap.get("supported", True)
+    transport = str(cap.get("transport") or "none")
+    raw_req = (requested or "").strip().lower()
+
+    if not supported or transport == "none":
+        reason = f"{prov}:{mod} does not advertise thinking levels; omitting provider param" if raw_req else ""
+        return {
+            "provider": prov,
+            "model": mod,
+            "effort": None,
+            "vendor_effort": None,
+            "supported": False,
+            "clamped": bool(raw_req),
+            "reason": reason,
+            "transport": "none",
+            "env": {},
+        }
+
+    levels = tuple(cap.get("levels") or ("low", "medium", "high"))
+    floor = str(cap.get("floor") or levels[0])
+    level_map = dict(cap.get("level_map") or {})
+
+    role_norm = (role or "").strip().upper()
+    if raw_req:
+        norm = _EFFORT_ALIASES.get(raw_req, raw_req)
+    elif role_norm == "L2":
+        norm = "low"
+    elif role_norm == "L1":
+        tier_eff = _TIER_DEFAULT_EFFORT.get((tier or "balanced").strip().lower(), "medium")
+        norm = "medium" if tier_eff == "low" else tier_eff
+    else:
+        norm = _TIER_DEFAULT_EFFORT.get((tier or "balanced").strip().lower(), "medium")
+
+    clamped = False
+    reason = ""
+    if norm not in levels:
+        if norm == "none" and not cap.get("can_disable", True):
+            norm = floor
+            clamped = True
+            reason = f"{prov}:{mod} does not support disabling thinking; clamped to '{floor}'"
+        elif norm == "minimal" and "minimal" not in levels:
+            norm = "low" if "low" in levels else floor
+            clamped = True
+            reason = f"{prov}:{mod} does not support 'minimal'; clamped to '{norm}'"
+        else:
+            norm = floor if floor in levels else levels[0]
+            clamped = True
+            reason = f"unsupported thinking level '{raw_req or norm}' for {prov}:{mod}; clamped to '{norm}'"
+
+    vendor_val = str(level_map.get(norm, norm))
+    env: Dict[str, str] = {"ATOOLS_REASONING_EFFORT": norm}
+    if transport == "gemini_env":
+        env["GEMINI3_THINKING_LEVEL"] = vendor_val
+    elif transport == "openai_reasoning_effort":
+        env["GOOSE_REASONING_EFFORT"] = vendor_val
+
+    return {
+        "provider": prov,
+        "model": mod,
+        "effort": norm,
+        "vendor_effort": vendor_val,
+        "supported": True,
+        "clamped": clamped,
+        "reason": reason,
+        "transport": transport,
+        "env": env,
+    }
 
 
 if __name__ == "__main__":

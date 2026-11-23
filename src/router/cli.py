@@ -44,6 +44,8 @@ EXECUTION OPTIONS:
                           Alias: --name. Cursor chat title is NAME, not label.
   --timeout <dur>         Watchdog (e.g. 5s, 30m, 1h, 8h, off; new runs default 30m, resume 8h)
   --model <spec>          Target a specific model or <provider>:<model> directly
+  --thinking <level>      Thinking level (none, minimal, low, medium, high; clamped per model)
+  --actions <n>           Max turn/action budget (alias: --max-actions)
 
 COMMAND USAGE:
   arouter                 Launch interactive TUI to reassign model tiers

@@ -1734,6 +1734,9 @@ def spawn_detached_session(
     }
     if env_max_turns and str(env_max_turns).strip().isdigit():
         meta_extra["max_turns"] = int(str(env_max_turns).strip())
+    env_thinking = (os.environ.get("ATOOLS_REASONING_EFFORT") or "").strip()
+    if env_thinking:
+        meta_extra["reasoning_effort"] = env_thinking
     if extra:
         meta_extra.update(extra)
 

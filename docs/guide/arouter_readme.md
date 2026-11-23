@@ -18,8 +18,8 @@ Internal layout and rules for `arouter` (`bin/arouter`, `src/router/`, `src/sess
 | Canonical session storage | `/var/log/atools/sessions/<canonical_id>/` (`src/sessions/storage.py`, override `ATOOLS_SESSIONS_ROOT`) |
 | Session reader & SQLite adapters | `atools/src/sessions/reader.py` |
 | `asessions` CLI & explorer | `atools/src/sessions/cli.py` |
-| Telegram notify & topic ledger | `atools/src/router/notify.py` (`/var/log/atools/telegram_topics_ledger.jsonl`) |
-| Telegram daemon & TUI/pane parser | `atools/src/router/tg_daemon.py` |
+| Telegram notify & topic ledger | `atools/src/fleet/notify.py` (`/var/log/atools/telegram_topics_ledger.jsonl`) |
+| Telegram daemon, commands & TUI parser | `atools/src/fleet/` (`core/commands.py`, `core/watcher.py`, `transports/telegram/`) |
 | Engine adapters & recipes | `atools/engines/*.sh`, `atools/engines/recipes/*.yaml` |
 | Pod FS & digest helpers | `atools/engines/libexec/pod_fs.py`, `digest_tool.py`, `credential_exec.sh` |
 | Cursor native chats | `~/.cursor/chats/*/<uuid>/` (`meta.json`, `store.db`) |
@@ -31,7 +31,7 @@ Canonical `meta.json` keys (`schema_version=1`): `id`, `label`, `session`, `name
 
 ## 2. Label vs Engine Name & 1-to-1 Uniqueness
 
-- **Label** (`-l` / `--label`, aliases `-n` / `--name`): unique arouter session tag. Default new run: `arun-<tier>-<epoch>`. Default agent-origin resume: `none-<uuid8>`.
+- **Label** (`--label`, alias `--name`): unique arouter session tag (short flags rejected). Default new run: `arun-<tier>-<epoch>`. Default agent-origin resume: `none-<uuid8>`.
 - **1-to-1 Enforcement**: `spawn_detached_session` rejects duplicate active tmux labels or existing canonical labels with exit code `73` (`EX_CANTCREAT`) before creating metadata.
 - **Parent-Child Provenance**: When a child spawn with a distinct label inherits `ATOOLS_CANONICAL_ID` from a parent L1 session, `storage.py` records `parent_id` and mints a fresh canonical ID.
 - **Engine Name**: Native title (`meta.json` `title` for Cursor or `sessions.name` for Goose), shown as explorer **NAME** via `pick_display_name`. Generated labels (`resume-*`, `agent-resumed-*`, `none-*`, `arun-*`) are excluded from friendly display names.
@@ -78,12 +78,13 @@ Canonical `meta.json` keys (`schema_version=1`): `id`, `label`, `session`, `name
 
 | Flag | Meaning |
 |---|---|
-| `-e`, `--engine` | Target engine (`goose` or `cursor`) |
-| `-l`, `--label` | Label (arouter). Aliases: `-n`, `--name` |
-| `-d`, `--detach` | Do not attach/stream |
-| `-t`, `--timeout` | Watchdog (`off` / `0` disables; bare int = minutes) |
-| `-m`, `--turns` | Max turn budget |
-| `-a`, `--actions` | Max tool/action budget |
+| `--engine` | Target engine (`goose`, `cursor`, `codex`, `claude`, `agy`, `aider`, `vibe`) |
+| `--label`, `--name` | Label (arouter). Short flags `-l`/`-n` rejected |
+| `--detach` | Do not attach/stream (short flag `-d` rejected) |
+| `--timeout` | Watchdog (`off` / `0` disables; bare int = minutes) |
+| `--model` | Direct `<model>` or `<provider>:<model>` target |
+| `--thinking` | Thinking level (`none`, `minimal`, `low`, `medium`, `high`; clamped per model, L1 ≥ medium, L2 = low) |
+| `--actions`, `--max-actions` | Max turn/action budget (short flags `-a`/`-m` rejected) |
 | `config` / `--config` | Interactive engine, tier, turn, and timeout configuration |
 | `--guide` / `guide` | Print `docs/guide/arouter_guide.md` |
 | `--readme` / `readme` | Print this file |

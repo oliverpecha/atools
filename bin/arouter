@@ -32,7 +32,7 @@ export PYTHONPATH="$REPO_DIR/src:${PYTHONPATH:-}"
 
 show_help() {
     cat <<'EOF'
-CURSOR AGENT ROUTER (arouter) - Help & Reference
+AGENT ROUTER (arouter) - Help & Reference
 ======================================================================
 Usage: arouter [options] [run] [tier] [prompt...]
        arouter <command> [args...]
@@ -50,6 +50,8 @@ Process Management Commands:
   logs <session> [--follow] View or live-tail session log file
   kill <session>        Terminate an active agent session and clean up
   resume <id|label>     Resume a finished/timed-out chat (default watchdog 8h)
+  fleet <cmd>           Manage Telegram fleet daemon (status, start, stop)
+  notify test           Send a test notification to configured channels
 
 Execution Options:
   --detach              Launch run inside headless tmux session
@@ -58,8 +60,12 @@ Execution Options:
   --timeout <dur>       Watchdog timeout (e.g. 5s, 30m, 1h, 8h, off; new runs default 30m, resume default 8h)
   --engine <adapter>    Engine adapter (cursor, codex, claude, agy, aider, vibe, goose)
   --model <spec>        Target a specific model or <provider>:<model> directly (no tier required)
+  --thinking <level>    Thinking level (none, minimal, low, medium, high; clamped per model)
+  --turns <n>           Max agent turns (alias: --max-turns)
+  --actions <n>         Max action/turn budget (alias: --max-actions)
 
 Configuration Commands:
+  config, --config      Interactive engine, tier, turn, and timeout configuration
   --show                Show current tier mappings
   --get [tier]          Print model mapped to tier
   --set <tier> <model>  Map tier to model
@@ -67,9 +73,10 @@ Configuration Commands:
   --readme              Maintainer extension contract
   --help                Show this help message
 
-Device notifications (optional):
-  Set ATOOLS_NOTIFY_URL or notify.url in ~/.atools/arouter/config.json
-  (ntfy topic URL). The runner posts title + final result when .exit is written.
+Notifications & Fleet (optional):
+  Configure notify.telegram in ~/.atools/arouter/config.json for Telegram forum
+  topics and interactive controls (`arouter fleet status`). Short flags (-d/-l/-m/-t/-e)
+  are not supported; use long flags (--detach, --label, --model, --timeout, --engine).
 ======================================================================
 EOF
 }
@@ -249,9 +256,27 @@ while [[ $# -gt 0 ]]; do
             EXPLICIT_MODEL="${1#*=}"
             shift
             ;;
+        --thinking)
+            EXPLICIT_THINKING="$2"
+            shift 2
+            ;;
+        --thinking=*)
+            EXPLICIT_THINKING="${1#*=}"
+            shift
+            ;;
         -m|-m=*)
             echo "🚨 [ERROR] Short flag '-m' is not supported. Use --model instead of -m." >&2
             exit 2
+            ;;
+        --turns|--max-turns)
+            TURNS="$2"
+            export ATOOLS_MAX_TURNS="$TURNS"
+            shift 2
+            ;;
+        --turns=*|--max-turns=*)
+            TURNS="${1#*=}"
+            export ATOOLS_MAX_TURNS="$TURNS"
+            shift
             ;;
         --actions|--max-actions)
             ACTIONS="$2"
@@ -376,6 +401,24 @@ else
     fi
 fi
 export ATOOLS_TIER="$TARGET"
+
+# Resolve capability-aware thinking level (fail-open for models without thinking support)
+THINKING_ROLE=""
+if [[ "${ATOOLS_SUBWORKER_ACTIVE:-0}" == "1" || "${SESSION_LABEL:-}" =~ -L2$ ]]; then
+    THINKING_ROLE="L2"
+elif [[ "${SESSION_LABEL:-}" =~ -L1$ ]]; then
+    THINKING_ROLE="L1"
+fi
+if THINKING_JSON=$(python3 -m router.model_resolver thinking "$MODEL" "$TARGET" "${EXPLICIT_THINKING:-}" "$THINKING_ROLE" 2>/dev/null); then
+    eval "$(python3 -c '
+import json, shlex, sys
+data = json.loads(sys.argv[1])
+for k, v in (data.get("env") or {}).items():
+    print(f"export {k}={shlex.quote(str(v))}")
+if data.get("clamped") and data.get("reason"):
+    print(f"echo {shlex.quote("ℹ️ [arouter] " + str(data["reason"]))} >&2")
+' "$THINKING_JSON")"
+fi
 
 PIPED_INPUT=""
 if [[ ! -t 0 ]]; then

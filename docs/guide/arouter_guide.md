@@ -12,19 +12,20 @@ How autonomous agents launch, label, monitor, resume, and orchestrate multi-engi
 
 ## 2. Launching Runs (`--detach`)
 
-Always pass `-d` (`--detach`), an explicit `-e` (`--engine`), a tier (`cheap`, `balanced`, `smart`), and a unique `-l` (`--label`):
+Always pass `--detach`, an explicit `--engine`, a tier (`cheap`, `balanced`, `smart`) or `--model`, and a unique `--label` (short flags like `-d`/`-e`/`-l`/`-m`/`-t`/`-a` are rejected):
 
 ```bash
-arouter -e goose cheap -l audit-db-L2 -m 15 -t 20m -d "inspect schema migrations"
-acheap -l hotfix -d "fix the flaky test"
+arouter --engine goose cheap --label audit-db-L2 --actions 15 --timeout 20m --detach "inspect schema migrations"
+acheap --label hotfix --detach "fix the flaky test"
 ```
 
-- **Engines (`-e` / `--engine`)**: `goose` (Google Gemini models via Goose CLI) or `cursor` (Cursor `agent` CLI). Defaults resolve from `~/.atools/arouter/config.json`.
+- **Engines (`--engine`)**: `goose` (multi-provider via Goose CLI: `nvidia`, `google`, `openrouter`, etc.) or `cursor` (Cursor `agent` CLI). Defaults resolve from `~/.atools/arouter/config.json`.
 - **Tiers**: `cheap`, `balanced`, `smart` (or shorthand wrappers `acheap`, `abalanced`, `asmart`). `auto` is only valid on engines with an explicit `auto` tier mapping (e.g., `cursor`); passing `auto` to `goose` fails fast with exit code `2`.
 - **Budgets & Watchdog**:
-  - `-m` / `--turns`: Maximum agent turns.
-  - `-a` / `--actions`: Maximum tool/action invocations.
-  - `-t` / `--timeout`: Watchdog timeout (default `30m` for new spawns, `8h` for resume; bare integer = minutes; `off` or `0` disables).
+  - `--actions` / `--max-actions`: Maximum agent turn/action budget.
+  - `--thinking`: Thinking level (`none`, `minimal`, `low`, `medium`, `high`). Capability-aware: L1 defaults ≥ `medium`, L2 defaults to `low`, clamped to model floor, and omitted on non-thinking models.
+  - `--model`: Target a specific `<model>` or `<provider>:<model>` directly.
+  - `--timeout`: Watchdog timeout (default `30m` for new spawns, `8h` for resume; bare integer = minutes; `off` or `0` disables).
 - **Quoting Rule**: Avoid unescaped backticks inside double-quoted prompt strings; use single quotes or `printf` when passing shell snippets.
 
 ---
@@ -33,14 +34,14 @@ acheap -l hotfix -d "fix the flaky test"
 
 | Identifier | Format & Role |
 |---|---|
-| **Label (`-l` / `--label`)** | Unique arouter session handle (`-n` / `--name` alias). Default: `arun-<tier>-<epoch>`. Must be unique across active and canonical sessions. |
+| **Label (`--label`)** | Unique arouter session handle (`--name` alias). Default: `arun-<tier>-<epoch>`. Must be unique across active and canonical sessions. |
 | **Canonical ID** | 32-char hex UUID directory under `/var/log/atools/sessions/<id>/` storing `meta.json` and logs. |
 | **Engine Session ID** | Native thread ID (`engine_session_id` / `chat_id` — Goose `YYYYMMDD_NNN` or Cursor UUID) used for thread continuation. |
 
 ### Deterministic Exit Codes
 
 - **`0`**: Command succeeded.
-- **`2`**: Invalid CLI usage or unsupported tier (e.g., `arouter -e goose auto` or `arouter log` singular typo).
+- **`2`**: Invalid CLI usage, rejected short flag, or unsupported tier (e.g., `arouter --engine goose auto` or `arouter log` singular typo).
 - **`73` (`EX_CANTCREAT`)**: Duplicate label collision — label already exists in active tmux or canonical storage.
 - **`75` (`EX_TEMPFAIL`)**: L2 worker pod concurrency semaphore saturated.
 
@@ -50,7 +51,7 @@ acheap -l hotfix -d "fix the flaky test"
 
 - **List active runs**: `arouter ps` (columns: `LABEL`, `ENGINE`, `TIER`, `MODEL`, `ELAPSED`).
 - **Read execution logs**: `arouter logs <label>` (strips TUI spinner noise and appends L2 pod `authoritative.log` when present).
-- **Resume finished/timed-out session**: `arouter resume -l <label>` (or `arouter resume <canonical_id> -d "follow-up prompt"`). Preserves the original tier (`cheap`/`balanced`/`smart`/`auto`) and re-applies `--model`.
+- **Resume finished/timed-out session**: `arouter resume --label <label>` (or `arouter resume <canonical_id> --detach "follow-up prompt"`). Preserves the original tier (`cheap`/`balanced`/`smart`/`auto`) and re-applies `--model`.
 - **Terminate run**: `arouter kill <label>`.
 - **Inspect history non-interactively**: `asessions --list` or `asessions --label <label>`.
 - **Inspect tier mappings**: `arouter --show` / `arouter --show cheap`.

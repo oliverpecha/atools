@@ -77,7 +77,9 @@ for line in open(path,encoding="utf-8"):
     if re.match(r"^instructions:\s*\|",line): active=True; continue
     if active and re.match(r"^[A-Za-z0-9_-]+:",line): break
     if active: out.append(re.sub(r"^  ","",line))
-s="".join(out).replace("{{SESSION_LABEL}}",label).replace("{{MAX_TURNS_VAL}}",turns).replace("{{EXIT_CODE}}",code)
+import os
+prog=os.environ.get("ATOOLS_PROGRESS_MODE","milestones")
+s="".join(out).replace("{{SESSION_LABEL}}",label).replace("{{MAX_TURNS_VAL}}",turns).replace("{{EXIT_CODE}}",code).replace("{{PROGRESS_MODE}}",prog)
 sys.stdout.write(s)
 PY
 }
@@ -139,7 +141,16 @@ while (($#)); do
 done
 MODEL="${RAW_MODEL:-$MODEL_DEFAULT}"
 case "$MODEL" in smart|cheap|balanced|auto|default) MODEL="$MODEL_DEFAULT" ;; esac
+
+# Resolve provider (GOOSE_PROVIDER or provider:model prefix) BEFORE validating identifiers
+PROVIDER="${GOOSE_PROVIDER:-google}"
+if [[ "$MODEL" == *:* ]]; then
+  PROVIDER="${MODEL%%:*}"
+  MODEL="${MODEL#*:}"
+fi
+[[ "$PROVIDER" =~ ^[A-Za-z0-9._-]{1,64}$ ]] || { echo "invalid provider identifier" >&2; exit 65; }
 [[ "$MODEL" =~ ^[A-Za-z0-9._/-]{1,128}$ ]] || { echo "invalid model identifier" >&2; exit 65; }
+
 PROMPT="${PROMPT_PARTS[*]:-}"
 if [[ -n "$PIPED_INPUT" ]]; then
   [[ -n "$PROMPT" ]] && PROMPT+=$'\n\nContext / Piped Input:\n'
@@ -147,13 +158,6 @@ if [[ -n "$PIPED_INPUT" ]]; then
 fi
 PROMPT_BYTES="$(printf '%s' "$PROMPT" | wc -c)"
 if (( PROMPT_BYTES > 65536 )); then echo "prompt exceeds 65536-byte limit" >&2; exit 65; fi
-
-# Resolve provider (GOOSE_PROVIDER or provider:model prefix) and load matching credential
-PROVIDER="${GOOSE_PROVIDER:-google}"
-if [[ "$MODEL" == *:* ]]; then
-  PROVIDER="${MODEL%%:*}"
-  MODEL="${MODEL#*:}"
-fi
 export GOOSE_PROVIDER="$PROVIDER"
 export GOOSE_MODEL="$MODEL"
 
@@ -617,13 +621,13 @@ if [[ "${ATOOLS_TEST_MODE:-0}" == 1 ]]; then
 else
   API_KEY="${!CRED_ENV_KEY:-}"
   if [[ -z "$API_KEY" && -f /root/.env ]]; then
-    API_KEY="$(python3 - /root/.env <<'PY'
+    API_KEY="$(python3 - /root/.env "$CRED_ENV_FALLBACKS" <<'PY'
 import sys
 for raw in open(sys.argv[1],encoding="utf-8",errors="replace"):
     s=raw.strip(); s=s[7:].lstrip() if s.startswith("export ") else s
     if "=" not in s: continue
     k,v=s.split("=",1)
-    if k.strip() in [x.strip() for x in "${CRED_ENV_FALLBACKS}".split(",")]:
+    if k.strip() in [x.strip() for x in sys.argv[2].split(",") if x.strip()]:
         v=v.strip()
         if len(v)>=2 and v[0]==v[-1] and v[0] in "\\\"'": v=v[1:-1]
         print(v); break
@@ -632,9 +636,9 @@ PY
   fi
 fi
 if [[ -z "$API_KEY" ]]; then
-  printf '%s\n' 'STATUS: BLOCKED' 'FILES_TOUCHED: none' 'VERIFICATION: missing GOOGLE_API_KEY/GEMINI_API_KEY' \
+  printf '%s\n' 'STATUS: BLOCKED' 'FILES_TOUCHED: none' "VERIFICATION: missing ${CRED_ENV_FALLBACKS}" \
     'KEY_INSIGHT_OR_BLOCKER: Trusted supervisor has no provider credential.' \
-    'NEXT_FOR_L1: Configure GOOGLE_API_KEY or GEMINI_API_KEY in the supervisor environment or /root/.env.' \
+    "NEXT_FOR_L1: Configure ${CRED_ENV_FALLBACKS} in the supervisor environment or /root/.env." \
     '# RUNNER_EXIT_CODE: 78' '# VERIFIER_EXIT_CODE: NOT_RUN' '# DIGEST_SOURCE: GATE_ERROR_CREDENTIAL' '# TRUST_BOUNDARY: HOST_SUPERVISOR_ONLY' > "$DIGEST_FILE"
   chmod 0600 "$DIGEST_FILE"; exit 78
 fi
@@ -642,7 +646,7 @@ CRED_DIR=/run/atools-v4/credentials
 install -d -o root -g root -m 0700 "$CRED_DIR"
 CRED_FILE="${CRED_DIR}/${SESSION_LABEL}_$$.cred"
 printf '%s' "$API_KEY" > "$CRED_FILE"; chown root:root "$CRED_FILE"; chmod 0600 "$CRED_FILE"
-unset API_KEY GOOGLE_API_KEY GEMINI_API_KEY || true
+unset API_KEY GOOGLE_API_KEY GEMINI_API_KEY NVIDIA_API_KEY "$CRED_ENV_KEY" || true
 trap cleanup_wrapper_resources EXIT
 
 # Build workspace from FILES only. A missing file is allowed as a new target.
@@ -738,7 +742,7 @@ run_sandbox_preflight() {
     "$POD_WORKSPACE $POD_STATE $POD_CACHE $POD_XDG_STATE $POD_TMP"
   SERVICE_PROPS+=( -p "LoadCredential=google_api_key:${CRED_FILE}" )
   local unit="atools-preflight-${SESSION_LABEL}-$$" rc=0
-  if env -u GOOGLE_API_KEY -u GEMINI_API_KEY systemd-run --unit="$unit" --wait --pipe --collect \
+  if env -u GOOGLE_API_KEY -u GEMINI_API_KEY -u NVIDIA_API_KEY -u "$CRED_ENV_KEY" systemd-run --unit="$unit" --wait --pipe --collect \
     "${SERVICE_PROPS[@]}" --setenv="HOME=${POD_HOME}" --setenv="TMPDIR=${POD_TMP}" -- \
     /bin/bash -c 'test -x "$1" && test -r "$CREDENTIALS_DIRECTORY/google_api_key" && test "$(id -u)" = "$2" && test "$(awk "/^CapEff:/{print \$2}" /proc/self/status)" = 0000000000000000' _ "$GOOSE_BIN" "$POD_UID" >/dev/null; then
     return 0
@@ -761,7 +765,7 @@ run_runner_service() {
     -p "BindReadOnlyPaths=${POD_RUNTIME_BIN}/goose:${GOOSE_BIN}"
   )
   local pod_path="${POD_RUNTIME_BIN}:/usr/local/bin:/usr/bin:/bin"
-  env -u GOOGLE_API_KEY -u GEMINI_API_KEY systemd-run --unit="$RUNNER_UNIT" --wait --pipe --collect --quiet \
+  env -u GOOGLE_API_KEY -u GEMINI_API_KEY -u NVIDIA_API_KEY -u "$CRED_ENV_KEY" systemd-run --unit="$RUNNER_UNIT" --wait --pipe --collect --quiet \
     "${SERVICE_PROPS[@]}" \
     --setenv="HOME=${POD_HOME}" --setenv="XDG_CONFIG_HOME=${POD_CONFIG_HOME}" \
     --setenv="XDG_DATA_HOME=${POD_HOME}/.local/share" --setenv="XDG_CACHE_HOME=${POD_HOME}/.cache" \
@@ -771,6 +775,8 @@ run_runner_service() {
     --setenv="GOOSE_AUTO_COMPACT_THRESHOLD=${GOOSE_AUTO_COMPACT_THRESHOLD:-0.50}" \
     --setenv="GOOSE_CONTEXT_STRATEGY=${GOOSE_CONTEXT_STRATEGY:-summarize}" \
     --setenv="GOOSE_MAX_TOKENS=${GOOSE_MAX_TOKENS:-65536}" --setenv="ATOOLS_SUBWORKER_ACTIVE=1" \
+    --setenv="ATOOLS_PROGRESS_MODE=silent" \
+    ${ATOOLS_REASONING_EFFORT:+--setenv="ATOOLS_REASONING_EFFORT=${ATOOLS_REASONING_EFFORT}"} ${GOOSE_REASONING_EFFORT:+--setenv="GOOSE_REASONING_EFFORT=${GOOSE_REASONING_EFFORT}"} ${GEMINI3_THINKING_LEVEL:+--setenv="GEMINI3_THINKING_LEVEL=${GEMINI3_THINKING_LEVEL}"} \
     --setenv="ATOOLS_NOTIFY_DISABLE=1" --setenv="ATOOLS_SESSION_LABEL=${SESSION_LABEL}" --setenv="ATOOLS_SESSION_NAME=${SESSION_LABEL}" \
     --setenv="ATOOLS_SLOT_ID=${SLOT}" --setenv="ATOOLS_POD_CONFIG=${POD_CONFIG_DIR}/config.yaml" -- \
     "${LIBEXEC}/credential_exec.sh" -- "$GOOSE_BIN" run "${SESS_ARGS[@]}" "${SYS_FLAGS[@]}" \
@@ -780,7 +786,7 @@ run_runner_service() {
 run_verify_service() {
   service_base_props "$POD_USER" atools_worker "$POD_VERIFY_WORKSPACE" "$POD_VERIFY_WORKSPACE $POD_TMP"
   SERVICE_PROPS+=( -p PrivateNetwork=yes -p "RestrictAddressFamilies=AF_UNIX" )
-  env -u GOOGLE_API_KEY -u GEMINI_API_KEY systemd-run --unit="$VERIFY_UNIT" --wait --pipe --collect --quiet \
+  env -u GOOGLE_API_KEY -u GEMINI_API_KEY -u NVIDIA_API_KEY -u "$CRED_ENV_KEY" systemd-run --unit="$VERIFY_UNIT" --wait --pipe --collect --quiet \
     "${SERVICE_PROPS[@]}" --setenv="HOME=${POD_HOME}" --setenv="TMPDIR=${POD_TMP}" \
     --setenv="PATH=/usr/local/bin:/usr/bin:/bin" --setenv="ATOOLS_SUBWORKER_ACTIVE=1" -- \
     /bin/bash --noprofile --norc -euo pipefail -c "$VERIFY_CMD"
@@ -825,10 +831,11 @@ CFG
   local -a ret_sys_flags=()
   [[ -n "$system_prompt" ]] && ret_sys_flags+=(--system "$system_prompt")
   if [[ "${ATOOLS_FORCE_RETRIEVER_FAIL:-0}" != 1 ]]; then
-    if ret_out="$(timeout 42s env -u GOOGLE_API_KEY -u GEMINI_API_KEY systemd-run --unit="$RETRIEVER_UNIT" --wait --pipe --collect --quiet \
+    if ret_out="$(timeout 42s env -u GOOGLE_API_KEY -u GEMINI_API_KEY -u NVIDIA_API_KEY -u "$CRED_ENV_KEY" systemd-run --unit="$RETRIEVER_UNIT" --wait --pipe --collect --quiet \
       "${SERVICE_PROPS[@]}" -p RuntimeMaxSec=35s --setenv="HOME=${ret_home}" --setenv="XDG_CONFIG_HOME=${ret_home}/.config" \
       --setenv="XDG_DATA_HOME=${ret_home}/.local/share" --setenv="XDG_CACHE_HOME=${ret_cache}" \
       --setenv="TMPDIR=${ret_tmp}" --setenv="PATH=/usr/local/bin:/usr/bin:/bin" \
+      --setenv="GOOSE_PROVIDER=${PROVIDER}" --setenv="GOOSE_MODEL=${MODEL}" --setenv="ATOOLS_CRED_ENV_KEY=${CRED_ENV_KEY}" \
       --setenv="GOOSE_DISABLE_KEYRING=1" --setenv="GOOSE_TELEMETRY=false" -- \
       "${LIBEXEC}/credential_exec.sh" -- "$GOOSE_BIN" run --no-session "${ret_sys_flags[@]}" --provider "$PROVIDER" --model "$MODEL" --max-turns 1 --text "$input" 2>/dev/null)"; then
       ret_rc=0
