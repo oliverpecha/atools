@@ -874,6 +874,37 @@ def get_or_create_forum_topic(
     )
 
 
+
+def _load_params_meta_for_card(session_name: str, sha: str = "-") -> Dict[str, Any]:
+    meta: Dict[str, Any] = {}
+    try:
+        loaded = load_session_metadata(session_name)
+        if isinstance(loaded, dict):
+            meta = loaded
+    except Exception:
+        meta = {}
+    if not meta:
+        try:
+            base = _session_meta_dir()
+            if base.is_dir():
+                for mf in sorted(base.glob("*/meta.json"), key=lambda x: x.stat().st_mtime, reverse=True)[:50]:
+                    try:
+                        d = json.loads(mf.read_text(encoding="utf-8"))
+                    except Exception:
+                        continue
+                    if isinstance(d, dict) and (
+                        d.get("label") == session_name
+                        or d.get("session") == session_name
+                        or d.get("name") == session_name
+                        or (sha and sha != "-" and str(d.get("id") or "").startswith(sha))
+                    ):
+                        meta = d
+                        break
+        except Exception:
+            pass
+    return meta
+
+
 def announce_session_started(
     session_name: str,
     prompt: str = "",
@@ -909,16 +940,31 @@ def announce_session_started(
     if not tid:
         _notify_fail(f"announce_session_started no forum thread session={session_name}")
         return False
-    if rf:
-        return True
-    if not clean:
-        return True
     # Write topic ID file immediately so mirror_user_turn_if_needed finds it without delay
     _sync_tg_topic_file(session_name, tid)
     _ensure_topic_registry(session_name, tid, state="working")
+    _params_meta = _load_params_meta_for_card(session_name)
+    _params_sha = str(_params_meta.get("id") or "-")[:8] if _params_meta else "-"
+    _params_card = _fleet_cards.format_params_card(session_name, _params_meta, sha=_params_sha)
+    if rf:
+        send_telegram(
+            session_name,
+            _params_sha,
+            _params_card,
+            extra={"mode": "spawn"},
+        )
+        return True
+    if not clean:
+        return True
     if not claim_user_prompt(session_name, clean):
         return True
-    # Post initial launch card
+    # Post Params card first (with [🛑 kill] [options]), then the launch prompt card
+    send_telegram(
+        session_name,
+        _params_sha,
+        _params_card,
+        extra={"mode": "spawn"},
+    )
     card = format_launch_card(session_name, clean, source=source)
     ok = send_telegram(session_name, "-", card, extra={"mode": "user_turn"})
     if not ok:
@@ -1806,7 +1852,7 @@ def notify_session_finished(session_name: str, exit_code: Optional[int] = None) 
         message_first_body = ""
 
     turn_stamp = _turn_stamp_path(session_name)
-    if (not hijacked) and exit_code in (None, 0) and turn_stamp.exists() and telemetry.get("last_msg"):
+    if (not hijacked) and turn_stamp.exists() and telemetry.get("last_msg"):
         try:
             if turn_stamp.read_text(encoding="utf-8").strip() == _turn_fingerprint(telemetry):
                 # Already posted the final turn — leave topic open; icon only.

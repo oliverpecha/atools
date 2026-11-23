@@ -43,11 +43,14 @@ def build_ready_options_menu(
     sha_s = str(sha or "-")
     return [
         [
+            {"text": "live", "callback_data": f"screen:{session_name}:{sha_s}"[:64]},
             {"text": "log", "callback_data": f"log:{session_name}:{sha_s}"[:64]},
             {"text": "tools", "callback_data": f"tools:{session_name}:{sha_s}"[:64]},
-            {"text": "kill", "callback_data": f"kill:{session_name}"},
-            {"text": "star", "callback_data": f"star:{session_name}"},
-        ]
+        ],
+        [
+            {"text": "🛑 kill", "callback_data": f"kill:{session_name}"},
+            {"text": "star ⭐️", "callback_data": f"star:{session_name}"},
+        ],
     ]
 
 
@@ -64,12 +67,16 @@ def build_context_keyboard(
 
     sha_s = str(sha or "-")
     if mode == "spawn":
-        return [[{"text": "🛑 kill", "callback_data": f"kill:{session_name}"}]]
+        return [
+            [
+                {"text": "options", "callback_data": f"opts:{session_name}:{sha_s}"[:64]},
+            ]
+        ]
 
     if mode == "finished":
         return [
             [
-                {"text": "starred ⭐️", "callback_data": f"star:{session_name}"},
+                {"text": "star ⭐️", "callback_data": f"star:{session_name}"},
                 {
                     "text": "options",
                     "callback_data": f"opts:{session_name}:{sha_s}"[:64],
@@ -87,3 +94,7 @@ def build_context_keyboard(
             }
         ]
     ]
+
+
+def build_options_keyboard(session_name: str, sha: str = "-") -> List[List[Dict[str, str]]]:
+    return build_ready_options_menu(session_name, sha)

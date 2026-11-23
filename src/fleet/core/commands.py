@@ -282,7 +282,7 @@ def handle_swipe_reply(session_name: str, sha: str, text: str, message_id: Optio
                 if message_id:
                     react_to_message(message_id, emoji="⚡")
                 else:
-                    _tg_hook("_send_telegram", _send_telegram)(session_name, sha, f"⚡ Sent follow-up to `{session_name}`.", extra={"mode": "spawn"})
+                    _tg_hook("_send_telegram", _send_telegram)(session_name, sha, f"⚡ Sent follow-up to `{session_name}`:\n──────\n👤\n{text.strip()}", extra={"mode": "user_turn"})
                 send_chat_action(session_name, action="typing")
             except Exception:
                 pass
@@ -425,96 +425,424 @@ def _format_session_age(seconds: float) -> str:
     return f"{dt / 86400:.1f}d"
 
 
-def _sessions_all_text() -> str:
-    from fleet.notify import load_topics_registry, session_last_activity_ts
-    from router.process import load_session_metadata
+def _display_session(name: str) -> str:
+    try:
+        from fleet.notify import display_session_label
+        return display_session_label(name)
+    except Exception:
+        return str(name or "")
 
-    now_ts = time.time()
-    rows: List[Tuple[float, str]] = []
-    seen: set[str] = set()
+
+_SESSIONS_PICKS: List[Dict[str, Any]] = []
+_SESSIONS_PICK_CAP = 10  # 🔟 is the last Telegram keycap; buttons stay 1–10
+_SESSIONS_BTN_ROW = 5
+_SESSIONS_QUERY_W = 42
+_SESSIONS_LABEL_W = 18
+_SESSIONS_HISTORY_PAGE = 5
+_SESSIONS_PAGE = 0
+_SESSIONS_NEEDLE = ""
+_KEYCAP = {
+    1: "1️⃣",
+    2: "2️⃣",
+    3: "3️⃣",
+    4: "4️⃣",
+    5: "5️⃣",
+    6: "6️⃣",
+    7: "7️⃣",
+    8: "8️⃣",
+    9: "9️⃣",
+    10: "🔟",
+}
+
+
+def _clip_tg(text: str, width: int) -> str:
+    raw = re.sub(r"\s+", " ", (text or "").strip())
+    if len(raw) <= width:
+        return raw
+    return raw[: max(1, width - 1)].rstrip() + "…"
+
+
+def _topic_deeplink(thread_id: int) -> str:
+    from fleet.transports.telegram import _configured_chat_id
+
+    cid = (_tg_hook("_configured_chat_id", _configured_chat_id)() or "").strip()
+    if not cid or int(thread_id or 0) <= 0:
+        return ""
+    if cid.startswith("-100"):
+        internal = cid[4:]
+    else:
+        internal = cid.lstrip("-")
+    if not internal:
+        return ""
+    return f"https://t.me/c/{internal}/{int(thread_id)}"
+
+
+def _sessions_topic_meta(session: str, sha: str = "") -> Dict[str, Any]:
+    from fleet.notify import get_topic_record, load_topics_registry, dedicated_topic_id
+
+    rec = get_topic_record(session) or {}
+    if not rec and sha:
+        topics = (load_topics_registry().get("topics") or {})
+        for name, item in topics.items():
+            if not isinstance(item, dict):
+                continue
+            if str(item.get("sha") or "")[:8] == str(sha)[:8] or str(name) == sha:
+                rec = item
+                session = str(item.get("session") or name)
+                break
+    try:
+        tid = int(rec.get("thread_id") or 0) or dedicated_topic_id(session) or 0
+    except (TypeError, ValueError):
+        tid = 0
+    state = str(rec.get("state") or "")
+    open_topic = bool(tid) and state in ("working", "ready")
+    return {
+        "session": session,
+        "thread_id": int(tid or 0),
+        "state": state,
+        "open": open_topic,
+        "sha": str(rec.get("sha") or sha or "-")[:8],
+    }
+
+
+def _sessions_query_of(raw: str) -> str:
+    from fleet.notify import _strip_wrapping_quotes
+
+    return _clip_tg(_strip_wrapping_quotes(raw), _SESSIONS_QUERY_W)
+
+
+def _sessions_catalog() -> Dict[str, List[Dict[str, Any]]]:
+    from sessions.cli import (
+        explorer_is_main_depth,
+        explorer_is_sub_depth,
+        get_all_history_records,
+        take_recent_main_history,
+    )
 
     try:
-        running = _tg_hook("get_running_sessions", get_running_sessions)()
+        running = [
+            e
+            for e in (_tg_hook("get_running_sessions", get_running_sessions)() or [])
+            if isinstance(e, dict)
+        ]
     except Exception:
         running = []
-    running_names: set[str] = set()
+    live: List[Dict[str, Any]] = []
     for entry in running:
-        if not isinstance(entry, dict):
-            continue
-        name = str(entry.get("session") or entry.get("name") or "")
+        name = str(entry.get("session") or entry.get("name") or "").strip()
         if not name or name == FLEET_SESSION_NAME:
             continue
-        running_names.add(name)
-        sha = str(entry.get("sha") or "-")[:8]
-        model = str(entry.get("model") or "-")
-        elapsed = str(entry.get("elapsed") or "")
-        age = elapsed or _format_session_age(now_ts - session_last_activity_ts(name))
-        rows.append((now_ts, f"🟢 `{name}` · {sha} · {model} · {age}"))
-        seen.add(name)
+        sha = str(entry.get("chat_id") or entry.get("sha") or "")[:8]
+        meta = _sessions_topic_meta(name, sha)
+        query = str(entry.get("followup") or entry.get("prompt") or "")
+        live.append(
+            {
+                "session": name,
+                "sha": meta.get("sha") or sha or "-",
+                "query": _sessions_query_of(query),
+                "tier": str(entry.get("tier") or "-"),
+                "when": str(entry.get("elapsed") or ""),
+                "thread_id": meta.get("thread_id") or 0,
+                "open": bool(meta.get("open")),
+                "live": True,
+                "entry": entry,
+            }
+        )
+    main = [x for x in live if explorer_is_main_depth(x.get("entry") or x)]
+    sub = [x for x in live if explorer_is_sub_depth(x.get("entry") or x)]
+    tagged = {id(x) for x in main} | {id(x) for x in sub}
+    for x in live:
+        if id(x) not in tagged:
+            main.append(x)
 
-    topics = (load_topics_registry().get("topics") or {})
-    for name, rec in topics.items():
-        if not isinstance(rec, dict):
-            continue
-        session = str(rec.get("session") or name)
-        if not session or session == FLEET_SESSION_NAME or session in seen:
-            continue
-        st = str(rec.get("state") or "")
-        icon = "🟢" if st in ("working", "ready") else ("🧹" if st == "purged" else "🏁")
-        sha = str(rec.get("sha") or "-")[:8]
-        model = "-"
-        try:
-            meta = load_session_metadata(session) or {}
-            model = str(meta.get("model") or "-")
-        except Exception:
-            model = "-"
-        try:
-            ref = float(rec.get("last_active_at") or rec.get("closed_at") or rec.get("created_at") or 0.0)
-        except (TypeError, ValueError):
-            ref = 0.0
-        activity = session_last_activity_ts(session)
-        sort_ts = max(ref, activity)
-        age = _format_session_age(now_ts - sort_ts if sort_ts else 0.0)
-        rows.append((sort_ts, f"{icon} `{session}` · {sha} · {model} · {age}"))
-        seen.add(session)
+    active_keys = set()
+    for x in live:
+        active_keys.add(str(x.get("session") or "")[:8].lower())
+        sha = str(x.get("sha") or "")
+        if sha and sha != "-":
+            active_keys.add(sha[:8].lower())
+        chat = str((x.get("entry") or {}).get("chat_id") or "")
+        if chat:
+            active_keys.add(chat[:8].lower())
 
-    meta_dir = None
+    history: List[Dict[str, Any]] = []
     try:
-        from fleet.state import session_meta_dir as _session_meta_dir
-
-        meta_dir = _session_meta_dir()
+        raw_hist = take_recent_main_history(get_all_history_records(limit=80), active_keys, limit=40)
     except Exception:
-        meta_dir = None
-    if meta_dir is not None and meta_dir.is_dir():
-        for p in meta_dir.glob("*.json"):
-            session = p.name[: -len(".json")]
-            if not session or session == FLEET_SESSION_NAME or session in seen or session.endswith(".topics"):
-                continue
-            if session == "arouter-fleet.topics":
-                continue
-            try:
-                meta = json.loads(p.read_text(encoding="utf-8"))
-            except Exception:
-                meta = {}
-            if not isinstance(meta, dict):
-                meta = {}
-            sha = str(meta.get("chat_id") or meta.get("sha") or "-")[:8]
-            model = str(meta.get("model") or "-")
-            try:
-                sort_ts = float(p.stat().st_mtime)
-            except Exception:
-                sort_ts = 0.0
-            icon = "🏁"
-            age = _format_session_age(now_ts - sort_ts if sort_ts else 0.0)
-            rows.append((sort_ts, f"{icon} `{session}` · {sha} · {model} · {age}"))
-            seen.add(session)
+        raw_hist = []
+    for rec in raw_hist:
+        name = str(rec.get("label") or rec.get("name") or rec.get("uuid") or "").strip()
+        if not name or name in ("—", "-", "N/A"):
+            name = str(rec.get("uuid") or "")
+        sha = str(rec.get("uuid") or rec.get("full_id") or "")[:8]
+        meta = _sessions_topic_meta(name, sha)
+        history.append(
+            {
+                "session": name,
+                "sha": meta.get("sha") or sha or "-",
+                "query": _sessions_query_of(str(rec.get("query") or "")),
+                "tier": str(rec.get("tier") or "—"),
+                "when": str(rec.get("elapsed") or rec.get("duration") or rec.get("finished") or ""),
+                "thread_id": meta.get("thread_id") or 0,
+                "open": bool(meta.get("open")),
+                "live": False,
+            }
+        )
+    return {"main": main, "sub": sub, "history": history}
 
-    rows.sort(key=lambda item: item[0], reverse=True)
-    lines = [item[1] for item in rows[:15]]
-    if not lines:
-        return "😴 No sessions recorded."
-    return "📋 All Sessions\n" + "\n".join(lines)
 
+def _sessions_item_blob(item: Dict[str, Any]) -> str:
+    return " ".join(
+        str(item.get(k) or "")
+        for k in ("session", "sha", "query", "tier")
+    ).lower()
+
+
+def _filter_sessions_catalog(
+    catalog: Dict[str, List[Dict[str, Any]]],
+    needle: str,
+) -> Dict[str, List[Dict[str, Any]]]:
+    q = (needle or "").strip().lower()
+    if not q:
+        return catalog
+    out: Dict[str, List[Dict[str, Any]]] = {}
+    for key, rows in catalog.items():
+        out[key] = [item for item in (rows or []) if q in _sessions_item_blob(item)]
+    return out
+
+
+def _sessions_pick_rows(
+    catalog: Dict[str, List[Dict[str, Any]]],
+    hist_page: int = 0,
+) -> Tuple[List[Dict[str, Any]], int, int, int, int, bool]:
+    """Page 0: live main/sub + history filling up to 10. Later pages: history only."""
+    main = [dict(item, section="main") for item in (catalog.get("main") or [])]
+    sub = [dict(item, section="sub") for item in (catalog.get("sub") or [])]
+    live = main + sub
+    history = list(catalog.get("history") or [])
+    total = len(history)
+    page = max(0, int(hist_page or 0))
+    first_hist = max(0, _SESSIONS_PICK_CAP - len(live))
+    if page <= 0:
+        hist_slice = history[:first_hist]
+        rows = live[: _SESSIONS_PICK_CAP] + [dict(item, section="history") for item in hist_slice]
+        start = 0
+        has_more = total > len(hist_slice)
+        return rows, 0, total, start, start + len(hist_slice), has_more
+    start = first_hist + (page - 1) * _SESSIONS_PICK_CAP
+    if total and start >= total:
+        leftover = max(0, total - first_hist)
+        max_page = 1 + max(0, (leftover - 1) // _SESSIONS_PICK_CAP) if leftover else 0
+        page = max(1, max_page)
+        start = first_hist + (page - 1) * _SESSIONS_PICK_CAP
+    hist_slice = history[start : start + _SESSIONS_PICK_CAP]
+    rows = [dict(item, section="history") for item in hist_slice]
+    has_more = start + len(hist_slice) < total
+    return rows, page, total, start, start + len(hist_slice), has_more
+
+
+def format_sessions_card(
+    catalog: Optional[Dict[str, List[Dict[str, Any]]]] = None,
+    page: Optional[int] = None,
+    needle: Optional[str] = None,
+) -> Tuple[str, List[List[Dict[str, str]]]]:
+    """asessions-style General card + numbered pick buttons (Telegram width)."""
+    global _SESSIONS_PICKS, _SESSIONS_PAGE, _SESSIONS_NEEDLE
+    if needle is not None:
+        _SESSIONS_NEEDLE = str(needle or "")
+    catalog = catalog or _sessions_catalog()
+    catalog = _filter_sessions_catalog(catalog, _SESSIONS_NEEDLE)
+    hist_page = _SESSIONS_PAGE if page is None else int(page)
+    picks, hist_page, hist_total, hist_from, hist_to, hist_more = _sessions_pick_rows(
+        catalog, hist_page
+    )
+    _SESSIONS_PAGE = hist_page
+    _SESSIONS_PICKS = picks
+    numbered = list(enumerate(picks, 1))
+    by_section: Dict[str, List[Tuple[int, Dict[str, Any]]]] = {"main": [], "sub": [], "history": []}
+    for n, item in numbered:
+        by_section.setdefault(str(item.get("section") or "history"), []).append((n, item))
+
+    lines: List[str] = ["📋 **Sessions**"]
+    if _SESSIONS_NEEDLE:
+        lines.append(f"_filter:_ `{_clip_tg(_SESSIONS_NEEDLE, 24)}`")
+    sections = (
+        ("main", "🟢 **Main**"),
+        ("sub", "🧩 **Subs**"),
+        ("history", "📜 **History**"),
+    )
+    shown_any = False
+    for key, title in sections:
+        group = by_section.get(key) or []
+        if not group:
+            continue
+        shown_any = True
+        lines.append("")
+        lines.append("")
+        if key == "history" and (hist_total > len(group) or hist_from > 0):
+            lines.append(f"{title} · {hist_from + 1}–{hist_to} of {hist_total}")
+        else:
+            lines.append(title)
+        lines.append("")
+        for n, item in group:
+            label = _clip_tg(_display_session(str(item.get("session") or "")), _SESSIONS_LABEL_W)
+            cap = _KEYCAP.get(n, str(n))
+            bits = [cap, f"**{label}**"]
+            when = str(item.get("when") or "").strip()
+            tier = str(item.get("tier") or "").strip()
+            extra = " · ".join(x for x in (tier, when) if x and x not in ("-", "—"))
+            if extra:
+                bits.append(f"· {extra}")
+            lines.append(" ".join(bits))
+            query = str(item.get("query") or "").strip()
+            if query:
+                lines.append(query)
+            lines.append("")
+    if not shown_any:
+        lines.append("")
+        lines.append("_No sessions yet. Use_ `/cheap` _to start._")
+    lines.append("")
+    lines.append("")
+    lines.append("Tap a number — or `/sessions label`")
+
+    keyboard: List[List[Dict[str, str]]] = []
+    row: List[Dict[str, str]] = []
+    for n, item in numbered:
+        btn: Dict[str, str] = {"text": str(n), "callback_data": f"go:{n}"}
+        row.append(btn)
+        if len(row) >= _SESSIONS_BTN_ROW:
+            keyboard.append(row)
+            row = []
+    if row:
+        keyboard.append(row)
+    nav: List[Dict[str, str]] = []
+    if hist_page > 0:
+        nav.append({"text": "◀️ prev", "callback_data": "sessions:prev"})
+    nav.append({"text": "🔄 refresh", "callback_data": "sessions:all"})
+    if hist_more:
+        nav.append({"text": "next ➡️", "callback_data": "sessions:next"})
+    keyboard.append(nav)
+    return "\n".join(lines).strip(), keyboard
+
+
+def send_sessions_card(page: Optional[int] = None, needle: Optional[str] = None) -> str:
+    text, keyboard = format_sessions_card(page=page, needle=needle)
+    try:
+        from fleet.notify import SESSION_PANEL_SAFETY_S, retire_sessions_panels
+
+        retire_sessions_panels(SESSION_PANEL_SAFETY_S)
+    except Exception:
+        pass
+    mid = _tg_hook("_send_telegram", _send_telegram)(
+        FLEET_SESSION_NAME,
+        "-",
+        text,
+        extra={"mode": "system", "keyboard": keyboard},
+    )
+    mid_i = mid if isinstance(mid, int) and not isinstance(mid, bool) else 0
+    if mid_i > 0:
+        try:
+            from fleet.notify import note_sessions_panel, SESSION_PANEL_TTL_S
+
+            note_sessions_panel(mid_i, SESSION_PANEL_TTL_S)
+        except Exception:
+            pass
+    return f"sessions: {len(_SESSIONS_PICKS)}"
+
+
+def handle_sessions_query(arg: str) -> str:
+    """`/sessions 3` picks; `/sessions flys` filters or opens a unique label."""
+    raw = (arg or "").strip()
+    if not raw:
+        return send_sessions_card(page=0, needle="")
+    if raw.isdigit():
+        return handle_sessions_pick(int(raw))
+    catalog = _filter_sessions_catalog(_sessions_catalog(), raw)
+    hits: List[Dict[str, Any]] = []
+    for key in ("main", "sub", "history"):
+        hits.extend(catalog.get(key) or [])
+    if len(hits) == 1:
+        global _SESSIONS_PICKS
+        _SESSIONS_PICKS = hits
+        return handle_sessions_pick(1)
+    return send_sessions_card(page=0, needle=raw)
+
+
+def handle_sessions_pick(index: int) -> str:
+    """Closed/missing topic → reopen (+ resume if dead). Open topic → deep-link."""
+    if index < 1 or index > len(_SESSIONS_PICKS):
+        send_sessions_card()
+        return "sessions"
+    item = _SESSIONS_PICKS[index - 1]
+    session = str(item.get("session") or "").strip()
+    sha = str(item.get("sha") or "-")
+    tid = int(item.get("thread_id") or 0)
+    if item.get("open") and tid:
+        url = _topic_deeplink(tid)
+        extra: Dict[str, Any] = {"mode": "system"}
+        if url:
+            extra["keyboard"] = [[{"text": f"↗️ open {_display_session(session)}", "url": url}]]
+        _tg_hook("_send_telegram", _send_telegram)(
+            FLEET_SESSION_NAME,
+            sha,
+            f"↗️ `{_display_session(session)}` is already open.",
+            extra=extra,
+        )
+        return "go-open"
+
+    if not session:
+        return "go"
+    try:
+        from fleet.notify import (
+            cancel_kill_autoclose,
+            get_or_create_forum_topic,
+            reopen_forum_topic,
+            update_forum_topic_status,
+            upsert_topic_record,
+        )
+
+        cancel_kill_autoclose(session)
+        upsert_topic_record(
+            session,
+            state="working",
+            closed_at=None,
+            last_active_at=time.time(),
+        )
+        try:
+            reopen_forum_topic(session)
+        except Exception:
+            pass
+        get_or_create_forum_topic(session)
+        update_forum_topic_status(session, icon="🔄", suffix="Reopened")
+        running = {
+            str(e.get("session") or e.get("name") or "")
+            for e in (_tg_hook("get_running_sessions", get_running_sessions)() or [])
+            if isinstance(e, dict)
+        }
+        if session not in running:
+            _tg_hook("spawn_resume_reply", spawn_resume_reply)(
+                sha if sha != "-" else session,
+                "Continue session — reopened from /sessions.",
+            )
+        rec = _sessions_topic_meta(session, sha)
+        url = _topic_deeplink(int(rec.get("thread_id") or 0))
+        extra = {"mode": "system"}
+        if url:
+            extra["keyboard"] = [[{"text": f"↗️ open {_display_session(session)}", "url": url}]]
+        _tg_hook("_send_telegram", _send_telegram)(
+            FLEET_SESSION_NAME,
+            sha,
+            f"🔄 Reopened `{_display_session(session)}`.",
+            extra=extra,
+        )
+    except Exception:
+        pass
+    return "go-reopen"
+
+
+def _sessions_all_text() -> str:
+    text, _kb = format_sessions_card()
+    return text
 
 
 def handle_approval_callback(session_name: str, action: str, message_id: Optional[int] = None) -> str:
@@ -543,14 +871,98 @@ def handle_approval_callback(session_name: str, action: str, message_id: Optiona
     _WATCH_STATE.get(session_name, {}).pop("approval_notice_open", None)
     return f"approval:{act}"
 
+
+def _session_params_text(session: str, sha: str = "-") -> str:
+    meta: Dict[str, Any] = {}
+    try:
+        loaded = load_session_metadata(session)
+        if isinstance(loaded, dict):
+            meta = loaded
+    except Exception:
+        meta = {}
+    if not meta and sha and sha != "-":
+        try:
+            loaded = load_session_metadata(sha)
+            if isinstance(loaded, dict):
+                meta = loaded
+        except Exception:
+            meta = {}
+    if not meta:
+        try:
+            from fleet.notify import _session_meta_dir
+            base = _session_meta_dir()
+            if base.is_dir():
+                for mf in sorted(base.glob("*/meta.json"), key=lambda x: x.stat().st_mtime, reverse=True)[:50]:
+                    try:
+                        d = json.loads(mf.read_text(encoding="utf-8"))
+                    except Exception:
+                        continue
+                    if isinstance(d, dict) and (
+                        d.get("label") == session
+                        or d.get("session") == session
+                        or d.get("name") == session
+                        or (sha and sha != "-" and str(d.get("id") or "").startswith(sha))
+                    ):
+                        meta = d
+                        break
+        except Exception:
+            pass
+    from fleet.cards import format_params_card
+    return format_params_card(session, meta, sha=sha)
+
+
+def _sessions_recent_entries(limit: int = 8) -> List[tuple]:
+    entries: List[tuple] = []
+    seen: set[str] = set()
+    try:
+        for e in (_tg_hook("get_running_sessions", get_running_sessions)() or []):
+            if not isinstance(e, dict):
+                continue
+            name = str(e.get("session") or e.get("name") or "")
+            if not name or name == FLEET_SESSION_NAME or name in seen:
+                continue
+            entries.append((name, str(e.get("sha") or "-")[:8]))
+            seen.add(name)
+    except Exception:
+        pass
+    return entries[:limit]
+
+
 def handle_callback(data: str, message_id: Optional[int] = None) -> str:
     raw = (data or "").strip()
     if not raw:
         return "unknown"
 
+    if raw == "sessions:all" or raw.startswith("sessions:") or raw.startswith("go:"):
+        try:
+            from fleet.notify import (
+                SESSION_PANEL_SAFETY_S,
+                retire_sessions_panels,
+                schedule_telegram_message_delete,
+            )
+
+            if message_id:
+                schedule_telegram_message_delete(int(message_id), SESSION_PANEL_SAFETY_S)
+            retire_sessions_panels(SESSION_PANEL_SAFETY_S)
+        except Exception:
+            pass
+
     if raw == "sessions:all" or raw.startswith("sessions:"):
-        _tg_hook("_send_telegram", _send_telegram)(FLEET_SESSION_NAME, "-", _sessions_all_text(), extra={"mode": "ps"})
+        if raw in ("sessions:next", "sessions:page:next"):
+            send_sessions_card(page=_SESSIONS_PAGE + 1)
+            return "sessions"
+        if raw in ("sessions:prev", "sessions:page:prev"):
+            send_sessions_card(page=max(0, _SESSIONS_PAGE - 1))
+            return "sessions"
+        send_sessions_card(page=0, needle="")
         return "sessions"
+
+    if raw.startswith("go:"):
+        try:
+            idx = int(raw[3:].strip() or "0")
+        except ValueError:
+            idx = 0
+        return handle_sessions_pick(idx)
 
     if raw.startswith("maxturns:"):
         parts = raw.split(":", 2)
@@ -613,22 +1025,50 @@ def handle_callback(data: str, message_id: Optional[int] = None) -> str:
         sha = (parts[1] if len(parts) > 1 else "-") or "-"
         if session:
             try:
-                from fleet.transports.telegram.keyboards import build_purged_topic_keyboard
+                md_text = ""
+                try:
+                    from sessions.cli import session_markdown_dump
 
-                excerpt = _session_log_excerpt(session, sha)
-                _tg_hook("_send_telegram", _send_telegram)(
-                    FLEET_SESSION_NAME,
-                    sha,
-                    f"📜 Log for `{session}`:\n\n{excerpt}",
-                    extra={"mode": "system", "keyboard": build_purged_topic_keyboard(session, sha)},
+                    target = sha if (sha and sha != "-") else session
+                    md_text = session_markdown_dump(target) or session_markdown_dump(session) or ""
+                except Exception:
+                    md_text = ""
+                if not md_text.strip():
+                    md_text = f"# Log for `{session}`\n\n```\n{_session_log_excerpt(session, sha)}\n```\n"
+                safe_name = re.sub(r"[^A-Za-z0-9._-]+", "_", session).strip("._") or "session"
+                out_dir = Path("/tmp/atools_logs")
+                out_dir.mkdir(parents=True, exist_ok=True)
+                md_path = out_dir / f"{safe_name}.md"
+                md_path.write_text(md_text, encoding="utf-8")
+                from fleet.notify import send_telegram_document
+
+                sent_doc = _tg_hook("send_telegram_document", send_telegram_document)(
+                    session,
+                    md_path,
+                    caption=f"📜 {session}.md",
+                    extra={"mode": "turn"},
                 )
+                try:
+                    md_path.unlink(missing_ok=True)
+                except Exception:
+                    pass
+                if not sent_doc:
+                    from fleet.transports.telegram.keyboards import build_purged_topic_keyboard
+
+                    excerpt = _session_log_excerpt(session, sha)
+                    _tg_hook("_send_telegram", _send_telegram)(
+                        FLEET_SESSION_NAME,
+                        sha,
+                        f"📜 Log for `{session}`:\n\n{excerpt}",
+                        extra={"mode": "system", "keyboard": build_purged_topic_keyboard(session, sha)},
+                    )
             except Exception:
                 pass
         return "log"
 
     if raw == "ps:refresh":
-        _tg_hook("handle_slash", handle_slash)("ps", "")
-        return "ps"
+        send_sessions_card()
+        return "sessions"
 
     if raw.startswith("screen:"):
         rest = raw[7:]
@@ -728,6 +1168,100 @@ def handle_callback(data: str, message_id: Optional[int] = None) -> str:
                 pass
         return "deltopic"
 
+    if raw.startswith("opts:"):
+        rest = raw[5:]
+        parts = rest.split(":", 1)
+        session = (parts[0] or "").strip()
+        sha = (parts[1] if len(parts) > 1 else "-") or "-"
+        if session:
+            try:
+                from fleet.notify import edit_telegram_reply_markup
+                from fleet.transports.telegram.keyboards import build_options_keyboard
+
+                kb = build_options_keyboard(session, sha)
+                if message_id:
+                    _tg_hook("edit_telegram_reply_markup", edit_telegram_reply_markup)(
+                        int(message_id), keyboard=kb
+                    )
+                else:
+                    _tg_hook("_send_telegram", _send_telegram)(
+                        session,
+                        sha,
+                        f"⚙️ Options · `{session}`",
+                        extra={"mode": "turn", "keyboard": kb},
+                    )
+            except Exception:
+                pass
+        return "opts"
+
+    if raw.startswith("params:"):
+        rest = raw[7:]
+        parts = rest.split(":", 1)
+        session = (parts[0] or "").strip()
+        sha = (parts[1] if len(parts) > 1 else "-") or "-"
+        if session:
+            try:
+                body = _session_params_text(session, sha)
+                _tg_hook("_send_telegram", _send_telegram)(
+                    session,
+                    sha,
+                    body,
+                    extra={"mode": "turn", "footer": f"⚙️ Params · {session}"},
+                )
+            except Exception:
+                pass
+        return "params"
+
+    if raw.startswith("star:"):
+        session = raw[5:].strip()
+        if session:
+            try:
+                from fleet.notify import set_topic_keep, get_topic_record
+                set_topic_keep(session)
+                rec_keep = bool((get_topic_record(session) or {}).get("keep"))
+                flag = "⭐️ starred" if rec_keep else "unstarred"
+                _tg_hook("_send_telegram", _send_telegram)(
+                    session,
+                    "-",
+                    f"{flag}: `{session}`",
+                    extra={"mode": "turn", "footer": f"⭐️ {flag}"},
+                )
+            except Exception:
+                pass
+        return "star"
+
+    if raw.startswith("letgo:"):
+        session = raw[6:].strip()
+        if session:
+            try:
+                from fleet.notify import delete_forum_topic
+                delete_forum_topic(session)
+                _tg_hook("_send_telegram", _send_telegram)(
+                    FLEET_SESSION_NAME,
+                    "-",
+                    f"💨 Let go of `{session}`.",
+                    extra={"mode": "system"},
+                )
+            except Exception:
+                pass
+        return "letgo"
+
+    if raw.startswith("abort:"):
+        session = raw[6:].strip()
+        if session:
+            try:
+                from fleet.notify import set_topic_keep
+                set_topic_keep(session, keep=True)
+                _tg_hook("_send_telegram", _send_telegram)(
+                    session,
+                    "-",
+                    f"✋ Aborted auto-close for `{session}`.",
+                    extra={"mode": "turn", "footer": "✋ Aborted"},
+                )
+            except Exception:
+                pass
+        return "abort"
+
     return "unknown"
 
 
@@ -787,22 +1321,8 @@ def handle_slash(
         )
         return f"delete_all_topics: {len(deleted_tids)}"
 
-    if cmd in ("ps", "sessions"):
-        try:
-            sessions = _tg_hook("get_running_sessions", get_running_sessions)()
-        except Exception:
-            sessions = []
-        if not sessions:
-            text = "😴 No active arouter sessions running."
-        else:
-            lines = [f"🟢 Active Sessions ({len(sessions)}):"]
-            for s in sessions:
-                lines.append(
-                    f"• {s.get('session', '-')} ({s.get('tier', '-')} · {s.get('model', '-')} · {s.get('elapsed', '-')})"
-                )
-            text = "\n".join(lines)
-        _tg_hook("_send_telegram", _send_telegram)(FLEET_SESSION_NAME, "-", text, extra={"mode": "ps"})
-        return f"ps: {len(sessions)} sessions"
+    if cmd in ("ps", "sessions", "topics"):
+        return handle_sessions_query(arg)
 
     if cmd in ("cheap", "balanced", "smart"):
         if not arg:
@@ -825,15 +1345,6 @@ def handle_slash(
                 from fleet.notify import remember_user_prompt, send_chat_action
 
                 remember_user_prompt(name, arg)
-                _tg_hook("_send_telegram", _send_telegram)(
-                    name,
-                    "-",
-                    f"👤 {arg}",
-                    extra={
-                        "mode": "spawn",
-                        "footer": f"⏳ Working · {cmd} · {name}",
-                    },
-                )
                 send_chat_action(name, action="typing")
                 return f"spawned {cmd}:{name}"
             err = (res.stderr or res.stdout or "").strip().splitlines()
@@ -915,3 +1426,78 @@ def handle_slash(
     return f"unknown command: /{cmd}"
 
 
+_BOT_COMMANDS: List[Dict[str, str]] = [
+    {"command": "sessions", "description": "List active & recent sessions"},
+    {"command": "cheap", "description": "Spawn cheap tier session [--label X] [--timeout 1h]"},
+    {"command": "balanced", "description": "Spawn balanced tier session [--label X] [--timeout 1h]"},
+    {"command": "smart", "description": "Spawn smart tier session [--label X] [--timeout 1h]"},
+    {"command": "clear", "description": "Clear General topic bot messages"},
+    {"command": "delete_all_topics", "description": "Delete all session forum topics"},
+    {"command": "gc", "description": "Run garbage collector on stale sessions"},
+    {"command": "kill", "description": "Kill a running session by label"},
+]
+
+
+def sync_bot_commands() -> bool:
+    """Register slash commands so Telegram autocompletes when you type /."""
+    import json
+    from fleet.notify import _load_notify_cfg, _post, _telegram_creds
+
+    cfg = _load_notify_cfg()
+    token, chat_id = _telegram_creds(cfg)
+    if not token:
+        return False
+    url = f"https://api.telegram.org/bot{token}/setMyCommands"
+    headers = {"Content-Type": "application/json; charset=utf-8"}
+    scopes: List[Optional[Dict[str, Any]]] = [None, {"type": "all_group_chats"}]
+    if chat_id:
+        scopes.append({"type": "chat", "chat_id": chat_id})
+    ok = False
+    for scope in scopes:
+        payload: Dict[str, Any] = {"commands": _BOT_COMMANDS}
+        if scope:
+            payload["scope"] = scope
+        try:
+            _post(url, json.dumps(payload).encode("utf-8"), headers, timeout=8.0)
+            ok = True
+        except Exception:
+            pass
+    return ok
+
+
+def parse_slash_spawn_args(arg: str) -> tuple[str, str, str]:
+    """Parse `/balanced [--label name] [--timeout 1h] prompt` into (label, timeout, prompt)."""
+    import shlex
+
+    raw = (arg or "").strip()
+    if not raw:
+        return "", "", ""
+    try:
+        tokens = shlex.split(raw, posix=True)
+    except ValueError:
+        tokens = raw.split()
+    label = ""
+    timeout = ""
+    prompt_parts: List[str] = []
+    i = 0
+    while i < len(tokens):
+        tok = tokens[i]
+        if tok in ("-l", "--label", "-n", "--name") and i + 1 < len(tokens):
+            label = tokens[i + 1]
+            i += 2
+            continue
+        if tok.startswith("--label=") or tok.startswith("--name="):
+            label = tok.split("=", 1)[1]
+            i += 1
+            continue
+        if tok in ("-t", "--timeout") and i + 1 < len(tokens):
+            timeout = tokens[i + 1]
+            i += 2
+            continue
+        if tok.startswith("--timeout="):
+            timeout = tok.split("=", 1)[1]
+            i += 1
+            continue
+        prompt_parts.append(tok)
+        i += 1
+    return label.strip(), timeout.strip(), " ".join(prompt_parts).strip()

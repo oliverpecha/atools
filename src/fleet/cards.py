@@ -1,6 +1,7 @@
+from __future__ import annotations
+from typing import Any, Dict, Optional
 """Telegram card formatters and TUI chrome strippers for arouter fleet."""
 
-from __future__ import annotations
 
 import re
 import time
@@ -317,3 +318,74 @@ def format_turn_message_first(
     if footer:
         parts.append(f"──────\n{footer}")
     return "\n\n".join(parts).strip()
+
+
+def format_params_card(
+    session_name: str,
+    meta: Optional[Dict[str, Any]] = None,
+    sha: str = "",
+) -> str:
+    m = meta if isinstance(meta, dict) else {}
+
+    def _na(val: Any) -> str:
+        s = str(val if val is not None else "").strip()
+        return s if s and s != "-" else "n/a"
+
+    raw_model = str(m.get("model") or "").strip()
+    provider = str(m.get("provider") or "").strip()
+    vendor = str(m.get("vendor") or "").strip()
+
+    model_body = raw_model
+    if ":" in model_body:
+        pref, rest = model_body.split(":", 1)
+        if not provider:
+            provider = pref.strip()
+        model_body = rest.strip()
+    if "/" in model_body:
+        v_pref, m_rest = model_body.split("/", 1)
+        if not vendor:
+            vendor = v_pref.strip()
+        if vendor and v_pref.strip().lower() == vendor.lower():
+            model_body = m_rest.strip()
+
+    if not vendor and provider:
+        vendor = provider
+    if not provider and vendor:
+        provider = vendor
+
+    effort = _na(m.get("reasoning_effort") or m.get("thinking_effort") or m.get("thinking"))
+    sess_id = _na(m.get("id") or sha)
+    if sess_id != "n/a":
+        sess_id = sess_id[:12]
+    parent_id = _na(m.get("parent_id"))
+    if parent_id != "n/a":
+        parent_id = parent_id[:12]
+
+    groups = [
+        [
+            ("class", _na(m.get("execution_class") or "L0")),
+            ("label", _na(m.get("label") or m.get("session") or session_name)),
+        ],
+        [
+            ("tier", _na(m.get("tier"))),
+            ("engine", _na(m.get("engine"))),
+            ("provider", _na(provider)),
+            ("vendor", _na(vendor)),
+            ("model", _na(model_body)),
+            ("reasoning_effort", effort),
+        ],
+        [
+            ("max_turns", _na(m.get("max_turns"))),
+            ("watchdog", _na(m.get("watchdog") or m.get("timeout"))),
+            ("kill_grace", _na(m.get("kill_grace"))),
+        ],
+        [
+            ("status", _na(m.get("status"))),
+            ("id", sess_id),
+            ("parent_id", parent_id),
+            ("cwd", _na(m.get("cwd"))),
+        ],
+    ]
+
+    blocks = ["\n".join(f"- {k}: `{v}`" for k, v in grp) for grp in groups]
+    return "⚙️ Session parameters\n──────\n" + "\n\n".join(blocks)

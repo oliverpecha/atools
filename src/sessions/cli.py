@@ -1027,7 +1027,10 @@ def get_all_history_records(limit: Optional[int] = None, *, strict: bool = True)
         date_str = format_table_utc(ended) if ended else "N/A"
         query = _first_user_query(p) or "N/A"
         try:
-            session_name = find_session_name(meta, query, session_records)
+            try:
+                session_name = find_session_name(meta, query, session_records)
+            except Exception:
+                session_name = None
         except Exception:
             if strict:
                 raise
@@ -1073,7 +1076,10 @@ def get_all_history_records(limit: Optional[int] = None, *, strict: bool = True)
             session_name = direct_lbl[0]
         else:
             try:
-                session_name = find_session_name(meta_stub, query, session_records)
+                try:
+                    session_name = find_session_name(meta_stub, query, session_records)
+                except Exception:
+                    session_name = None
             except Exception:
                 if strict:
                     raise
