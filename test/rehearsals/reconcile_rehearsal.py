@@ -45,6 +45,62 @@ def _read_json(path: Path) -> Any:
         return None
 
 
+
+def _render_topics_status_md(registry_path: Path = Path("/var/log/atools/sessions/arouter-fleet.topics.json")) -> str:
+    """Render current topic registry + live tmux status as a Markdown table."""
+    import subprocess
+    import time as _time
+
+    lines = ["## Topics Registry & Status", ""]
+    if not registry_path.is_file():
+        lines.append(f"_Registry not found at `{registry_path}`._")
+        lines.append("")
+        return "\n".join(lines)
+    try:
+        data = json.loads(registry_path.read_text(encoding="utf-8"))
+    except Exception as exc:
+        lines.append(f"_Failed to read `{registry_path}`: {exc}_")
+        lines.append("")
+        return "\n".join(lines)
+
+    topics = data.get("topics") if isinstance(data, dict) and "topics" in data else data
+    if not isinstance(topics, dict) or not topics:
+        lines.append("_No topics recorded._")
+        lines.append("")
+        return "\n".join(lines)
+
+    tmux_out = subprocess.run(["tmux", "ls", "-F", "#{session_name}"], capture_output=True, text=True)
+    live_tmux = set(tmux_out.stdout.splitlines()) if tmux_out.returncode == 0 else set()
+    now = _time.time()
+
+    # Show active/non-purged first, then summary of purged count
+    active_rows = []
+    purged_count = 0
+    for sess, rec in sorted(topics.items()):
+        if not isinstance(rec, dict):
+            continue
+        st = str(rec.get("state") or "-")
+        if st == "purged":
+            purged_count += 1
+            continue
+        tid = rec.get("thread_id", "-")
+        alive = "LIVE" if sess in live_tmux else "dead"
+        ref = float(rec.get("last_active_at") or rec.get("closed_at") or rec.get("created_at") or 0)
+        idle_h = f"{(now - ref)/3600:.1f}h" if ref else "-"
+        ka = rec.get("kill_close_at")
+        ka_s = f"{ka - now:+.0f}s" if isinstance(ka, (int, float)) else "-"
+        active_rows.append(f"| `{sess}` | `{tid}` | {alive} | `{st}` | {idle_h} | {ka_s} |")
+
+    lines.append(f"Registry: `{registry_path}` — **{len(active_rows)}** non-purged, **{purged_count}** purged")
+    lines.append("")
+    if active_rows:
+        lines.append("| Session | Thread | Tmux | State | Idle | Auto-Close |")
+        lines.append("|---|---|---|---|---|---|")
+        lines.extend(active_rows)
+        lines.append("")
+    return "\n".join(lines)
+
+
 def render_telegram_transcript(
     wire_events: List[Dict[str, Any]],
     topics_data: Optional[Dict[str, Any]] = None,
@@ -297,7 +353,8 @@ def reconcile(
     ephemeral_state = _read_json(artifact_dir / "ephemeral.json")
 
     transcript_md = render_telegram_transcript(wire_events, topics_data=topics_data)
-    (artifact_dir / "telegram_transcript.md").write_text(transcript_md, encoding="utf-8")
+    topics_md = _render_topics_status_md()
+    (artifact_dir / "telegram_transcript.md").write_text(topics_md + "\n" + transcript_md, encoding="utf-8")
 
     inv1_ok, inv1_notes = check_lineage(sessions_meta)
     inv2_ok, inv2_notes = check_event_to_wire_parity(router_events, wire_events, notify_disabled=notify_disabled)

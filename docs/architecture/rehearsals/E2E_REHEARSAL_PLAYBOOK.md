@@ -43,6 +43,11 @@ No rehearsal block starts until all applicable gates pass and are recorded in `p
 
 ---
 
+### Operational Quirks (Confirmed)
+* **Long-flags-only CLI:** Always use `--label`, `--timeout`, `--follow`, `--engine`, `--model`, `--thinking` (short flags `-l`, `-t`, `-f` exit `2`).
+* **Daemon Wiretap Propagation:** `arouter-fleet.service` does not inherit shell env. Enable via `systemctl --user set-environment ATOOLS_TELEGRAM_AUDIT_LOG=<path>` + `systemctl --user restart arouter-fleet.service`, and always `unset ATOOLS_TELEGRAM_AUDIT_LOG` before running `pytest`.
+* **NVIDIA Mistral Thinking Floor:** `goose/nvidia` (`mistralai/mistral-large-4-1t-a52b`) rejects `reasoning_effort=none`; `--thinking off` must clamp cleanly to `low` without HTTP 400.
+
 ## 3. Engine × Provider × Tier Coverage Matrix
 
 Core lifecycle rehearsals run across all three engine/provider blocks. Note: `src/router/config.py` (`supports_auto_tier`) supports `auto` natively on `cursor`; on `goose`, verify that `auto` either resolves cleanly when configured or fails fast with the expected `ValueError`.
@@ -55,7 +60,7 @@ Core lifecycle rehearsals run across all three engine/provider blocks. Note: `sr
 
 ---
 
-## 4. Rehearsal Catalog (`R10`–`R31`)
+## 4. Rehearsal Catalog (`R10`–`R33`)
 
 *(Baseline pod mechanics `R1`–`R9` remain archived in `docs/architecture/l1-l2-orchestration-rehearsals/REHEARSAL_INVENTORY.md`.)*
 
@@ -99,6 +104,45 @@ Core lifecycle rehearsals run across all three engine/provider blocks. Note: `sr
 
 ---
 
+
+### R32 — File Attachments (Implicit vs. Explicit Sidecar)
+* **Goal:** Verify explicit `.tg_attach` sidecar files are delivered via `sendDocument` while implicit file paths mentioned in assistant text are **not** auto-attached.
+* **Pass Criteria:** Wiretap shows `sendDocument` for the staged sidecar file and zero `sendDocument` calls for unrequested path mentions.
+
+### R33 — Thinking Mode (`--thinking`) & Role Defaults
+* **Goal:** Verify `L1=medium`, `L2=low` defaults, `--thinking high`, `--thinking off` floor clamping (`low` on `goose/nvidia` without HTTP 400), and fail-open behavior on engines without thinking support (`cursor/auto`).
+* **Pass Criteria:** `meta.json` and Telegram Params cards show the exact resolved `reasoning_effort` (`medium`, `low`, `high`, or `n/a`).
+
+### R34 — Two-Panel `/sessions` Split, Delete-Before-Regenerate & 30s TTL
+* **Goal:** Verify `/sessions` posts Panel 1 (`📜 Sessions History`) first and Panel 2 (`🟢 Active Sessions and Active Subsessions`) when active sessions exist, deletes prior panels immediately on `prev`/`refresh`/`next`, and auto-deletes panels via `tg_ephemeral.json` after 30s TTL.
+* **Pass Criteria:** Wiretap shows two-panel output, immediate `deleteMessage` for prior panel IDs before pagination posts, and `tg_ephemeral.json` draining to `[]` after TTL expiry.
+
+### R35 — `let go 💨` 8s Countdown, `✋ abort` & General Summary Recap
+* **Goal:** Verify clicking `let go 💨` posts the 8s `💨 Letting go in 8s` countdown card with `[✋ abort]`, deletes the topic after 8s unless aborted, and posts the General recap card (`👤 last request`, `✅ last ready` or `☑️ no last ready`, `[▶️ resume]`, `[📜 log]`, `[📋 all sessions]`).
+* **Pass Criteria:** Wiretap confirms countdown card, `deleteForumTopic` after 8s, and General summary card with accurate request/ready excerpts and action buttons.
+
+### R36 — Forced Short-TTL Inactivity Reaping, `/delete_unactive_topics` & Killed-Session Card
+* **Goal:** Verify (a) inactive topics aged past TTL are reaped with a General summary card (`🧹 <label> • closed after Xh inactivity`, `☑️ no last ready` when killed mid-turn), (b) `/delete_unactive_topics` is registered in `setMyCommands` and sweeps inactive topics while keeping active sessions intact, and (c) killed sessions render `🛑 <label> was killed.`.
+* **Pass Criteria:** Wiretap confirms `setMyCommands` registration, inactivity summary card, `/delete_unactive_topics` count, and killed-session card formatting.
+
+### R37 — Manual Reopen/Attach of Active `-l2` Subsession
+* **Goal:** Verify that while `-l2` / `>L1` sessions are suppressed from Telegram by default, manually tapping a live `-l2` subsession in `/sessions` sets `manual_attach=True` and opens its topic cleanly.
+* **Pass Criteria:** Auto-spawned `-l2` emits zero Telegram calls; manual `go:` pick creates/opens the topic and allows bidirectional messaging.
+
+### R38 — Purged-Topic `log:` Routes to General (No Topic Recreation)
+* **Goal:** Verify clicking `📜 log` from General (or on a removed/purged topic's General summary card) delivers the `.md` log file directly to General (`arouter-fleet`) without calling `createForumTopic` or leaving the session in `vibing`.
+* **Pass Criteria:** Wiretap confirms `sendDocument` targets General (no `message_thread_id`) and zero `createForumTopic` calls occur for the purged session.
+
+### R39 — Chained `purge → log: → reopen:` Clean Recap & `🔄 Reopened` Status
+* **Goal:** Verify chaining topic removal (inactivity or `let go 💨`) → `📜 log` → `▶️ resume` (`reopen:`) creates the topic directly in `🔄 Reopened` status (never `vibing`) and posts a clean `👤 last request` + `✅ last ready` / `☑️ no last ready` recap with zero raw `console.log` TUI spinner frames (`◒`, `◐`, `◓`, `(Ctrl+C to interrupt)`). Also verify two-line removal headers, two-button layout (`▶️ resume`, `📜 log`), balanced `[middle truncated]` Markdown, and zero `deleteForumTopic` HTTP 400 retry storms.
+* **Pass Criteria:** Wiretap confirms `createForumTopic` uses `Reopened`, recap body contains no raw TUI chrome/spinners, General removal cards render cleanly with HTTP 200 (zero 400 fallback), and already-deleted topics are marked `purged` on first HTTP 400.
+
+### R40 — Standardized Removal Headers, `/remove_inactive_topics` Recap & `▶️ Resumed` Shortcut
+* **Goal:** Verify `/remove_inactive_topics` and `/remove_all_topics` replace legacy `delete_*` commands in `setMyCommands`, all removal cards (inactivity, let go, killed) share the 2-line `<label> • / removed after <reason> <emoji>` header, `/remove_inactive_topics` posts a rich per-topic recap (`👤 last request` + `✅ last ready` / `☑️ no last ready`), and resuming via `reopen:` or `go:` posts `▶️ Resumed <label>` with `[↗️ open <label>]` in General.
+* **Pass Criteria:** Wiretap confirms `setMyCommands` HTTP 200, rich multi-topic General recap HTTP 200, and `▶️ Resumed <label>` shortcut cards with deep-link buttons.
+
+> **Prompt Diversity Rule for Rehearsal Batches:** For all new rehearsal runs, use varied, colorful, domain-specific prompts (e.g., short trivia, mini code fixes, Barcelona/astronomy/history questions, haikus, quick shell inspections) instead of repeating `"Reply with exactly: ..."`. Distinct prompts and answers make topics, General recap cards, and wiretap transcripts immediately distinguishable.
+
 ## 5. Living Run Ledger
 
 Append one row per rehearsal execution:
@@ -113,6 +157,12 @@ Append one row per rehearsal execution:
 | 2026-11-23 | `c583763+` | `R20`, `R22` | `goose/nvidia` | PASS | `20261123T2116Z_r20_r22_live` | Concurrent `/cheap` Telegram launches + isolated bidirectional topic replies with zero cross-topic bleed |
 | 2026-11-23 | `c583763+` | `R15`, `R16`, `R23`, `R24` | `goose/nvidia`, `afleet` | PASS | `20261123T2122Z_r15_r23_r24_live`, `20261123T2132Z_r16_r18_r24` | Live HITL codeword flow (`R15`), in-place `opts:` + downloadable `.md` `log:` + `live`/`tools`/`star` (`R23`), approval gate approve/reject/double-tap (`R16`), concurrent CLI+TG tracking (`R24`) |
 | 2026-11-23 | `c583763+` | `R10`, `R28`, `R30`, `R32` | `goose/gemini`, `cursor/free` | PASS | `20261123T2138Z_r10_cursor_balanced`, `20261123T2328Z_r28_r32_r30_live` | Live `cursor/balanced` (`R10`), `goose/gemini` (`gemini-3.8-flash`), symlink-escape blocked (`R28`), explicit `deliverable.txt` only (`R32`), live 22-msg `429` burst (`R30`), `/sessions` History restored (40 rows) |
+| 2026-11-24 | `c583763+` | `R14`, `R10`, `R21`, `R25` | `goose/nvidia`, `goose/gemini`, `afleet` | PASS | `20261124T0025Z_r14_cold_resume_and_provider` | Cold non-default-provider resume (`r32-attach-test` on `nvidia` while default=`google`, 0 404s), bare `goose/gemini` `provider: google`, silent `/sessions` reopen + 30s TTL + stale-react cap, fast batch `/clear` sweeping General `thread=0` stragglers |
+| 2026-11-24 | `c583763+` | `R13` (PASS), `R14` (Partial) | `cursor/free`, `goose/nvidia` | PARTIAL | `20261124T1522Z_live_wiretap_r13_r14_fast` | `R13` lowercase `-l2` (`r13-cursor-1522-l2`) verified `execution_class: L2` with 0 TG wire hits; `R14` Wave 2 interrupted mid-thought before reply (re-run in `20261124T1648Z_slash_delete_and_r14_verify`) |
+| 2026-11-24 | `c583763+` | `R14`, `R21`, `R23` | `goose/nvidia`, `afleet` | PASS | `20261124T1648Z_slash_delete_and_r14_verify` | Clean cold resume (`R14_WAVE1_OK` -> `R14_COLD_RESUME_OK`), `launch: new` vs `launch: resumed` in Params card, `🔄 Reopened` preserved, incoming `/action` commands auto-deleted in General, `108/108` tests green |
+| 2026-11-24 | `c583763+` | `R34`, `R35`, `R36` | `goose/nvidia`, `afleet` | PASS | `20261124T2020Z_ux_panels_letgo_inactivity` | Two-panel `/sessions` split + delete-before-regenerate + 30s TTL (`7333`/`7334`->`7336`/`7338`->deleted), `let go 💨` 8s countdown (`7339`) + General recap (`7340`), inactivity reap with `☑️ no last ready` (`7372`), `/delete_unactive_topics` (`7376`), `111/111` tests green |
+| 2026-11-24 | `c583763+` | `R38`, `R39` | `goose/nvidia`, `afleet` | PASS | `20261124T2248Z_r38_r39_clean` | Chained `let go 💨` (8s -> Topic `7394` deleted -> 2-line General recap `7401` with `[▶️ resume]`/`[📜 log]`) -> `log:` to General (`7402`, 0 topic recreation) -> `reopen:` directly in `🔄 Reopened` (`7403`/`7404`, clean recap, 0 TUI spinners); 0 `deleteForumTopic` 400 retry storms (`21` wire events, `114/114` tests green) |
+| 2026-11-25 | `c583763+` | `R37`, `R40` | `goose/nvidia`, `afleet` | PASS | `20261125T0005Z_r37_r40_live` | `R37` `-l2` (`r37-orion-l2`) had 0 pre-attach wire hits, manual `/sessions` attach opened thread `7462` + `▶️ Resumed` shortcut (`7464`); `R40` `setMyCommands` synced `/remove_inactive_topics` & `/remove_all_topics`, rich 3-topic recap (`7466`), and `reopen:` `▶️ Resumed r40-barcelona` shortcut (`7469`); `27` wire events, `114/114` tests green |
 
 ---
 
@@ -126,11 +176,14 @@ Record every defect uncovered during live rehearsals and link it to its permanen
 | 2026-11-23 | `R30` | `send_telegram()` treated HTTP `429` like Markdown parse error (stripping markup & retrying immediately) instead of sleeping `retry_after` | *(uncommitted)* | `test/fleet/test_buttons_options_and_params.py` |
 | 2026-11-23 | `R33` | `notify_session_finished()` `turn_stamp` dedup only checked `exit_code in (None, 0)`, causing `SIGTERM` (`143`) to re-post the last turn | *(uncommitted)* | `test/fleet/` |
 | 2026-11-23 | `R20` | `handle_slash()` posted a duplicate `👤 <arg>` card after `announce_session_started()` already posted Params + launch card | *(uncommitted)* | `test/fleet/` |
-
-### R32 — File Attachments (Implicit vs. Explicit Sidecar)
-* **Goal:** Verify explicit `.tg_attach` sidecar files are delivered via `sendDocument` while implicit file paths mentioned in assistant text are **not** auto-attached.
-* **Pass Criteria:** Wiretap shows `sendDocument` for the staged sidecar file and zero `sendDocument` calls for unrequested path mentions.
-
-### R33 — Thinking Mode (`--thinking`) & Role Defaults
-* **Goal:** Verify `L1=medium`, `L2=low` defaults, `--thinking high`, `--thinking off` floor clamping (`low` on `goose/nvidia` without HTTP 400), and fail-open behavior on engines without thinking support (`cursor/auto`).
-* **Pass Criteria:** `meta.json` and Telegram Params cards show the exact resolved `reasoning_effort` (`medium`, `low`, `high`, or `n/a`).
+| 2026-11-24 | `R14` | Cold resume of non-default provider (`goose/nvidia`) 404'd against Google: `resume_tier_and_model()` returned early for mapped tiers before prepending `provider:` and skipped `reasoning_effort` restore | *(uncommitted)* | `test/router/test_provider_dispatch.py` |
+| 2026-11-24 | `R10` | Bare Goose model names (e.g., `gemini-3.8-flash`) wrote `provider: ""` to `meta.json` instead of reading `active_provider` from `~/.config/goose/config.yaml` | *(uncommitted)* | `test/router/test_provider_dispatch.py` |
+| 2026-11-24 | `R21` | `/sessions` History returned `0` rows when a single legacy record raised `AmbiguousSessionError` in `get_all_history_records()`; `/sessions` panel TTL never expired because `finalize_ephemeral_messages()` was not called in `run_fleet()` | *(uncommitted)* | `test/fleet/test_sessions_picker.py` |
+| 2026-11-24 | `R25` | `/clear` missed fallback messages saved with `thread: 0` in non-`arouter-fleet` `.tg_msgs` files; sequential per-ID delete was slow (upgraded to batch `deleteMessages` with per-ID fallback) | *(uncommitted)* | `test/fleet/test_v3_1_closure.py` |
+| 2026-11-24 | `R21` | `_send_telegram()` cast `send_telegram()` return value to `bool`, preventing `send_sessions_card()` from registering integer `message_id` in `tg_ephemeral.json` | *(uncommitted)* | `test/fleet/test_hardening_fixes.py` |
+| 2026-11-24 | `R13` | `execution_class_for_label()` / `_LABEL_DEPTH_RE` were case-sensitive (`-L2` only) and ignored `parent_id`, allowing `r13-cursor-l2` to post to Telegram as `L1` | *(uncommitted)* | `test/fleet/test_hardening_fixes.py` |
+| 2026-11-24 | `R23` | `letgo:` deleted the topic immediately without the 8s countdown card (`format_let_go_autoclose_card()`) and `✋ abort` button (`cancel_let_go_autoclose()`) | *(uncommitted)* | `test/fleet/test_hardening_fixes.py` |
+| 2026-11-24 | `R14` / `R20` | `announce_session_started()` overwrote `🔄 Reopened` with `⏳ vibing` when `resumed_from` was set, and `_busy_tick()` emitted `💭 Thought` before `dedicated_topic_id()` existed | *(uncommitted)* | `test/fleet/test_hardening_fixes.py` |
+| 2026-11-24 | `R35` / `R36` | `delete_forum_topic()` only marked `purged` on `TOPIC_ID_INVALID`/`TOPIC_DELETED` strings, causing HTTP 400 retry storms on already-deleted topics | *(uncommitted)* | `test/fleet/test_hardening_fixes.py` |
+| 2026-11-24 | `R36` | `_excerpt()` sliced through inline backticks/code fences around `… [middle truncated] …`, causing Telegram HTML HTTP 400 fallback and dropped buttons | *(uncommitted)* | `test/fleet/test_hardening_fixes.py` |
+| 2026-11-24 | `R38` / `R39` | `log:` on a removed topic recreated the topic in `vibing` instead of sending to General, and `reopen:` dumped raw `console.log` TUI spinner frames instead of a clean `🔄 Reopened` recap | *(uncommitted)* | `test/fleet/test_hardening_fixes.py` |
