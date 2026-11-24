@@ -9,16 +9,15 @@ def build_purged_topic_keyboard(session_name: str, sha: str = "-") -> List[List[
     sha_s = sha or "-"
     return [
         [
-            {"text": "▶️ reopen", "callback_data": f"reopen:{session_name}:{sha_s}"[:64]},
-            {"text": "📜 see log", "callback_data": f"log:{session_name}:{sha_s}"[:64]},
-            {"text": "📋 all sessions", "callback_data": "sessions:all"},
+            {"text": "▶️ resume", "callback_data": f"reopen:{session_name}:{sha_s}"[:64]},
+            {"text": "📜 log", "callback_data": f"log:{session_name}:{sha_s}"[:64]},
         ]
     ]
 
 
 def build_kill_autoclose_keyboard(session_name: str, sha: str = "-") -> List[List[Dict[str, str]]]:
     sha_s = sha or "-"
-    return [[{"text": "▶️ reopen", "callback_data": f"reopen:{session_name}:{sha_s}"[:64]}]]
+    return [[{"text": "▶️ resume", "callback_data": f"reopen:{session_name}:{sha_s}"[:64]}]]
 
 
 def build_let_go_autoclose_keyboard(session_name: str) -> List[List[Dict[str, str]]]:

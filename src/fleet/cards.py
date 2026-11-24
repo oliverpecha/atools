@@ -9,7 +9,7 @@ from typing import Callable, List
 
 from fleet.formatting import excerpt as _excerpt
 
-KILL_AUTOCLOSE_S = 5.0
+KILL_AUTOCLOSE_S = 8.0
 
 _WRAP_QUOTES_RE = re.compile(
     r"^[\s]*[\"“”«»„‟](.+?)[\"“”«»„‟][\s]*$",
@@ -165,7 +165,7 @@ def format_kill_autoclose_card() -> str:
     secs = int(KILL_AUTOCLOSE_S)
     return (
         f"⏱ **Auto-close in {secs}s**\n"
-        "This topic will be deleted unless you reopen it."
+        "This topic will be removed unless you resume it."
     )
 
 
@@ -243,6 +243,59 @@ def strip_legacy_turn_chrome(text: str) -> str:
     return raw
 
 
+def _balance_md_code(text: str) -> str:
+    """Ensure middle-truncated excerpts never leave unbalanced ``` or ` spans."""
+    if not text:
+        return text
+    out = text
+    # Close unbalanced fenced code blocks first
+    if out.count("```") % 2 == 1:
+        out = out.rstrip() + "\n```"
+    # Balance inline backticks outside fenced blocks
+    parts = out.split("```")
+    for i in range(0, len(parts), 2):
+        if parts[i].count("`") % 2 == 1:
+            parts[i] = parts[i].replace("`", "'")
+    return "```".join(parts)
+
+
+def _ready_summary_lines(ready: str) -> List[str]:
+    ready_bit = _excerpt(strip_tui_chrome_lines(ready or ""), limit=1200) if ready else ""
+    if not ready_bit and ready:
+        ready_bit = _excerpt(ready, limit=1200)
+    ready_bit = _balance_md_code(ready_bit)
+    if ready_bit:
+        return ["✅ last ready", _md_quote_block(ready_bit)]
+    return ["☑️ no last ready"]
+
+
+def format_removal_header(shown: str, reason: str, emoji: str) -> str:
+    """Standardized 2-line header for all topic removal cards."""
+    return f"`{shown}` •\nremoved after {reason} {emoji}"
+
+
+def _format_removal_recap_card(
+    session_name: str,
+    reason: str,
+    emoji: str,
+    user: str = "",
+    ready: str = "",
+    *,
+    display_label_fn: Callable[[str], str],
+) -> str:
+    shown = display_label_fn(session_name)
+    user_bit = _balance_md_code(_strip_wrapping_quotes(_excerpt(user, limit=800))) if user else ""
+    parts = [
+        format_removal_header(shown, reason, emoji),
+        "",
+        "👤 last request",
+        _md_quote_block(user_bit or "—"),
+        "",
+        *_ready_summary_lines(ready),
+    ]
+    return "\n".join(parts).strip()
+
+
 def format_killed_topic_closed_card(
     session_name: str,
     user: str = "",
@@ -250,21 +303,14 @@ def format_killed_topic_closed_card(
     *,
     display_label_fn: Callable[[str], str],
 ) -> str:
-    shown = display_label_fn(session_name)
-    user_bit = _strip_wrapping_quotes(_excerpt(user, limit=800)) if user else ""
-    ready_bit = _excerpt(strip_tui_chrome_lines(ready or ""), limit=1200) if ready else ""
-    if not ready_bit and ready:
-        ready_bit = _excerpt(ready, limit=1200)
-    parts = [
-        f"`{shown}` • removed after kill 🪦",
-        "",
-        "👤 last request",
-        _md_quote_block(user_bit or "—"),
-        "",
-        "✅ last ready",
-        _md_quote_block(ready_bit or "—"),
-    ]
-    return "\n".join(parts).strip()
+    return _format_removal_recap_card(
+        session_name,
+        "killed",
+        "🛑",
+        user=user,
+        ready=ready,
+        display_label_fn=display_label_fn,
+    )
 
 
 def format_let_go_topic_closed_card(
@@ -274,21 +320,65 @@ def format_let_go_topic_closed_card(
     *,
     display_label_fn: Callable[[str], str],
 ) -> str:
-    shown = display_label_fn(session_name)
-    user_bit = _strip_wrapping_quotes(_excerpt(user, limit=800)) if user else ""
-    ready_bit = _excerpt(strip_tui_chrome_lines(ready or ""), limit=1200) if ready else ""
-    if not ready_bit and ready:
-        ready_bit = _excerpt(ready, limit=1200)
-    parts = [
-        f"`{shown}` • let go 💨",
-        "",
-        "👤 last request",
-        _md_quote_block(user_bit or "—"),
-        "",
-        "✅ last ready",
-        _md_quote_block(ready_bit or "—"),
-    ]
-    return "\n".join(parts).strip()
+    return _format_removal_recap_card(
+        session_name,
+        "letting it go",
+        "💨",
+        user=user,
+        ready=ready,
+        display_label_fn=display_label_fn,
+    )
+
+
+def format_inactive_topic_purged_card(
+    session_name: str,
+    user: str = "",
+    ready: str = "",
+    inactive_seconds: float = 0.0,
+    *,
+    display_label_fn: Callable[[str], str],
+) -> str:
+    hours = max(0.0, float(inactive_seconds or 0.0)) / 3600.0
+    return _format_removal_recap_card(
+        session_name,
+        f"{hours:.1f}h inactivity",
+        "🧹",
+        user=user,
+        ready=ready,
+        display_label_fn=display_label_fn,
+    )
+
+
+def format_removed_inactive_summary_card(
+    entries: List[Dict[str, Any]],
+    *,
+    display_label_fn: Callable[[str], str],
+) -> str:
+    """Rich General summary card for /remove_inactive_topics."""
+    if not entries:
+        return "🧹 Removed 0 inactive forum topic(s)."
+    blocks: List[str] = [f"🧹 Removed {len(entries)} inactive forum topic(s)."]
+    for item in entries:
+        sess = str(item.get("session") or "")
+        shown = display_label_fn(sess)
+        user = str(item.get("user") or "")
+        ready = str(item.get("ready") or "")
+        user_bit = _balance_md_code(_strip_wrapping_quotes(_excerpt(user, limit=400))) if user else ""
+        ready_raw = _excerpt(strip_tui_chrome_lines(ready), limit=600) if ready else ""
+        if not ready_raw and ready:
+            ready_raw = _excerpt(ready, limit=600)
+        ready_bit = _balance_md_code(ready_raw)
+        lines = [
+            f"`{shown}` •",
+            "👤 last request",
+            _md_quote_block(user_bit or "—"),
+        ]
+        if ready_bit:
+            lines.extend(["✅ last ready", _md_quote_block(ready_bit)])
+        else:
+            lines.append("☑️ no last ready")
+        blocks.append("\n".join(lines))
+    return "\n\n──────\n\n".join(blocks).strip()
 
 
 def is_max_turns_prompt_text(text: str) -> bool:
@@ -380,6 +470,7 @@ def format_params_card(
             ("kill_grace", _na(m.get("kill_grace"))),
         ],
         [
+            ("launch", "resumed" if m.get("resumed_from") else "new"),
             ("status", _na(m.get("status"))),
             ("id", sess_id),
             ("parent_id", parent_id),

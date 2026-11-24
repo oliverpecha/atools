@@ -338,11 +338,11 @@ def _send_telegram(
     sha: str,
     text: str,
     extra: Optional[Dict[str, Any]] = None,
-) -> bool:
+) -> Any:
     try:
         from fleet.notify import send_telegram
 
-        return bool(send_telegram(session_name, sha, text, extra=extra))
+        return send_telegram(session_name, sha, text, extra=extra)
     except Exception:
         return False
 
@@ -702,6 +702,8 @@ def format_sessions_card(
         lines.append("")
         lines.append("_No sessions yet. Use_ `/cheap` _to start._")
     lines.append("")
+    if hist_total > 0 and (hist_total > len(by_section.get("history") or []) or hist_from > 0):
+        lines.append(f"📜 **History** · {hist_from + 1}–{hist_to} of {hist_total}")
     lines.append("")
     lines.append("Tap a number — or `/sessions label`")
 
@@ -725,28 +727,131 @@ def format_sessions_card(
     return "\n".join(lines).strip(), keyboard
 
 
-def send_sessions_card(page: Optional[int] = None, needle: Optional[str] = None) -> str:
-    text, keyboard = format_sessions_card(page=page, needle=needle)
-    try:
-        from fleet.notify import SESSION_PANEL_SAFETY_S, retire_sessions_panels
+def format_sessions_panels(
+    catalog: Optional[Dict[str, List[Dict[str, Any]]]] = None,
+    page: Optional[int] = None,
+    needle: Optional[str] = None,
+) -> List[Tuple[str, List[List[Dict[str, str]]]]]:
+    """Two-panel /sessions split: Panel 1 = Sessions History, Panel 2 = Active Sessions & Subsessions."""
+    global _SESSIONS_PICKS, _SESSIONS_PAGE, _SESSIONS_NEEDLE
+    if needle is not None:
+        _SESSIONS_NEEDLE = str(needle or "")
+    cat = _filter_sessions_catalog(catalog or _sessions_catalog(), _SESSIONS_NEEDLE)
+    main = [dict(item, section="main") for item in (cat.get("main") or [])]
+    sub = [dict(item, section="sub") for item in (cat.get("sub") or [])]
+    active_all = (main + sub)[:_SESSIONS_PICK_CAP]
+    history = list(cat.get("history") or [])
+    total = len(history)
+    hist_page = max(0, int(_SESSIONS_PAGE if page is None else (page or 0)))
+    start = hist_page * _SESSIONS_PICK_CAP
+    if total and start >= total:
+        hist_page = max(0, (total - 1) // _SESSIONS_PICK_CAP)
+        start = hist_page * _SESSIONS_PICK_CAP
+    hist_slice = [dict(item, section="history") for item in history[start : start + _SESSIONS_PICK_CAP]]
+    hist_to = start + len(hist_slice)
+    hist_more = hist_to < total
+    _SESSIONS_PAGE = hist_page
+    _SESSIONS_PICKS = hist_slice + active_all
 
-        retire_sessions_panels(SESSION_PANEL_SAFETY_S)
+    def _render_items(items: List[Tuple[int, Dict[str, Any]]]) -> List[str]:
+        out: List[str] = []
+        for n, item in items:
+            label = _clip_tg(_display_session(str(item.get("session") or "")), _SESSIONS_LABEL_W)
+            cap = _KEYCAP.get(n, str(n))
+            bits = [cap, f"**{label}**"]
+            when = str(item.get("when") or "").strip()
+            tier = str(item.get("tier") or "").strip()
+            extra = " · ".join(x for x in (tier, when) if x and x not in ("-", "—"))
+            if extra:
+                bits.append(f"· {extra}")
+            out.append(" ".join(bits))
+            query = str(item.get("query") or "").strip()
+            if query:
+                out.append(query)
+            out.append("")
+        return out
+
+    def _num_rows(indices: List[int]) -> List[List[Dict[str, str]]]:
+        kb: List[List[Dict[str, str]]] = []
+        row: List[Dict[str, str]] = []
+        for n in indices:
+            row.append({"text": str(n), "callback_data": f"go:{n}"})
+            if len(row) >= _SESSIONS_BTN_ROW:
+                kb.append(row)
+                row = []
+        if row:
+            kb.append(row)
+        return kb
+
+    panels: List[Tuple[str, List[List[Dict[str, str]]]]] = []
+    # Panel 1: Sessions History
+    h_lines: List[str] = ["📜 **Sessions History**"]
+    if _SESSIONS_NEEDLE:
+        h_lines.append(f"_filter:_ `{_clip_tg(_SESSIONS_NEEDLE, 24)}`")
+    if hist_slice:
+        h_lines.append("")
+        h_lines.append(f"📜 **History** · {start + 1}–{hist_to} of {total}")
+        h_lines.append("")
+        h_lines.extend(_render_items(list(enumerate(hist_slice, 1))))
+        h_lines.append(f"📜 **History** · {start + 1}–{hist_to} of {total}")
+    else:
+        h_lines.append("")
+        h_lines.append("_No history yet. Use_ `/cheap` _to start._")
+    h_lines.append("")
+    h_lines.append("Tap a number — or `/sessions label`")
+    h_kb = _num_rows(list(range(1, len(hist_slice) + 1)))
+    nav: List[Dict[str, str]] = []
+    if hist_page > 0:
+        nav.append({"text": "◀️ prev", "callback_data": "sessions:prev"})
+    nav.append({"text": "🔄 refresh", "callback_data": "sessions:all"})
+    if hist_more:
+        nav.append({"text": "next ➡️", "callback_data": "sessions:next"})
+    h_kb.append(nav)
+    panels.append(("\n".join(h_lines).strip(), h_kb))
+
+    # Panel 2: Active Sessions and Active Subsessions
+    if active_all:
+        offset = len(hist_slice)
+        a_lines: List[str] = ["🟢 **Active Sessions and Active Subsessions**"]
+        if _SESSIONS_NEEDLE:
+            a_lines.append(f"_filter:_ `{_clip_tg(_SESSIONS_NEEDLE, 24)}`")
+        main_numbered = [(offset + i + 1, item) for i, item in enumerate(active_all) if item.get("section") == "main"]
+        sub_numbered = [(offset + i + 1, item) for i, item in enumerate(active_all) if item.get("section") == "sub"]
+        if main_numbered:
+            a_lines.extend(["", "🟢 **Active Sessions**", ""])
+            a_lines.extend(_render_items(main_numbered))
+        if sub_numbered:
+            a_lines.extend(["", "🧩 **Active Subsessions**", ""])
+            a_lines.extend(_render_items(sub_numbered))
+        a_kb = _num_rows(list(range(offset + 1, offset + len(active_all) + 1)))
+        panels.append(("\n".join(a_lines).strip(), a_kb))
+    return panels
+
+
+def send_sessions_card(page: Optional[int] = None, needle: Optional[str] = None) -> str:
+    panels = format_sessions_panels(page=page, needle=needle)
+    try:
+        from fleet.notify import finalize_ephemeral_messages, retire_sessions_panels
+
+        retire_sessions_panels(0.0)
+        finalize_ephemeral_messages()
     except Exception:
         pass
-    mid = _tg_hook("_send_telegram", _send_telegram)(
-        FLEET_SESSION_NAME,
-        "-",
-        text,
-        extra={"mode": "system", "keyboard": keyboard},
-    )
-    mid_i = mid if isinstance(mid, int) and not isinstance(mid, bool) else 0
-    if mid_i > 0:
-        try:
-            from fleet.notify import note_sessions_panel, SESSION_PANEL_TTL_S
+    for text, keyboard in panels:
+        mid = _tg_hook("_send_telegram", _send_telegram)(
+            FLEET_SESSION_NAME,
+            "-",
+            text,
+            extra={"mode": "system", "keyboard": keyboard},
+        )
+        mid_i = mid if isinstance(mid, int) and not isinstance(mid, bool) else 0
+        if mid_i > 0:
+            try:
+                from fleet.notify import note_sessions_panel, SESSION_PANEL_TTL_S
 
-            note_sessions_panel(mid_i, SESSION_PANEL_TTL_S)
-        except Exception:
-            pass
+                note_sessions_panel(mid_i, SESSION_PANEL_TTL_S)
+            except Exception:
+                pass
     return f"sessions: {len(_SESSIONS_PICKS)}"
 
 
@@ -805,6 +910,7 @@ def handle_sessions_pick(index: int) -> str:
         upsert_topic_record(
             session,
             state="working",
+            manual_attach=True,
             closed_at=None,
             last_active_at=time.time(),
         )
@@ -814,16 +920,7 @@ def handle_sessions_pick(index: int) -> str:
             pass
         get_or_create_forum_topic(session)
         update_forum_topic_status(session, icon="🔄", suffix="Reopened")
-        running = {
-            str(e.get("session") or e.get("name") or "")
-            for e in (_tg_hook("get_running_sessions", get_running_sessions)() or [])
-            if isinstance(e, dict)
-        }
-        if session not in running:
-            _tg_hook("spawn_resume_reply", spawn_resume_reply)(
-                sha if sha != "-" else session,
-                "Continue session — reopened from /sessions.",
-            )
+        # Silent reopen: open the topic tab and await the user's real follow-up.
         rec = _sessions_topic_meta(session, sha)
         url = _topic_deeplink(int(rec.get("thread_id") or 0))
         extra = {"mode": "system"}
@@ -832,7 +929,7 @@ def handle_sessions_pick(index: int) -> str:
         _tg_hook("_send_telegram", _send_telegram)(
             FLEET_SESSION_NAME,
             sha,
-            f"🔄 Reopened `{_display_session(session)}`.",
+            f"▶️ Resumed `{_display_session(session)}`",
             extra=extra,
         )
     except Exception:
@@ -928,7 +1025,7 @@ def _sessions_recent_entries(limit: int = 8) -> List[tuple]:
     return entries[:limit]
 
 
-def handle_callback(data: str, message_id: Optional[int] = None) -> str:
+def handle_callback(data: str, message_id: Optional[int] = None, thread_id: Optional[int] = None) -> str:
     raw = (data or "").strip()
     if not raw:
         return "unknown"
@@ -936,14 +1033,15 @@ def handle_callback(data: str, message_id: Optional[int] = None) -> str:
     if raw == "sessions:all" or raw.startswith("sessions:") or raw.startswith("go:"):
         try:
             from fleet.notify import (
-                SESSION_PANEL_SAFETY_S,
+                delete_telegram_message,
+                finalize_ephemeral_messages,
                 retire_sessions_panels,
-                schedule_telegram_message_delete,
             )
 
             if message_id:
-                schedule_telegram_message_delete(int(message_id), SESSION_PANEL_SAFETY_S)
-            retire_sessions_panels(SESSION_PANEL_SAFETY_S)
+                delete_telegram_message(int(message_id))
+            retire_sessions_panels(0.0)
+            finalize_ephemeral_messages()
         except Exception:
             pass
 
@@ -990,30 +1088,53 @@ def handle_callback(data: str, message_id: Optional[int] = None) -> str:
         sha = (parts[1] if len(parts) > 1 else "-") or "-"
         if session:
             try:
-                from fleet.notify import get_or_create_forum_topic, upsert_topic_record
+                from fleet.cards import _balance_md_code, _md_quote_block, _ready_summary_lines, _strip_wrapping_quotes
+                from fleet.notify import (
+                    cancel_kill_autoclose,
+                    get_or_create_forum_topic,
+                    session_user_and_ready_excerpts,
+                    update_forum_topic_status,
+                    upsert_topic_record,
+                )
 
+                cancel_kill_autoclose(session)
                 upsert_topic_record(
                     session,
                     state="working",
+                    manual_attach=True,
                     closed_at=None,
                     last_active_at=time.time(),
                     thread_id=0,
                 )
-                get_or_create_forum_topic(session)
-                body = _session_log_excerpt(session, sha)
+                get_or_create_forum_topic(session, icon="🔄", suffix="Reopened")
+                update_forum_topic_status(session, icon="🔄", suffix="Reopened")
+                user_ex, ready_ex = session_user_and_ready_excerpts(session)
+                user_bit = _balance_md_code(_strip_wrapping_quotes(user_ex[:800])) if user_ex else ""
+                recap_parts = [
+                    "👤 last request",
+                    _md_quote_block(user_bit or "—"),
+                    "",
+                    *_ready_summary_lines(ready_ex),
+                ]
+                body = "\n".join(recap_parts).strip()
                 _tg_hook("_send_telegram", _send_telegram)(
                     session,
                     sha,
                     body,
-                    extra={"mode": "turn", "footer": f"🔄 Reopened · {session}"},
+                    extra={"mode": "turn", "footer": f"▶️ Resumed · {_display_session(session)}"},
                 )
-                running = {
-                    str(e.get("session") or e.get("name") or "")
-                    for e in (_tg_hook("get_running_sessions", get_running_sessions)() or [])
-                    if isinstance(e, dict)
-                }
-                if session not in running:
-                    _tg_hook("spawn_resume_reply", spawn_resume_reply)(sha if sha != "-" else session, "Continue session — reopened from Telegram.")
+                rec = _sessions_topic_meta(session, sha)
+                url = _topic_deeplink(int(rec.get("thread_id") or 0))
+                gen_extra: Dict[str, Any] = {"mode": "system"}
+                if url:
+                    gen_extra["keyboard"] = [[{"text": f"↗️ open {_display_session(session)}", "url": url}]]
+                _tg_hook("_send_telegram", _send_telegram)(
+                    FLEET_SESSION_NAME,
+                    sha,
+                    f"▶️ Resumed `{_display_session(session)}`",
+                    extra=gen_extra,
+                )
+                # Silent resume: await user's real follow-up.
             except Exception:
                 pass
         return "reopen"
@@ -1040,13 +1161,17 @@ def handle_callback(data: str, message_id: Optional[int] = None) -> str:
                 out_dir.mkdir(parents=True, exist_ok=True)
                 md_path = out_dir / f"{safe_name}.md"
                 md_path.write_text(md_text, encoding="utf-8")
-                from fleet.notify import send_telegram_document
+                from fleet.notify import dedicated_topic_id, send_telegram_document
 
+                has_open_topic = bool(dedicated_topic_id(session))
+                from_general = (thread_id is not None and int(thread_id) <= 1) or not has_open_topic
+                doc_target = FLEET_SESSION_NAME if from_general else session
+                doc_mode = "system" if from_general else "turn"
                 sent_doc = _tg_hook("send_telegram_document", send_telegram_document)(
-                    session,
+                    doc_target,
                     md_path,
                     caption=f"📜 {session}.md",
-                    extra={"mode": "turn"},
+                    extra={"mode": doc_mode},
                 )
                 try:
                     md_path.unlink(missing_ok=True)
@@ -1119,9 +1244,10 @@ def handle_callback(data: str, message_id: Optional[int] = None) -> str:
         session = raw[5:].strip()
         if session:
             try:
+                from fleet.notify import begin_telegram_kill
+
                 _tg_hook("kill_session", kill_session)(session)
-                # close_forum_topic permanently disabled
-                _tg_hook("_send_telegram", _send_telegram)(FLEET_SESSION_NAME, "-", f"🛑 Terminated session `{session}`.", extra={"mode": "system"})
+                begin_telegram_kill(session)
             except Exception:
                 pass
         return "kill"
@@ -1161,7 +1287,7 @@ def handle_callback(data: str, message_id: Optional[int] = None) -> str:
                 _tg_hook("_send_telegram", _send_telegram)(
                     FLEET_SESSION_NAME,
                     "-",
-                    f"🗑 Deleted topic `{session}`.",
+                    f"🗑 Removed topic `{session}`.",
                     extra={"mode": "system"},
                 )
             except Exception:
@@ -1234,14 +1360,9 @@ def handle_callback(data: str, message_id: Optional[int] = None) -> str:
         session = raw[6:].strip()
         if session:
             try:
-                from fleet.notify import delete_forum_topic
-                delete_forum_topic(session)
-                _tg_hook("_send_telegram", _send_telegram)(
-                    FLEET_SESSION_NAME,
-                    "-",
-                    f"💨 Let go of `{session}`.",
-                    extra={"mode": "system"},
-                )
+                from fleet.notify import begin_telegram_let_go
+
+                begin_telegram_let_go(session)
             except Exception:
                 pass
         return "letgo"
@@ -1250,12 +1371,13 @@ def handle_callback(data: str, message_id: Optional[int] = None) -> str:
         session = raw[6:].strip()
         if session:
             try:
-                from fleet.notify import set_topic_keep
-                set_topic_keep(session, keep=True)
+                from fleet.notify import cancel_let_go_autoclose
+
+                cancel_let_go_autoclose(session)
                 _tg_hook("_send_telegram", _send_telegram)(
                     session,
                     "-",
-                    f"✋ Aborted auto-close for `{session}`.",
+                    f"✋ Aborted let-go for `{session}`.",
                     extra={"mode": "turn", "footer": "✋ Aborted"},
                 )
             except Exception:
@@ -1275,6 +1397,16 @@ def _resolve_tier_cmd(tier: str, name: str, prompt: str) -> List[str]:
     return [arouter, "--detach", "--name", name, tier, prompt]
 
 
+def _delete_slash_command_msg(message_id: Optional[int]) -> None:
+    if isinstance(message_id, int) and message_id > 0:
+        try:
+            from fleet.notify import delete_telegram_message
+
+            delete_telegram_message(int(message_id))
+        except Exception:
+            pass
+
+
 def handle_slash(
     command: str,
     args: str,
@@ -1283,6 +1415,27 @@ def handle_slash(
 ) -> str:
     cmd = (command or "").strip().lstrip("/").split("@", 1)[0].lower()
     arg = (args or "").strip()
+
+    if cmd in (
+        "remove_all_topics",
+        "remove-all-topics",
+        "remove_inactive_topics",
+        "remove-inactive-topics",
+        "nuke_topics",
+        "cleartopics",
+        "ps",
+        "sessions",
+        "topics",
+        "cheap",
+        "balanced",
+        "smart",
+        "garbage-collector",
+        "garbage_collector",
+        "gc",
+        "gctopics",
+        "kill",
+    ):
+        _delete_slash_command_msg(message_id)
 
     if cmd in ("clear", "cls"):
         from fleet.notify import (
@@ -1305,21 +1458,72 @@ def handle_slash(
                 pass
         return f"clear: {deleted}"
 
-    if cmd in ("delete-all-topics", "delete_all_topics", "deletealltopics", "nuke_topics", "cleartopics"):
+    if cmd in ("remove_all_topics", "remove-all-topics", "nuke_topics", "cleartopics"):
         from fleet.notify import delete_all_forum_topics, delete_telegram_message
         if isinstance(message_id, int) and message_id > 0:
             try:
                 delete_telegram_message(int(message_id))
             except Exception:
                 pass
-        deleted_tids = delete_all_forum_topics(include_kept=True)
+        removed_tids = delete_all_forum_topics(include_kept=True)
         _tg_hook("_send_telegram", _send_telegram)(
             FLEET_SESSION_NAME,
             "-",
-            f"🧹 Deleted {len(deleted_tids)} forum topic(s).",
+            f"🧹 Removed {len(removed_tids)} forum topic(s).",
             extra={"mode": "system"},
         )
-        return f"delete_all_topics: {len(deleted_tids)}"
+        return f"remove_all_topics: {len(removed_tids)}"
+
+    if cmd in ("remove_inactive_topics", "remove-inactive-topics"):
+        from fleet.cards import format_removed_inactive_summary_card
+        from fleet.notify import (
+            delete_forum_topic,
+            load_topics_registry,
+            session_user_and_ready_excerpts,
+        )
+
+        running_names = {
+            str(e.get("session") or e.get("name") or "")
+            for e in (_tg_hook("get_running_sessions", get_running_sessions)() or [])
+            if isinstance(e, dict)
+        }
+        try:
+            from router.process import list_active_tmux_sessions
+            running_names |= set(list_active_tmux_sessions() or [])
+        except Exception:
+            pass
+        topics = (load_topics_registry().get("topics") or {})
+        removed_entries: List[Dict[str, Any]] = []
+        for name, rec in list(topics.items()):
+            if not isinstance(rec, dict):
+                continue
+            sess = str(rec.get("session") or name)
+            if not sess or sess == FLEET_SESSION_NAME or sess in running_names:
+                continue
+            if str(rec.get("state") or "") == "purged":
+                continue
+            try:
+                if delete_forum_topic(sess):
+                    try:
+                        user_ex, ready_ex = session_user_and_ready_excerpts(sess)
+                    except Exception:
+                        user_ex, ready_ex = "", ""
+                    removed_entries.append(
+                        {"session": sess, "user": user_ex, "ready": ready_ex}
+                    )
+            except Exception:
+                pass
+        summary_text = format_removed_inactive_summary_card(
+            removed_entries,
+            display_label_fn=_display_session,
+        )
+        _tg_hook("_send_telegram", _send_telegram)(
+            FLEET_SESSION_NAME,
+            "-",
+            summary_text,
+            extra={"mode": "system"},
+        )
+        return f"remove_inactive_topics: {len(removed_entries)}"
 
     if cmd in ("ps", "sessions", "topics"):
         return handle_sessions_query(arg)
@@ -1419,7 +1623,13 @@ def handle_slash(
             # close_forum_topic permanently disabled
         except Exception as exc:
             return f"kill failed: {exc}"
-        msg = f"🛑 Killed `{session}`" if code == 0 else f"⚠️ Kill status {code}: `{session}`"
+        if code == 0:
+            try:
+                from fleet.notify import begin_telegram_kill
+                begin_telegram_kill(session)
+            except Exception:
+                pass
+        msg = f"🛑 `{session}` was killed." if code == 0 else f"⚠️ Kill status {code}: `{session}`"
         _tg_hook("_send_telegram", _send_telegram)(FLEET_SESSION_NAME, "-", msg, extra={"mode": "system"})
         return f"killed {session}" if code == 0 else f"kill status {code}: {session}"
 
@@ -1432,7 +1642,8 @@ _BOT_COMMANDS: List[Dict[str, str]] = [
     {"command": "balanced", "description": "Spawn balanced tier session [--label X] [--timeout 1h]"},
     {"command": "smart", "description": "Spawn smart tier session [--label X] [--timeout 1h]"},
     {"command": "clear", "description": "Clear General topic bot messages"},
-    {"command": "delete_all_topics", "description": "Delete all session forum topics"},
+    {"command": "remove_all_topics", "description": "Remove all session forum topics"},
+    {"command": "remove_inactive_topics", "description": "Remove inactive forum topics (keeps active sessions)"},
     {"command": "gc", "description": "Run garbage collector on stale sessions"},
     {"command": "kill", "description": "Kill a running session by label"},
 ]

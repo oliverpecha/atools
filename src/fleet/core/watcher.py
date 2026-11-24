@@ -579,7 +579,18 @@ def _busy_tick(
     live_pane = _pane_since_prompt(pane_txt, user_prompt)
     posted = False
     posted = _emit_approval_status(session, live_pane, sess_state, telemetry) or posted
-    posted = _emit_plan_status(session, sess_state, telemetry, user_prompt) or posted
+    topic_ready = bool(sess_state.get("topic_ready"))
+    if not topic_ready:
+        try:
+            from fleet.notify import dedicated_topic_id
+
+            if dedicated_topic_id(session) is not None:
+                sess_state["topic_ready"] = True
+                topic_ready = True
+        except Exception:
+            topic_ready = True
+    if topic_ready:
+        posted = _emit_plan_status(session, sess_state, telemetry, user_prompt) or posted
     kind = str(sess_state.get("last_status_kind") or "")
     if posted and kind in _STATUS_PHASE:
         _emit_kind_feedback(session, sess_state, ts, kind)

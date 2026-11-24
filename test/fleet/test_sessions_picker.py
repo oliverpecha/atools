@@ -143,7 +143,7 @@ def test_sessions_pick_reopens_closed(monkeypatch):
         }
     ]
     assert commands.handle_sessions_pick(1) == "go-reopen"
-    assert resumed and resumed[0][0] == "4e23a96f"
+    assert resumed == []  # Silent reopen awaits user follow-up
 
 
 def test_sessions_panel_ttl_and_safety_retire(tmp_path, monkeypatch):
@@ -163,3 +163,13 @@ def test_sessions_panel_ttl_and_safety_retire(tmp_path, monkeypatch):
     assert deleted == [101, 102]
     notify_mod.note_sessions_panel(103, ttl_s=60.0, now=100.0)
     assert notify_mod.finalize_ephemeral_messages(now=160.0) == [103]
+
+
+def test_sessions_card_bottom_history_index_line():
+    history = [
+        {"session": f"s-{i}", "sha": f"{i:08x}", "tier": "cheap", "when": f"{i}m", "query": f"q{i}", "section": "history"}
+        for i in range(1, 25)
+    ]
+    text, _kb = commands.format_sessions_card(catalog={"main": [], "sub": [], "history": history}, page=0, needle="")
+    assert text.count("📜 **History** · 1–10 of 24") == 2
+    assert text.rfind("📜 **History** · 1–10 of 24") < text.rfind("Tap a number")

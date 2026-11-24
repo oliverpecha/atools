@@ -83,6 +83,7 @@ def test_log_callback_sends_markdown_document():
 
     with (
         mock.patch("sessions.cli.session_markdown_dump", return_value="# Session s1\n\nhello\n"),
+        mock.patch("fleet.notify.dedicated_topic_id", return_value=123),
         mock.patch.object(commands, "_tg_hook", side_effect=fake_hook),
     ):
         assert commands.handle_callback("log:s1:abcd1234") == "log"
@@ -124,8 +125,7 @@ def test_sessions_all_callback_attaches_reopen_buttons():
     ):
         assert commands.handle_callback("sessions:all") == "sessions"
 
-    assert len(sent) == 1
-    kb = sent[0][3].get("keyboard") or []
-    flat = [b for row in kb for b in row]
+    assert len(sent) == 2
+    flat = [b for _, _, _, ex in sent for row in (ex.get("keyboard") or []) for b in row]
     assert any(b["callback_data"] == "go:1" for b in flat)
     assert any(b["callback_data"] == "sessions:all" for b in flat)

@@ -132,6 +132,12 @@ def telegram_transmit_allowed(session_name: str) -> bool:
     sname = str(session_name or "").strip()
     if sname.startswith("test-proof-"):
         return False
+    try:
+        rec = get_topic_record(sname) or {}
+        if isinstance(rec, dict) and rec.get("manual_attach"):
+            return True
+    except Exception:
+        pass
     level = label_depth_level(sname)
     if level is not None and level > 1:
         return False
@@ -140,6 +146,10 @@ def telegram_transmit_allowed(session_name: str) -> bool:
         meta = load_session_metadata(sname) or {}
         if isinstance(meta, dict):
             if meta.get("notify_disabled"):
+                return False
+            if str(meta.get("execution_class") or "").strip().upper() == "L2":
+                return False
+            if str(meta.get("parent_id") or "").strip():
                 return False
             cwd = str(meta.get("cwd") or "")
             if "/pytest-of-" in cwd:
@@ -290,8 +300,8 @@ def _killed_path(session_name: str) -> Path:
     return _fleet_state.killed_path(session_name, meta_dir_fn=_session_meta_dir)
 
 
-KILL_AUTOCLOSE_S = 5.0
-SESSION_PANEL_TTL_S = 60.0
+KILL_AUTOCLOSE_S = 8.0
+SESSION_PANEL_TTL_S = 30.0
 SESSION_PANEL_SAFETY_S = 2.0
 REACTION_DELAY_S = 1.0
 _AUTOCLOSE_PENDING_STATES = ("killed", "letting_go")
@@ -930,7 +940,10 @@ def announce_session_started(
         set_session_origin(session_name, origin_s)
     clean = str(prompt or "").strip()
     tg_origin = origin_s == "telegram"
-    if clean and not rf:
+    if rf:
+        icon, suffix = ("🔄", "Reopened")
+        source = "vps"
+    elif clean:
         icon, suffix = launch_forum_icon_and_suffix(origin_s)
         source = "phone" if tg_origin else "vps"
     else:
@@ -1418,14 +1431,16 @@ def notify_topic_purged(
     inactive_seconds: float = 0.0,
     cfg: Optional[Dict[str, Any]] = None,
 ) -> bool:
-    """Post a General-topic card after an inactive Forum Topic is deleted."""
+    """Post a General-topic summary card after an inactive Forum Topic is deleted."""
     del cfg
-    hours = max(0.0, float(inactive_seconds or 0.0)) / 3600.0
+    user, ready = session_user_and_ready_excerpts(session_name)
     sha_s = str(sha or "-")
-    sha_bit = f" · `{sha_s[:8]}`" if sha_s and sha_s not in ("-", "") else ""
-    text = (
-        f"🧹 Deleted inactive topic `{display_session_label(session_name)}`"
-        f"{sha_bit} (idle {hours:.1f}h)."
+    text = _fleet_cards.format_inactive_topic_purged_card(
+        session_name,
+        user=user,
+        ready=ready,
+        inactive_seconds=inactive_seconds,
+        display_label_fn=display_session_label,
     )
     return send_telegram(
         "arouter-fleet",
