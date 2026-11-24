@@ -105,6 +105,12 @@ def run_fleet(
         except Exception as exc:
             log(f"transport {getattr(transport, 'name', transport)} start error: {exc}")
 
+    try:
+        from fleet.core.commands import sync_bot_commands
+        sync_bot_commands()
+    except Exception:
+        pass
+
     last_reconcile = 0.0
     ticks = 0
     while True:
@@ -118,6 +124,13 @@ def run_fleet(
             _tg_hook("watch_turns_once", watch_turns_once)(state=_WATCH_STATE)
         except Exception as exc:
             log(f"watch_turns_once error: {exc}")
+
+        try:
+            from fleet.notify import finalize_ephemeral_messages, finalize_killed_topics
+            finalize_ephemeral_messages()
+            finalize_killed_topics()
+        except Exception:
+            pass
 
         now = time.time()
         if now - last_reconcile >= 15.0:

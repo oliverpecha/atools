@@ -8,7 +8,7 @@ from pathlib import Path
 from typing import Any, Callable, Dict, List, Optional
 
 REACTION_DELAY_S = 1.0
-SESSION_PANEL_TTL_S = 60.0
+SESSION_PANEL_TTL_S = 30.0
 SESSION_PANEL_SAFETY_S = 2.0
 
 
@@ -42,6 +42,12 @@ def load_ephemeral_messages(*, meta_dir_fn: Callable[[], Path]) -> List[Dict[str
             }
             if row.get("emoji"):
                 item["emoji"] = str(row.get("emoji"))
+            try:
+                attempts = int(row.get("attempts") or 0)
+            except (TypeError, ValueError):
+                attempts = 0
+            if attempts > 0:
+                item["attempts"] = attempts
             out.append(item)
     return out
 
@@ -179,6 +185,10 @@ def finalize_ephemeral_messages(
             continue
         if delete_at > 0 and ts >= delete_at:
             kind = str(row.get("kind") or "panel")
+            age_past_due = ts - delete_at
+            # Drop ancient missed reactions without hammering Telegram with HTTP 400s
+            if kind == "react" and age_past_due > 300.0:
+                continue
             succeeded = False
             try:
                 if kind == "react":
@@ -191,7 +201,10 @@ def finalize_ephemeral_messages(
             if succeeded:
                 gone.append(mid)
             else:
-                keep.append(row)
+                attempts = int(row.get("attempts") or 0) + 1
+                if attempts < 3 and age_past_due <= 300.0:
+                    row["attempts"] = attempts
+                    keep.append(row)
         else:
             keep.append(row)
     save_ephemeral_messages(keep, meta_dir_fn=meta_dir_fn)

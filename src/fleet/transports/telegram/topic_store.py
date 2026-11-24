@@ -421,7 +421,8 @@ def topic_owned_message_ids(
         if skip > 0:
             owned.add(skip)
         for row in load_topic_message_records(name, meta_dir_fn=meta_dir_fn):
-            owned.add(int(row["id"]))
+            if int(row.get("thread") or 0) > 1:
+                owned.add(int(row["id"]))
     return owned
 
 
@@ -458,6 +459,7 @@ def clear_forum_topic_messages(
         )
         wipe: List[int] = []
         seen: Set[int] = set()
+        other_general_files: List[str] = []
         for row in load_topic_message_records(session_name, meta_dir_fn=meta_dir_fn):
             mid = int(row["id"])
             thread = int(row.get("thread") or 0)
@@ -466,6 +468,27 @@ def clear_forum_topic_messages(
             if mid not in seen:
                 seen.add(mid)
                 wipe.append(mid)
+        try:
+            meta_d = meta_dir_fn()
+            if meta_d.is_dir():
+                for mf in meta_d.glob("*.tg_msgs"):
+                    sname = mf.name[: -len(".tg_msgs")]
+                    if sname == session_name:
+                        continue
+                    has_gen = False
+                    for row in load_topic_message_records(sname, meta_dir_fn=meta_dir_fn):
+                        mid = int(row["id"])
+                        thread = int(row.get("thread") or 0)
+                        if mid in skip_owned or thread > 1:
+                            continue
+                        has_gen = True
+                        if mid not in seen:
+                            seen.add(mid)
+                            wipe.append(mid)
+                    if has_gen:
+                        other_general_files.append(sname)
+        except Exception:
+            pass
         for row in load_ephemeral_fn():
             try:
                 mid = int(row.get("id") or 0)

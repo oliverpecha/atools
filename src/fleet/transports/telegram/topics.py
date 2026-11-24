@@ -412,7 +412,7 @@ def delete_forum_topic(
             except Exception:
                 pass
             err_s = f"{exc} {body}"
-            if "TOPIC_ID_INVALID" in err_s or "TOPIC_DELETED" in err_s:
+            if getattr(exc, "code", None) == 400 or "TOPIC_ID_INVALID" in err_s or "TOPIC_DELETED" in err_s:
                 append_ledger_fn("invalid", str(chat_id), int(thread_id), session_name)
                 confirmed_gone = True
             ok = False
@@ -433,7 +433,7 @@ def delete_forum_topic(
                     tpath.unlink()
             except Exception:
                 pass
-            upsert_record_fn(alias, thread_id=thread_id, state="purged")
+            upsert_record_fn(alias, thread_id=thread_id, state="purged", kill_close_at=None, close_kind=None)
     return confirmed_gone
 
 
@@ -457,6 +457,8 @@ def purge_deep_level_topics(
     names: List[str] = []
     for name, rec in (load_registry_fn().get("topics") or {}).items():
         if isinstance(rec, dict):
+            if str(rec.get("state") or "") == "purged":
+                continue
             names.append(str(rec.get("session") or name))
         else:
             names.append(str(name))

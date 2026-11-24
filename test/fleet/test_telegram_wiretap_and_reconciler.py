@@ -152,3 +152,41 @@ def test_send_telegram_429_respects_retry_after_and_keeps_markup(monkeypatch):
     assert len(calls) == 2
     assert calls[1].get("reply_markup") == calls[0].get("reply_markup")
     assert calls[1].get("parse_mode") == "HTML"
+
+
+def test_finalize_ephemeral_drops_stale_reacts_and_caps_retries(tmp_path):
+    from fleet.transports.telegram import ephemeral
+
+    ephemeral.save_ephemeral_messages(
+        [
+            {"id": 10, "delete_at": 100.0, "kind": "react", "emoji": "⚡"},
+            {"id": 20, "delete_at": 995.0, "kind": "panel"},
+        ],
+        meta_dir_fn=lambda: tmp_path,
+    )
+    calls = []
+    # Stale react (900s past due) should be dropped without even calling react_fn
+    # Failing panel should retry up to 3 attempts then be dropped
+    for t in (1000.0, 1002.0, 1004.0):
+        ephemeral.finalize_ephemeral_messages(
+            now=t,
+            meta_dir_fn=lambda: tmp_path,
+            react_fn=lambda mid, emoji="⚡": calls.append(("react", mid)) or False,
+            delete_fn=lambda mid: calls.append(("del", mid)) or False,
+        )
+    assert ("react", 10) not in calls
+    assert calls.count(("del", 20)) == 3
+    assert ephemeral.load_ephemeral_messages(meta_dir_fn=lambda: tmp_path) == []
+
+
+def test_topic_owned_excludes_general_thread_zero(tmp_path):
+    from fleet.transports.telegram import topic_store
+
+    topic_store.remember_topic_message("sess-a", 501, thread_id=700, meta_dir_fn=lambda: tmp_path)
+    topic_store.remember_topic_message("sess-a", 502, thread_id=0, meta_dir_fn=lambda: tmp_path)
+    owned = topic_store.topic_owned_message_ids(
+        meta_dir_fn=lambda: tmp_path,
+        dedicated_topic_id_fn=lambda s: 700 if s == "sess-a" else None,
+    )
+    assert 501 in owned
+    assert 502 not in owned
