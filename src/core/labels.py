@@ -5,7 +5,7 @@ from __future__ import annotations
 import re
 from typing import Optional
 
-_LABEL_DEPTH_RE = re.compile(r"-L(\d+)$")
+_LABEL_DEPTH_RE = re.compile(r"-L(\d+)$", re.I)
 
 
 def label_depth_level(session_name: str) -> Optional[int]:

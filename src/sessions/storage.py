@@ -263,8 +263,10 @@ def atomic_write_json(path: Path, payload: Dict[str, Any], mode: int = 0o600) ->
     atomic_write_text(path, serialized, mode=mode)
 
 
-def execution_class_for_label(label: str, engine: str = "") -> str:
-    if re.search(r"-L([2-9]|[1-9][0-9]+)$", str(label or "").strip()):
+def execution_class_for_label(label: str, engine: str = "", parent_id: Optional[str] = None) -> str:
+    if str(parent_id or "").strip():
+        return "L2"
+    if re.search(r"-L([2-9]|[1-9][0-9]+)$", str(label or "").strip(), re.I):
         return "L2"
     return "L1"
 
@@ -311,10 +313,11 @@ def build_canonical_metadata(
     u_iso = updated_at or now_iso
     start_epoch = parse_utc_to_epoch(base.get("start_time")) or parse_utc_to_epoch(c_iso) or time.time()
 
+    eff_parent = parent_id or extra.get("parent_id") or base.get("parent_id")
     exec_class = str(
         extra.pop("execution_class", None)
         or base.get("execution_class")
-        or execution_class_for_label(lbl, engine)
+        or execution_class_for_label(lbl, engine, parent_id=eff_parent)
     )
 
     eng_norm = str(engine or base.get("engine") or "cursor").strip().lower()
