@@ -1680,6 +1680,21 @@ def _verify_and_attach_pipe_pane(session_name: str, log_file: Path) -> bool:
     return False
 
 
+
+def _goose_default_provider() -> str:
+    """Read active_provider from ~/.config/goose/config.yaml, falling back to env/google."""
+    cfg_path = Path.home() / ".config" / "goose" / "config.yaml"
+    try:
+        if cfg_path.is_file():
+            for line in cfg_path.read_text(encoding="utf-8", errors="replace").splitlines():
+                m = re.match(r"^\s*active_provider\s*:\s*([A-Za-z0-9._-]+)", line)
+                if m:
+                    return m.group(1).strip().lower()
+    except Exception:
+        pass
+    return (os.environ.get("GOOSE_PROVIDER") or "google").strip().lower() or "google"
+
+
 def spawn_detached_session(
     session_name: str,
     tier: str,
@@ -1740,12 +1755,27 @@ def spawn_detached_session(
     if extra:
         meta_extra.update(extra)
 
+    resolved_model_arg = model
+    if (engine or "").strip().lower() == "goose":
+        explicit_prov = str(meta_extra.get("provider") or "").strip().lower()
+        if resolved_model_arg and ":" in resolved_model_arg:
+            explicit_prov = resolved_model_arg.split(":", 1)[0].strip().lower()
+        elif not explicit_prov:
+            explicit_prov = _goose_default_provider()
+        if explicit_prov:
+            meta_extra["provider"] = explicit_prov
+            if resolved_model_arg and ":" not in resolved_model_arg and resolved_model_arg not in ("-", "auto", "default"):
+                if not is_legacy_flat_test_mode():
+                    resolved_model_arg = f"{explicit_prov}:{resolved_model_arg}"
+                if dispatch_args and dispatch_args[0] == model:
+                    dispatch_args = [f"{explicit_prov}:{dispatch_args[0]}"] + list(dispatch_args[1:])
+
     preview_banner = str(meta_extra.pop("preview_banner", "") or "")
 
     mpath = save_session_metadata(
         session_name,
         tier,
-        model,
+        resolved_model_arg,
         engine,
         extra=meta_extra,
     )
@@ -1935,12 +1965,16 @@ def resume_tier_and_model(old: Optional[Dict[str, Any]]) -> tuple:
     old = old or {}
     raw = str(old.get("tier") or "").strip().lower()
     mapped = TIER_MAP.get(raw)
+    prov = str(old.get("provider") or "").strip().lower()
+    is_goose = str(old.get("engine") or "").strip().lower() == "goose"
     if mapped or raw == "auto":
         tier = mapped or "auto"
         model = str(old.get("model") or "").strip()
         if not model or model in ("-", "default"):
             cfg = load_tier_config()
             model = str(cfg.get(tier) or "auto")
+        if model and ":" not in model and prov and prov != "native" and is_goose:
+            model = f"{prov}:{model}"
         return tier, model, True
     model = str(old.get("model") or "").strip()
     if model in ("-", "default"):
@@ -2144,6 +2178,9 @@ def resume_tracked_session(
         extra["canonical_id"] = canonical_id
     if orig_start is not None:
         extra["original_start_time"] = orig_start
+    for _mk in ("provider", "vendor", "reasoning_effort", "parent_id", "session_class"):
+        if old.get(_mk) not in (None, ""):
+            extra[_mk] = old[_mk]
     explicit_turns = os.environ.get("ATOOLS_MAX_ACTIONS") or os.environ.get("ATOOLS_MAX_TURNS")
     if explicit_turns and str(explicit_turns).strip().isdigit():
         extra["max_turns"] = int(str(explicit_turns).strip())
@@ -2165,21 +2202,46 @@ def resume_tracked_session(
             except Exception:
                 pass
 
+    saved_env_backup: Dict[str, Optional[str]] = {}
+    stored_reasoning = str(old.get("reasoning_effort") or "").strip()
+    if stored_reasoning and model:
+        try:
+            from router.model_resolver import resolve_reasoning_effort
+            _r_prov = str(old.get("provider") or "").strip().lower()
+            _r_mod = model.split(":", 1)[1] if ":" in model else model
+            if not _r_prov and ":" in model:
+                _r_prov = model.split(":", 1)[0].strip().lower()
+            _res_eff = resolve_reasoning_effort(_r_prov or resolved_engine, _r_mod, requested=stored_reasoning)
+            for _ek, _ev in (_res_eff.get("env") or {}).items():
+                if _ev is not None:
+                    saved_env_backup[_ek] = os.environ.get(_ek)
+                    os.environ[_ek] = str(_ev)
+        except Exception:
+            saved_env_backup["ATOOLS_REASONING_EFFORT"] = os.environ.get("ATOOLS_REASONING_EFFORT")
+            os.environ["ATOOLS_REASONING_EFFORT"] = stored_reasoning
+
     print(f"▶️  Resuming {full_id or canonical_id} as '{session_name}' (watchdog {watchdog}, engine {resolved_engine})")
-    rc = spawn_detached_session(
-        session_name=session_name,
-        tier=tier,
-        model=model,
-        engine=resolved_engine,
-        engine_script=executable,
-        dispatch_args=dispatch_args,
-        watchdog_timeout=watchdog,
-        kill_grace=str(old.get("kill_grace") or "3s"),
-        cwd=work_dir,
-        auto_stream=False,
-        keep_log=True,
-        extra=extra,
-    )
+    try:
+        rc = spawn_detached_session(
+            session_name=session_name,
+            tier=tier,
+            model=model,
+            engine=resolved_engine,
+            engine_script=executable,
+            dispatch_args=dispatch_args,
+            watchdog_timeout=watchdog,
+            kill_grace=str(old.get("kill_grace") or "3s"),
+            cwd=work_dir,
+            auto_stream=False,
+            keep_log=True,
+            extra=extra,
+        )
+    finally:
+        for _ek, _prev in saved_env_backup.items():
+            if _prev is None:
+                os.environ.pop(_ek, None)
+            else:
+                os.environ[_ek] = _prev
     if rc != 0 or detach:
         return rc
     if skip_history_replay and resolved_engine != "aider":

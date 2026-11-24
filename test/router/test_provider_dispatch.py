@@ -198,3 +198,18 @@ def test_pane_error_and_retry_classification_matrix(banner, expect_detected, exp
     assert bool(extracted) is expect_detected
     if expect_detected:
         assert tg._is_retryable_rate_limit_error(extracted) is expect_retryable
+
+
+def test_resume_tier_and_model_preserves_goose_provider_for_mapped_tier():
+    from router.process import resume_tier_and_model
+
+    old = {
+        "engine": "goose",
+        "tier": "cheap",
+        "provider": "nvidia",
+        "model": "mistralai/mistral-large-4-1t-a52b",
+    }
+    tier, model, from_tier = resume_tier_and_model(old)
+    assert tier == "cheap"
+    assert model == "nvidia:mistralai/mistral-large-4-1t-a52b"
+    assert from_tier is True
