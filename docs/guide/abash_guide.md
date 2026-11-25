@@ -36,7 +36,7 @@ This guide documents the automated transport and execution loop connecting user 
 - **Strict Exit Codes:**
   Return `0` on success and non-zero on failure. `abash` propagates failure exit statuses in `abash run` and `abash retry`.
 - **Never Write Exploratory `.sh` Files Into `/home/syncer/Sync/`:**
-  Any `.sh` file matching the watched patterns in `/home/syncer/Sync/` will be auto-executed when the daemon is `LIVE`. Output reports that the user must send back should be saved as `.txt` files in `/home/syncer/Sync/` and printed with `cat`.
+  Any `.sh` file matching the watched patterns in `/home/syncer/Sync/` will be auto-executed when the daemon is `LIVE`. All script output reports should be saved to `/home/syncer/Sync/abash/output/<YYYYMMDD>T<HHMM>Z_<purpose>.txt` (matching the script's declared `<YYYYMMDD>T<HHMM>Z_<purpose>` identity, creating `/home/syncer/Sync/abash/output` with `mkdir -p` if needed) and printed with `cat`.
 
 ---
 
