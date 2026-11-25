@@ -454,6 +454,7 @@ def composer_ready_for_inject(pane_text: str, engine: str = "") -> bool:
     return draft.lower() in (
         "add a follow-up",
         "add a follow up",
+        "plan, search, build anything",
         "enter to send · ctrl+j newline",
         "enter to send",
     )
@@ -718,17 +719,26 @@ class GoosePaneAdapter(BasePaneAdapter):
             return False
 
         has_cost_footer = any(self._is_goose_footer(ln) for ln in tail_goose)
+        last_low = last_ln.lower()
         at_goose_prompt = (
             last_ln in (">", "❯")
-            or last_ln.startswith("> ")
-            or "enter to send" in last_ln.lower()
-            or bool(re.match(r"^>\s*$", last_ln))
+            or "enter to send" in last_low
+            or "type your" in last_low
+            or bool(re.match(r"^[>❯]\s*$", last_ln))
         )
         if at_goose_prompt and has_cost_footer:
             last_cost_idx = max(i for i, ln in enumerate(tail_goose) if self._is_goose_footer(ln))
             after_cost = "\n".join(tail_goose[last_cost_idx + 1 :])
             if not _hud_looks_busy(after_cost):
                 return True
+            return False
+
+        # Never treat a submitted Goose prompt (`> Continue the task`) or post-footer
+        # non-prompt line (`✓ extensions ready`) as an empty idle prompt.
+        if re.match(r"^[>❯]\s+\S", last_ln) and not at_goose_prompt:
+            return False
+        if has_cost_footer and not at_goose_prompt:
+            return False
 
         return super().is_idle(pane_text)
 
@@ -760,7 +770,13 @@ def get_pane_adapter(engine: str = "", pane_text: str = "") -> BasePaneAdapter:
         return _GENERIC_ADAPTER
     # Fallback heuristic only when caller did not supply engine
     pt = pane_text or ""
-    if "goose is ready" in pt or "__( O)>" in pt or "G O O S E" in pt:
+    if (
+        "goose is ready" in pt
+        or "__( O)>" in pt
+        or "G O O S E" in pt
+        or "Enter to send · Ctrl+J newline" in pt
+        or bool(re.search(r"^[━╌─]{4,}\s+\d+%\s+\S+/\S+", pt, flags=re.M))
+    ):
         return _GOOSE_ADAPTER
     if "Cursor Agent" in pt or "Auto-review" in pt or "Add a follow-up" in pt:
         return _CURSOR_ADAPTER

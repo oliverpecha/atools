@@ -171,7 +171,7 @@ def inject_live_reply(session_name: str, text: str) -> bool:
     try:
         pane_before = _tg_hook("capture_pane", capture_pane)(session_name)
         if _tg_hook("_is_goose_session", lambda s, p="": False)(session_name, pane_before):
-            if not pane_looks_idle_at_followup(pane_before):
+            if not pane_looks_idle_at_followup(pane_before, engine="goose"):
                 return False
             flat_payload = " ".join(ln.strip() for ln in payload.splitlines() if ln.strip())
             if not flat_payload:
@@ -194,15 +194,16 @@ def inject_live_reply(session_name: str, text: str) -> bool:
                 timeout=10,
             )
             return r2.returncode == 0
+        eng = str(_tg_hook("_session_engine", lambda s: "")(session_name) or "").strip().lower()
         # Mid-turn / soft tool-gap inject becomes Cursor "follow-ups" chaining.
-        if not composer_ready_for_inject(pane_before):
+        if not composer_ready_for_inject(pane_before, engine=eng):
             _dismiss_followups_panel(session_name)
             return False
         _dismiss_followups_panel(session_name)
         if not clear_live_composer(session_name):
             return False
         pane_clear = _tg_hook("capture_pane", capture_pane)(session_name)
-        if not composer_ready_for_inject(pane_clear):
+        if not composer_ready_for_inject(pane_clear, engine=eng):
             return False
         leftover = composer_draft_from_pane(pane_clear).strip()
         if leftover.lower() in ("add a follow-up", "add a follow up"):

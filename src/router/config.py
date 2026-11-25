@@ -57,6 +57,59 @@ def load_config() -> Dict[str, Any]:
         return {"engines": DEFAULT_ENGINES, "default_engine": "goose"}
 
 
+DEFAULT_MODES: Dict[str, Dict[str, str]] = {
+    "zero": {
+        "label": "🆓 zero mode",
+        "tier": "cheap",
+        "engine": "goose",
+        "model": "nvidia:mistralai/mistral-large-4-1t-a52b",
+        "description": "Free NVIDIA Mistral on Goose",
+    },
+    "pennies": {
+        "label": "🪙 pennies mode",
+        "tier": "cheap",
+        "engine": "cursor",
+        "model": "auto",
+        "description": "Cursor auto low-cost routing",
+    },
+    "drink": {
+        "label": "🥤 drink mode",
+        "tier": "balanced",
+        "engine": "cursor",
+        "model": "cursor-grok-4.6-medium",
+        "description": "Cursor Grok 4.6 balanced coding",
+    },
+    "lunch": {
+        "label": "🌮 lunch mode",
+        "tier": "smart",
+        "engine": "goose",
+        "model": "gemini-3.8-flash",
+        "description": "Goose Gemini Neon smart reasoning",
+    },
+    "expert": {
+        "label": "🎓 expert mode",
+        "tier": "manual",
+        "engine": "",
+        "model": "",
+        "description": "Manual engine & tier selection",
+    },
+}
+
+
+def load_modes_config() -> Dict[str, Dict[str, str]]:
+    """Return merged mode definitions from arouter config over DEFAULT_MODES."""
+    cfg = load_config()
+    raw = cfg.get("modes")
+    merged: Dict[str, Dict[str, str]] = {k: dict(v) for k, v in DEFAULT_MODES.items()}
+    if isinstance(raw, dict):
+        for k, v in raw.items():
+            if isinstance(v, dict):
+                base = dict(merged.get(k, {}))
+                base.update({str(sk): str(sv) for sk, sv in v.items() if sv is not None})
+                merged[str(k)] = base
+    return merged
+
+
 def load_tier_config(engine: Optional[str] = None) -> Dict[str, str]:
     cfg = load_config()
     engines = cfg.get("engines", {})

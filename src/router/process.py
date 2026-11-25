@@ -1725,7 +1725,7 @@ def spawn_detached_session(
     ensure_environment()
     work_dir = cwd or os.getcwd()
 
-    prompt_text = ""
+    prompt_parts: List[str] = []
     skip_next = False
     for arg in dispatch_args[1:]:
         if skip_next:
@@ -1736,8 +1736,8 @@ def spawn_detached_session(
                 skip_next = True
             continue
         if arg and not arg.startswith("-"):
-            prompt_text = arg.strip()
-            break
+            prompt_parts.append(arg.strip())
+    prompt_text = " ".join(p for p in prompt_parts if p)
 
     env_max_turns = os.environ.get("ATOOLS_MAX_ACTIONS") or os.environ.get("ATOOLS_MAX_TURNS")
     meta_extra: Dict[str, Any] = {
