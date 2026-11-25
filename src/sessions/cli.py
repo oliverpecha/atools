@@ -1027,10 +1027,7 @@ def get_all_history_records(limit: Optional[int] = None, *, strict: bool = True)
         date_str = format_table_utc(ended) if ended else "N/A"
         query = _first_user_query(p) or "N/A"
         try:
-            try:
-                session_name = find_session_name(meta, query, session_records)
-            except Exception:
-                session_name = None
+            session_name = find_session_name(meta, query, session_records)
         except Exception:
             if strict:
                 raise
@@ -1076,10 +1073,7 @@ def get_all_history_records(limit: Optional[int] = None, *, strict: bool = True)
             session_name = direct_lbl[0]
         else:
             try:
-                try:
-                    session_name = find_session_name(meta_stub, query, session_records)
-                except Exception:
-                    session_name = None
+                session_name = find_session_name(meta_stub, query, session_records)
             except Exception:
                 if strict:
                     raise
@@ -1176,17 +1170,25 @@ def filter_explorer_records(records: List[Dict[str, Any]], mode: str) -> List[Di
 def take_recent_main_history(
     records: List[Dict[str, Any]],
     active_keys: set,
-    limit: int = 5,
+    limit: Optional[int] = 5,
 ) -> List[Dict[str, Any]]:
     recent: List[Dict[str, Any]] = []
     for r in records or []:
         uid8 = str(r.get("uuid") or r.get("full_id") or "")[:8].lower()
-        if uid8 and uid8 in active_keys:
+        cid8 = str(r.get("canonical_id") or "")[:8].lower()
+        eng8 = str(r.get("engine_session_id") or "")[:8].lower()
+        lbl = str(r.get("label") or r.get("session") or "").strip().lower()
+        if (
+            (uid8 and uid8 in active_keys)
+            or (cid8 and cid8 in active_keys)
+            or (eng8 and eng8 in active_keys)
+            or (lbl and lbl in active_keys)
+        ):
             continue
         if not explorer_is_main_depth(r):
             continue
         recent.append(r)
-        if len(recent) >= limit:
+        if limit is not None and len(recent) >= limit:
             break
     return recent
 
