@@ -54,7 +54,9 @@ def test_telegram_wiretap_logs_and_redacts_token(tmp_path, monkeypatch):
     assert rec["response"]["result"]["message_id"] == 42
 
 
-def test_reconciler_passes_valid_4_stream_bundle(tmp_path):
+def test_reconciler_passes_valid_4_stream_bundle(tmp_path, monkeypatch):
+    monkeypatch.setattr(rr, '_render_topics_status_md', lambda: '')
+
     (tmp_path / "sessions_meta.json").write_text(
         json.dumps([
             {"canonical_id": "l0", "role": "L0", "parent_id": ""},
@@ -90,7 +92,9 @@ def test_reconciler_passes_valid_4_stream_bundle(tmp_path):
     assert "s1 (thread 99)" in (tmp_path / "telegram_transcript.md").read_text(encoding="utf-8")
 
 
-def test_reconciler_catches_canary_leak_and_unconfirmed_delete_drop(tmp_path):
+def test_reconciler_catches_canary_leak_and_unconfirmed_delete_drop(tmp_path, monkeypatch):
+    monkeypatch.setattr(rr, '_render_topics_status_md', lambda: '')
+
     (tmp_path / "tg_wire.jsonl").write_text(
         json.dumps({
             "ts": 1.0,
