@@ -26,26 +26,14 @@ def topic_ttl_seconds(
     *,
     cfg_loader: Callable[[], Dict[str, Any]],
 ) -> float:
-    """Hours -> seconds. Env ATOOLS_TOPIC_TTL_HOURS wins; <= 0 disables auto-purge."""
-    hours: Optional[float] = None
-    env_raw = os.environ.get("ATOOLS_TOPIC_TTL_HOURS")
-    if env_raw is not None and str(env_raw).strip() != "":
-        try:
-            hours = float(env_raw)
-        except (TypeError, ValueError):
-            hours = None
-    if hours is None:
-        if cfg is None:
-            cfg = cfg_loader()
-        tg = cfg.get("telegram") if isinstance(cfg, dict) else None
-        raw = tg.get("topic_ttl_hours") if isinstance(tg, dict) else None
-        try:
-            hours = float(raw) if raw is not None else 3.0
-        except (TypeError, ValueError):
-            hours = 3.0
+    """Hours -> seconds. Configured via fleet.timeouts / ATOOLS_TOPIC_TTL_HOURS; <= 0 disables."""
+    from fleet.timeouts import load_fleet_timeouts
+
+    effective_cfg = cfg_loader() if cfg is None else cfg
+    hours = float(load_fleet_timeouts(cfg=effective_cfg).topic_ttl_hours)
     if hours <= 0:
         return 0.0
-    return float(hours) * 3600.0
+    return hours * 3600.0
 
 
 def load_topics_registry(*, meta_dir_fn: Callable[[], Path]) -> Dict[str, Any]:

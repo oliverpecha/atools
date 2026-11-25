@@ -115,7 +115,17 @@ def edit_telegram_reply_markup(
             timeout=5.0,
         )
         return True
-    except Exception:
+    except Exception as exc:
+        try:
+            body_snip = ""
+            if isinstance(exc, urllib.error.HTTPError):
+                body_snip = exc.read().decode("utf-8", errors="replace")[:180]
+            if "message is not modified" not in body_snip.lower():
+                from fleet.supervisor import _fleet_log
+
+                _fleet_log(f"editMessageText failed mid={mid} err={exc} body={body_snip!r}")
+        except Exception:
+            pass
         return False
 
 
@@ -410,6 +420,7 @@ def send_telegram(
     message_id_fn: Callable[[bytes], Optional[int]],
     remember_topic_message_fn: Callable[..., None],
     acknowledge_fn: Callable[..., Any],
+    schedule_delete_fn: Optional[Callable[..., None]] = None,
 ) -> Any:
     if os.environ.get("ATOOLS_NOTIFY_DISABLE") == "1":
         return False
@@ -418,8 +429,12 @@ def send_telegram(
     if not token or not chat_id:
         return False
 
+    from fleet.transports.telegram.taxonomy import policy_for, resolve_category
+
     extra = extra or {}
     mode = str(extra.get("mode") or "turn")
+    category = resolve_category(mode, explicit=extra.get("category"))
+    cat_policy = policy_for(category)
     telemetry = extra.get("telemetry")
 
     thread_id = extra.get("message_thread_id")
@@ -488,7 +503,8 @@ def send_telegram(
             mid = message_id_fn(raw)
             if mid:
                 last_mid = mid
-                remember_topic_message_fn(session_name, mid, thread_id=thread_id)
+                if cat_policy.track_in_tg_msgs:
+                    remember_topic_message_fn(session_name, mid, thread_id=thread_id)
         except (urllib.error.HTTPError, urllib.error.URLError, TimeoutError, OSError, ValueError) as exc:
             err = str(getattr(exc, "reason", "") or exc)
             err_body = ""
@@ -519,7 +535,8 @@ def send_telegram(
                 mid = message_id_fn(raw)
                 if mid:
                     last_mid = mid
-                    remember_topic_message_fn(session_name, mid, thread_id=thread_id)
+                    if cat_policy.track_in_tg_msgs:
+                        remember_topic_message_fn(session_name, mid, thread_id=thread_id)
                 continue
             except (urllib.error.URLError, urllib.error.HTTPError, TimeoutError, OSError, ValueError) as exc2:
                 notify_fail_fn(
@@ -532,6 +549,70 @@ def send_telegram(
             acknowledge_fn(last_mid, emoji="⚡", cfg=cfg)
         except Exception:
             pass
+    if last_mid and schedule_delete_fn is not None:
+        ttl_val = extra.get("ttl_s")
+        if ttl_val is None and cat_policy.persistence == "ephemeral":
+            if cat_policy.ephemeral_kind == "panel":
+                from fleet.timeouts import load_fleet_timeouts
+            
+                ttl_val = float(load_fleet_timeouts().session_panel_ttl_s)
+            else:
+                ttl_val = cat_policy.default_ttl_s
+        if ttl_val is not None:
+            try:
+                schedule_delete_fn(
+                    last_mid,
+                    float(ttl_val),
+                    kind=cat_policy.ephemeral_kind or "panel",
+                )
+            except Exception:
+                pass
     if last_mid:
         return last_mid
     return ok
+
+
+def edit_telegram_message(
+    message_id: int,
+    text: str,
+    keyboard: Optional[List[List[Dict[str, str]]]] = None,
+    cfg: Optional[Dict[str, Any]] = None,
+    *,
+    cfg_loader: Callable[[], Dict[str, Any]],
+    creds_fn: Callable[[Dict[str, Any]], Tuple[str, str]],
+    md_to_html_fn: Callable[[str], str],
+    post_fn: Callable[..., bytes],
+) -> bool:
+    try:
+        mid = int(message_id)
+    except (TypeError, ValueError):
+        mid = 0
+    if mid <= 0:
+        return False
+    if cfg is None:
+        cfg = cfg_loader()
+    token, chat_id = creds_fn(cfg)
+    if not token or not chat_id:
+        return False
+    url = f"https://api.telegram.org/bot{token}/editMessageText"
+    html_body = md_to_html_fn(text or "")
+    payload: Dict[str, Any] = {
+        "chat_id": chat_id,
+        "message_id": mid,
+        "text": html_body or (text or ""),
+        "disable_web_page_preview": True,
+    }
+    if html_body:
+        payload["parse_mode"] = "HTML"
+    if keyboard is not None:
+        payload["reply_markup"] = {"inline_keyboard": keyboard}
+    try:
+        post_fn(
+            url,
+            json.dumps(payload).encode("utf-8"),
+            {"Content-Type": "application/json; charset=utf-8"},
+            timeout=5.0,
+        )
+        return True
+    except Exception:
+        return False
