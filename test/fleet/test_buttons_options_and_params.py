@@ -125,7 +125,7 @@ def test_sessions_all_callback_attaches_reopen_buttons():
     ):
         assert commands.handle_callback("sessions:all") == "sessions"
 
-    assert len(sent) == 2
+    assert len(sent) == 1
     flat = [b for _, _, _, ex in sent for row in (ex.get("keyboard") or []) for b in row]
     assert any(b["callback_data"] == "go:1" for b in flat)
     assert any(b["callback_data"] == "sessions:all" for b in flat)

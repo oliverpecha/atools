@@ -84,8 +84,8 @@ def _session_engine(session_name: str) -> str:
 
 def _is_goose_session(session_name: str, pane_text: str = "") -> bool:
     eng = _session_engine(session_name)
-    if eng == "goose":
-        return True
+    if eng:
+        return eng == "goose"
     if "G O O S E" in (pane_text or "") or "( O)> " in (pane_text or ""):
         return True
     return False
@@ -243,8 +243,14 @@ def _emit_kind_feedback(session: str, sess_state: Dict[str, Any], ts: float, kin
 
 
 def _emit_processing_feedback(session: str, sess_state: Dict[str, Any], ts: float) -> None:
-    """Topic ⏳ Processing; typing only when we enter this phase."""
-    if _tg_hook("_set_topic_phase", _set_topic_phase)(session, sess_state, "⏳", "Processing"):
+    """Topic ⏳ vibing; typing only when we enter this phase."""
+    try:
+        from fleet.notify import is_awaiting_initial_prompt
+        if is_awaiting_initial_prompt(session):
+            return
+    except Exception:
+        pass
+    if _tg_hook("_set_topic_phase", _set_topic_phase)(session, sess_state, "⏳", "vibing"):
         _emit_typing(session, sess_state, ts)
 
 
@@ -318,11 +324,12 @@ def _emit_status_card(
         except Exception:
             pass
     try:
+        status_cat = "cognition" if kind in ("plan", "thought") else "lifecycle_controls"
         ok = send_telegram(
             session,
             str(telemetry.get("sha") or ""),
             excerpt,
-            extra={"mode": "status", "footer": _status_footer(kind)},
+            extra={"mode": "status", "category": status_cat, "footer": _status_footer(kind)},
         )
     except Exception:
         return False
@@ -542,7 +549,11 @@ def _emit_approval_status(
             sess_state["approval_sent"] = event.get("kind")
             continue
         notice = _approval_notice_from_event(event)
-        extra: Dict[str, Any] = {"mode": "status", "footer": _status_footer("approval")}
+        extra: Dict[str, Any] = {
+            "mode": "status",
+            "category": "error_approval",
+            "footer": _status_footer("approval"),
+        }
         if event.get("kind") == "waiting":
             extra["keyboard"] = build_approval_keyboard(session)
         try:
@@ -575,7 +586,7 @@ def _busy_tick(
     user_prompt: str,
     ts: float,
 ) -> None:
-    """Working only when we actually post text; otherwise stay on Processing."""
+    """Working only when we actually post text; otherwise stay on vibing."""
     live_pane = _pane_since_prompt(pane_txt, user_prompt)
     posted = False
     posted = _emit_approval_status(session, live_pane, sess_state, telemetry) or posted
@@ -739,7 +750,7 @@ def watch_turns_once(
                 retry_prompt = "Continue from where you left off."
                 if _tg_hook("inject_live_reply", inject_live_reply)(session, retry_prompt):
                     _tg_hook("_arm_live_followup", lambda *a, **k: False)(sess_state, retry_prompt)
-                    _tg_hook("_set_topic_phase", _set_topic_phase)(session, sess_state, "⏳", "Processing")
+                    _tg_hook("_set_topic_phase", _set_topic_phase)(session, sess_state, "⏳", "vibing")
                     _tg_hook("_fleet_log", _fleet_log)(f"rate-limit auto-retry injected session={session} attempt={rl_retries + 1}/{max_rl_retries}")
                     continue
 

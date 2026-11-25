@@ -25,8 +25,8 @@ def test_fix2_lowercase_l2_and_parent_id_suppressed():
 
 
 def test_fix3_letgo_uses_8s_autoclose_and_abort_cancels():
-    assert cards.KILL_AUTOCLOSE_S == 8.0
-    assert "8s" in cards.format_let_go_autoclose_card()
+    assert cards.KILL_AUTOCLOSE_S == 10.0
+    assert "10s" in cards.format_let_go_autoclose_card()
 
     with mock.patch("fleet.notify.begin_telegram_let_go", return_value=True) as m_letgo:
         assert commands.handle_callback("letgo:s1") == "letgo"
@@ -106,9 +106,11 @@ def test_slash_command_deletes_user_command_message():
     m_del.assert_called_once_with(9876)
 
 
-def test_remove_inactive_topics_keeps_running_and_posts_rich_recap(monkeypatch):
+def test_remove_inactive_topics_keeps_running_and_posts_rich_recap(tmp_path, monkeypatch):
     from fleet.core import commands
     from fleet import notify as notify_mod
+
+    monkeypatch.setattr(commands, "_guide_msg_id_path", lambda: tmp_path / "arouter-fleet.guide_msg_id")
 
     removed = []
     sent = []
@@ -138,7 +140,8 @@ def test_remove_inactive_topics_keeps_running_and_posts_rich_recap(monkeypatch):
     res = commands.handle_slash("remove_inactive_topics", "")
     assert res == "remove_inactive_topics: 1"
     assert removed == ["dead-1"]
-    assert len(sent) == 1
+    assert len(sent) == 2
+    assert "#General Guide" in sent[1][0][2]
     body = sent[0][0][2]
     assert "Removed 1 inactive forum topic(s)." in body
     assert "`dead-1` •" in body
@@ -264,9 +267,50 @@ def test_reopen_callback_uses_reopened_status_and_clean_recap(monkeypatch):
     res = commands.handle_callback("reopen:r35-ux-letgo:24389cc6")
     assert res == "reopen"
     assert created == [("r35-ux-letgo", "🔄", "Reopened")]
-    assert len(sent) == 2
+    assert len(sent) == 3
+    assert "#General Guide" in sent[2][1]
     assert "Barcelona." in sent[0][1]
     assert "Harmonizing" not in sent[0][1]
     assert sent[1][0] == commands.FLEET_SESSION_NAME
     assert sent[1][1] == "▶️ Resumed `r35-ux-letgo`"
     assert sent[1][2]["keyboard"][0][0]["text"] == "↗️ open r35-ux-letgo"
+
+
+def test_remove_all_topics_uses_remove_wording(monkeypatch):
+    from fleet.core import commands
+    from fleet import notify as notify_mod
+
+    sent = []
+    monkeypatch.setattr(notify_mod, "delete_all_forum_topics", lambda include_kept=True: [101, 102])
+    monkeypatch.setattr(commands, "_send_telegram", lambda *a, **k: sent.append(a) or True)
+    monkeypatch.setattr("fleet._send_telegram", lambda *a, **k: sent.append(a) or True, raising=False)
+
+    res = commands.handle_slash("remove_all_topics", "")
+    assert res == "remove_all_topics: 2"
+    assert len(sent) == 1
+    assert sent[0][2] == "🧹 Removed 2 forum topic(s)."
+
+
+def test_removed_inactive_summary_chunks_split_cleanly_on_topic_boundaries():
+    from fleet import cards
+
+    entries = [
+        {
+            "session": f"topic-{i}",
+            "user": f"Explain topic {i} with `code_{i}`",
+            "ready": ("Detail " * 60) + f"`span_{i}`",
+        }
+        for i in range(5)
+    ]
+    chunks = cards.format_removed_inactive_summary_chunks(
+        entries,
+        display_label_fn=lambda s: s,
+        max_chars=900,
+    )
+    assert len(chunks) >= 2
+    assert chunks[0].startswith("🧹 Removed 5 inactive forum topic(s).")
+    joined = "\n".join(chunks)
+    for i in range(5):
+        assert f"`topic-{i}` •" in joined
+    for ch in chunks:
+        assert ch.count("`") % 2 == 0

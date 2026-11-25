@@ -7,9 +7,11 @@ import time
 from pathlib import Path
 from typing import Any, Callable, Dict, List, Optional
 
-REACTION_DELAY_S = 1.0
-SESSION_PANEL_TTL_S = 30.0
-SESSION_PANEL_SAFETY_S = 2.0
+from fleet.timeouts import DEFAULT_TIMEOUTS as _FLEET_TIMEOUTS, load_fleet_timeouts
+
+REACTION_DELAY_S = _FLEET_TIMEOUTS.reaction_delay_s
+SESSION_PANEL_TTL_S = _FLEET_TIMEOUTS.session_panel_ttl_s
+SESSION_PANEL_SAFETY_S = _FLEET_TIMEOUTS.session_panel_safety_s
 
 
 def ephemeral_messages_path(*, meta_dir_fn: Callable[[], Path]) -> Path:
@@ -48,6 +50,24 @@ def load_ephemeral_messages(*, meta_dir_fn: Callable[[], Path]) -> List[Dict[str
                 attempts = 0
             if attempts > 0:
                 item["attempts"] = attempts
+            if isinstance(row.get("bar_text"), str) and row.get("bar_text"):
+                item["bar_text"] = row["bar_text"]
+                try:
+                    item["bar_total_s"] = max(1.0, float(row.get("bar_total_s") or 1.0))
+                except (TypeError, ValueError):
+                    item["bar_total_s"] = 30.0
+                if isinstance(row.get("bar_keyboard"), list):
+                    item["bar_keyboard"] = row["bar_keyboard"]
+                try:
+                    item["bar_last_filled"] = int(row.get("bar_last_filled", 8))
+                except (TypeError, ValueError):
+                    item["bar_last_filled"] = 8
+                try:
+                    nea = float(row.get("bar_next_edit_at") or 0.0)
+                except (TypeError, ValueError):
+                    nea = 0.0
+                if nea > 0:
+                    item["bar_next_edit_at"] = nea
             out.append(item)
     return out
 
@@ -113,7 +133,14 @@ def schedule_telegram_reaction(
     if mid <= 0:
         return
     ts = time.time() if now is None else float(now)
-    delay = REACTION_DELAY_S if delay_s is None else float(delay_s)
+    if delay_s is None:
+        delay = (
+            float(REACTION_DELAY_S)
+            if REACTION_DELAY_S != _FLEET_TIMEOUTS.reaction_delay_s
+            else float(load_fleet_timeouts().reaction_delay_s)
+        )
+    else:
+        delay = float(delay_s)
     fire_at = ts + max(0.0, delay)
     want = str(emoji or "⚡").replace("\uFE0F", "") or "⚡"
     rows = load_ephemeral_messages(meta_dir_fn=meta_dir_fn)
@@ -140,7 +167,14 @@ def note_sessions_panel(
     *,
     meta_dir_fn: Callable[[], Path],
 ) -> None:
-    delay = SESSION_PANEL_TTL_S if ttl_s is None else float(ttl_s)
+    if ttl_s is None:
+        delay = (
+            float(SESSION_PANEL_TTL_S)
+            if SESSION_PANEL_TTL_S != _FLEET_TIMEOUTS.session_panel_ttl_s
+            else float(load_fleet_timeouts().session_panel_ttl_s)
+        )
+    else:
+        delay = float(ttl_s)
     schedule_telegram_message_delete(message_id, delay, kind="panel", now=now, meta_dir_fn=meta_dir_fn)
 
 
@@ -164,12 +198,68 @@ def retire_sessions_panels(
     save_ephemeral_messages(rows, meta_dir_fn=meta_dir_fn)
 
 
+
+def register_ephemeral_bar(
+    message_id: int,
+    *,
+    base_text: str,
+    total_s: float,
+    keyboard: Optional[List[List[Dict[str, str]]]] = None,
+    kind: str = "countdown",
+    now: Optional[float] = None,
+    meta_dir_fn: Callable[[], Path],
+) -> None:
+    """Attach (or refresh) an animated auto-close progress bar on an ephemeral message."""
+    try:
+        mid = int(message_id)
+    except (TypeError, ValueError):
+        return
+    if mid <= 0 or not base_text:
+        return
+    tot = max(1.0, float(total_s))
+    ts = time.time() if now is None else float(now)
+    delete_at = ts + tot
+    want_kind = str(kind or "countdown")
+    rows = load_ephemeral_messages(meta_dir_fn=meta_dir_fn)
+    found = False
+    for row in rows:
+        if int(row.get("id") or 0) != mid:
+            continue
+        if str(row.get("kind") or "") == "react":
+            continue
+        found = True
+        row["delete_at"] = delete_at
+        row["bar_text"] = base_text
+        row["bar_total_s"] = tot
+        row["bar_last_filled"] = 8
+        row.pop("bar_next_edit_at", None)
+        if keyboard is not None:
+            row["bar_keyboard"] = keyboard
+        else:
+            row.pop("bar_keyboard", None)
+        break
+    if not found:
+        item: Dict[str, Any] = {
+            "id": mid,
+            "delete_at": delete_at,
+            "kind": want_kind,
+            "bar_text": base_text,
+            "bar_total_s": tot,
+            "bar_last_filled": 8,
+        }
+        if keyboard is not None:
+            item["bar_keyboard"] = keyboard
+        rows.append(item)
+    save_ephemeral_messages(rows, meta_dir_fn=meta_dir_fn)
+
+
 def finalize_ephemeral_messages(
     now: Optional[float] = None,
     *,
     meta_dir_fn: Callable[[], Path],
     react_fn: Callable[..., Any],
     delete_fn: Callable[[int], Any],
+    edit_fn: Optional[Callable[..., Any]] = None,
 ) -> List[int]:
     ts = time.time() if now is None else float(now)
     rows = load_ephemeral_messages(meta_dir_fn=meta_dir_fn)
@@ -206,6 +296,52 @@ def finalize_ephemeral_messages(
                     row["attempts"] = attempts
                     keep.append(row)
         else:
+            bar_text = row.get("bar_text")
+            if (
+                edit_fn is not None
+                and isinstance(bar_text, str)
+                and bar_text
+                and delete_at > ts
+            ):
+                try:
+                    next_edit_at = float(row.get("bar_next_edit_at") or 0.0)
+                except (TypeError, ValueError):
+                    next_edit_at = 0.0
+                if next_edit_at <= ts:
+                    tot_s = max(1.0, float(row.get("bar_total_s") or 30.0))
+                    rem_s = max(0.0, delete_at - ts)
+                    filled = max(1, min(8, int(round((min(tot_s, rem_s) / tot_s) * 8))))
+                    last_filled = int(row.get("bar_last_filled", 8))
+                    if filled < last_filled and rem_s >= 1.0:
+                        from fleet.cards import format_ephemeral_card_with_bar
+
+                        rendered = format_ephemeral_card_with_bar(bar_text, rem_s, tot_s)
+                        try:
+                            ok = edit_fn(mid, rendered, keyboard=row.get("bar_keyboard"))
+                        except Exception:
+                            ok = False
+                        if ok:
+                            row["bar_last_filled"] = filled
+                            row.pop("bar_next_edit_at", None)
+                        else:
+                            row["bar_next_edit_at"] = ts + 3.0
             keep.append(row)
     save_ephemeral_messages(keep, meta_dir_fn=meta_dir_fn)
     return gone
+
+
+def is_sessions_panel_message(
+    message_id: int,
+    *,
+    meta_dir_fn: Callable[[], Path],
+) -> bool:
+    try:
+        mid = int(message_id)
+    except (TypeError, ValueError):
+        return False
+    if mid <= 0:
+        return False
+    for row in load_ephemeral_messages(meta_dir_fn=meta_dir_fn):
+        if int(row.get("id") or 0) == mid and str(row.get("kind") or "panel") == "panel":
+            return True
+    return False

@@ -14,8 +14,10 @@ from typing import Any, Dict, List, Optional
 
 from fleet.core.commands import (
     handle_callback,
+    handle_pending_general_prompt,
     handle_slash,
     handle_swipe_reply,
+    has_pending_general_launch,
     parse_session_sha_header,
 )
 from fleet.core.reconciler import reconcile_inbound_topic
@@ -89,7 +91,12 @@ def route_telegram_update(update: dict) -> str:
             return "ignored"
         data = cb.get("data") or ""
         cb_msg_id = msg.get("message_id") if isinstance(msg, dict) else None
-        label = _tg_hook("handle_callback", handle_callback)(str(data), message_id=cb_msg_id if isinstance(cb_msg_id, int) else None)
+        cb_thread_id = msg.get("message_thread_id") if isinstance(msg, dict) else None
+        label = _tg_hook("handle_callback", handle_callback)(
+            str(data),
+            message_id=cb_msg_id if isinstance(cb_msg_id, int) else None,
+            thread_id=cb_thread_id if isinstance(cb_thread_id, int) else None,
+        )
         _tg_hook("_answer_callback_query", _answer_callback_query)(str(cb.get("id") or ""))
         return label
 
@@ -144,6 +151,14 @@ def route_telegram_update(update: dict) -> str:
         session, sha = _tg_hook("parse_session_sha_header", parse_session_sha_header)(str(header_src))
         if session and isinstance(text, str) and text.strip():
             return _tg_hook("handle_swipe_reply", handle_swipe_reply)(session, sha or "-", text, message_id=msg_id)
+
+    # 3. Interactive #General session-launch prompt capture
+    if (thread_id is None or (isinstance(thread_id, int) and thread_id <= 1)) and isinstance(text, str) and text.strip():
+        if _tg_hook("has_pending_general_launch", has_pending_general_launch)():
+            return _tg_hook("handle_pending_general_prompt", handle_pending_general_prompt)(
+                text,
+                message_id=msg_id if isinstance(msg_id, int) else None,
+            )
 
     return "unhandled"
 
@@ -219,19 +234,10 @@ def poll_telegram_once(offset: int, timeout: int = 2, apply: bool = True) -> int
 def _register_bot_commands(token: str) -> bool:
     if not token:
         return False
-    commands = [
-        {"command": "status", "description": "Show session or fleet status"},
-        {"command": "clear", "description": "Delete tracked messages in this topic or General"},
-        {"command": "delete_all_topics", "description": "Delete all forum topics and purge ghosts"},
-        {"command": "kill", "description": "Terminate the session bound to this topic"},
-        {"command": "help", "description": "Show available bot commands"},
-    ]
-    url = f"https://api.telegram.org/bot{token}/setMyCommands"
     try:
-        data = json.dumps({"commands": commands}).encode("utf-8")
-        req = urllib.request.Request(url, data=data, headers={"Content-Type": "application/json"}, method="POST")
-        with urllib.request.urlopen(req, timeout=5.0) as resp:
-            return resp.status == 200
+        from fleet.core.commands import sync_bot_commands
+
+        return bool(sync_bot_commands())
     except Exception:
         return False
 

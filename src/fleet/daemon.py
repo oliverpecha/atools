@@ -87,11 +87,14 @@ def register_fleet_hooks() -> None:
 
 
 def run_fleet(
-    loop_sleep: float = 2.0,
+    loop_sleep: Optional[float] = None,
     transports: Optional[List[Transport]] = None,
     max_ticks: Optional[int] = None,
 ) -> None:
     """Main fleet loop: poll all active transports, watch agent turns, reconcile topics."""
+    from fleet.timeouts import load_fleet_timeouts
+
+    t_cfg = load_fleet_timeouts()
     register_fleet_hooks()
     active_transports = list(transports) if transports is not None else default_transports()
     set_active_transports(active_transports)
@@ -105,35 +108,54 @@ def run_fleet(
         except Exception as exc:
             log(f"transport {getattr(transport, 'name', transport)} start error: {exc}")
 
-    try:
-        from fleet.core.commands import sync_bot_commands
-        sync_bot_commands()
-    except Exception:
-        pass
-
     last_reconcile = 0.0
+    last_watch = 0.0
     ticks = 0
     while True:
+        t_cfg = load_fleet_timeouts()
+        effective_sleep = t_cfg.daemon_loop_sleep_s if loop_sleep is None else float(loop_sleep)
+        autoclose_active = False
+        try:
+            from fleet.notify import has_pending_autoclose
+
+            autoclose_active = bool(has_pending_autoclose())
+        except Exception:
+            autoclose_active = False
+
+        poll_to = (
+            t_cfg.daemon_autoclose_poll_timeout_s
+            if autoclose_active
+            else t_cfg.daemon_poll_timeout_s
+        )
         for transport in active_transports:
             try:
-                transport.poll_tick(timeout=2)
+                transport.poll_tick(timeout=poll_to)
             except Exception as exc:
                 log(f"transport {getattr(transport, 'name', transport)} poll error: {exc}")
 
         try:
-            _tg_hook("watch_turns_once", watch_turns_once)(state=_WATCH_STATE)
-        except Exception as exc:
-            log(f"watch_turns_once error: {exc}")
+            from fleet.notify import (
+                finalize_ephemeral_messages,
+                finalize_killed_topics,
+                has_pending_autoclose,
+            )
 
-        try:
-            from fleet.notify import finalize_ephemeral_messages, finalize_killed_topics
             finalize_ephemeral_messages()
             finalize_killed_topics()
+            autoclose_active = bool(has_pending_autoclose())
         except Exception:
             pass
 
         now = time.time()
-        if now - last_reconcile >= 15.0:
+        if (not autoclose_active) or (now - last_watch >= t_cfg.daemon_watch_interval_during_autoclose_s):
+            try:
+                _tg_hook("watch_turns_once", watch_turns_once)(state=_WATCH_STATE)
+            except Exception as exc:
+                log(f"watch_turns_once error: {exc}")
+            last_watch = now
+
+        now = time.time()
+        if (not autoclose_active) and (now - last_reconcile >= t_cfg.daemon_reconcile_interval_s):
             try:
                 _tg_hook("reconcile_forum_topics", reconcile_forum_topics)(now=now, state=_WATCH_STATE)
             except Exception as exc:
@@ -143,8 +165,11 @@ def run_fleet(
         ticks += 1
         if max_ticks is not None and ticks >= max_ticks:
             break
-        if loop_sleep > 0:
-            time.sleep(loop_sleep)
+        if autoclose_active:
+            # Fast 1s countdown cadence (poll_tick already waited up to 1s)
+            continue
+        if effective_sleep > 0:
+            time.sleep(effective_sleep)
 
 
 def main() -> None:

@@ -38,8 +38,15 @@ def build_max_turns_keyboard(session_name: str, sha: str = "-") -> List[List[Dic
 def build_ready_options_menu(
     session_name: str,
     sha: str = "-",
+    *,
+    starred: bool = False,
 ) -> List[List[Dict[str, str]]]:
     sha_s = str(sha or "-")
+    star_btn = (
+        {"text": "unstar ☆", "callback_data": f"star:{session_name}"}
+        if starred
+        else {"text": "star ⭐️", "callback_data": f"star:{session_name}"}
+    )
     return [
         [
             {"text": "live", "callback_data": f"screen:{session_name}:{sha_s}"[:64]},
@@ -48,7 +55,7 @@ def build_ready_options_menu(
         ],
         [
             {"text": "🛑 kill", "callback_data": f"kill:{session_name}"},
-            {"text": "star ⭐️", "callback_data": f"star:{session_name}"},
+            star_btn,
         ],
     ]
 
@@ -95,5 +102,58 @@ def build_context_keyboard(
     ]
 
 
-def build_options_keyboard(session_name: str, sha: str = "-") -> List[List[Dict[str, str]]]:
-    return build_ready_options_menu(session_name, sha)
+def build_options_keyboard(
+    session_name: str,
+    sha: str = "-",
+    *,
+    starred: bool = False,
+) -> List[List[Dict[str, str]]]:
+    return build_ready_options_menu(session_name, sha, starred=starred)
+
+
+def build_general_readme_keyboard() -> List[List[Dict[str, str]]]:
+    return [
+        [{"text": "📚 readme", "callback_data": "readme:guide"}],
+        [{"text": "⚙️ options", "callback_data": "readme:options"}],
+        [{"text": "📋 sessions", "callback_data": "sessions:open"}],
+        [{"text": "⚡ start", "callback_data": "new:start"}],
+    ]
+
+
+def build_general_options_keyboard() -> List[List[Dict[str, str]]]:
+    return [
+        [{"text": "🧽 clear General", "callback_data": "fleetopt:clear_confirm"}],
+        [{"text": "🧹 remove inactive topics", "callback_data": "fleetopt:remove_inactive_confirm"}],
+        [{"text": "🗑 remove all topics", "callback_data": "fleetopt:remove_all_confirm"}],
+        [{"text": "✖️ close", "callback_data": "fleetopt:close"}],
+    ]
+
+
+_README_TOPIC_BUTTONS: List[Tuple[str, str]] = [
+    ("topics", "🗂️ topics readme"),
+    ("modes", "🎨 modes readme"),
+    ("expert", "🎓 expert readme"),
+    ("engines", "🛠️ engines readme"),
+    ("tiers", "🤖 tiers readme"),
+    ("sessions", "📋 sessions readme"),
+]
+
+
+def build_general_readme_submenu_keyboard() -> List[List[Dict[str, str]]]:
+    rows = [
+        [{"text": label, "callback_data": f"readme:card:{key}"}]
+        for key, label in _README_TOPIC_BUTTONS
+    ]
+    rows.append([{"text": "◀️ back", "callback_data": "readme:back"}])
+    return rows
+
+
+def build_readme_card_keyboard(active_topic: str) -> List[List[Dict[str, str]]]:
+    active = (active_topic or "").strip().lower()
+    rows = [
+        [{"text": label, "callback_data": f"readme:card:{key}"}]
+        for key, label in _README_TOPIC_BUTTONS
+        if key != active
+    ]
+    rows.append([{"text": "◀️ back", "callback_data": "fleetopt:close"}])
+    return rows

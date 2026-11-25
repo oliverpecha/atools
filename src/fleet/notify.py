@@ -14,6 +14,8 @@ from __future__ import annotations
 
 import hashlib
 import json
+import math
+import threading
 import mimetypes
 import os
 import re
@@ -32,7 +34,7 @@ from core.config import ROUTER_CONFIG_PATH
 # without the suffix (including default sha / arun-*) still transmit.
 _LABEL_DEPTH_RE = re.compile(r"-L(\d+)$")
 # Visible titles/headers drop -Ln and a trailing Ln segment (html2L2 → html2).
-_LEVEL_DISPLAY_RE = re.compile(r"(?:-L\d+|L\d+)$")
+_LEVEL_DISPLAY_RE = re.compile(r"(?:-L\d+|L\d+)$", re.I)
 
 # Forum list chip must be a getForumTopicIconStickers glyph. Telegram has no
 # ⏳/🔐/👤/🔄 stickers, so those statuses use the closest chip in the set.
@@ -44,7 +46,7 @@ _FORUM_ICON_STICKER_EMOJI = {
     "🏁": "🏁",
     "‼️": "‼️",
     "❗️": "❗️",
-    "⏳": "☕️",  # Processing (hourglass is not a forum sticker)
+    "⏳": "☕️",  # vibing (hourglass is not a forum sticker)
     "🔐": "🪪",  # Approval (lock is not a forum sticker)
     "👤": "🗣",  # VPS / CLI user turn
     "📱": "📱",  # Phone / Telegram user turn
@@ -300,10 +302,12 @@ def _killed_path(session_name: str) -> Path:
     return _fleet_state.killed_path(session_name, meta_dir_fn=_session_meta_dir)
 
 
-KILL_AUTOCLOSE_S = 8.0
-SESSION_PANEL_TTL_S = 30.0
-SESSION_PANEL_SAFETY_S = 2.0
-REACTION_DELAY_S = 1.0
+from fleet.timeouts import DEFAULT_TIMEOUTS as _FLEET_TIMEOUTS, load_fleet_timeouts
+
+KILL_AUTOCLOSE_S = _FLEET_TIMEOUTS.kill_autoclose_s
+SESSION_PANEL_TTL_S = _FLEET_TIMEOUTS.session_panel_ttl_s
+SESSION_PANEL_SAFETY_S = _FLEET_TIMEOUTS.session_panel_safety_s
+REACTION_DELAY_S = _FLEET_TIMEOUTS.reaction_delay_s
 _AUTOCLOSE_PENDING_STATES = ("killed", "letting_go")
 
 
@@ -618,6 +622,24 @@ def edit_telegram_reply_markup(
     )
 
 
+def edit_telegram_message(
+    message_id: int,
+    text: str,
+    keyboard: Optional[List[List[Dict[str, str]]]] = None,
+    cfg: Optional[Dict[str, Any]] = None,
+) -> bool:
+    return _tg_api.edit_telegram_message(
+        message_id,
+        text,
+        keyboard=keyboard,
+        cfg=cfg,
+        cfg_loader=_load_notify_cfg,
+        creds_fn=_telegram_creds,
+        md_to_html_fn=markdown_to_telegram_html,
+        post_fn=_post,
+    )
+
+
 def delete_telegram_message(message_id: int, cfg: Optional[Dict[str, Any]] = None) -> bool:
     return _tg_api.delete_telegram_message(
         message_id,
@@ -846,12 +868,37 @@ def retire_sessions_panels(delay_s: Optional[float] = None, now: Optional[float]
     _tg_ephem.retire_sessions_panels(delay_s=delay_s, now=now, meta_dir_fn=_session_meta_dir)
 
 
+def is_sessions_panel_message(message_id: int) -> bool:
+    return _tg_ephem.is_sessions_panel_message(message_id, meta_dir_fn=_session_meta_dir)
+
+
+def register_ephemeral_bar(
+    message_id: int,
+    *,
+    base_text: str,
+    total_s: float,
+    keyboard: Optional[List[List[Dict[str, str]]]] = None,
+    kind: str = "countdown",
+    now: Optional[float] = None,
+) -> None:
+    _tg_ephem.register_ephemeral_bar(
+        message_id,
+        base_text=base_text,
+        total_s=total_s,
+        keyboard=keyboard,
+        kind=kind,
+        now=now,
+        meta_dir_fn=_session_meta_dir,
+    )
+
+
 def finalize_ephemeral_messages(now: Optional[float] = None) -> List[int]:
     return _tg_ephem.finalize_ephemeral_messages(
         now=now,
         meta_dir_fn=_session_meta_dir,
         react_fn=react_to_message,
         delete_fn=delete_telegram_message,
+        edit_fn=edit_telegram_message,
     )
 
 
@@ -915,6 +962,36 @@ def _load_params_meta_for_card(session_name: str, sha: str = "-") -> Dict[str, A
     return meta
 
 
+def _awaiting_prompt_marker_path(session_name: str) -> Path:
+    safe = re.sub(r"[^A-Za-z0-9._-]+", "_", str(session_name or "").strip()) or "session"
+    return _session_meta_dir() / f"{safe}.awaiting_prompt"
+
+def is_awaiting_initial_prompt(session_name: str) -> bool:
+    return bool(session_name) and _awaiting_prompt_marker_path(session_name).is_file()
+
+def _record_awaiting_prompt_card(session_name: str, message_id: Any) -> None:
+    if not session_name:
+        return
+    mid = int(message_id) if isinstance(message_id, int) and not isinstance(message_id, bool) and message_id > 0 else 0
+    p = _awaiting_prompt_marker_path(session_name)
+    p.parent.mkdir(parents=True, exist_ok=True)
+    p.write_text(f"{mid}\n", encoding="utf-8")
+
+def clear_awaiting_prompt_card(session_name: str) -> bool:
+    if not session_name:
+        return False
+    p = _awaiting_prompt_marker_path(session_name)
+    if not p.is_file():
+        return False
+    raw = p.read_text(encoding="utf-8").strip()
+    p.unlink(missing_ok=True)
+    if raw.isdigit() and int(raw) > 0:
+        try:
+            delete_telegram_message(int(raw))
+        except Exception:
+            pass
+    return True
+
 def announce_session_started(
     session_name: str,
     prompt: str = "",
@@ -947,7 +1024,7 @@ def announce_session_started(
         icon, suffix = launch_forum_icon_and_suffix(origin_s)
         source = "phone" if tg_origin else "vps"
     else:
-        icon, suffix = ("⏳", "vibing")
+        icon, suffix = ("⚡️", "Started")
         source = "vps"
     tid = get_or_create_forum_topic(session_name, icon=icon, suffix=suffix)
     if not tid:
@@ -968,6 +1045,13 @@ def announce_session_started(
         )
         return True
     if not clean:
+        send_telegram(session_name, _params_sha, _params_card, extra={"mode": "spawn"})
+        pmid = send_telegram(
+            session_name, _params_sha,
+            "💬 **Ready for your prompt**\nSend a message in this topic to get started.",
+            extra={"mode": "system"},
+        )
+        _record_awaiting_prompt_card(session_name, pmid)
         return True
     if not claim_user_prompt(session_name, clean):
         return True
@@ -1234,8 +1318,65 @@ def format_let_go_topic_closed_card(session_name: str, user: str = "", ready: st
     )
 
 
+_AUTOCLOSE_LOCK = threading.Lock()
+_AUTOCLOSE_TICKER_LOCK = threading.Lock()
+_AUTOCLOSE_TICKER_THREAD: Optional[threading.Thread] = None
+
+
+def _has_any_autoclose_record() -> bool:
+    topics = (load_topics_registry().get("topics") or {})
+    for rec in topics.values():
+        if not isinstance(rec, dict):
+            continue
+        state = str(rec.get("state") or "")
+        kind = str(rec.get("close_kind") or "")
+        if state not in _AUTOCLOSE_PENDING_STATES and kind not in ("kill", "letgo"):
+            continue
+        try:
+            close_at = float(rec.get("kill_close_at") or 0.0)
+        except (TypeError, ValueError):
+            close_at = 0.0
+        if close_at > 0:
+            return True
+    return False
+
+
+def _autoclose_ticker_loop() -> None:
+    while _has_any_autoclose_record():
+        try:
+            finalize_killed_topics()
+        except Exception:
+            pass
+        if not _has_any_autoclose_record():
+            break
+        time.sleep(0.35)
+
+
+def _ensure_autoclose_ticker() -> None:
+    global _AUTOCLOSE_TICKER_THREAD
+    if _is_pytest_running():
+        return
+    with _AUTOCLOSE_TICKER_LOCK:
+        if _AUTOCLOSE_TICKER_THREAD is not None and _AUTOCLOSE_TICKER_THREAD.is_alive():
+            return
+        t = threading.Thread(
+            target=_autoclose_ticker_loop,
+            name="arouter-autoclose-ticker",
+            daemon=True,
+        )
+        _AUTOCLOSE_TICKER_THREAD = t
+        t.start()
+
+
+def _effective_kill_autoclose_s() -> float:
+    if KILL_AUTOCLOSE_S != _FLEET_TIMEOUTS.kill_autoclose_s:
+        return float(KILL_AUTOCLOSE_S)
+    return float(load_fleet_timeouts().kill_autoclose_s)
+
+
 def begin_telegram_kill(session_name: str, sha: str = "-") -> bool:
     """Rename to Killed, post a 5s auto-close warning in-topic, and skip Finished."""
+    ac_s = _effective_kill_autoclose_s()
     if not session_name:
         return False
     mark_session_killed(session_name)
@@ -1252,7 +1393,7 @@ def begin_telegram_kill(session_name: str, sha: str = "-") -> bool:
         session_name,
         state="killed",
         close_kind="kill",
-        kill_close_at=time.time() + KILL_AUTOCLOSE_S,
+        kill_close_at=time.time() + ac_s + 30.0,
         closed_at=time.time(),
         last_active_at=time.time(),
     )
@@ -1261,37 +1402,59 @@ def begin_telegram_kill(session_name: str, sha: str = "-") -> bool:
         session_name,
         state="killed",
         close_kind="kill",
-        kill_close_at=time.time() + KILL_AUTOCLOSE_S,
+        kill_close_at=time.time() + ac_s,
     )
     shown = display_session_label(session_name)
-    return bool(
-        send_telegram(
-            session_name,
-            sha_s,
-            format_kill_autoclose_card(),
-            extra={
-                "mode": "status",
-                "footer": f"Killed ‼️ · {shown}",
-                "keyboard": build_kill_autoclose_keyboard(session_name, sha_s),
-            },
-        )
+    mid = send_telegram(
+        session_name,
+        sha_s,
+        format_kill_autoclose_card(ac_s, total_s=ac_s),
+        extra={
+            "mode": "status",
+            "category": "lifecycle_controls",
+            "footer": f"Killed ‼️ · {shown}",
+            "keyboard": build_kill_autoclose_keyboard(session_name, sha_s),
+        },
     )
+    if isinstance(mid, int) and not isinstance(mid, bool) and mid > 0:
+        upsert_topic_record(
+            session_name,
+            kill_close_at=time.time() + ac_s,
+            autoclose_msg_id=mid,
+            autoclose_total_s=ac_s,
+            autoclose_last_sec=int(math.ceil(ac_s)),
+        )
+        _ensure_autoclose_ticker()
+    else:
+        upsert_topic_record(session_name, kill_close_at=time.time() + ac_s)
+        _ensure_autoclose_ticker()
+    return bool(mid)
 
 
 def cancel_kill_autoclose(session_name: str) -> None:
+    rec = get_topic_record(session_name) or {}
+    ac_mid = rec.get("autoclose_msg_id")
     clear_session_killed(session_name)
     upsert_topic_record(
         session_name,
         state="working",
         close_kind=None,
         kill_close_at=None,
+        autoclose_msg_id=None,
+        autoclose_last_sec=None,
         closed_at=None,
         last_active_at=time.time(),
     )
+    if isinstance(ac_mid, int) and ac_mid > 0:
+        try:
+            delete_telegram_message(ac_mid)
+        except Exception:
+            pass
 
 
 def cancel_let_go_autoclose(session_name: str) -> None:
     rec = get_topic_record(session_name) or {}
+    ac_mid = rec.get("autoclose_msg_id")
     prev = str(rec.get("resume_state") or "closed")
     if prev in _AUTOCLOSE_PENDING_STATES:
         prev = "closed"
@@ -1300,12 +1463,20 @@ def cancel_let_go_autoclose(session_name: str) -> None:
         state=prev,
         close_kind=None,
         kill_close_at=None,
+        autoclose_msg_id=None,
+        autoclose_last_sec=None,
         last_active_at=time.time(),
     )
+    if isinstance(ac_mid, int) and ac_mid > 0:
+        try:
+            delete_telegram_message(ac_mid)
+        except Exception:
+            pass
 
 
 def begin_telegram_let_go(session_name: str, sha: str = "-") -> bool:
     """5s abort window, then delete the Forum Topic and recap in General."""
+    ac_s = _effective_kill_autoclose_s()
     if not session_name:
         return False
     rec = get_topic_record(session_name) or {}
@@ -1328,23 +1499,44 @@ def begin_telegram_let_go(session_name: str, sha: str = "-") -> bool:
         state="letting_go",
         close_kind="letgo",
         resume_state=prev,
-        kill_close_at=time.time() + KILL_AUTOCLOSE_S,
+        kill_close_at=time.time() + ac_s + 30.0,
         last_active_at=time.time(),
         sha=sha_s if sha_s not in ("", "-") else rec.get("sha") or "",
     )
     shown = display_session_label(session_name)
-    return bool(
-        send_telegram(
-            session_name,
-            sha_s,
-            format_let_go_autoclose_card(),
-            extra={
-                "mode": "status",
-                "footer": f"Letting go 💨 · {shown}",
-                "keyboard": build_let_go_autoclose_keyboard(session_name),
-            },
-        )
+    mid = send_telegram(
+        session_name,
+        sha_s,
+        format_let_go_autoclose_card(ac_s, total_s=ac_s),
+        extra={
+            "mode": "status",
+            "category": "lifecycle_controls",
+            "footer": f"Letting go 💨 · {shown}",
+            "keyboard": build_let_go_autoclose_keyboard(session_name),
+        },
     )
+    if isinstance(mid, int) and not isinstance(mid, bool) and mid > 0:
+        upsert_topic_record(
+            session_name,
+            kill_close_at=time.time() + ac_s,
+            autoclose_msg_id=mid,
+            autoclose_total_s=ac_s,
+            autoclose_last_sec=int(math.ceil(ac_s)),
+        )
+        _ensure_autoclose_ticker()
+    else:
+        upsert_topic_record(session_name, kill_close_at=time.time() + ac_s)
+        _ensure_autoclose_ticker()
+    return bool(mid)
+
+
+def _bump_general_guide_safe() -> None:
+    try:
+        from fleet.core.commands import bump_general_guide
+
+        bump_general_guide()
+    except Exception:
+        pass
 
 
 def notify_topic_closed_from_kill(
@@ -1354,17 +1546,21 @@ def notify_topic_closed_from_kill(
     """General card after a killed topic is deleted: last user + last ready + reopen."""
     user, ready = session_user_and_ready_excerpts(session_name)
     sha_s = str(sha or "-")
-    return bool(
+    ok = bool(
         send_telegram(
             "arouter-fleet",
             sha_s,
             format_killed_topic_closed_card(session_name, user=user, ready=ready),
             extra={
                 "mode": "system",
+                "category": "lifecycle_controls",
                 "keyboard": build_purged_topic_keyboard(session_name, sha_s),
             },
         )
     )
+    if ok:
+        _bump_general_guide_safe()
+    return ok
 
 
 def notify_topic_closed_from_let_go(
@@ -1374,21 +1570,50 @@ def notify_topic_closed_from_let_go(
     """General card after a let-go topic is deleted: last user + last ready + reopen."""
     user, ready = session_user_and_ready_excerpts(session_name)
     sha_s = str(sha or "-")
-    return bool(
+    ok = bool(
         send_telegram(
             "arouter-fleet",
             sha_s,
             format_let_go_topic_closed_card(session_name, user=user, ready=ready),
             extra={
                 "mode": "system",
+                "category": "lifecycle_controls",
                 "keyboard": build_purged_topic_keyboard(session_name, sha_s),
             },
         )
     )
+    if ok:
+        _bump_general_guide_safe()
+    return ok
+
+
+def has_pending_autoclose(now: Optional[float] = None) -> bool:
+    """Return True if any topic is actively counting down to auto-close."""
+    ts = time.time() if now is None else float(now)
+    topics = (load_topics_registry().get("topics") or {})
+    for rec in topics.values():
+        if not isinstance(rec, dict):
+            continue
+        state = str(rec.get("state") or "")
+        kind = str(rec.get("close_kind") or "")
+        if state not in _AUTOCLOSE_PENDING_STATES and kind not in ("kill", "letgo"):
+            continue
+        try:
+            close_at = float(rec.get("kill_close_at") or 0.0)
+        except (TypeError, ValueError):
+            close_at = 0.0
+        if close_at > ts:
+            return True
+    return False
 
 
 def finalize_killed_topics(now: Optional[float] = None) -> List[str]:
-    """Delete kill/let-go topics whose abort window elapsed; card General after delete."""
+    """Tick countdown bars and delete kill/let-go topics whose abort window elapsed."""
+    with _AUTOCLOSE_LOCK:
+        return _finalize_killed_topics_unlocked(now=now)
+
+
+def _finalize_killed_topics_unlocked(now: Optional[float] = None) -> List[str]:
     ts = time.time() if now is None else float(now)
     deleted: List[str] = []
     data = load_topics_registry()
@@ -1405,7 +1630,57 @@ def finalize_killed_topics(now: Optional[float] = None) -> List[str]:
             close_at = float(rec.get("kill_close_at") or 0.0)
         except (TypeError, ValueError):
             close_at = 0.0
-        if close_at <= 0 or ts < close_at:
+        if close_at <= 0:
+            continue
+        if ts < close_at:
+            ac_mid = rec.get("autoclose_msg_id")
+            if isinstance(ac_mid, int) and ac_mid > 0:
+                try:
+                    next_edit_at = float(rec.get("autoclose_next_edit_at") or 0.0)
+                except (TypeError, ValueError):
+                    next_edit_at = 0.0
+                if next_edit_at > ts:
+                    continue
+                rem_sec = max(1, int(math.ceil(close_at - ts)))
+                last_sec = rec.get("autoclose_last_sec")
+                try:
+                    tot_f = float(rec.get("autoclose_total_s") or KILL_AUTOCLOSE_S)
+                except (TypeError, ValueError):
+                    tot_f = float(KILL_AUTOCLOSE_S)
+                # Step by 2s (8->6->4->2) for windows >4s to stay under Telegram's edit burst limit
+                step_s = 2 if tot_f > 4.0 else 1
+                should_edit = (
+                    last_sec is None
+                    or (isinstance(last_sec, (int, float)) and (int(last_sec) - rem_sec) >= step_s)
+                )
+                if should_edit:
+                    sha_s = str(rec.get("sha") or "-")
+                    shown = display_session_label(session)
+                    tot_s = rec.get("autoclose_total_s")
+                    if state == "letting_go" or kind == "letgo":
+                        body = format_turn_message_first(
+                            format_let_go_autoclose_card(float(rem_sec), total_s=tot_s),
+                            f"Letting go 💨 · {shown}",
+                        )
+                        kb = build_let_go_autoclose_keyboard(session)
+                    else:
+                        body = format_turn_message_first(
+                            format_kill_autoclose_card(float(rem_sec), total_s=tot_s),
+                            f"Killed ‼️ · {shown}",
+                        )
+                        kb = build_kill_autoclose_keyboard(session, sha_s)
+                    try:
+                        if edit_telegram_message(ac_mid, body, keyboard=kb):
+                            upsert_topic_record(
+                                session,
+                                autoclose_last_sec=rem_sec,
+                                autoclose_next_edit_at=None,
+                            )
+                        else:
+                            # Back off 2s on edit failure (e.g. Telegram 429) so we don't spam
+                            upsert_topic_record(session, autoclose_next_edit_at=ts + 2.0)
+                    except Exception:
+                        upsert_topic_record(session, autoclose_next_edit_at=ts + 2.0)
             continue
         sha = str(rec.get("sha") or "-")
         ok = False
@@ -1442,15 +1717,19 @@ def notify_topic_purged(
         inactive_seconds=inactive_seconds,
         display_label_fn=display_session_label,
     )
-    return send_telegram(
+    ok = send_telegram(
         "arouter-fleet",
         sha_s or "-",
         text,
         extra={
             "mode": "system",
+            "category": "lifecycle_controls",
             "keyboard": build_purged_topic_keyboard(session_name, sha_s or "-"),
         },
     )
+    if ok:
+        _bump_general_guide_safe()
+    return ok
 
 
 _MAX_TURNS_PROMPT_RE = re.compile(
@@ -1593,6 +1872,7 @@ def send_telegram(
         message_id_fn=_telegram_message_id,
         remember_topic_message_fn=remember_topic_message,
         acknowledge_fn=acknowledge_incoming_message,
+        schedule_delete_fn=schedule_telegram_message_delete,
     )
 
 
@@ -1609,6 +1889,7 @@ def mirror_user_turn_if_needed(
     clean_u = (user_text or "").strip()
     if not clean_u:
         return False
+    clear_awaiting_prompt_card(session_name)
     # If the user typed this prompt inside Telegram, don't echo it back at them.
     if skip_text and _prompts_match(clean_u, skip_text):
         remember_user_prompt(session_name, clean_u)
@@ -1743,7 +2024,13 @@ def notify_turn_ready(session_name: str, telemetry: Dict[str, Any]) -> bool:
     if token and chat_id and tg_allowed:
         # Topic tab flips to Ready (or Error / Max-turns) *before* the body posts.
         update_forum_topic_status(session_name, icon=tab_icon, suffix=tab_suffix, cfg=cfg)
-        extra_turn: Dict[str, Any] = {"mode": "turn", "telemetry": telemetry, "footer": footer}
+        turn_category = "error_approval" if (is_max_turns or is_error_turn) else "transcript"
+        extra_turn: Dict[str, Any] = {
+            "mode": "turn",
+            "category": turn_category,
+            "telemetry": telemetry,
+            "footer": footer,
+        }
         if custom_keyboard is not None:
             extra_turn["keyboard"] = custom_keyboard
         if not send_telegram(
@@ -1848,7 +2135,13 @@ def notify_session_finished(session_name: str, exit_code: Optional[int] = None) 
     target = sha or session_name
     sha_s = str(sha or "")[:8]
     shown = display_session_label(session_name)
+    rec = get_topic_record(session_name) or {}
+    is_starred = bool(rec.get("keep"))
     hijacked = exit_code in (124, 137)
+    if is_starred and hijacked:
+        # Starred topics stay preserved as ⭐️ starred — skip Hijacked status & card.
+        update_forum_topic_status(session_name, icon="⭐️", suffix="starred", cfg=cfg)
+        return True
     if hijacked:
         elapsed = session_run_seconds(session_name)
         status = "HIJACKED"
@@ -1865,6 +2158,8 @@ def notify_session_finished(session_name: str, exit_code: Optional[int] = None) 
         footer = f"Finished 🏁 · {shown} · {sha_s or target}"
         topic_icon, topic_suffix = "🏁", "Finished"
         message_first_body = ""
+    if is_starred:
+        topic_icon, topic_suffix = "⭐️", "starred"
 
     turn_stamp = _turn_stamp_path(session_name)
     if (not hijacked) and turn_stamp.exists() and telemetry.get("last_msg"):
@@ -1942,9 +2237,14 @@ def main() -> int:
         purged = purge_unclosed_ledger_topics()
         print(f"Purged {len(purged)} unclosed ledger topics: {purged}")
         return 0
-    if len(sys.argv) >= 2 and sys.argv[1] in ("--delete-all-topics", "delete-all-topics"):
-        deleted = delete_all_forum_topics(include_kept=True)
-        print(f"Deleted {len(deleted)} forum topics: {deleted}")
+    if len(sys.argv) >= 2 and sys.argv[1] in (
+        "--remove-all-topics",
+        "remove-all-topics",
+        "--delete-all-topics",
+        "delete-all-topics",
+    ):
+        removed = delete_all_forum_topics(include_kept=True)
+        print(f"Removed {len(removed)} forum topics: {removed}")
         return 0
     if len(sys.argv) >= 2 and sys.argv[1] in ("--clear-general", "clear-general"):
         count = clear_forum_topic_messages("arouter-fleet")

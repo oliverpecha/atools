@@ -50,11 +50,24 @@ def session_user_and_ready_excerpts(session_name: str) -> Tuple[str, str]:
     ready = ""
     try:
         from sessions.reader import get_session_turn_telemetry
+        from fleet.state import session_meta_dir, turn_stamp_path
 
         tel = get_session_turn_telemetry(session_name) or {}
         user = str(tel.get("last_user_msg") or "").strip()
         if str(tel.get("last_role") or "").strip() == "assistant":
-            ready = _strip_legacy_turn_chrome(str(tel.get("last_msg") or "")).strip()
+            # Only treat last_msg as "last ready" if a turn actually completed
+            # (or if the session wasn't killed mid-turn before any ready stamp).
+            has_ready_stamp = turn_stamp_path(session_name, meta_dir_fn=session_meta_dir).exists()
+            killed_before_ready = False
+            try:
+                from fleet.notify import is_session_killed
+
+                if is_session_killed(session_name) and not has_ready_stamp:
+                    killed_before_ready = True
+            except Exception:
+                pass
+            if not killed_before_ready:
+                ready = _strip_legacy_turn_chrome(str(tel.get("last_msg") or "")).strip()
     except Exception:
         tel = {}
     if not user:

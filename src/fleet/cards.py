@@ -9,7 +9,9 @@ from typing import Callable, List
 
 from fleet.formatting import excerpt as _excerpt
 
-KILL_AUTOCLOSE_S = 8.0
+from fleet.timeouts import DEFAULT_TIMEOUTS as _FLEET_TIMEOUTS, load_fleet_timeouts
+
+KILL_AUTOCLOSE_S = _FLEET_TIMEOUTS.kill_autoclose_s
 
 _WRAP_QUOTES_RE = re.compile(
     r"^[\s]*[\"“”«»„‟](.+?)[\"“”«»„‟][\s]*$",
@@ -161,18 +163,36 @@ def format_hijacked_card(
     )
 
 
-def format_kill_autoclose_card() -> str:
-    secs = int(KILL_AUTOCLOSE_S)
+def _effective_kill_autoclose_s() -> float:
+    if KILL_AUTOCLOSE_S != _FLEET_TIMEOUTS.kill_autoclose_s:
+        return float(KILL_AUTOCLOSE_S)
+    return float(load_fleet_timeouts().kill_autoclose_s)
+
+
+def format_kill_autoclose_card(
+    remaining_s: Optional[float] = None,
+    total_s: Optional[float] = None,
+) -> str:
+    tot = _effective_kill_autoclose_s() if total_s is None else max(1.0, float(total_s))
+    rem = tot if remaining_s is None else max(0.0, float(remaining_s))
+    bar = format_autoclose_bar(rem, tot)
     return (
-        f"⏱ **Auto-close in {secs}s**\n"
+        f"⏱ **Auto-close in {int(round(rem))}s**\n"
+        f"{bar}\n"
         "This topic will be removed unless you resume it."
     )
 
 
-def format_let_go_autoclose_card() -> str:
-    secs = int(KILL_AUTOCLOSE_S)
+def format_let_go_autoclose_card(
+    remaining_s: Optional[float] = None,
+    total_s: Optional[float] = None,
+) -> str:
+    tot = _effective_kill_autoclose_s() if total_s is None else max(1.0, float(total_s))
+    rem = tot if remaining_s is None else max(0.0, float(remaining_s))
+    bar = format_autoclose_bar(rem, tot)
     return (
-        f"💨 **Letting go in {secs}s**\n"
+        f"💨 **Letting go in {int(round(rem))}s**\n"
+        f"{bar}\n"
         "This topic will be removed unless you abort."
     )
 
@@ -349,36 +369,71 @@ def format_inactive_topic_purged_card(
     )
 
 
+def _format_removed_inactive_entry_block(
+    item: Dict[str, Any],
+    *,
+    display_label_fn: Callable[[str], str],
+) -> str:
+    sess = str(item.get("session") or "")
+    shown = display_label_fn(sess)
+    user = str(item.get("user") or "")
+    ready = str(item.get("ready") or "")
+    user_bit = _balance_md_code(_strip_wrapping_quotes(_excerpt(user, limit=400))) if user else ""
+    ready_raw = _excerpt(strip_tui_chrome_lines(ready), limit=600) if ready else ""
+    if not ready_raw and ready:
+        ready_raw = _excerpt(ready, limit=600)
+    ready_bit = _balance_md_code(ready_raw)
+    lines = [
+        f"`{shown}` •",
+        "👤 last request",
+        _md_quote_block(user_bit or "—"),
+    ]
+    if ready_bit:
+        lines.extend(["✅ last ready", _md_quote_block(ready_bit)])
+    else:
+        lines.append("☑️ no last ready")
+    return "\n".join(lines)
+
+
+def format_removed_inactive_summary_chunks(
+    entries: List[Dict[str, Any]],
+    *,
+    display_label_fn: Callable[[str], str],
+    max_chars: int = 3200,
+) -> List[str]:
+    """Build topic-boundary-safe General recap chunks for /remove_inactive_topics."""
+    if not entries:
+        return ["No inactive topics to remove."]
+    header = f"🧹 Removed {len(entries)} inactive forum topic(s)."
+    sep = "\n\n──────\n\n"
+    chunks: List[str] = []
+    current = header
+    for item in entries:
+        block = _format_removed_inactive_entry_block(item, display_label_fn=display_label_fn)
+        candidate = f"{current}{sep}{block}" if current else block
+        if current and len(candidate) > max_chars:
+            chunks.append(current.strip())
+            current = block
+        else:
+            current = candidate
+    if current:
+        chunks.append(current.strip())
+    return chunks
+
+
 def format_removed_inactive_summary_card(
     entries: List[Dict[str, Any]],
     *,
     display_label_fn: Callable[[str], str],
 ) -> str:
     """Rich General summary card for /remove_inactive_topics."""
-    if not entries:
-        return "🧹 Removed 0 inactive forum topic(s)."
-    blocks: List[str] = [f"🧹 Removed {len(entries)} inactive forum topic(s)."]
-    for item in entries:
-        sess = str(item.get("session") or "")
-        shown = display_label_fn(sess)
-        user = str(item.get("user") or "")
-        ready = str(item.get("ready") or "")
-        user_bit = _balance_md_code(_strip_wrapping_quotes(_excerpt(user, limit=400))) if user else ""
-        ready_raw = _excerpt(strip_tui_chrome_lines(ready), limit=600) if ready else ""
-        if not ready_raw and ready:
-            ready_raw = _excerpt(ready, limit=600)
-        ready_bit = _balance_md_code(ready_raw)
-        lines = [
-            f"`{shown}` •",
-            "👤 last request",
-            _md_quote_block(user_bit or "—"),
-        ]
-        if ready_bit:
-            lines.extend(["✅ last ready", _md_quote_block(ready_bit)])
-        else:
-            lines.append("☑️ no last ready")
-        blocks.append("\n".join(lines))
-    return "\n\n──────\n\n".join(blocks).strip()
+    return "\n\n──────\n\n".join(
+        format_removed_inactive_summary_chunks(
+            entries,
+            display_label_fn=display_label_fn,
+            max_chars=1_000_000,
+        )
+    )
 
 
 def is_max_turns_prompt_text(text: str) -> bool:
@@ -480,3 +535,205 @@ def format_params_card(
 
     blocks = ["\n".join(f"- {k}: `{v}`" for k, v in grp) for grp in groups]
     return "⚙️ Session parameters\n──────\n" + "\n\n".join(blocks)
+
+
+def format_autoclose_bar(remaining_s: float, total_s: float = KILL_AUTOCLOSE_S, width: int = 8) -> str:
+    """Render a shrinking progress bar for topic auto-close countdowns."""
+    tot = max(1.0, float(total_s or KILL_AUTOCLOSE_S))
+    rem = max(0.0, min(tot, float(remaining_s)))
+    filled = int(round((rem / tot) * width))
+    return f"`{'▓' * filled}{'░' * (width - filled)}` {int(round(rem))}s"
+
+
+def format_ephemeral_card_with_bar(
+    body_text: str,
+    remaining_s: float,
+    total_s: float,
+    *,
+    width: int = 8,
+) -> str:
+    """Append a compact auto-close progress bar footer to a transient card."""
+    bar = format_autoclose_bar(remaining_s, total_s, width=width)
+    return f"{(body_text or '').rstrip()}\n\n──────\n⏱ Auto-close · {bar}"
+
+
+def format_general_readme_card() -> str:
+    """Brief #General guide card for operating arouter fleet from Telegram."""
+    return (
+        "#General Guide 🧭\n"
+        "──────\n"
+        "- **📚 readme**:\n"
+        "How fleet works simply.\n"
+        "\n"
+        "- **⚙️ options**:\n"
+        "Fleet control and actions.\n"
+        "\n"
+        "- **📋 sessions**:\n"
+        "Browse and resume sessions (or `/sessions`).\n"
+        "\n"
+        "- **⚡ start**:\n"
+        "Opens a new topic and runs a session for agent communication (or run `/cheap`, `/balanced`, `/smart <prompt>`)."
+    )
+
+
+def format_general_wiki_card() -> str:
+    """Topics card explaining forum topics and their tab status chips."""
+    return (
+        "Topics 🗂️\n"
+        "Each forum topic represents one agent session; reply inside it to send live follow-ups or auto-resume.\n"
+        "──────\n"
+        "- ⚡️ created:\n"
+        "session just launched.\n"
+        "\n"
+        "- ☕️ vibing:\n"
+        "agent is working.\n"
+        "\n"
+        "- ✅ ready:\n"
+        "turn complete, awaiting follow-up.\n"
+        "\n"
+        "- 🏁 Finished:\n"
+        "session exited cleanly.\n"
+        "\n"
+        "- ⭐️ starred:\n"
+        "preserves from timed hijack & removals.\n"
+        "\n"
+        "- 🏴‍☠️ Hijacked:\n"
+        "session stopped by watchdog timeout.\n"
+        "\n"
+        "- 🧹 Removed:\n"
+        "auto-removed after an inactive period.\n"
+        "\n"
+        "- ‼️ Killed:\n"
+        "manually terminated session.\n"
+        "\n"
+        "- 📣 Reopened:\n"
+        "resumed from history or a removal.\n"
+        "\n"
+        "- 🪪 Approvals:\n"
+        "waiting for your confirmation.\n"
+        "\n"
+        "- ❗️ errors:\n"
+        "engine or API errors."
+    )
+
+
+def format_general_engines_card() -> str:
+    """Engines card explaining available agent runtimes."""
+    return (
+        "🛠️ Engines\n"
+        "Choose which agent runtime executes your session.\n"
+        "──────\n"
+        "- ➤ Cursor:\n"
+        "native Cursor agent CLI with fast code editing and free-tier `auto` routing.\n"
+        "\n"
+        "- 🦆 Goose:\n"
+        "flexible open-source agent runtime supporting NVIDIA, Google Gemini, and OpenRouter models."
+    )
+
+
+def format_general_tiers_card() -> str:
+    """Tiers card explaining model quality/speed tiers."""
+    return (
+        "Tiers 🤖\n"
+        "Tiers map your prompt to the configured model for speed, cost, and reasoning depth.\n"
+        "──────\n"
+        "- ✨ auto:\n"
+        "lets the engine pick the best available default model automatically.\n"
+        "\n"
+        "- 🏷 cheap:\n"
+        "fastest, lowest-cost model for quick questions and routine tasks.\n"
+        "\n"
+        "- 🎯 balanced:\n"
+        "everyday coding and analysis with solid reasoning.\n"
+        "\n"
+        "- 💡 smart:\n"
+        "highest-capability model for complex architecture and debugging."
+    )
+
+
+def format_general_sessions_guide_card() -> str:
+    """Sessions card explaining the /sessions picker sections."""
+    return (
+        "Sessions 📋\n"
+        "Tap a number to open — or `/sessions label`\n"
+        "──────\n"
+        "- 📜 Inactive sessions:\n"
+        "completed or stopped sessions from history; tap a number to resume.\n"
+        "\n"
+        "- 🟢 Active sessions:\n"
+        "currently running top-level sessions; tap a number to jump into their topic.\n"
+        "\n"
+        "- 🧩 Subsessions:\n"
+        "active worker subsessions (`-L2`), hidden by default until you manually attach."
+    )
+
+
+def format_general_modes_card() -> str:
+    """Modes card explaining budget modes and their engine/model mappings."""
+    try:
+        from router.config import load_modes_config
+
+        modes = load_modes_config()
+    except Exception:
+        modes = {
+            "zero": {"label": "🆓 zero mode", "engine": "goose", "model": "nvidia:mistralai/mistral-large-4-1t-a52b", "description": "Free NVIDIA Mistral on Goose"},
+            "pennies": {"label": "🪙 pennies mode", "engine": "cursor", "model": "auto", "description": "Cursor auto low-cost routing"},
+            "drink": {"label": "🥤 drink mode", "engine": "cursor", "model": "cursor-grok-4.6-medium", "description": "Cursor Grok 4.6 balanced coding"},
+            "lunch": {"label": "🌮 lunch mode", "engine": "goose", "model": "gemini-3.8-flash", "description": "Goose Gemini Neon smart reasoning"},
+            "expert": {"label": "🎓 expert mode", "engine": "", "model": "", "description": "Manual engine & tier selection"},
+        }
+    lines = [
+        "Modes 🎨",
+        "Modes pair a budget level with a concrete engine and model.",
+        "──────",
+    ]
+    for key in ("zero", "pennies", "drink", "lunch", "expert"):
+        m = modes.get(key)
+        if not m:
+            continue
+        lbl = str(m.get("label") or key)
+        eng = str(m.get("engine") or "").strip()
+        mod = str(m.get("model") or "").strip()
+        desc = str(m.get("description") or "").strip()
+        detail = f"`{eng}/{mod}`" if (eng and mod) else "manual engine & tier"
+        lines.append(f"- {lbl}: {detail}" + (f" — {desc}" if desc else ""))
+    return "\n".join(lines)
+
+
+def format_general_expert_card() -> str:
+    """Expert README explaining manual wizard flow, slash parser, and launch flags."""
+    return (
+        "Expert 🎓\n"
+        "Start sessions manually via the wizard or slash-command parser.\n"
+        "──────\n"
+        "- 🧙 Wizard (`⚡ start` → `🎓 expert mode`):\n"
+        "pick **engine** → **tier** → send a custom **label** (or tap `⏭️ skip`), then enter your prompt inside the new topic.\n"
+        "\n"
+        "- ⌨️ Slash parser (`/cheap`, `/balanced`, `/smart` or `/acheap`, `/abalanced`, `/asmart`):\n"
+        "parses shell-style args and auto-normalizes mobile smart quotes (`“…”`) and em-dashes (`—label` → `--label`).\n"
+        "\n"
+        "- 🚩 Launch flags:\n"
+        "  • `--label <name>` (or `--name`): custom topic/session label\n"
+        "  • `--engine <cursor|goose>`: override default engine\n"
+        "  • `--model <id>`: pin a specific model\n"
+        "\n"
+        "- 💡 Example:\n"
+        '`/acheap --label api-fix --engine goose "check auth middleware"`'
+    )
+
+
+def format_general_options_card() -> str:
+    """#General Fleet Options card."""
+    return (
+        "Options ⚙️\n"
+        "Manage `#General` and clean up forum topics across your fleet.\n"
+        "──────\n"
+        "- 🧽 clear General:\n"
+        "clears tracked messages here and reposts the Guide.\n"
+        "\n"
+        "- 🧹 remove inactive topics:\n"
+        "removes unstarred topics (ready or finished).\n"
+        "\n"
+        "- 🗑 remove all topics:\n"
+        "removes every session topic in this group."
+    )

@@ -36,6 +36,7 @@ from fleet.core.watcher import (
     _WATCH_STATE,
     _get_telemetry,
     _is_goose_session,
+    _session_engine,
     _set_topic_phase,
     fingerprint_turn,
 )
@@ -222,10 +223,23 @@ def _flush_pending_followup(session: str, sess_state: Dict[str, Any], sha: str =
         pane_txt = _tg_hook("capture_pane", capture_pane)(session)
     except Exception:
         pane_txt = ""
-    if not (composer_ready_for_inject(pane_txt) or (_is_goose_session(session, pane_txt) and pane_looks_idle_at_followup(pane_txt))):
+    is_goose = _is_goose_session(session, pane_txt)
+    eng = "goose" if is_goose else _session_engine(session)
+    ready = (
+        pane_looks_idle_at_followup(pane_txt, engine="goose")
+        if is_goose
+        else composer_ready_for_inject(pane_txt, engine=eng)
+    )
+    if not ready:
         return False
     if not _tg_hook("inject_live_reply", inject_live_reply)(session, pending):
         return False
+    try:
+        from fleet.supervisor import _fleet_log
+
+        _fleet_log(f"pending followup flushed session={session} engine={'goose' if is_goose else 'cursor'} len={len(pending)}")
+    except Exception:
+        pass
     q.pop(0)
     if not q:
         sess_state.pop("pending_followups", None)
@@ -246,14 +260,21 @@ def handle_swipe_reply(session_name: str, sha: str, text: str, message_id: Optio
             remember_user_prompt(session_name, text)
         except Exception:
             pass
-        _tg_hook("_set_topic_phase", _set_topic_phase)(session_name, sess_state, "⏳", "Processing")
+        try:
+            from fleet.notify import clear_awaiting_prompt_card
+            clear_awaiting_prompt_card(session_name)
+        except Exception:
+            pass
+        _tg_hook("_set_topic_phase", _set_topic_phase)(session_name, sess_state, "⏳", "vibing")
         pane_txt = _tg_hook("capture_pane", capture_pane)(session_name)
-        if _is_goose_session(session_name, pane_txt):
-            busy = not pane_looks_idle_at_followup(pane_txt)
+        is_goose = _is_goose_session(session_name, pane_txt)
+        eng = "goose" if is_goose else _session_engine(session_name)
+        if is_goose:
+            busy = not pane_looks_idle_at_followup(pane_txt, engine="goose")
         else:
-            busy = not composer_ready_for_inject(pane_txt)
+            busy = not composer_ready_for_inject(pane_txt, engine=eng)
         if busy:
-            if composer_ready_for_steer(pane_txt) and _tg_hook("inject_steer_reply", inject_steer_reply)(session_name, text):
+            if (not is_goose) and composer_ready_for_steer(pane_txt) and _tg_hook("inject_steer_reply", inject_steer_reply)(session_name, text):
                 _arm_live_followup(sess_state, text)
                 try:
                     from fleet.notify import react_to_message, send_chat_action
@@ -438,7 +459,7 @@ _SESSIONS_PICK_CAP = 10  # 🔟 is the last Telegram keycap; buttons stay 1–10
 _SESSIONS_BTN_ROW = 5
 _SESSIONS_QUERY_W = 42
 _SESSIONS_LABEL_W = 18
-_SESSIONS_HISTORY_PAGE = 5
+_SESSIONS_HISTORY_PAGE = 10
 _SESSIONS_PAGE = 0
 _SESSIONS_NEEDLE = ""
 _KEYCAP = {
@@ -557,17 +578,25 @@ def _sessions_catalog() -> Dict[str, List[Dict[str, Any]]]:
 
     active_keys = set()
     for x in live:
-        active_keys.add(str(x.get("session") or "")[:8].lower())
-        sha = str(x.get("sha") or "")
+        sess_full = str(x.get("session") or "").strip().lower()
+        if sess_full:
+            active_keys.add(sess_full)
+        sha = str(x.get("sha") or "").strip()
         if sha and sha != "-":
             active_keys.add(sha[:8].lower())
-        chat = str((x.get("entry") or {}).get("chat_id") or "")
-        if chat:
-            active_keys.add(chat[:8].lower())
+        ent = x.get("entry") or {}
+        for k in ("id", "canonical_id", "uuid", "chat_id", "engine_session_id"):
+            val = str(ent.get(k) or "").strip()
+            if val and val != "-":
+                active_keys.add(val[:8].lower())
 
     history: List[Dict[str, Any]] = []
     try:
-        raw_hist = take_recent_main_history(get_all_history_records(limit=80), active_keys, limit=40)
+        try:
+            all_hist_recs = get_all_history_records(limit=None, strict=False)
+        except TypeError:
+            all_hist_recs = get_all_history_records(limit=None)
+        raw_hist = take_recent_main_history(all_hist_recs, active_keys, limit=None)
     except Exception:
         raw_hist = []
     for rec in raw_hist:
@@ -583,6 +612,8 @@ def _sessions_catalog() -> Dict[str, List[Dict[str, Any]]]:
                 "query": _sessions_query_of(str(rec.get("query") or "")),
                 "tier": str(rec.get("tier") or "—"),
                 "when": str(rec.get("elapsed") or rec.get("duration") or rec.get("finished") or ""),
+                "finished": str(rec.get("finished") or "").strip(),
+                "duration": str(rec.get("duration") or rec.get("elapsed") or "").strip(),
                 "thread_id": meta.get("thread_id") or 0,
                 "open": bool(meta.get("open")),
                 "live": False,
@@ -731,8 +762,9 @@ def format_sessions_panels(
     catalog: Optional[Dict[str, List[Dict[str, Any]]]] = None,
     page: Optional[int] = None,
     needle: Optional[str] = None,
+    view: str = "auto",
 ) -> List[Tuple[str, List[List[Dict[str, str]]]]]:
-    """Two-panel /sessions split: Panel 1 = Sessions History, Panel 2 = Active Sessions & Subsessions."""
+    """Active-first /sessions: shows Active (+ Inactive button) if any active, else Inactive only."""
     global _SESSIONS_PICKS, _SESSIONS_PAGE, _SESSIONS_NEEDLE
     if needle is not None:
         _SESSIONS_NEEDLE = str(needle or "")
@@ -751,7 +783,8 @@ def format_sessions_panels(
     hist_to = start + len(hist_slice)
     hist_more = hist_to < total
     _SESSIONS_PAGE = hist_page
-    _SESSIONS_PICKS = hist_slice + active_all
+    show_active = (view == "active") or (view == "auto" and bool(active_all))
+    _SESSIONS_PICKS = active_all if show_active else hist_slice
 
     def _render_items(items: List[Tuple[int, Dict[str, Any]]]) -> List[str]:
         out: List[str] = []
@@ -784,52 +817,129 @@ def format_sessions_panels(
         return kb
 
     panels: List[Tuple[str, List[List[Dict[str, str]]]]] = []
-    # Panel 1: Sessions History
-    h_lines: List[str] = ["📜 **Sessions History**"]
+    def _render_rich_items(items: List[Tuple[int, Dict[str, Any]]], *, active: bool = False) -> List[str]:
+        from fleet.cards import _balance_md_code, _strip_wrapping_quotes
+        from fleet.debrief import session_user_and_ready_excerpts
+
+        out: List[str] = []
+        for n, item in reversed(items):
+            sess = str(item.get("session") or "")
+            label = _clip_tg(_display_session(sess), _SESSIONS_LABEL_W)
+            cap = _KEYCAP.get(n, str(n))
+            tier = str(item.get("tier") or "").strip()
+            head = f"{cap} **{label}**"
+            if tier and tier not in ("-", "—"):
+                head += f" · {tier}"
+            out.append(head)
+            if active:
+                when = str(item.get("when") or "").strip()
+                if when:
+                    out.append(f"Active for `{when}`")
+            else:
+                finished = str(item.get("finished") or "").strip()
+                duration = str(item.get("duration") or item.get("when") or "").strip()
+                if finished:
+                    out.append(f"Finished `{finished}`")
+                if duration:
+                    out.append(f"After `{duration}`")
+            start_q = str(item.get("query") or "").strip()
+            if start_q:
+                out.append("⚡️ start prompt")
+                out.append(f"> {_balance_md_code(start_q)}")
+            try:
+                last_u, last_r = session_user_and_ready_excerpts(sess)
+            except Exception:
+                last_u, last_r = "", ""
+            last_u_clean = _clip_tg(_strip_wrapping_quotes(last_u), 160) if last_u else ""
+            if last_u_clean and last_u_clean.lower()[:30] != start_q.lower()[:30]:
+                out.append("👤 last request")
+                out.append(f"> {_balance_md_code(last_u_clean)}")
+            last_r_clean = _clip_tg(last_r, 200) if last_r else ""
+            if last_r_clean:
+                out.append("✅ last ready")
+                out.append(f"> {_balance_md_code(last_r_clean)}")
+            else:
+                out.append("☑️ no last ready")
+            out.append("")
+        return out
+
+    if show_active:
+        a_lines: List[str] = [
+            "🟢 **Active sessions** ·",
+            "main work currently being done or waiting for follow-up",
+        ]
+        if _SESSIONS_NEEDLE:
+            a_lines.append(f"_filter:_ `{_clip_tg(_SESSIONS_NEEDLE, 24)}`")
+        a_lines.append("──────")
+        main_numbered = [(i + 1, item) for i, item in enumerate(active_all) if item.get("section") == "main"]
+        sub_numbered = [(i + 1, item) for i, item in enumerate(active_all) if item.get("section") == "sub"]
+        if main_numbered:
+            main_rendered = _render_rich_items(main_numbered, active=True)
+            for idx_l, line in enumerate(main_rendered):
+                a_lines.append(line)
+                # Extra blank line between items (not after the final item)
+                if line == "" and idx_l < len(main_rendered) - 1:
+                    a_lines.append("")
+        if sub_numbered:
+            a_lines.extend([
+                "🧩 **Subsessions** ·",
+                "unsurfaced parallel sessions that have spawned for efficiency",
+                "──────",
+            ])
+            sub_rendered = _render_rich_items(sub_numbered, active=True)
+            for idx_l, line in enumerate(sub_rendered):
+                a_lines.append(line)
+                if line == "" and idx_l < len(sub_rendered) - 1:
+                    a_lines.append("")
+        if total > 0:
+            if main_numbered or sub_numbered:
+                if a_lines and a_lines[-1] != "":
+                    a_lines.append("")
+                a_lines.append("")
+            a_lines.extend([
+                "📜 **Inactive sessions** ·",
+                f"{total} history records. Tap below to explore",
+            ])
+        a_kb = _num_rows(list(range(len(active_all), 0, -1)))
+        nav_a: List[Dict[str, str]] = []
+        if total > 0:
+            nav_a.append({"text": "📜 Inactive", "callback_data": "sessions:inactive"})
+        nav_a.append({"text": "🔄 refresh", "callback_data": "sessions:all"})
+        a_kb.append(nav_a)
+        panels.append(("\n".join(a_lines).strip(), a_kb))
+        return panels
+
+    # Inactive sessions (decreasing order, extra blank line between sessions, decreasing buttons)
+    h_lines: List[str] = ["📜 **Inactive sessions** ·"]
     if _SESSIONS_NEEDLE:
         h_lines.append(f"_filter:_ `{_clip_tg(_SESSIONS_NEEDLE, 24)}`")
     if hist_slice:
+        h_lines.append(f"showing {hist_to}-{start + 1} of {total} history records. Tap a number — or `/sessions label`")
+        h_lines.append("──────")
         h_lines.append("")
-        h_lines.append(f"📜 **History** · {start + 1}–{hist_to} of {total}")
-        h_lines.append("")
-        h_lines.extend(_render_items(list(enumerate(hist_slice, 1))))
-        h_lines.append(f"📜 **History** · {start + 1}–{hist_to} of {total}")
+        for line in _render_rich_items(list(enumerate(hist_slice, 1)), active=False):
+            h_lines.append(line)
+            if line == "":
+                h_lines.append("")
+        h_lines.append("──────")
+        h_lines.append(f"showing {hist_to}-{start + 1} of {total}.")
     else:
         h_lines.append("")
         h_lines.append("_No history yet. Use_ `/cheap` _to start._")
-    h_lines.append("")
-    h_lines.append("Tap a number — or `/sessions label`")
-    h_kb = _num_rows(list(range(1, len(hist_slice) + 1)))
+    h_kb = _num_rows(list(range(len(hist_slice), 0, -1)))
     nav: List[Dict[str, str]] = []
     if hist_page > 0:
         nav.append({"text": "◀️ prev", "callback_data": "sessions:prev"})
-    nav.append({"text": "🔄 refresh", "callback_data": "sessions:all"})
+    nav.append({"text": "🔄 refresh", "callback_data": "sessions:inactive"})
     if hist_more:
         nav.append({"text": "next ➡️", "callback_data": "sessions:next"})
     h_kb.append(nav)
     panels.append(("\n".join(h_lines).strip(), h_kb))
-
-    # Panel 2: Active Sessions and Active Subsessions
-    if active_all:
-        offset = len(hist_slice)
-        a_lines: List[str] = ["🟢 **Active Sessions and Active Subsessions**"]
-        if _SESSIONS_NEEDLE:
-            a_lines.append(f"_filter:_ `{_clip_tg(_SESSIONS_NEEDLE, 24)}`")
-        main_numbered = [(offset + i + 1, item) for i, item in enumerate(active_all) if item.get("section") == "main"]
-        sub_numbered = [(offset + i + 1, item) for i, item in enumerate(active_all) if item.get("section") == "sub"]
-        if main_numbered:
-            a_lines.extend(["", "🟢 **Active Sessions**", ""])
-            a_lines.extend(_render_items(main_numbered))
-        if sub_numbered:
-            a_lines.extend(["", "🧩 **Active Subsessions**", ""])
-            a_lines.extend(_render_items(sub_numbered))
-        a_kb = _num_rows(list(range(offset + 1, offset + len(active_all) + 1)))
-        panels.append(("\n".join(a_lines).strip(), a_kb))
     return panels
 
 
-def send_sessions_card(page: Optional[int] = None, needle: Optional[str] = None) -> str:
-    panels = format_sessions_panels(page=page, needle=needle)
+def send_sessions_card(page: Optional[int] = None, needle: Optional[str] = None, view: str = "auto") -> str:
+    panels = format_sessions_panels(page=page, needle=needle, view=view)
     try:
         from fleet.notify import finalize_ephemeral_messages, retire_sessions_panels
 
@@ -837,21 +947,26 @@ def send_sessions_card(page: Optional[int] = None, needle: Optional[str] = None)
         finalize_ephemeral_messages()
     except Exception:
         pass
+    from fleet.cards import format_ephemeral_card_with_bar
+    from fleet.notify import register_ephemeral_bar
+
+    panel_ttl_s = float(load_fleet_timeouts().session_panel_ttl_s)
     for text, keyboard in panels:
+        rendered = format_ephemeral_card_with_bar(text, panel_ttl_s, panel_ttl_s)
         mid = _tg_hook("_send_telegram", _send_telegram)(
             FLEET_SESSION_NAME,
             "-",
-            text,
-            extra={"mode": "system", "keyboard": keyboard},
+            rendered,
+            extra={"mode": "system", "category": "session_panel", "keyboard": keyboard},
         )
-        mid_i = mid if isinstance(mid, int) and not isinstance(mid, bool) else 0
-        if mid_i > 0:
-            try:
-                from fleet.notify import note_sessions_panel, SESSION_PANEL_TTL_S
-
-                note_sessions_panel(mid_i, SESSION_PANEL_TTL_S)
-            except Exception:
-                pass
+        if isinstance(mid, int) and not isinstance(mid, bool) and mid > 0:
+            register_ephemeral_bar(
+                mid,
+                base_text=text,
+                total_s=panel_ttl_s,
+                keyboard=keyboard,
+                kind="panel",
+            )
     return f"sessions: {len(_SESSIONS_PICKS)}"
 
 
@@ -873,6 +988,55 @@ def handle_sessions_query(arg: str) -> str:
     return send_sessions_card(page=0, needle=raw)
 
 
+_OPEN_TOPIC_BANNER_TTL_S = 8.0
+
+
+def _send_open_topic_banner(
+    session_name: str,
+    sha: str,
+    title: str,
+    *,
+    thread_id: int = 0,
+    ttl_s: float = _OPEN_TOPIC_BANNER_TTL_S,
+) -> Optional[int]:
+    """Post a #General banner with an ↗️ open URL button and an 8s countdown bar."""
+    tid = int(thread_id or 0)
+    if not tid:
+        rec = _sessions_topic_meta(session_name, sha)
+        tid = int(rec.get("thread_id") or 0)
+    url = _topic_deeplink(tid) if tid else ""
+    kb = [[{"text": f"↗️ open {_display_session(session_name)}", "url": url}]] if url else None
+    try:
+        from fleet.cards import format_ephemeral_card_with_bar
+    except Exception:
+        from fleet.transports.telegram.ephemeral import format_ephemeral_card_with_bar
+    rendered = format_ephemeral_card_with_bar(title, ttl_s, ttl_s)
+    extra: Dict[str, Any] = {"mode": "system", "ttl_s": ttl_s}
+    if kb:
+        extra["keyboard"] = kb
+    mid = _tg_hook("_send_telegram", _send_telegram)(
+        FLEET_SESSION_NAME,
+        sha or "-",
+        rendered,
+        extra=extra,
+    )
+    if isinstance(mid, int) and not isinstance(mid, bool) and mid > 0:
+        try:
+            from fleet.notify import register_ephemeral_bar
+
+            register_ephemeral_bar(
+                mid,
+                base_text=title,
+                total_s=ttl_s,
+                keyboard=kb,
+                kind="countdown",
+            )
+        except Exception:
+            pass
+        return mid
+    return None
+
+
 def handle_sessions_pick(index: int) -> str:
     """Closed/missing topic → reopen (+ resume if dead). Open topic → deep-link."""
     if index < 1 or index > len(_SESSIONS_PICKS):
@@ -883,15 +1047,11 @@ def handle_sessions_pick(index: int) -> str:
     sha = str(item.get("sha") or "-")
     tid = int(item.get("thread_id") or 0)
     if item.get("open") and tid:
-        url = _topic_deeplink(tid)
-        extra: Dict[str, Any] = {"mode": "system"}
-        if url:
-            extra["keyboard"] = [[{"text": f"↗️ open {_display_session(session)}", "url": url}]]
-        _tg_hook("_send_telegram", _send_telegram)(
-            FLEET_SESSION_NAME,
+        _send_open_topic_banner(
+            session,
             sha,
             f"↗️ `{_display_session(session)}` is already open.",
-            extra=extra,
+            thread_id=tid,
         )
         return "go-open"
 
@@ -922,18 +1082,15 @@ def handle_sessions_pick(index: int) -> str:
         update_forum_topic_status(session, icon="🔄", suffix="Reopened")
         # Silent reopen: open the topic tab and await the user's real follow-up.
         rec = _sessions_topic_meta(session, sha)
-        url = _topic_deeplink(int(rec.get("thread_id") or 0))
-        extra = {"mode": "system"}
-        if url:
-            extra["keyboard"] = [[{"text": f"↗️ open {_display_session(session)}", "url": url}]]
-        _tg_hook("_send_telegram", _send_telegram)(
-            FLEET_SESSION_NAME,
+        _send_open_topic_banner(
+            session,
             sha,
             f"▶️ Resumed `{_display_session(session)}`",
-            extra=extra,
+            thread_id=int(rec.get("thread_id") or 0),
         )
     except Exception:
         pass
+    bump_general_guide()
     return "go-reopen"
 
 
@@ -1025,20 +1182,836 @@ def _sessions_recent_entries(limit: int = 8) -> List[tuple]:
     return entries[:limit]
 
 
+
+from fleet.timeouts import DEFAULT_TIMEOUTS as _FLEET_TIMEOUTS, load_fleet_timeouts
+
+_PENDING_LAUNCH: Dict[str, Any] = {}
+_ACTIVE_README_MSG_ID: int = 0
+_PENDING_LAUNCH_TTL_S = _FLEET_TIMEOUTS.pending_launch_ttl_s
+_REMOVED_BATCHES: Dict[str, List[Dict[str, str]]] = {}
+_FLEET_OPTIONS_TTL_S = _FLEET_TIMEOUTS.fleet_options_ttl_s
+_EMPTY_SWEEP_TTL_S = _FLEET_TIMEOUTS.empty_sweep_ttl_s
+_README_CARD_TTL_S = _FLEET_TIMEOUTS.readme_card_ttl_s
+_SPAWN_ERROR_TTL_S = _FLEET_TIMEOUTS.spawn_error_ttl_s
+
+
+def _live_timer(name: str, local_override: float, default_val: float) -> float:
+    if local_override != default_val:
+        return float(local_override)
+    return float(getattr(load_fleet_timeouts(), name))
+
+
+def _store_removed_batch(entries: List[Dict[str, Any]]) -> str:
+    batch_id = str(int(time.time() * 1000))[-8:]
+    items: List[Dict[str, str]] = []
+    for item in entries[:_SESSIONS_PICK_CAP]:
+        sess = str(item.get("session") or "").strip()
+        if not sess:
+            continue
+        items.append(
+            {
+                "session": sess,
+                "sha": str(item.get("sha") or "-")[:8],
+                "query": _sessions_query_of(str(item.get("user") or "")),
+            }
+        )
+    if len(_REMOVED_BATCHES) > 20:
+        for old_k in list(_REMOVED_BATCHES.keys())[:-10]:
+            _REMOVED_BATCHES.pop(old_k, None)
+    _REMOVED_BATCHES[batch_id] = items
+    return batch_id
+
+
+def _format_removed_resume_picker(batch_id: str) -> Tuple[str, List[List[Dict[str, str]]]]:
+    items = _REMOVED_BATCHES.get(batch_id) or []
+    if not items:
+        return "No removed sessions available to resume.", [[{"text": "✖️ close", "callback_data": "fleetopt:close"}]]
+    lines: List[str] = ["▶️ **Resume Removed Session**", ""]
+    row: List[Dict[str, str]] = []
+    kb: List[List[Dict[str, str]]] = []
+    for n, item in enumerate(items, 1):
+        label = _clip_tg(_display_session(item["session"]), _SESSIONS_LABEL_W)
+        cap = _KEYCAP.get(n, str(n))
+        lines.append(f"{cap} **{label}**")
+        if item.get("query"):
+            lines.append(item["query"])
+        lines.append("")
+        row.append({"text": str(n), "callback_data": f"remgo:{batch_id}:{n}"[:64]})
+        if len(row) >= _SESSIONS_BTN_ROW:
+            kb.append(row)
+            row = []
+    if row:
+        kb.append(row)
+    kb.append([{"text": "✖️ close", "callback_data": "fleetopt:close"}])
+    lines.append("Tap a number to resume its topic.")
+    return "\n".join(lines).strip(), kb
+
+
+def _load_router_engines_cfg() -> Dict[str, Dict[str, str]]:
+    from core.config import ROUTER_CONFIG_PATH
+
+    try:
+        data = json.loads(ROUTER_CONFIG_PATH.read_text(encoding="utf-8"))
+        engines = data.get("engines")
+        if isinstance(engines, dict) and engines:
+            out: Dict[str, Dict[str, str]] = {}
+            for eng, tiers in engines.items():
+                if isinstance(tiers, dict):
+                    out[str(eng)] = {str(k): str(v) for k, v in tiers.items()}
+            if out:
+                return out
+    except Exception:
+        pass
+    return {
+        "goose": {"cheap": "cheap", "balanced": "balanced", "smart": "smart"},
+        "cursor": {"cheap": "auto", "balanced": "balanced", "smart": "smart"},
+    }
+
+
+def _guide_msg_id_path() -> Path:
+    from fleet.state import session_meta_dir
+
+    return session_meta_dir() / "arouter-fleet.guide_msg_id"
+
+
+def _load_guide_msg_id() -> int:
+    try:
+        return int(_guide_msg_id_path().read_text(encoding="utf-8").strip())
+    except Exception:
+        return 0
+
+
+def _save_guide_msg_id(mid: int) -> None:
+    try:
+        p = _guide_msg_id_path()
+        p.parent.mkdir(parents=True, exist_ok=True)
+        p.write_text(f"{int(mid)}\n", encoding="utf-8")
+    except Exception:
+        pass
+
+
+def post_general_readme_card(*, pin: bool = False) -> int:
+    """Delete previous #General Guide (if any) and post a fresh one at the bottom."""
+    from fleet.cards import format_general_readme_card
+    from fleet.transports.telegram.keyboards import build_general_readme_keyboard
+
+    old_mid = _load_guide_msg_id()
+    if old_mid > 0:
+        try:
+            from fleet.notify import delete_telegram_message
+
+            delete_telegram_message(old_mid)
+        except Exception:
+            pass
+    text = format_general_readme_card()
+    kb = build_general_readme_keyboard()
+    mid = _tg_hook("_send_telegram", _send_telegram)(
+        FLEET_SESSION_NAME,
+        "-",
+        text,
+        extra={"mode": "system", "category": "lifecycle_controls", "keyboard": kb},
+    )
+    mid_i = mid if isinstance(mid, int) and not isinstance(mid, bool) else 0
+    if mid_i > 0:
+        _save_guide_msg_id(mid_i)
+    if pin and mid_i > 0:
+        try:
+            from fleet.notify import pin_telegram_message
+
+            _tg_hook("pin_telegram_message", pin_telegram_message)(mid_i)
+        except Exception:
+            pass
+    return mid_i
+
+
+def bump_general_guide() -> int:
+    """Ensure #General Guide is always the last card posted after General bursts."""
+    return post_general_readme_card(pin=False)
+
+
+def _load_router_modes_cfg() -> Dict[str, Dict[str, str]]:
+    try:
+        from router.config import load_modes_config
+
+        return load_modes_config()
+    except Exception:
+        return {
+            "zero": {"label": "🆓 zero mode", "tier": "cheap", "engine": "goose", "model": "nvidia:mistralai/mistral-large-4-1t-a52b", "description": "Free NVIDIA Mistral on Goose"},
+            "pennies": {"label": "🪙 pennies mode", "tier": "cheap", "engine": "cursor", "model": "auto", "description": "Cursor auto low-cost routing"},
+            "drink": {"label": "🥤 drink mode", "tier": "balanced", "engine": "cursor", "model": "cursor-grok-4.6-medium", "description": "Cursor Grok 4.6 balanced coding"},
+            "lunch": {"label": "🌮 lunch mode", "tier": "smart", "engine": "goose", "model": "gemini-3.8-flash", "description": "Goose Gemini Neon smart reasoning"},
+            "expert": {"label": "🎓 expert mode", "tier": "manual", "engine": "", "model": "", "description": "Manual engine & tier selection"},
+        }
+
+
+def _build_mode_picker() -> Tuple[str, List[List[Dict[str, str]]]]:
+    modes = _load_router_modes_cfg()
+    text = (
+        "⚡ **Starting New Session**\n"
+        "──────\n"
+        "Choose a mode that reflects the budget you are allowing to this agent:"
+    )
+    order = ("expert", "lunch", "drink", "pennies", "zero")
+    kb: List[List[Dict[str, str]]] = []
+    for key in order:
+        if key in modes:
+            lbl = str(modes[key].get("label") or key)
+            kb.append([{"text": lbl, "callback_data": f"new:mode:{key}"[:64]}])
+    kb.append([{"text": "✖️ cancel", "callback_data": "new:cancel"}])
+    return text, kb
+
+
+def _build_modes_readme_card() -> Tuple[str, List[List[Dict[str, str]]]]:
+    modes = _load_router_modes_cfg()
+    lines = [
+        "🎨 **Modes**",
+        "Modes pair a budget level with a concrete engine and model.",
+        "──────",
+    ]
+    for key in ("zero", "pennies", "drink", "lunch", "expert"):
+        m = modes.get(key)
+        if not m:
+            continue
+        lbl = str(m.get("label") or key)
+        eng = str(m.get("engine") or "").strip()
+        mod = str(m.get("model") or "").strip()
+        desc = str(m.get("description") or "").strip()
+        detail = f"`{eng}/{mod}`" if (eng and mod) else "manual engine & tier"
+        lines.append(f"• {lbl}: {detail}" + (f" — {desc}" if desc else ""))
+    kb = [
+        [
+            {"text": "◀️ back", "callback_data": "new:back"},
+            {"text": "✖️ cancel", "callback_data": "new:cancel"},
+        ]
+    ]
+    return "\n".join(lines), kb
+
+
+def _build_engine_picker() -> Tuple[str, List[List[Dict[str, str]]]]:
+    engines = list(_load_router_engines_cfg().keys())
+    text = "⚡ **Starting New Session**\nStep 2/4 — Choose an **engine**:"
+    row = [{"text": eng, "callback_data": f"new:eng:{eng}"[:64]} for eng in engines]
+    kb = [
+        row,
+        [
+            {"text": "◀️ back", "callback_data": "new:back"},
+            {"text": "✖️ cancel", "callback_data": "new:cancel"},
+        ],
+    ]
+    return text, kb
+
+
+def _build_tier_picker(engine: str) -> Tuple[str, List[List[Dict[str, str]]]]:
+    engines = _load_router_engines_cfg()
+    tiers_map = engines.get(engine) or {"cheap": "", "balanced": "", "smart": ""}
+    tier_order = [t for t in ("cheap", "balanced", "smart") if t in tiers_map] or list(tiers_map.keys())
+    lines = ["⚡ **Starting New Session**", f"Engine: `{engine}`", "Step 3/4 — Choose a **tier**:"]
+    for t in tier_order:
+        model = str(tiers_map.get(t) or "").strip()
+        if model:
+            lines.append(f"• `{t}` → `{model}`")
+    row = [{"text": t, "callback_data": f"new:tier:{engine}:{t}"[:64]} for t in tier_order]
+    kb = [
+        row,
+        [
+            {"text": "◀️ back", "callback_data": "new:mode:expert"},
+            {"text": "✖️ cancel", "callback_data": "new:cancel"},
+        ],
+    ]
+    return "\n".join(lines), kb
+
+
+def _build_label_wait_card(step_x: int, step_y: int, back_cb: str) -> Tuple[str, List[List[Dict[str, str]]]]:
+    text = (
+        "⚡ **Starting New Session**\n"
+        "──────\n"
+        f"Step {step_x}/{step_y} • Give session a label (send message)"
+    )
+    kb = [
+        [{"text": "⏭️ skip", "callback_data": "new:skip"}],
+        [
+            {"text": "◀️ back", "callback_data": back_cb[:64]},
+            {"text": "✖️ cancel", "callback_data": "new:cancel"},
+        ],
+    ]
+    return text, kb
+
+
+def _resolve_engine_tier_cmd(
+    engine: str,
+    tier: str,
+    name: str,
+    prompt: str = "",
+    *,
+    model: str = "",
+) -> List[str]:
+    arouter = shutil.which("arouter") or "/root/atools/bin/arouter"
+    cmd = [arouter, "--detach", "--label", name]
+    if engine:
+        cmd.extend(["--engine", engine])
+    if model:
+        cmd.extend(["--model", model])
+    elif tier:
+        cmd.append(tier)
+    if prompt:
+        cmd.append(prompt)
+    return cmd
+
+
+def _sanitize_session_label(raw: str) -> str:
+    cleaned = re.sub(r"[^A-Za-z0-9._-]+", "-", (raw or "").strip()).strip("-.")
+    return cleaned[:48]
+
+
+def has_pending_general_launch(now: Optional[float] = None) -> bool:
+    if not _PENDING_LAUNCH:
+        return False
+    ts = time.time() if now is None else float(now)
+    created = float(_PENDING_LAUNCH.get("ts") or 0.0)
+    if created <= 0 or (ts - created) > _live_timer('pending_launch_ttl_s', _PENDING_LAUNCH_TTL_S, _FLEET_TIMEOUTS.pending_launch_ttl_s):
+        _PENDING_LAUNCH.clear()
+        return False
+    return bool(_PENDING_LAUNCH.get("engine") and (_PENDING_LAUNCH.get("tier") or _PENDING_LAUNCH.get("model")))
+
+
+def _spawn_pending_general_session(label_override: str = "", message_id: Optional[int] = None) -> str:
+    engine = str(_PENDING_LAUNCH.get("engine") or "").strip()
+    tier = str(_PENDING_LAUNCH.get("tier") or "cheap").strip()
+    model = str(_PENDING_LAUNCH.get("model") or "").strip()
+    mode = str(_PENDING_LAUNCH.get("mode") or tier).strip()
+    picker_mid = _PENDING_LAUNCH.get("msg_id")
+    _PENDING_LAUNCH.clear()
+
+    clean_lbl = _sanitize_session_label(label_override)
+    name = clean_lbl or f"tg-{mode}-{int(time.time())}"
+    argv = _resolve_engine_tier_cmd(engine, tier, name, "", model=model)
+    try:
+        res = subprocess.run(argv, capture_output=True, text=True, check=False, timeout=load_fleet_timeouts().spawn_cmd_timeout_s)
+        if res.returncode == 0:
+            _WATCH_STATE.setdefault(name, {})
+            stdout_txt = str(getattr(res, "stdout", "") or "")
+            m_cid = re.search(r"canonical ID:\s*([A-Za-z0-9_-]+)", stdout_txt)
+            spawn_sha = m_cid.group(1)[:8] if m_cid else "-"
+
+            try:
+                rec = _sessions_topic_meta(name, spawn_sha)
+                tid = int(rec.get("thread_id") or 0)
+                if tid and _topic_deeplink(tid):
+                    _send_open_topic_banner(
+                        name,
+                        spawn_sha,
+                        f"⚡ Started `{_display_session(name)}`",
+                        thread_id=tid,
+                    )
+            except Exception:
+                pass
+            return f"spawned {engine}/{tier}:{name}"
+        err = (res.stderr or res.stdout or "").strip().splitlines()
+        hint = err[-1] if err else f"exit {res.returncode}"
+        _tg_hook("_send_telegram", _send_telegram)(
+            FLEET_SESSION_NAME,
+            "-",
+            f"⚠️ Failed to spawn `{name}` ({engine}/{tier}): {hint}",
+            extra={"mode": "system", "ttl_s": _live_timer("spawn_error_ttl_s", _SPAWN_ERROR_TTL_S, _FLEET_TIMEOUTS.spawn_error_ttl_s)},
+        )
+        return f"spawn failed {engine}/{tier}:{name}: {hint}"
+    except Exception as exc:
+        return f"spawn failed {engine}/{tier}:{name}: {exc}"
+    finally:
+        if isinstance(picker_mid, int) and picker_mid > 0:
+            try:
+                from fleet.notify import delete_telegram_message
+
+                delete_telegram_message(picker_mid)
+            except Exception:
+                pass
+        _delete_slash_command_msg(message_id)
+
+
+def handle_pending_general_prompt(text: str, message_id: Optional[int] = None) -> str:
+    """Consume a plain-text #General label message for the active interactive session picker."""
+    if not has_pending_general_launch():
+        return "unhandled"
+    label_raw = (text or "").strip()
+    if not label_raw:
+        return "unhandled"
+    return _spawn_pending_general_session(label_override=label_raw, message_id=message_id)
+
+
 def handle_callback(data: str, message_id: Optional[int] = None, thread_id: Optional[int] = None) -> str:
     raw = (data or "").strip()
     if not raw:
         return "unknown"
+
+    if raw == "new:start":
+        _PENDING_LAUNCH.clear()
+        text, kb = _build_mode_picker()
+        _tg_hook("_send_telegram", _send_telegram)(
+            FLEET_SESSION_NAME,
+            "-",
+            text,
+            extra={"mode": "system", "category": "lifecycle_controls", "keyboard": kb},
+        )
+        return "new:start"
+
+    if raw == "new:back":
+        _PENDING_LAUNCH.clear()
+        text, kb = _build_mode_picker()
+        if message_id:
+            from fleet.notify import edit_telegram_message
+
+            _tg_hook("edit_telegram_message", edit_telegram_message)(int(message_id), text, keyboard=kb)
+        else:
+            _tg_hook("_send_telegram", _send_telegram)(
+                FLEET_SESSION_NAME,
+                "-",
+                text,
+                extra={"mode": "system", "category": "lifecycle_controls", "keyboard": kb},
+            )
+        return "new:back"
+
+    if raw == "new:modes_readme":
+        _PENDING_LAUNCH.clear()
+        text, kb = _build_modes_readme_card()
+        if message_id:
+            from fleet.notify import edit_telegram_message
+
+            _tg_hook("edit_telegram_message", edit_telegram_message)(int(message_id), text, keyboard=kb)
+        else:
+            _tg_hook("_send_telegram", _send_telegram)(
+                FLEET_SESSION_NAME,
+                "-",
+                text,
+                extra={"mode": "system", "category": "lifecycle_controls", "keyboard": kb},
+            )
+        return "new:modes_readme"
+
+    if raw.startswith("new:mode:"):
+        mode_key = raw.split(":", 2)[2].strip().lower()
+        if mode_key == "expert":
+            _PENDING_LAUNCH.clear()
+            text, kb = _build_engine_picker()
+            if message_id:
+                from fleet.notify import edit_telegram_message
+
+                _tg_hook("edit_telegram_message", edit_telegram_message)(int(message_id), text, keyboard=kb)
+            else:
+                _tg_hook("_send_telegram", _send_telegram)(
+                    FLEET_SESSION_NAME,
+                    "-",
+                    text,
+                    extra={"mode": "system", "category": "lifecycle_controls", "keyboard": kb},
+                )
+            return "new:mode:expert"
+        modes = _load_router_modes_cfg()
+        mcfg = modes.get(mode_key)
+        if mcfg:
+            _PENDING_LAUNCH.clear()
+            _PENDING_LAUNCH.update(
+                {
+                    "mode": mode_key,
+                    "engine": str(mcfg.get("engine") or "").strip(),
+                    "tier": str(mcfg.get("tier") or "cheap").strip(),
+                    "model": str(mcfg.get("model") or "").strip(),
+                    "ts": time.time(),
+                    "msg_id": message_id,
+                }
+            )
+            text, kb = _build_label_wait_card(2, 2, "new:back")
+            if message_id:
+                from fleet.notify import edit_telegram_message
+
+                _tg_hook("edit_telegram_message", edit_telegram_message)(int(message_id), text, keyboard=kb)
+            else:
+                mid = _tg_hook("_send_telegram", _send_telegram)(
+                    FLEET_SESSION_NAME,
+                    "-",
+                    text,
+                    extra={"mode": "system", "category": "lifecycle_controls", "keyboard": kb},
+                )
+                if isinstance(mid, int) and not isinstance(mid, bool):
+                    _PENDING_LAUNCH["msg_id"] = mid
+            return f"new:mode:{mode_key}"
+        return f"new:mode:{mode_key}"
+
+    if raw.startswith("new:eng:"):
+        engine = raw[8:].strip()
+        if engine:
+            _PENDING_LAUNCH.clear()
+            text, kb = _build_tier_picker(engine)
+            if message_id:
+                from fleet.notify import edit_telegram_message
+
+                _tg_hook("edit_telegram_message", edit_telegram_message)(int(message_id), text, keyboard=kb)
+            else:
+                _tg_hook("_send_telegram", _send_telegram)(
+                    FLEET_SESSION_NAME,
+                    "-",
+                    text,
+                    extra={"mode": "system", "category": "lifecycle_controls", "keyboard": kb},
+                )
+        return f"new:eng:{engine}"
+
+    if raw.startswith("new:tier:"):
+        parts = raw.split(":", 3)
+        if len(parts) == 4:
+            _, _, engine, tier = parts
+            _PENDING_LAUNCH.clear()
+            _PENDING_LAUNCH.update(
+                {
+                    "mode": "expert",
+                    "engine": engine.strip(),
+                    "tier": tier.strip(),
+                    "model": "",
+                    "ts": time.time(),
+                    "msg_id": message_id,
+                }
+            )
+            text, kb = _build_label_wait_card(4, 4, f"new:eng:{engine.strip()}")
+            if message_id:
+                from fleet.notify import edit_telegram_message
+
+                _tg_hook("edit_telegram_message", edit_telegram_message)(int(message_id), text, keyboard=kb)
+            else:
+                mid = _tg_hook("_send_telegram", _send_telegram)(
+                    FLEET_SESSION_NAME,
+                    "-",
+                    text,
+                    extra={"mode": "system", "category": "lifecycle_controls", "keyboard": kb},
+                )
+                if isinstance(mid, int) and not isinstance(mid, bool):
+                    _PENDING_LAUNCH["msg_id"] = mid
+            return f"new:tier:{engine}:{tier}"
+
+    if raw == "new:skip":
+        if not has_pending_general_launch():
+            return "new:skip:expired"
+        return _spawn_pending_general_session(label_override="", message_id=None)
+
+    if raw == "new:cancel":
+        _PENDING_LAUNCH.clear()
+        if message_id:
+            try:
+                from fleet.notify import delete_telegram_message
+
+                delete_telegram_message(int(message_id))
+            except Exception:
+                pass
+        return "new:cancel"
+
+    if raw.startswith("remopts:"):
+        batch_id = raw[8:].strip()
+        text, kb = _format_removed_resume_picker(batch_id)
+        _tg_hook("_send_telegram", _send_telegram)(
+            FLEET_SESSION_NAME,
+            "-",
+            text,
+            extra={
+                "mode": "system",
+                "category": "lifecycle_controls",
+                "ttl_s": _live_timer("fleet_options_ttl_s", _FLEET_OPTIONS_TTL_S, _FLEET_TIMEOUTS.fleet_options_ttl_s),
+                "keyboard": kb,
+            },
+        )
+        return f"remopts:{batch_id}"
+
+    if raw.startswith("remgo:"):
+        parts = raw.split(":", 2)
+        if len(parts) == 3:
+            _, batch_id, idx_s = parts
+            try:
+                idx = int(idx_s)
+            except ValueError:
+                idx = 0
+            items = _REMOVED_BATCHES.get(batch_id) or []
+            if 1 <= idx <= len(items):
+                picked = items[idx - 1]
+                if message_id:
+                    try:
+                        from fleet.notify import delete_telegram_message
+
+                        delete_telegram_message(int(message_id))
+                    except Exception:
+                        pass
+                return handle_callback(f"reopen:{picked['session']}:{picked.get('sha') or '-'}")
+        return "remgo:missing"
+
+    if raw in ("readme:guide", "readme:wiki"):
+        from fleet.transports.telegram.keyboards import build_general_readme_submenu_keyboard
+
+        sub_kb = build_general_readme_submenu_keyboard()
+        if message_id:
+            from fleet.notify import edit_telegram_reply_markup
+
+            _tg_hook("edit_telegram_reply_markup", edit_telegram_reply_markup)(
+                int(message_id), keyboard=sub_kb
+            )
+        return raw
+
+    if raw == "readme:back":
+        from fleet.transports.telegram.keyboards import build_general_readme_keyboard
+
+        if message_id:
+            from fleet.notify import edit_telegram_reply_markup
+
+            _tg_hook("edit_telegram_reply_markup", edit_telegram_reply_markup)(
+                int(message_id), keyboard=build_general_readme_keyboard()
+            )
+        return "readme:back"
+
+    if raw.startswith("readme:card:"):
+        topic = raw.split(":", 2)[2].strip().lower()
+        from fleet.cards import (
+            format_general_engines_card,
+            format_general_expert_card,
+            format_general_modes_card,
+            format_general_sessions_guide_card,
+            format_general_tiers_card,
+            format_general_wiki_card,
+        )
+        from fleet.transports.telegram.keyboards import build_readme_card_keyboard
+
+        card_map = {
+            "topics": format_general_wiki_card,
+            "modes": format_general_modes_card,
+            "expert": format_general_expert_card,
+            "engines": format_general_engines_card,
+            "tiers": format_general_tiers_card,
+            "sessions": format_general_sessions_guide_card,
+        }
+        fn = card_map.get(topic)
+        if fn is not None:
+            from fleet.cards import format_ephemeral_card_with_bar
+            from fleet.notify import register_ephemeral_bar
+
+            base_body = fn()
+            kb = build_readme_card_keyboard(topic)
+            ttl_s = _live_timer("readme_card_ttl_s", _README_CARD_TTL_S, _FLEET_TIMEOUTS.readme_card_ttl_s)
+            rendered = format_ephemeral_card_with_bar(base_body, ttl_s, ttl_s)
+            guide_mid = _load_guide_msg_id()
+            # If clicked from an already-open transient readme card, edit it in-place;
+            # if clicked from the Guide, post a new transient card without bumping the Guide.
+            global _ACTIVE_README_MSG_ID
+            if message_id and guide_mid > 0 and int(message_id) != guide_mid:
+                from fleet.notify import edit_telegram_message
+
+                _tg_hook("edit_telegram_message", edit_telegram_message)(
+                    int(message_id), rendered, keyboard=kb
+                )
+                _ACTIVE_README_MSG_ID = int(message_id)
+                register_ephemeral_bar(
+                    int(message_id),
+                    base_text=base_body,
+                    total_s=ttl_s,
+                    keyboard=kb,
+                    kind="countdown",
+                )
+            else:
+                if _ACTIVE_README_MSG_ID > 0:
+                    try:
+                        from fleet.notify import delete_telegram_message
+
+                        _tg_hook("delete_telegram_message", delete_telegram_message)(
+                            int(_ACTIVE_README_MSG_ID)
+                        )
+                    except Exception:
+                        pass
+                    _ACTIVE_README_MSG_ID = 0
+                mid = _tg_hook("_send_telegram", _send_telegram)(
+                    FLEET_SESSION_NAME,
+                    "-",
+                    rendered,
+                    extra={
+                        "mode": "system",
+                        "category": "lifecycle_controls",
+                        "ttl_s": ttl_s,
+                        "keyboard": kb,
+                    },
+                )
+                if isinstance(mid, int) and not isinstance(mid, bool) and mid > 0:
+                    _ACTIVE_README_MSG_ID = int(mid)
+                    register_ephemeral_bar(
+                        mid,
+                        base_text=base_body,
+                        total_s=ttl_s,
+                        keyboard=kb,
+                        kind="countdown",
+                    )
+                if message_id and guide_mid > 0 and int(message_id) == guide_mid:
+                    try:
+                        from fleet.notify import edit_telegram_reply_markup
+                        from fleet.transports.telegram.keyboards import build_general_readme_keyboard
+
+                        _tg_hook("edit_telegram_reply_markup", edit_telegram_reply_markup)(
+                            int(guide_mid), keyboard=build_general_readme_keyboard()
+                        )
+                    except Exception:
+                        pass
+        return raw
+
+    if raw == "readme:options":
+        from fleet.cards import format_ephemeral_card_with_bar, format_general_options_card
+        from fleet.notify import register_ephemeral_bar
+        from fleet.transports.telegram.keyboards import build_general_options_keyboard
+
+        base_body = format_general_options_card()
+        kb = build_general_options_keyboard()
+        ttl_s = _live_timer("fleet_options_ttl_s", _FLEET_OPTIONS_TTL_S, _FLEET_TIMEOUTS.fleet_options_ttl_s)
+        rendered = format_ephemeral_card_with_bar(base_body, ttl_s, ttl_s)
+        mid = _tg_hook("_send_telegram", _send_telegram)(
+            FLEET_SESSION_NAME,
+            "-",
+            rendered,
+            extra={
+                "mode": "system",
+                "category": "lifecycle_controls",
+                "ttl_s": ttl_s,
+                "keyboard": kb,
+            },
+        )
+        if isinstance(mid, int) and not isinstance(mid, bool) and mid > 0:
+            register_ephemeral_bar(
+                mid,
+                base_text=base_body,
+                total_s=ttl_s,
+                keyboard=kb,
+                kind="countdown",
+            )
+        return "readme:options"
+
+    if raw.startswith("fleetopt:"):
+        action = raw[9:].strip()
+        if action == "close":
+            if message_id:
+                try:
+                    from fleet.notify import delete_telegram_message
+
+                    delete_telegram_message(int(message_id))
+                except Exception:
+                    pass
+            return "fleetopt:close"
+        if action == "clear_confirm":
+            kb = [
+                [
+                    {"text": "⚠️ confirm clear General", "callback_data": "fleetopt:clear"},
+                    {"text": "✖️ cancel", "callback_data": "fleetopt:close"},
+                ]
+            ]
+            if message_id:
+                from fleet.cards import format_ephemeral_card_with_bar
+                from fleet.notify import edit_telegram_message, register_ephemeral_bar
+
+                ttl_s = _live_timer("fleet_options_ttl_s", _FLEET_OPTIONS_TTL_S, _FLEET_TIMEOUTS.fleet_options_ttl_s)
+                c_body = "⚠️ **Clear #General?**\nThis clears tracked messages in `#General` and reposts the Guide."
+                _tg_hook("edit_telegram_message", edit_telegram_message)(
+                    int(message_id),
+                    format_ephemeral_card_with_bar(c_body, ttl_s, ttl_s),
+                    keyboard=kb,
+                )
+                register_ephemeral_bar(
+                    int(message_id),
+                    base_text=c_body,
+                    total_s=ttl_s,
+                    keyboard=kb,
+                    kind="countdown",
+                )
+            return "fleetopt:clear_confirm"
+        if action == "remove_inactive_confirm":
+            kb = [
+                [
+                    {"text": "⚠️ confirm remove inactive", "callback_data": "fleetopt:remove_inactive"},
+                    {"text": "✖️ cancel", "callback_data": "fleetopt:close"},
+                ]
+            ]
+            if message_id:
+                from fleet.cards import format_ephemeral_card_with_bar
+                from fleet.notify import edit_telegram_message, register_ephemeral_bar
+
+                ttl_s = _live_timer("fleet_options_ttl_s", _FLEET_OPTIONS_TTL_S, _FLEET_TIMEOUTS.fleet_options_ttl_s)
+                c_body = "⚠️ **Remove inactive topics?**\nThis removes all exited, unstarred forum topics."
+                _tg_hook("edit_telegram_message", edit_telegram_message)(
+                    int(message_id),
+                    format_ephemeral_card_with_bar(c_body, ttl_s, ttl_s),
+                    keyboard=kb,
+                )
+                register_ephemeral_bar(
+                    int(message_id),
+                    base_text=c_body,
+                    total_s=ttl_s,
+                    keyboard=kb,
+                    kind="countdown",
+                )
+            return "fleetopt:remove_inactive_confirm"
+        if action == "remove_inactive":
+            if message_id:
+                try:
+                    from fleet.notify import delete_telegram_message
+
+                    delete_telegram_message(int(message_id))
+                except Exception:
+                    pass
+            return handle_slash("remove_inactive_topics", "")
+        if action == "gc":
+            if message_id:
+                try:
+                    from fleet.notify import delete_telegram_message
+
+                    delete_telegram_message(int(message_id))
+                except Exception:
+                    pass
+            return handle_slash("gc", "")
+        if action == "clear":
+            return handle_slash("clear", "", message_id=message_id, thread_id=1)
+        if action == "remove_all_confirm":
+            kb = [
+                [
+                    {"text": "⚠️ confirm remove all", "callback_data": "fleetopt:remove_all"},
+                    {"text": "✖️ cancel", "callback_data": "fleetopt:close"},
+                ]
+            ]
+            if message_id:
+                from fleet.cards import format_ephemeral_card_with_bar
+                from fleet.notify import edit_telegram_message, register_ephemeral_bar
+
+                ttl_s = _live_timer("fleet_options_ttl_s", _FLEET_OPTIONS_TTL_S, _FLEET_TIMEOUTS.fleet_options_ttl_s)
+                c_body = "⚠️ **Remove all forum topics?**\nThis removes every session topic."
+                _tg_hook("edit_telegram_message", edit_telegram_message)(
+                    int(message_id),
+                    format_ephemeral_card_with_bar(c_body, ttl_s, ttl_s),
+                    keyboard=kb,
+                )
+                register_ephemeral_bar(
+                    int(message_id),
+                    base_text=c_body,
+                    total_s=ttl_s,
+                    keyboard=kb,
+                    kind="countdown",
+                )
+            return "fleetopt:remove_all_confirm"
+        if action == "remove_all":
+            if message_id:
+                try:
+                    from fleet.notify import delete_telegram_message
+
+                    delete_telegram_message(int(message_id))
+                except Exception:
+                    pass
+            return handle_slash("remove_all_topics", "")
+
+    if raw == "sessions:open":
+        send_sessions_card(page=0, needle="")
+        return "sessions"
 
     if raw == "sessions:all" or raw.startswith("sessions:") or raw.startswith("go:"):
         try:
             from fleet.notify import (
                 delete_telegram_message,
                 finalize_ephemeral_messages,
+                is_sessions_panel_message,
                 retire_sessions_panels,
             )
 
-            if message_id:
+            if message_id and is_sessions_panel_message(int(message_id)):
                 delete_telegram_message(int(message_id))
             retire_sessions_panels(0.0)
             finalize_ephemeral_messages()
@@ -1046,13 +2019,16 @@ def handle_callback(data: str, message_id: Optional[int] = None, thread_id: Opti
             pass
 
     if raw == "sessions:all" or raw.startswith("sessions:"):
+        if raw == "sessions:inactive":
+            send_sessions_card(page=0, needle="", view="inactive")
+            return "sessions"
         if raw in ("sessions:next", "sessions:page:next"):
-            send_sessions_card(page=_SESSIONS_PAGE + 1)
+            send_sessions_card(page=_SESSIONS_PAGE + 1, view="inactive")
             return "sessions"
         if raw in ("sessions:prev", "sessions:page:prev"):
-            send_sessions_card(page=max(0, _SESSIONS_PAGE - 1))
+            send_sessions_card(page=max(0, _SESSIONS_PAGE - 1), view="inactive")
             return "sessions"
-        send_sessions_card(page=0, needle="")
+        send_sessions_card(page=0, needle="", view="auto")
         return "sessions"
 
     if raw.startswith("go:"):
@@ -1134,6 +2110,7 @@ def handle_callback(data: str, message_id: Optional[int] = None, thread_id: Opti
                     f"▶️ Resumed `{_display_session(session)}`",
                     extra=gen_extra,
                 )
+                bump_general_guide()
                 # Silent resume: await user's real follow-up.
             except Exception:
                 pass
@@ -1301,10 +2278,11 @@ def handle_callback(data: str, message_id: Optional[int] = None, thread_id: Opti
         sha = (parts[1] if len(parts) > 1 else "-") or "-"
         if session:
             try:
-                from fleet.notify import edit_telegram_reply_markup
+                from fleet.notify import edit_telegram_reply_markup, get_topic_record
                 from fleet.transports.telegram.keyboards import build_options_keyboard
 
-                kb = build_options_keyboard(session, sha)
+                is_starred = bool((get_topic_record(session) or {}).get("keep"))
+                kb = build_options_keyboard(session, sha, starred=is_starred)
                 if message_id:
                     _tg_hook("edit_telegram_reply_markup", edit_telegram_reply_markup)(
                         int(message_id), keyboard=kb
@@ -1345,12 +2323,16 @@ def handle_callback(data: str, message_id: Optional[int] = None, thread_id: Opti
                 from fleet.notify import set_topic_keep, get_topic_record
                 set_topic_keep(session)
                 rec_keep = bool((get_topic_record(session) or {}).get("keep"))
-                flag = "⭐️ starred" if rec_keep else "unstarred"
+                shown = _display_session(session)
+                if rec_keep:
+                    msg_text = f"⭐ `{shown}` won't be removed"
+                else:
+                    msg_text = f"☆ `{shown}` is subject to timed removal"
                 _tg_hook("_send_telegram", _send_telegram)(
                     session,
                     "-",
-                    f"{flag}: `{session}`",
-                    extra={"mode": "turn", "footer": f"⭐️ {flag}"},
+                    msg_text,
+                    extra={"mode": "status", "category": "lifecycle_controls"},
                 )
             except Exception:
                 pass
@@ -1387,14 +2369,47 @@ def handle_callback(data: str, message_id: Optional[int] = None, thread_id: Opti
     return "unknown"
 
 
+def _normalize_telegram_cli_text(raw: str) -> str:
+    """Normalize mobile/desktop smart quotes and smart-dash flags without mangling prose."""
+    text = (raw or "").strip()
+    if not text:
+        return ""
+    text = text.translate(
+        str.maketrans(
+            {
+                "\u201c": '"',
+                "\u201d": '"',
+                "\u201e": '"',
+                "\u201f": '"',
+                "\u2018": "'",
+                "\u2019": "'",
+                "\u201a": "'",
+                "\u201b": "'",
+            }
+        )
+    )
+    # Convert leading em-dash / en-dash / minus directly attached to a flag name (e.g. —label -> --label)
+    text = re.sub(r"(^|\s)[\u2014\u2013\u2212](?=[A-Za-z][A-Za-z0-9_-]*)", r"\1--", text)
+    return text
+
+
+def _tokenize_telegram_launch_args(raw: str) -> List[str]:
+    norm = _normalize_telegram_cli_text(raw)
+    if not norm:
+        return []
+    try:
+        tokens = shlex.split(norm)
+    except ValueError:
+        tokens = norm.split()
+    return [t for t in tokens if t]
+
+
 def _resolve_tier_cmd(tier: str, name: str, prompt: str) -> List[str]:
-    wrapper = {"cheap": "acheap", "balanced": "abalanced", "smart": "asmart"}.get(tier, "")
-    if wrapper:
-        path = shutil.which(wrapper) or f"/root/atools/bin/{wrapper}"
-        if os.path.exists(path):
-            return [path, "--detach", "--name", name, prompt]
     arouter = shutil.which("arouter") or "/root/atools/bin/arouter"
-    return [arouter, "--detach", "--name", name, tier, prompt]
+    tokens = _tokenize_telegram_launch_args(prompt)
+    if not tokens:
+        return [arouter, "--detach", "--name", name, tier]
+    return [arouter, "--detach", "--name", name, tier, *tokens]
 
 
 def _delete_slash_command_msg(message_id: Optional[int]) -> None:
@@ -1456,7 +2471,14 @@ def handle_slash(
                 delete_telegram_message(int(message_id))
             except Exception:
                 pass
+        if target_sess == FLEET_SESSION_NAME:
+            post_general_readme_card(pin=False)
         return f"clear: {deleted}"
+
+    if cmd in ("readme", "help"):
+        _delete_slash_command_msg(message_id)
+        post_general_readme_card(pin=False)
+        return "readme"
 
     if cmd in ("remove_all_topics", "remove-all-topics", "nuke_topics", "cleartopics"):
         from fleet.notify import delete_all_forum_topics, delete_telegram_message
@@ -1475,7 +2497,7 @@ def handle_slash(
         return f"remove_all_topics: {len(removed_tids)}"
 
     if cmd in ("remove_inactive_topics", "remove-inactive-topics"):
-        from fleet.cards import format_removed_inactive_summary_card
+        from fleet.cards import format_removed_inactive_summary_chunks
         from fleet.notify import (
             delete_forum_topic,
             load_topics_registry,
@@ -1500,7 +2522,7 @@ def handle_slash(
             sess = str(rec.get("session") or name)
             if not sess or sess == FLEET_SESSION_NAME or sess in running_names:
                 continue
-            if str(rec.get("state") or "") == "purged":
+            if str(rec.get("state") or "") == "purged" or rec.get("keep"):
                 continue
             try:
                 if delete_forum_topic(sess):
@@ -1509,31 +2531,55 @@ def handle_slash(
                     except Exception:
                         user_ex, ready_ex = "", ""
                     removed_entries.append(
-                        {"session": sess, "user": user_ex, "ready": ready_ex}
+                        {
+                            "session": sess,
+                            "sha": str(rec.get("sha") or "-")[:8],
+                            "user": user_ex,
+                            "ready": ready_ex,
+                        }
                     )
             except Exception:
                 pass
-        summary_text = format_removed_inactive_summary_card(
+        if not removed_entries:
+            _tg_hook("_send_telegram", _send_telegram)(
+                FLEET_SESSION_NAME,
+                "-",
+                "No inactive topics to remove.",
+                extra={
+                    "mode": "system",
+                    "category": "lifecycle_controls",
+                    "ttl_s": _live_timer("empty_sweep_ttl_s", _EMPTY_SWEEP_TTL_S, _FLEET_TIMEOUTS.empty_sweep_ttl_s),
+                },
+            )
+            return "remove_inactive_topics: 0"
+        batch_id = _store_removed_batch(removed_entries)
+        summary_chunks = format_removed_inactive_summary_chunks(
             removed_entries,
             display_label_fn=_display_session,
         )
-        _tg_hook("_send_telegram", _send_telegram)(
-            FLEET_SESSION_NAME,
-            "-",
-            summary_text,
-            extra={"mode": "system"},
-        )
+        for idx, chunk in enumerate(summary_chunks):
+            extra_rem: Dict[str, Any] = {"mode": "system", "category": "lifecycle_controls"}
+            if idx == len(summary_chunks) - 1:
+                extra_rem["keyboard"] = [[{"text": "options", "callback_data": f"remopts:{batch_id}"[:64]}]]
+            _tg_hook("_send_telegram", _send_telegram)(
+                FLEET_SESSION_NAME,
+                "-",
+                chunk,
+                extra=extra_rem,
+            )
+        bump_general_guide()
         return f"remove_inactive_topics: {len(removed_entries)}"
 
     if cmd in ("ps", "sessions", "topics"):
         return handle_sessions_query(arg)
 
-    if cmd in ("cheap", "balanced", "smart"):
+    if cmd in ("cheap", "balanced", "smart", "acheap", "abalanced", "asmart"):
+        tier = cmd[1:] if cmd.startswith("a") else cmd
         if not arg:
             _tg_hook("_send_telegram", _send_telegram)(FLEET_SESSION_NAME, "-", f"Usage: /{cmd} <prompt>", extra={"mode": "system"})
             return f"usage: /{cmd} <prompt>"
-        name = f"tg-{cmd}-{int(time.time())}"
-        argv = _resolve_tier_cmd(cmd, name, arg)
+        name = f"tg-{tier}-{int(time.time())}"
+        argv = _resolve_tier_cmd(tier, name, arg)
         try:
             res = subprocess.run(
                 argv,
@@ -1543,14 +2589,33 @@ def handle_slash(
                 timeout=30,
             )
             if res.returncode == 0:
+                stdout_txt = str(getattr(res, "stdout", "") or "")
+                m_sess = re.search(r"Detached session '([^']+)' spawned", stdout_txt)
+                resolved_name = m_sess.group(1).strip() if m_sess else name
+                m_cid = re.search(r"canonical ID:\s*([A-Za-z0-9_-]+)", stdout_txt)
+                spawn_sha = m_cid.group(1)[:8] if m_cid else "-"
+                m_prompt = re.search(r"\[arouter\] Prompt:\s*(.+)", stdout_txt)
+                resolved_prompt = m_prompt.group(1).strip() if m_prompt else arg
                 # Record user prompt in state & user_stamp so the initial prompt shows once at the top of the new topic
-                sess_state = _WATCH_STATE.setdefault(name, {})
-                sess_state["last_tg_user_prompt"] = arg
+                sess_state = _WATCH_STATE.setdefault(resolved_name, {})
+                sess_state["last_tg_user_prompt"] = resolved_prompt
                 from fleet.notify import remember_user_prompt, send_chat_action
 
-                remember_user_prompt(name, arg)
-                send_chat_action(name, action="typing")
-                return f"spawned {cmd}:{name}"
+                remember_user_prompt(resolved_name, resolved_prompt)
+                send_chat_action(resolved_name, action="typing")
+                try:
+                    rec = _sessions_topic_meta(resolved_name, spawn_sha)
+                    tid = int(rec.get("thread_id") or 0)
+                    if tid and _topic_deeplink(tid):
+                        _send_open_topic_banner(
+                            resolved_name,
+                            spawn_sha,
+                            f"⚡ Started `{_display_session(resolved_name)}`",
+                            thread_id=tid,
+                        )
+                except Exception:
+                    pass
+                return f"spawned {tier}:{resolved_name}"
             err = (res.stderr or res.stdout or "").strip().splitlines()
             hint = err[-1] if err else f"exit {res.returncode}"
             _tg_hook("_send_telegram", _send_telegram)(FLEET_SESSION_NAME, "-", f"⚠️ Failed to spawn {name}: {hint}", extra={"mode": "system"})
