@@ -1,4 +1,5 @@
 # Ephemeral proof logs & execution traces
+docs/architecture/rehearsals/runs/
 proof/out/
 *.log
 

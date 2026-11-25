@@ -95,7 +95,7 @@ Core lifecycle rehearsals run across all three engine/provider blocks. Note: `sr
 | **R23** | **Follow-Up Inline Buttons** | Exercise all follow-up callbacks (`toggle_star`, `let_go_session`, `keep:`, `reopen:`, `log:`, `screen:`, `diff:`, `tools:`, `kill:`, `deltopic:`, `maxturns:`). Verify every callback triggers its real backend action and `answerCallbackQuery` in `tg_wire.jsonl`. |
 | **R24** | **All Topics Tracked by `afleet`** | Spawn sessions from CLI (`arouter`), L0/L1, and Telegram concurrently. Verify `afleet` tracks 100% of active topics with zero lost records under `fcntl.LOCK_EX`. |
 | **R25** | **Clear General Topic History** | Run `/clear` (`cls`) in General topic. Verify previous General messages and ephemeral entries are deleted while topic-owned messages in other sessions remain untouched. |
-| **R26** | **Single-Command Delete All Topics** | Run `/delete_all_topics` (`nuke_topics` / `cleartopics`) from Telegram. Verify all forum topics are deleted on Telegram and purged from `topics.json` only after confirmed deletion. |
+| **R26** | **Single-Command Delete All Topics** | Run `/remove_all_topics` (formerly `/delete_all_topics`, `nuke_topics` / `cleartopics`; see `R40`) from Telegram. Verify all forum topics are deleted on Telegram and purged from `topics.json` only after confirmed deletion. |
 | **R27** | **Per-ID Delete Confirmation & Ephemeral Retention** | Inject a partial delete failure where batch returns `ok=true` but 1 ID fails. Verify unconfirmed ID stays in both `.tg_msgs` and ephemeral schedule until confirmed on retry. |
 | **R28** | **Attachment Delivery & Security Rejection** | L2 emits one valid `.tg_attach` artifact and one symlink-escape / root-swap attack. Verify valid `sendDocument` (matching SHA-256) and hard rejection of the attack. |
 | **R29** | **Long-Output Chunking & Markdown Safety** | Emit >4,096-char output with nested code fences and special Markdown chars. Verify clean multi-message chunking with zero Telegram HTTP `400` drops. |
@@ -121,7 +121,7 @@ Core lifecycle rehearsals run across all three engine/provider blocks. Note: `sr
 * **Goal:** Verify clicking `let go 💨` posts the 8s `💨 Letting go in 8s` countdown card with `[✋ abort]`, deletes the topic after 8s unless aborted, and posts the General recap card (`👤 last request`, `✅ last ready` or `☑️ no last ready`, `[▶️ resume]`, `[📜 log]`, `[📋 all sessions]`).
 * **Pass Criteria:** Wiretap confirms countdown card, `deleteForumTopic` after 8s, and General summary card with accurate request/ready excerpts and action buttons.
 
-### R36 — Forced Short-TTL Inactivity Reaping, `/delete_unactive_topics` & Killed-Session Card
+### R36 — Forced Short-TTL Inactivity Reaping, `/remove_inactive_topics` (formerly `/delete_unactive_topics`) & Killed-Session Card
 * **Goal:** Verify (a) inactive topics aged past TTL are reaped with a General summary card (`🧹 <label> • closed after Xh inactivity`, `☑️ no last ready` when killed mid-turn), (b) `/delete_unactive_topics` is registered in `setMyCommands` and sweeps inactive topics while keeping active sessions intact, and (c) killed sessions render `🛑 <label> was killed.`.
 * **Pass Criteria:** Wiretap confirms `setMyCommands` registration, inactivity summary card, `/delete_unactive_topics` count, and killed-session card formatting.
 
@@ -140,6 +140,26 @@ Core lifecycle rehearsals run across all three engine/provider blocks. Note: `sr
 ### R40 — Standardized Removal Headers, `/remove_inactive_topics` Recap & `▶️ Resumed` Shortcut
 * **Goal:** Verify `/remove_inactive_topics` and `/remove_all_topics` replace legacy `delete_*` commands in `setMyCommands`, all removal cards (inactivity, let go, killed) share the 2-line `<label> • / removed after <reason> <emoji>` header, `/remove_inactive_topics` posts a rich per-topic recap (`👤 last request` + `✅ last ready` / `☑️ no last ready`), and resuming via `reopen:` or `go:` posts `▶️ Resumed <label>` with `[↗️ open <label>]` in General.
 * **Pass Criteria:** Wiretap confirms `setMyCommands` HTTP 200, rich multi-topic General recap HTTP 200, and `▶️ Resumed <label>` shortcut cards with deep-link buttons.
+
+### R41 — `#General` README Card (`/clear` Pin), Interactive Param Picker & Killed Countdown TTL
+* **Goal:** Verify `/clear` in `#General` posts and pins the `🧭 Fleet Guide (#General)` README card (`▶️ start session`, `📋 show sessions`, `⚙️ options`), `start session` steps interactively through Engine → Tier → Prompt capture, `options` opens/closes cleanly, and `kill:` schedules the 8s countdown card (`ttl_s=8.0`) via `notify.send_telegram()` before deleting the topic and posting the standardized `removed after killed 🛑` General recap.
+* **Pass Criteria:** Wiretap confirms `pinChatMessage` on the README card, `editMessageText` through picker steps, `deleteForumTopic`, and `removed after killed 🛑` General recap (all HTTP 200).
+
+### R42 — `#General` README Non-Destructive Actions & Full Interactive Picker Launch
+* **Goal:** Verify the pinned `#General` README layout (row 1: full-width `⚡ new session`; row 2: `📋 show sessions` + `⚙️ options`), confirm tapping `📋 show sessions` (`sessions:open`) or a spoofed `sessions:all` never deletes the README card, and complete a full Step 1 (Engine) → Step 2 (Tier) → Step 3 (real `#General` prompt) session launch.
+* **Pass Criteria:** Wiretap confirms zero `deleteMessage` calls targeting the README `message_id`, `arouter` spawns with `--engine <eng> <tier>`, and the picker + prompt messages clean up cleanly.
+
+### R43 — Starred (`keep=True`) Preservation Across Timeout, Sweeps & Dynamic `unstar ☆`
+* **Goal:** Verify starring a `ready` topic posts footer-less `` ⭐ `<label>` won't be removed ``, flips `options` to `unstar ☆`, preserves `⭐️ starred` on watchdog timeout (`exit_code` 124/137 with zero `Hijacked` cards), skips `/remove_inactive_topics` and TTL reaping, and unstarring posts `` ☆ `<label>` is subject to timed removal `` and restores normal sweep eligibility.
+* **Pass Criteria:** Wiretap confirms footer-less star/unstar cards, `editMessageReplyMarkup` toggling `unstar ☆` ↔ `star ⭐️`, zero `Hijacked` cards on timeout, and sweep skip/removal parity.
+
+### R44 — 7-Category Taxonomy Enforcement & Ephemeral Policy Parity
+* **Goal:** Verify `src/fleet/transports/telegram/taxonomy.py` enforces valid categories/modes (strict `ValueError` on invalid explicit category + static AST audit across `src/fleet/`), `category="session_panel"` auto-schedules 30s TTL via `notify.send_telegram()`, and `kill:`/`letgo:` countdowns (`ttl_s=8.0`, `kind="countdown"`) drain via `tg_ephemeral.json`.
+* **Pass Criteria:** Static AST test passes, `setMyCommands` fires once (3 scopes) on startup, and ephemeral countdown/panel entries drain cleanly.
+
+### R45 — Multi-Topic `/remove_inactive_topics` Chunking & Two-Step `/remove_all_topics`
+* **Goal:** Verify `/remove_inactive_topics` splits 4+ inactive topics cleanly on topic boundaries with balanced Markdown (`format_removed_inactive_summary_chunks()`) and zero HTTP 400 fallbacks, and `#General` `⚙️ options` → `🗑 remove all topics` → `⚠️ confirm remove all` (and `/remove_all_topics`) emits `🧹 Removed N forum topic(s).`.
+* **Pass Criteria:** Wiretap/unit tests confirm multi-chunk balanced Markdown delivery and two-step confirmation.
 
 > **Prompt Diversity Rule for Rehearsal Batches:** For all new rehearsal runs, use varied, colorful, domain-specific prompts (e.g., short trivia, mini code fixes, Barcelona/astronomy/history questions, haikus, quick shell inspections) instead of repeating `"Reply with exactly: ..."`. Distinct prompts and answers make topics, General recap cards, and wiretap transcripts immediately distinguishable.
 
@@ -163,6 +183,8 @@ Append one row per rehearsal execution:
 | 2026-11-24 | `c583763+` | `R34`, `R35`, `R36` | `goose/nvidia`, `afleet` | PASS | `20261124T2020Z_ux_panels_letgo_inactivity` | Two-panel `/sessions` split + delete-before-regenerate + 30s TTL (`7333`/`7334`->`7336`/`7338`->deleted), `let go 💨` 8s countdown (`7339`) + General recap (`7340`), inactivity reap with `☑️ no last ready` (`7372`), `/delete_unactive_topics` (`7376`), `111/111` tests green |
 | 2026-11-24 | `c583763+` | `R38`, `R39` | `goose/nvidia`, `afleet` | PASS | `20261124T2248Z_r38_r39_clean` | Chained `let go 💨` (8s -> Topic `7394` deleted -> 2-line General recap `7401` with `[▶️ resume]`/`[📜 log]`) -> `log:` to General (`7402`, 0 topic recreation) -> `reopen:` directly in `🔄 Reopened` (`7403`/`7404`, clean recap, 0 TUI spinners); 0 `deleteForumTopic` 400 retry storms (`21` wire events, `114/114` tests green) |
 | 2026-11-25 | `c583763+` | `R37`, `R40` | `goose/nvidia`, `afleet` | PASS | `20261125T0005Z_r37_r40_live` | `R37` `-l2` (`r37-orion-l2`) had 0 pre-attach wire hits, manual `/sessions` attach opened thread `7462` + `▶️ Resumed` shortcut (`7464`); `R40` `setMyCommands` synced `/remove_inactive_topics` & `/remove_all_topics`, rich 3-topic recap (`7466`), and `reopen:` `▶️ Resumed r40-barcelona` shortcut (`7469`); `27` wire events, `114/114` tests green |
+| 2026-11-25 | `c583763+` | `R41` | `goose/nvidia`, `afleet` | PASS | `20261125T0055Z_r41_readme_picker_kill_live` | `/clear` posted & pinned `#General` README card, interactive `start session` engine->tier->cancel picker + `options` sheet verified, `kill:` 8s countdown (`ttl_s=8.0` via 2B taxonomy) + `removed after killed 🛑` General recap verified; `125/125` tests green |
+| 2026-11-25 | `c583763+` | `R42`, `R43`, `R44` | `goose/nvidia`, `afleet` | PASS | `20261125T0115Z_r42_r43_live` | Startup `setMyCommands` deduplicated to 3 calls; `R42` pinned README (`⚡ new session`) preserved on `sessions:open` (0 deletes) + full 3-step `#General` prompt launch verified; `R43` starred topic preserved on timeout (`124`) & skipped by `/remove_inactive_topics`, dynamic `unstar ☆` toggled & removed on sweep; `130/130` tests green |
 
 ---
 
@@ -187,3 +209,7 @@ Record every defect uncovered during live rehearsals and link it to its permanen
 | 2026-11-24 | `R35` / `R36` | `delete_forum_topic()` only marked `purged` on `TOPIC_ID_INVALID`/`TOPIC_DELETED` strings, causing HTTP 400 retry storms on already-deleted topics | *(uncommitted)* | `test/fleet/test_hardening_fixes.py` |
 | 2026-11-24 | `R36` | `_excerpt()` sliced through inline backticks/code fences around `… [middle truncated] …`, causing Telegram HTML HTTP 400 fallback and dropped buttons | *(uncommitted)* | `test/fleet/test_hardening_fixes.py` |
 | 2026-11-24 | `R38` / `R39` | `log:` on a removed topic recreated the topic in `vibing` instead of sending to General, and `reopen:` dumped raw `console.log` TUI spinner frames instead of a clean `🔄 Reopened` recap | *(uncommitted)* | `test/fleet/test_hardening_fixes.py` |
+| 2026-11-25 | `R40` / `R44` | `TelegramTransport.start()` pushed legacy `delete_all_topics` via `_register_bot_commands()`, and `run_fleet()` also called `sync_bot_commands()`, firing `setMyCommands` 6x on startup | *(uncommitted)* | `test/fleet/test_hardening_fixes.py` |
+| 2026-11-25 | `R42` | Tapping `📋 show sessions` on the pinned `#General` README deleted the README card because `handle_callback()` deleted `message_id` unconditionally on `sessions:all` | *(uncommitted)* | `test/fleet/test_general_readme_and_picker.py` |
+| 2026-11-25 | `R43` | Starred (`keep=True`) topics were overwritten with `🏴‍☠️ Hijacked` on timeout (`124`/`137`) and swept by `/remove_inactive_topics` | *(uncommitted)* | `test/fleet/test_general_readme_and_picker.py` |
+| 2026-11-25 | `R43` | `_LEVEL_DISPLAY_RE` in `notify.py` was case-sensitive (`-L\d+` only), leaving lowercase `-l1`/`-l2` suffixes in display labels | *(uncommitted)* | `test/fleet/test_general_readme_and_picker.py` |
