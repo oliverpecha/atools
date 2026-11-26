@@ -203,5 +203,15 @@ MSG
 }
 check "T16_accept_fix_with_sha" check_fix_with_sha
 
+# Gate 17: E_FIX_NO_SHA guidance directs authors to originating/relevant commits, not blindly HEAD
+check_fix_sha_guidance() {
+  local f=$(mktemp) rc=0
+  printf "fix(router): guard auto tier (WI-RULES-1)\n\nWhy:\nRegression fixed without citing originating commit.\n\nWhat changed:\n- bin/arouter: guard prefix.\n\nResult:\n6 passed, 0 failed.\n" > "$f"
+  local out; out=$("$HOOK" "$f" 2>&1) || rc=$?
+  rm -f "$f"
+  [[ $rc -ne 0 ]] && echo "$out" | grep -q "E_FIX_NO_SHA" && echo "$out" | grep -q "originating/relevant" && echo "$out" | grep -q "not blindly HEAD"
+}
+check "T17_fix_error_warns_against_blind_head" check_fix_sha_guidance
+
 echo "--- Suite Results: $PASS passed, $FAIL failed ---"
 [[ $FAIL -eq 0 ]]

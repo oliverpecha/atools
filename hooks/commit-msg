@@ -128,14 +128,14 @@ if [[ $has_result -eq 0 || -z "$result_compact" ]]; then
 fi
 
 if grep -qiE '(\bcommit[[:space:]]+[0-9a-f]{7,40}\b|\(commit[[:space:]]+[0-9a-f]{7,40}\))' "$STRIPPED"; then
-  errs+=("E_BARE_SHA: Reference prior commits as bare SHAs (e.g. 85523a0), never 'commit <sha>'")
+  errs+=("E_BARE_SHA: Reference relevant commits as bare SHAs (e.g. 85523a0), never 'commit <sha>'")
 fi
 
-# Selective SHA requirement: fix and revert must cite a prior commit in Why:
+# Selective SHA requirement: fix and revert must cite the originating/relevant commit(s) in Why:
 if [[ "${TYPE:-}" == "fix" || "${TYPE:-}" == "revert" ]]; then
   WHY_BLOCK=$(sed -n '/^Why:/,/^What changed:/p' "$STRIPPED" | grep -v '^What changed:')
-  if ! echo "$WHY_BLOCK" | grep -qE '[0-9a-f]{7,40}'; then
-    errs+=("E_FIX_NO_SHA: '${TYPE}' commits must reference the prior commit SHA (7-40 hex chars) in 'Why:'")
+  if ! printf '%s\n' "$WHY_BLOCK" | grep -qE '(^|[^0-9a-fA-F])[0-9a-f]{7,40}([^0-9a-fA-F]|$)'; then
+    errs+=("E_FIX_NO_SHA: '${TYPE}' commits must cite the originating/relevant bare commit SHA(s) (7-40 hex chars) in 'Why:' — reference the commit that introduced the defect or last touched the affected code (via git log/blame), not blindly HEAD")
   fi
 fi
 
@@ -146,15 +146,38 @@ if [[ ${#errs[@]} -gt 0 ]]; then
   for e in "${errs[@]}"; do
     printf '  - %s\n' "$e" >&2
   done
-  printf 'TEMPLATE: <type>(<scope>): <summary> (WI-<id>) | Body: Why: (bare SHAs) / What changed: (- file: diff) / Result: (metrics)\n' >&2
+  printf 'TEMPLATE: <type>(<scope>): <summary> (WI-<id>) | Body: Why: (originating/relevant bare SHA(s) for fix/revert) / What changed: (- file: diff) / Result: (metrics)\n' >&2
   printf 'EXAMPLE:\n' >&2
-  printf '  feat(router): isolate prompt tiers from flag parsing (WI-TOOLS-2)\n' >&2
-  printf '  Why: Fixes argument truncation on 2acaf3c.\n' >&2
+  printf '  fix(router): isolate prompt tiers from flag parsing (WI-TOOLS-2)\n' >&2
+  printf '  Why: Fixes argument truncation introduced in 2acaf3c.\n' >&2
   printf '  What changed:\n' >&2
   printf '  - src/router/cli.py: Guard positional arguments.\n' >&2
   printf '  Result: 11 passed, 0 failed in proof suite.\n' >&2
   printf 'DIRECTIVE: Re-run git commit with a corrected message. NEVER use --no-verify, -n, edit hooks, or change core.hooksPath.\n' >&2
   exit 1
+fi
+
+# Non-blocking advisory: warn if a fix/revert cites only HEAD and HEAD touched none of the staged files
+if [[ "${TYPE:-}" == "fix" || "${TYPE:-}" == "revert" ]] && git rev-parse --is-inside-work-tree >/dev/null 2>&1; then
+  head_full=$(git rev-parse --verify HEAD 2>/dev/null || true)
+  if [[ -n "$head_full" ]]; then
+    cited_shas=$(printf '%s\n' "${WHY_BLOCK:-}" | grep -oE '\b[0-9a-f]{7,40}\b' | sort -u || true)
+    sha_count=$(printf '%s\n' "$cited_shas" | grep -c . || true)
+    if [[ "$sha_count" -eq 1 ]]; then
+      only_sha=$(printf '%s' "$cited_shas" | tr -d '[:space:]')
+      resolved=$(git rev-parse --verify "${only_sha}^{commit}" 2>/dev/null || true)
+      if [[ -n "$resolved" && "$resolved" == "$head_full" ]]; then
+        staged_files=$(git diff --cached --name-only 2>/dev/null || true)
+        head_files=$(git diff-tree --no-commit-id --name-only -r HEAD 2>/dev/null || true)
+        if [[ -n "$staged_files" && -n "$head_files" ]]; then
+          overlap=$(comm -12 <(printf '%s\n' "$staged_files" | sort -u) <(printf '%s\n' "$head_files" | sort -u) || true)
+          if [[ -z "$overlap" ]]; then
+            printf 'COMMIT_WARN: Why: cites only HEAD (%s), which did not touch the staged files. Prefer citing the originating/relevant commit (git log -n 5 --oneline -- <file>).\n' "$only_sha" >&2
+          fi
+        fi
+      fi
+    fi
+  fi
 fi
 
 exit 0
