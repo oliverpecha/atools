@@ -239,7 +239,7 @@ for t in cheap balanced smart; do
   check "INST-TIER-$t" "Profile '$t' resolves to a model" bash -c '[[ -n "$(arouter --get '"$t"' 2>/dev/null)" ]]'
 done
 check INST-04 "arouter is a persistent executable (not a shell function)" test -x "$SYS_BIN/arouter"
-check_content INST-05 "arouter resolves the model via arouter" "$SYS_BIN/arouter" 'arouter --get'
+check_content INST-05 "arouter resolves the model via router.config" "$SYS_BIN/arouter" 'router\.config resolve'
 for t in acheap abalanced asmart; do
   check "INST-WRAP-$t" "Entry point $t is executable" test -x "$SYS_BIN/$t"
   check_content "INST-WRAPD-$t" "Entry point $t delegates to arouter" "$SYS_BIN/$t" 'exec .*arouter'
