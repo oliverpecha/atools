@@ -72,4 +72,45 @@ When an L1 orchestrator spawns sub-agents, append a depth suffix `-L{n}` (`n >= 
 1. **Single-loop polling (L1)**: Remove stale digest files before dispatch and wait in a single blocking shell loop rather than burning turns polling `arouter ps`/`arouter logs`.
 2. **No git in L2 workspaces**: L2 pods run in isolated non-git copies of allowlisted `FILES`; never invoke `git diff` or `git status` inside L2 tasks.
 3. **Stop on green `VERIFY` (L2)**: Once the host-verified `VERIFY` command exits `0`, emit the 5-line digest immediately without extra verification churn.
-4. **Do not probe CLI docs**: Rely on this guide (`arouter --guide`) rather than spending turns running `--help`.
+4. **Do not probe CLI docs**: Rely on this guide (`arouter guide` / `arouter --guide`) rather than spending turns running `--help`.
+
+---
+
+## 6. Execution Levels & Limits (L0 / L1 / L2)
+
+| Dimension | Unlabeled / `-L0` / `-L1` | `-L2` / `-L3`+ |
+|---|---|---|
+| **Workspace & Unit** | Host workspace; interactive `goose session` | Transient systemd unit (`atools-runner-<label>`) with ephemeral UID; `goose run --text` |
+| **Telegram Topic** | Enabled (except `-L{n}` with `n > 1` suppressed) | Suppressed (grouped under `ACTIVE SUB`) |
+| **Turn / Action Budget** | Default `50`, hard cap `100` (`--turns`/`--actions` clamped by `engines/goose.sh`; `0` rejected) | Default `15`, hard cap `25` |
+| **Concurrency** | Interactive tmux session (subject to label uniqueness / exit `73`) | Max `3` concurrent pods (exit `75` when full) |
+| **Exit & Digest Behavior** | Does NOT auto-exit after final turn (stays at `> Enter to send` until `/exit` or watchdog timeout); `-L0` skips `pacer.yaml` | Auto-exits and writes `~/.atools/arouter/digests/<label>.digest` |
+
+### Input Size Limits
+
+- **Piped `stdin`**: Capped at `ATOOLS_MAX_PIPED_BYTES` (default `32 KB`, hard cap `256 KB`).
+- **Inline prompt strings**: Subject to Linux `MAX_ARG_STRLEN` (`~128 KB`).
+- **Large payloads**: For payloads exceeding these limits, pass file paths or use file-based instructions rather than inline/piped text.
+
+---
+
+## 7. L2 Pod Dispatch Contract
+
+Use this mandatory prompt schema when dispatching L2 pods:
+
+```text
+FILES: relative/path1, relative/path2
+TASK: <concise task; no backticks or $() inside double-quoted bash strings>
+VERIFY: <single-line host-run verification command, <=4096 bytes>
+```
+
+- **`FILES:` rules**: Relative paths only — no absolute paths, `..`, globs, symlinks, or `.git`. Missing target files are allowed as new outputs.
+- **TOCTOU staging rule**: `pod_fs.py` hashes all `FILES:` on the host before start and aborts publish if any host file changes mid-run. Avoid running L2 directly on live-synced directories (such as Syncthing); stage in a neutral directory like `/tmp` and copy verified outputs.
+- **Output contract**: L2 workers end with the 5-line `runner.yaml` digest; L1 polls `~/.atools/arouter/digests/<label>.digest` in a single blocking loop and requires `RUNNER_EXIT_CODE: 0` + `VERIFIER_EXIT_CODE: 0`.
+
+---
+
+## 8. Mid-Run Telegram Notifications & Wiretap
+
+- **Mid-run assistant bubbles**: `fleet` forwards mid-turn updates (`pretool` / first `**Plan**` bubble, plus `**Finding**` / `**Pivot**` once wired) rather than waiting solely for the final `Ready` card.
+- **Inspecting outbound Telegram traffic**: Use `arouter fleet status` and `arouter fleet wiretap <id|label>` (when enabled) to inspect daemon state and outbound Telegram traffic.

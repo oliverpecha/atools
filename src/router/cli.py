@@ -52,8 +52,8 @@ COMMAND USAGE:
   arouter --show          Display all active tier assignments
   arouter --show <tier>   Display single tier (e.g. 'arouter --show cheap')
   arouter --help          Display this help overview
-  arouter --guide         Operator / LLM usage guide
-  arouter --readme        Maintainer extension contract
+  arouter guide | --guide   Operator / LLM usage guide
+  arouter readme | --readme Maintainer extension contract
 
 IDENTITY:
   NAME    Cursor chat title (semantic)

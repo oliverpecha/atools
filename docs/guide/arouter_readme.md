@@ -100,3 +100,11 @@ Canonical `meta.json` keys (`schema_version=1`): `id`, `label`, `session`, `name
 - `--help`, `--guide`, and `--readme` must never spawn tmux, create metadata, or mutate config.
 - When help text changes, update `bin/arouter` `show_help`, `router.cli.print_help`, and both guide files.
 - Depth suffix `-L{n}` with `n > 1` suppresses Forum Topic creation (`telegram_transmit_allowed` / `purge_deep_level_topics` in `src/router/notify.py`) and groups under **ACTIVE SUB** in `asessions`.
+
+---
+
+## 8. Execution Levels, L2 Dispatch & Fleet Wiretap Sync
+
+- **L0 / L1 / L2 Limits & Input Caps**: L0/L1 run on host (`goose session`, turns default `50` / cap `100`, `0` rejected, no auto-exit; `-L0` skips `pacer.yaml`). L2/L3+ run in transient systemd unit `atools-runner-<label>` with ephemeral UID (`goose run --text`, turns default `15` / cap `25`, max `3` concurrent pods with exit `75` when full, auto-exits and writes `~/.atools/arouter/digests/<label>.digest`). Piped stdin is capped by `ATOOLS_MAX_PIPED_BYTES` (default `32 KB`, max `256 KB`); inline args hit Linux `MAX_ARG_STRLEN` (`~128 KB`).
+- **L2 Dispatch, TOCTOU & Digest Contract**: Prompt requires `FILES:` (relative non-symlink non-`.git` paths, no `..` or globs; missing targets allowed as new outputs), `TASK:` (avoid backticks/`$()` inside double-quoted bash strings), and `VERIFY:` (single-line host verification command `<=4096` bytes). `pod_fs.py` hashes `FILES:` pre-run and aborts publish on host drift (avoid live Syncthing dirs; stage in `/tmp`). L2 ends with the 5-line `runner.yaml` digest; L1 polls `~/.atools/arouter/digests/<label>.digest` in a single blocking loop requiring `RUNNER_EXIT_CODE: 0` + `VERIFIER_EXIT_CODE: 0`.
+- **Mid-Run Fleet Notifications & Wiretap**: `fleet` forwards mid-turn bubbles (`pretool` / first `**Plan**`, plus `**Finding**` / `**Pivot**` when wired) ahead of the final `Ready` card; inspect via `arouter fleet status` and `arouter fleet wiretap <id|label>` (if enabled).

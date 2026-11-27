@@ -69,8 +69,8 @@ Configuration Commands:
   --show                Show current tier mappings
   --get [tier]          Print model mapped to tier
   --set <tier> <model>  Map tier to model
-  --guide               Operator / LLM usage guide
-  --readme              Maintainer extension contract
+  guide, --guide        Operator / LLM usage guide
+  readme, --readme      Maintainer extension contract
   --help                Show this help message
 
 Notifications & Fleet (optional):
