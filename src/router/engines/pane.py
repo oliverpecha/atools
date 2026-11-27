@@ -118,6 +118,15 @@ _ASKQUESTION_HEADER_RE = re.compile(
     re.I,
 )
 _QUESTION_OPTION_RE = re.compile(r"^\s*\[([ xX])\]\s+(\S.*)$")
+_ANSI_RE = re.compile(r"\x1b(?:[@-Z\\-_]|\[[0-9?;]*[ -/]*[@-~]|].*?(?:\x07|\x1b\\))")
+_BOX_QUESTION_INDEX_RE = re.compile(r"^Question\s+(\d+)\s+of\s+(\d+)\s*$", re.I)
+_BOX_NAV_HINT_RE = re.compile(
+    r"↑/↓\s*option|Space select|Esc to skip|Enter next/submit",
+    re.I,
+)
+_BOX_OPTION_RE = re.compile(r"^[›>\s]*\[([ xX])\]\s*(\S.*)$")
+_BOX_TOP_RE = re.compile(r"^┌")
+_BOX_BOTTOM_RE = re.compile(r"^└")
 
 _SPINNER_CHARS = ("⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏", "◐", "◓", "◑", "◒")
 _ACTIVE_STATUS_WORDS = ("thinking", "generating", "streaming", "working", "running")
@@ -346,9 +355,170 @@ def _pane_needs_approval(pane_text: str) -> bool:
     return _approval_overlay_live(pane_text)
 
 
-def parse_cursor_question(pane_text: str) -> Optional[Dict[str, Any]]:
-    """Parse the last Cursor AskQuestion overlay from a tmux pane snapshot."""
-    lines = (pane_text or "").splitlines()
+def parse_askquestion_tool_input(payload: Any) -> Optional[Dict[str, Any]]:
+    """Normalize Cursor AskQuestion / CallDynamicTool input to pane-shaped dict."""
+    if not isinstance(payload, dict):
+        return None
+    inner: Any = payload
+    if str(payload.get("toolName") or payload.get("tool_name") or "").lower() == "askquestion":
+        inner = payload.get("arguments") or payload.get("input") or payload
+    if not isinstance(inner, dict):
+        return None
+    questions = inner.get("questions")
+    title = str(inner.get("title") or "").strip()
+    options: List[Dict[str, Any]] = []
+    prompt_parts: List[str] = []
+    if isinstance(questions, list) and questions:
+        for q in questions:
+            if not isinstance(q, dict):
+                continue
+            qp = str(q.get("prompt") or q.get("question") or "").strip()
+            if qp:
+                prompt_parts.append(qp)
+            for opt in q.get("options") or []:
+                if isinstance(opt, dict):
+                    label = str(opt.get("label") or opt.get("id") or "").strip()
+                else:
+                    label = str(opt or "").strip()
+                if label:
+                    options.append({"selected": False, "label": label})
+    else:
+        for opt in inner.get("options") or []:
+            if isinstance(opt, dict):
+                label = str(opt.get("label") or opt.get("id") or "").strip()
+            else:
+                label = str(opt or "").strip()
+            if label:
+                options.append({"selected": False, "label": label})
+        qp = str(inner.get("prompt") or inner.get("question") or "").strip()
+        if qp:
+            prompt_parts.append(qp)
+    if not options:
+        return None
+    return {
+        "title": title or "Question",
+        "prompt": " ".join(prompt_parts).strip(),
+        "options": options,
+    }
+
+
+def askquestion_payload_from_tool_block(block: Dict[str, Any]) -> Optional[Dict[str, Any]]:
+    """Extract AskQuestion args from a tool_use block (native or CallDynamicTool)."""
+    if not isinstance(block, dict):
+        return None
+    name = str(block.get("name") or "").strip()
+    inp = block.get("input") if isinstance(block.get("input"), dict) else {}
+    if name == "AskQuestion":
+        return parse_askquestion_tool_input(inp)
+    if name == "CallDynamicTool" and str(inp.get("toolName") or inp.get("tool_name") or "").lower() == "askquestion":
+        return parse_askquestion_tool_input(inp)
+    return None
+
+
+def _plain_pane_line(raw: str) -> str:
+    return _ANSI_RE.sub("", raw or "")
+
+
+def _box_inner(raw: str) -> str:
+    s = _plain_pane_line(raw).rstrip()
+    s = s.strip()
+    if s.startswith("│") or s.startswith("|"):
+        s = s[1:]
+    if s.endswith("│") or s.endswith("|"):
+        s = s[:-1]
+    return s.strip()
+
+
+def _parse_one_boxed_question(
+    inners: List[str],
+    q_idx: int,
+    title: str,
+    stop_at: Optional[int] = None,
+) -> Optional[Dict[str, Any]]:
+    header = _BOX_QUESTION_INDEX_RE.match(inners[q_idx] if 0 <= q_idx < len(inners) else "")
+    if not header:
+        return None
+    prompt_lines: List[str] = []
+    options: List[Dict[str, Any]] = []
+    saw_nav = False
+    focused = False
+    end = stop_at if stop_at is not None else len(inners)
+    for inner in inners[q_idx + 1 : end]:
+        if not inner:
+            continue
+        if _BOX_QUESTION_INDEX_RE.match(inner):
+            break
+        if _BOX_BOTTOM_RE.match(inner) or _BOX_NAV_HINT_RE.search(inner):
+            saw_nav = bool(_BOX_NAV_HINT_RE.search(inner)) or saw_nav
+            break
+        row_focus = bool(re.match(r"^[›>]", inner) or re.search(r"[›>]\s*\[", inner))
+        if row_focus:
+            focused = True
+        opt = _BOX_OPTION_RE.match(inner) or _QUESTION_OPTION_RE.match(inner)
+        if opt:
+            options.append(
+                {
+                    "selected": opt.group(1).strip().lower() == "x",
+                    "label": opt.group(2).strip(),
+                    "focused": row_focus,
+                }
+            )
+            continue
+        if options:
+            options[-1]["label"] = (options[-1]["label"] + " " + inner).strip()
+            continue
+        prompt_lines.append(inner)
+    if not options:
+        return None
+    if not saw_nav and stop_at is None:
+        return None
+    return {
+        "title": title or "Question",
+        "prompt": " ".join(prompt_lines).strip(),
+        "options": options,
+        "live_form": True,
+        "question_index": int(header.group(1)),
+        "question_count": int(header.group(2)),
+        "focused": focused,
+    }
+
+
+def _parse_boxed_cursor_question(pane_text: str) -> Optional[Dict[str, Any]]:
+    """Parse the live TUI dialog (box + 'Question N of M' + [ ] rows)."""
+    raw_lines = (pane_text or "").splitlines()
+    # capture-pane history can still hold an earlier dialog; the live form is on-screen.
+    if len(raw_lines) > 40:
+        raw_lines = raw_lines[-40:]
+    inners = [_box_inner(ln) for ln in raw_lines]
+    q_indices = [i for i, inner in enumerate(inners) if _BOX_QUESTION_INDEX_RE.match(inner)]
+    if not q_indices:
+        return None
+    title = ""
+    for inner in reversed(inners[: q_indices[0]]):
+        if not inner or _BOX_TOP_RE.match(inner):
+            continue
+        title = inner
+        break
+    parsed_list: List[Dict[str, Any]] = []
+    for i, q_idx in enumerate(q_indices):
+        stop_at = q_indices[i + 1] if i + 1 < len(q_indices) else None
+        one = _parse_one_boxed_question(inners, q_idx, title, stop_at=stop_at)
+        if one:
+            parsed_list.append(one)
+    if not parsed_list:
+        return None
+    for one in parsed_list:
+        if one.get("focused"):
+            one.pop("focused", None)
+            return one
+    chosen = parsed_list[-1]
+    chosen.pop("focused", None)
+    return chosen
+
+
+def _parse_askquestion_dump(pane_text: str) -> Optional[Dict[str, Any]]:
+    """Parse the post-answer 'AskQuestion title (n)' scrollback dump."""
+    lines = [_plain_pane_line(ln) for ln in (pane_text or "").splitlines()]
     start = -1
     title = ""
     for idx, ln in enumerate(lines):
@@ -366,7 +536,7 @@ def parse_cursor_question(pane_text: str) -> Optional[Dict[str, Any]]:
             if options:
                 break
             continue
-        opt = _QUESTION_OPTION_RE.match(s)
+        opt = _QUESTION_OPTION_RE.match(s) or _BOX_OPTION_RE.match(s.strip())
         if opt:
             options.append(
                 {
@@ -376,7 +546,6 @@ def parse_cursor_question(pane_text: str) -> Optional[Dict[str, Any]]:
             )
             continue
         if options:
-            # Wrapped continuation of the previous option label.
             if s.startswith(" ") and options:
                 options[-1]["label"] = (options[-1]["label"] + " " + s.strip()).strip()
             else:
@@ -394,7 +563,16 @@ def parse_cursor_question(pane_text: str) -> Optional[Dict[str, Any]]:
         "title": title,
         "prompt": " ".join(prompt_lines).strip(),
         "options": options,
+        "live_form": False,
     }
+
+
+def parse_cursor_question(pane_text: str) -> Optional[Dict[str, Any]]:
+    """Parse the last Cursor AskQuestion overlay from a tmux pane snapshot."""
+    boxed = _parse_boxed_cursor_question(pane_text)
+    if boxed:
+        return boxed
+    return _parse_askquestion_dump(pane_text)
 
 
 def _question_overlay_live(pane_text: str) -> bool:
@@ -402,27 +580,96 @@ def _question_overlay_live(pane_text: str) -> bool:
     parsed = parse_cursor_question(pane_text)
     if not parsed:
         return False
+    if parsed.get("live_form"):
+        return True
     if any(bool(opt.get("selected")) for opt in parsed["options"]):
         return False
     return True
+
+
+def _question_prompt_text(parsed: Dict[str, Any]) -> str:
+    prompt = str((parsed or {}).get("prompt") or "").strip()
+    return re.sub(r"^\d+\.\s+", "", prompt).strip()
+
+
+def _question_choice_options(parsed: Dict[str, Any]) -> List[Dict[str, Any]]:
+    out: List[Dict[str, Any]] = []
+    for opt in (parsed or {}).get("options") or []:
+        if not isinstance(opt, dict):
+            continue
+        if _is_other_question_option(str(opt.get("label") or "")):
+            continue
+        out.append(opt)
+    return out
+
+
+def _question_stable_key(parsed: Dict[str, Any]) -> str:
+    title = str((parsed or {}).get("title") or "").strip()
+    prompt = _question_prompt_text(parsed)
+    labels = [str(o.get("label") or "").strip() for o in _question_choice_options(parsed)]
+    idx = str((parsed or {}).get("question_index") or "")
+    return "\n".join([title, idx, prompt, *labels])
+
+
+def format_question_telegram(parsed: Dict[str, Any]) -> Dict[str, str]:
+    """Header + body for a ❓ card. No status footer; Other is reply-text, not a button."""
+    title = str((parsed or {}).get("title") or "Question").strip() or "Question"
+    prompt = _question_prompt_text(parsed)
+    count = int((parsed or {}).get("question_count") or 1)
+    index = int((parsed or {}).get("question_index") or 1)
+    header = f"❓ {title}" if count <= 1 else f"❓ {title} ({index}/{count})"
+    lines: List[str] = []
+    if prompt:
+        lines.append(prompt)
+    for idx, opt in enumerate(_question_choice_options(parsed), start=1):
+        lines.append(f"{idx}. {str(opt.get('label') or '').strip()}")
+    return {
+        "header": header,
+        "body": "\n".join(lines).strip(),
+    }
+
+
+def resolve_question_inject_target(parsed: Dict[str, Any], payload: str) -> Dict[str, Any]:
+    """Map a Telegram tap or reply onto a Down-count and optional Other text."""
+    raw = " ".join(ln.strip() for ln in (payload or "").splitlines() if ln.strip())
+    options = [o for o in (parsed or {}).get("options") or [] if isinstance(o, dict)]
+    labels = [str(o.get("label") or "").strip() for o in options]
+    other_idx = next((i for i, lab in enumerate(labels) if _is_other_question_option(lab)), None)
+    choices = [(i, lab) for i, lab in enumerate(labels) if not _is_other_question_option(lab)]
+    want = raw.casefold()
+    for i, lab in choices:
+        if lab.casefold() == want:
+            return {"idx": i, "free": ""}
+    if raw.isdigit():
+        n = int(raw)
+        if 1 <= n <= len(choices):
+            return {"idx": choices[n - 1][0], "free": ""}
+    if other_idx is None:
+        return {"idx": 0, "free": raw}
+    return {"idx": other_idx, "free": raw}
 
 
 def _question_snippet(pane_text: str) -> str:
     parsed = parse_cursor_question(pane_text)
     if not parsed:
         return ""
-    lines = [f"AskQuestion {parsed['title']}".strip()]
-    if parsed.get("prompt"):
-        lines.append(str(parsed["prompt"]))
-    for idx, opt in enumerate(parsed["options"], start=1):
-        mark = "x" if opt.get("selected") else " "
-        lines.append(f"{idx}. [{mark}] {opt.get('label') or ''}")
-    return "\n".join(lines).strip()
+    formatted = format_question_telegram(parsed)
+    body = formatted["body"]
+    return f"{formatted['header']}\n{body}".strip() if body else formatted["header"]
+
+
+def _is_other_question_option(label: str) -> bool:
+    return bool(re.match(r"^other\b", (label or "").strip(), re.I))
 
 
 def build_question_keyboard(session_name: str, options: Optional[List[Dict[str, Any]]] = None) -> List[List[Dict[str, str]]]:
     rows: List[List[Dict[str, str]]] = []
-    for idx, opt in enumerate(options or []):
+    choices = [
+        opt
+        for opt in (options or [])
+        if isinstance(opt, dict) and not _is_other_question_option(str(opt.get("label") or ""))
+    ]
+    for idx, opt in enumerate(choices):
         if idx >= 8:
             break
         label = str(opt.get("label") or f"Option {idx + 1}").strip()

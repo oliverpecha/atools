@@ -104,9 +104,12 @@ def edit_telegram_reply_markup(
     if not token or not chat_id:
         return False
     url = f"https://api.telegram.org/bot{token}/editMessageReplyMarkup"
-    payload: Dict[str, Any] = {"chat_id": chat_id, "message_id": mid}
-    if keyboard:
-        payload["reply_markup"] = {"inline_keyboard": keyboard}
+    # Telegram 400s if reply_markup is omitted. Empty inline_keyboard strips buttons.
+    payload: Dict[str, Any] = {
+        "chat_id": chat_id,
+        "message_id": mid,
+        "reply_markup": {"inline_keyboard": keyboard or []},
+    }
     try:
         post_fn(
             url,
@@ -120,10 +123,12 @@ def edit_telegram_reply_markup(
             body_snip = ""
             if isinstance(exc, urllib.error.HTTPError):
                 body_snip = exc.read().decode("utf-8", errors="replace")[:180]
-            if "message is not modified" not in body_snip.lower():
-                from fleet.supervisor import _fleet_log
+            combined = f"{exc} {body_snip}".lower()
+            if "message is not modified" in combined:
+                return True
+            from fleet.supervisor import _fleet_log
 
-                _fleet_log(f"editMessageText failed mid={mid} err={exc} body={body_snip!r}")
+            _fleet_log(f"editMessageReplyMarkup failed mid={mid} err={exc} body={body_snip!r}")
         except Exception:
             pass
         return False

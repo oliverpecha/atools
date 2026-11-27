@@ -32,6 +32,7 @@ from fleet.engines.tmux_io import (
     capture_pane,
     clear_live_composer,
     inject_live_reply,
+    inject_question_overlay,
     inject_steer_reply,
 )
 from fleet.core.watcher import (
@@ -271,7 +272,8 @@ def handle_swipe_reply(session_name: str, sha: str, text: str, message_id: Optio
         pane_txt = _tg_hook("capture_pane", capture_pane)(session_name)
         is_goose = _is_goose_session(session_name, pane_txt)
         eng = "goose" if is_goose else _session_engine(session_name)
-        if _question_overlay_live(pane_txt):
+        question_live = _question_overlay_live(pane_txt)
+        if question_live:
             busy = False
         elif is_goose:
             busy = not pane_looks_idle_at_followup(pane_txt, engine="goose")
@@ -302,8 +304,13 @@ def handle_swipe_reply(session_name: str, sha: str, text: str, message_id: Optio
         _arm_live_followup(sess_state, text)
         if _tg_hook("inject_live_reply", inject_live_reply)(session_name, text):
             try:
-                from fleet.notify import react_to_message, send_chat_action
+                from fleet.notify import react_to_message, send_chat_action, edit_telegram_reply_markup
 
+                if question_live:
+                    qid = sess_state.pop("question_msg_id", None)
+                    sess_state.pop("question_notice_open", None)
+                    if qid:
+                        edit_telegram_reply_markup(int(qid), keyboard=[])
                 if message_id:
                     react_to_message(message_id, emoji="⚡")
                 else:
@@ -1140,7 +1147,13 @@ def handle_question_callback(session_name: str, action: str, message_id: Optiona
         if message_id:
             edit_telegram_reply_markup(message_id, keyboard=[])
         return "question:already_resolved"
-    options = list(parsed.get("options") or [])
+    from router.engines.pane import _question_choice_options
+
+    stored = (_WATCH_STATE.get(session_name) or {}).get("question_choices")
+    if isinstance(stored, list) and stored:
+        options = [{"label": str(x)} for x in stored]
+    else:
+        options = list(_question_choice_options(parsed))
     act = (action or "").strip()
     answer = act
     if act.isdigit():
@@ -1149,7 +1162,7 @@ def handle_question_callback(session_name: str, action: str, message_id: Optiona
             answer = str(options[idx].get("label") or "").strip()
     if not answer:
         return "question:empty"
-    if not _tg_hook("inject_live_reply", inject_live_reply)(session_name, answer):
+    if not _tg_hook("inject_question_overlay", inject_question_overlay)(session_name, answer):
         return "question:inject_failed"
     if message_id:
         edit_telegram_reply_markup(message_id, keyboard=[])

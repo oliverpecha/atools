@@ -437,6 +437,36 @@ def find_session_name(meta: Dict[str, Any], query: str, session_records: list) -
 
     return ""
 
+def _live_cursor_transcript(meta_path: Path) -> Optional[tuple[str, str]]:
+    """Prefer the live Cursor jsonl over a frozen arouter export snapshot."""
+    if not meta_path.is_file():
+        return None
+    try:
+        cm = json.loads(meta_path.read_text(encoding="utf-8"))
+    except Exception:
+        return None
+    if not isinstance(cm, dict):
+        return None
+    eng = str(cm.get("engine") or "").strip().lower()
+    if eng not in ("", "cursor", "cursor-agent"):
+        return None
+    bound = str(
+        cm.get("engine_session_id") or cm.get("chat_id") or cm.get("session_id") or ""
+    ).strip()
+    src = str((cm.get("artifacts") or {}).get("transcript_source") or "").strip()
+    if src and Path(src).is_file():
+        return src, bound or Path(src).parent.name
+    if not bound:
+        return None
+    from sessions.storage import get_unique_session_files
+
+    for fpath in get_unique_session_files():
+        fp = Path(fpath)
+        if fp.parent.name == bound or fp.stem == bound:
+            return str(fp), bound
+    return None
+
+
 def _resolve_session_transcript(session_name: str) -> tuple[Optional[str], Optional[str]]:
     """Resolve a transcript through canonical storage before legacy heuristics.
 
@@ -473,6 +503,9 @@ def _resolve_session_transcript(session_name: str) -> tuple[Optional[str], Optio
             return None, None
         candidate = Path(resolved_path)
         if candidate.is_file() and candidate.name == "transcript.jsonl":
+            live = _live_cursor_transcript(candidate.parent / "meta.json")
+            if live:
+                return live
             return str(candidate), str(resolved_id or candidate.parent.name)
         # Canonical Cursor session whose native engine_session_id has not been bound yet:
         # match its unique Cursor transcript by prompt/start_time and bind engine_session_id.
@@ -858,6 +891,7 @@ def get_session_turn_telemetry(session_name: str, engine: str = "") -> Dict[str,
         "dialogue": [],
         "recent_tools": [],
         "approval_events": [],
+        "question_events": [],
         "latest_pending_tool_id": None,
         "mtime": 0.0,
     }
@@ -920,6 +954,7 @@ def get_session_turn_telemetry(session_name: str, engine: str = "") -> Dict[str,
                 "dialogue": list(g.get("dialogue_pairs") or []),
                 "recent_tools": list(g.get("recent_tools") or []),
                 "approval_events": [],
+                "question_events": [],
                 "latest_pending_tool_id": None,
                 "mtime": (g.get("updated_ms") or 0) / 1000.0,
             }
@@ -937,6 +972,7 @@ def get_session_turn_telemetry(session_name: str, engine: str = "") -> Dict[str,
     tool_names: List[str] = []
     turn_bubbles: List[str] = []
     approval_events: List[Dict[str, str]] = []
+    question_events: List[Dict[str, Any]] = []
     pending_tools: List[Dict[str, str]] = []
     tool_names_by_id: Dict[str, str] = {}
     tool_idx = 0
@@ -963,6 +999,7 @@ def get_session_turn_telemetry(session_name: str, engine: str = "") -> Dict[str,
                         turn_bubbles = []
                         pending_tools = []
                         approval_events = []
+                        question_events = []
                         tool_names_by_id = {}
                         tool_idx = 0
                         dialogue.append({"role": "user", "text": u_txt})
@@ -983,6 +1020,16 @@ def get_session_turn_telemetry(session_name: str, engine: str = "") -> Dict[str,
                         tid = _tool_call_id(block) or f"u{user_turns}:t{tool_idx}:{name}"
                         tool_names_by_id[tid] = name
                         pending_tools.append({"id": tid, "tool": name})
+                        try:
+                            from router.engines.pane import askquestion_payload_from_tool_block
+
+                            aq = askquestion_payload_from_tool_block(block)
+                        except Exception:
+                            aq = None
+                        if aq:
+                            aq = dict(aq)
+                            aq["id"] = tid
+                            question_events.append(aq)
                     elif _is_tool_result_block(block, entry):
                         name = str(block.get("name") or entry.get("name") or "")
                         tid = _tool_call_id(block)
@@ -998,6 +1045,7 @@ def get_session_turn_telemetry(session_name: str, engine: str = "") -> Dict[str,
                             name = tool_names_by_id.get(tid, "tool")
                         kind = _permission_kind(block, entry)
                         pending_tools = [p for p in pending_tools if p.get("id") != tid]
+                        question_events = [q for q in question_events if q.get("id") != tid]
                         if kind:
                             approval_events.append({"id": tid, "tool": name, "kind": kind})
                 tool_names.extend(_collect_tool_names(entry))
@@ -1028,6 +1076,7 @@ def get_session_turn_telemetry(session_name: str, engine: str = "") -> Dict[str,
         "dialogue": dialogue,
         "recent_tools": tool_names[-8:],
         "approval_events": list(approval_events),
+        "question_events": list(question_events),
         "latest_pending_tool_id": latest_pending,
         "mtime": mtime,
     }

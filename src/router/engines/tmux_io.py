@@ -18,16 +18,6 @@ def _tg_hook(name: str, default):
         return getattr(mod, name, default)
     return default
 
-import sys
-from router.process import list_active_tmux_sessions, read_exit_code
-
-
-def _tg_hook(name: str, default):
-    mod = sys.modules.get("fleet")
-    if mod is not None:
-        return getattr(mod, name, default)
-    return default
-
 
 from router.engines.pane import (
     _FOLLOWUPS_PANEL_RE,
@@ -40,6 +30,8 @@ from router.engines.pane import (
     composer_ready_for_inject,
     composer_ready_for_steer,
     pane_looks_idle_at_followup,
+    parse_cursor_question,
+    resolve_question_inject_target,
 )
 
 
@@ -162,6 +154,147 @@ def _dismiss_followups_panel(session_name: str) -> None:
             return
 
 
+def _tmux_send_keys(session_name: str, *keys: str, literal: bool = False) -> bool:
+    cmd = ["tmux", "send-keys", "-t", session_name]
+    if literal:
+        cmd.append("-l")
+    cmd.extend(keys)
+    r = subprocess.run(
+        cmd,
+        capture_output=True,
+        text=True,
+        check=False,
+        timeout=10,
+    )
+    return r.returncode == 0
+
+
+def _live_question(session_name: str) -> Dict[str, Any]:
+    pane = _tg_hook("capture_pane", capture_pane)(session_name)
+    return parse_cursor_question(pane) or {}
+
+
+def _question_focus_idx(parsed: Dict[str, Any]) -> int:
+    opts = [o for o in (parsed.get("options") or []) if isinstance(o, dict)]
+    for i, opt in enumerate(opts):
+        if opt.get("focused"):
+            return i
+    return 0
+
+
+def _option_label(opt: Any) -> str:
+    if isinstance(opt, dict):
+        return str(opt.get("label") or "").strip()
+    return str(opt or "").strip()
+
+
+def _labels_match(left: str, right: str) -> bool:
+    a = (left or "").strip().casefold()
+    b = (right or "").strip().casefold()
+    if not a or not b:
+        return False
+    return a == b or a in b or b in a
+
+
+def _focus_label(parsed: Dict[str, Any]) -> str:
+    for opt in (parsed.get("options") or []):
+        if isinstance(opt, dict) and opt.get("focused"):
+            return _option_label(opt)
+    return ""
+
+
+def _label_selected(parsed: Dict[str, Any], want: str) -> bool:
+    for opt in (parsed.get("options") or []):
+        if isinstance(opt, dict) and opt.get("selected") and _labels_match(_option_label(opt), want):
+            return True
+    return False
+
+
+def _nudge_question_focus(session_name: str, target_idx: int, want_label: str = "") -> bool:
+    """Move › one CSI arrow at a time until it sits on the target option."""
+    want = (want_label or "").strip()
+    for _ in range(16):
+        parsed = _live_question(session_name)
+        if not parsed:
+            return False
+        opts = [o for o in (parsed.get("options") or []) if isinstance(o, dict)]
+        labels = [_option_label(o) for o in opts]
+        cur = _question_focus_idx(parsed)
+        focused = _focus_label(parsed)
+        if want and focused and _labels_match(focused, want):
+            return True
+        if not want and cur == target_idx:
+            return True
+        want_i = next((i for i, lab in enumerate(labels) if want and _labels_match(lab, want)), target_idx)
+        if want_i == cur and (not want or _labels_match(labels[cur] if cur < len(labels) else "", want)):
+            return True
+        hex_keys = ["1b", "5b", "42"] if want_i > cur else ["1b", "5b", "41"]
+        if not _tg_hook("_tmux_send_hex", _tmux_send_hex)(session_name, hex_keys):
+            key = "Down" if want_i > cur else "Up"
+            if not _tmux_send_keys(session_name, key):
+                return False
+        time.sleep(0.12)
+        again = _focus_label(_live_question(session_name))
+        if focused and again == focused:
+            key = "Down" if want_i > cur else "Up"
+            _tmux_send_keys(session_name, key)
+            time.sleep(0.12)
+    parsed = _live_question(session_name)
+    if want:
+        return _labels_match(_focus_label(parsed), want)
+    return _question_focus_idx(parsed) == target_idx
+
+
+def inject_question_overlay(session_name: str, choice: str) -> bool:
+    """Submit the visible Cursor question: arrow to a choice, or Other then type."""
+    if not session_name or not shutil.which("tmux"):
+        return False
+    payload = " ".join(ln.strip() for ln in (choice or "").splitlines() if ln.strip())
+    if not payload:
+        return False
+    if not _question_overlay_live(_tg_hook("capture_pane", capture_pane)(session_name)):
+        return False
+    parsed = _live_question(session_name)
+    if not parsed:
+        return False
+    target = resolve_question_inject_target(parsed, payload)
+    idx = int(target.get("idx") or 0)
+    free = str(target.get("free") or "")
+    opts = [o for o in (parsed.get("options") or []) if isinstance(o, dict)]
+    want_label = _option_label(opts[idx]) if 0 <= idx < len(opts) else payload
+    try:
+        if not _nudge_question_focus(session_name, idx, want_label=want_label):
+            return False
+        if free:
+            if not _tmux_send_keys(session_name, free, literal=True):
+                return False
+            time.sleep(0.12)
+            after = _live_question(session_name)
+            labels = " ".join(_option_label(o) for o in (after.get("options") or []))
+            if payload.casefold()[:12] not in labels.casefold():
+                if not _nudge_question_focus(session_name, idx, want_label=want_label):
+                    return False
+                if not _tmux_send_keys(session_name, free, literal=True):
+                    return False
+                time.sleep(0.12)
+        else:
+            if not _tmux_send_keys(session_name, "Space"):
+                return False
+            time.sleep(0.12)
+            checked = _live_question(session_name)
+            if not _label_selected(checked, want_label):
+                if not _nudge_question_focus(session_name, idx, want_label=want_label):
+                    return False
+                if not _tmux_send_keys(session_name, "Space"):
+                    return False
+                time.sleep(0.12)
+                if not _label_selected(_live_question(session_name), want_label):
+                    return False
+        return _tmux_send_keys(session_name, "C-m")
+    except Exception:
+        return False
+
+
 def inject_live_reply(session_name: str, text: str) -> bool:
     """Type exactly `text` into an empty follow-up box, then submit."""
     if not session_name or not shutil.which("tmux"):
@@ -172,25 +305,7 @@ def inject_live_reply(session_name: str, text: str) -> bool:
     try:
         pane_before = _tg_hook("capture_pane", capture_pane)(session_name)
         if _question_overlay_live(pane_before):
-            flat_payload = " ".join(ln.strip() for ln in payload.splitlines() if ln.strip())
-            r1 = subprocess.run(
-                ["tmux", "send-keys", "-t", session_name, "-l", flat_payload],
-                capture_output=True,
-                text=True,
-                check=False,
-                timeout=10,
-            )
-            if r1.returncode != 0:
-                return False
-            time.sleep(0.08)
-            r2 = subprocess.run(
-                ["tmux", "send-keys", "-t", session_name, "C-m"],
-                capture_output=True,
-                text=True,
-                check=False,
-                timeout=10,
-            )
-            return r2.returncode == 0
+            return inject_question_overlay(session_name, payload)
         if _tg_hook("_is_goose_session", lambda s, p="": False)(session_name, pane_before):
             if not pane_looks_idle_at_followup(pane_before, engine="goose"):
                 return False

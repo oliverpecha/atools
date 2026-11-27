@@ -622,27 +622,51 @@ def _emit_question_status(
     from fleet.state import bubble_fingerprint, outbox_has, outbox_record
     from fleet.notify import send_telegram
 
-    if not _question_overlay_live(pane_txt):
+    parsed: Optional[Dict[str, Any]] = None
+    if _question_overlay_live(pane_txt):
+        parsed = parse_cursor_question(pane_txt) or None
+    if not parsed:
         sess_state.pop("question_notice_open", None)
         return False
-    parsed = parse_cursor_question(pane_txt) or {}
-    snippet = _question_snippet(pane_txt)
-    if not snippet:
+    from router.engines.pane import format_question_telegram, _question_stable_key
+
+    formatted = format_question_telegram(parsed)
+    body = str(formatted.get("body") or "").strip()
+    header = str(formatted.get("header") or "").strip()
+    if not body and not header:
+        sess_state.pop("question_notice_open", None)
         return False
     sha = str(telemetry.get("sha") or "")
-    fp = bubble_fingerprint(snippet)[:16]
+    fp = bubble_fingerprint(_question_stable_key(parsed))[:16]
     event_id = f"question:{sha}:{fp}"
-    if outbox_has(session, event_id):
+    if outbox_has(session, event_id) or sess_state.get("question_fp") == fp:
         sess_state["question_notice_open"] = True
         return False
+    prev_id = sess_state.get("question_msg_id")
+    if prev_id and sess_state.get("question_fp"):
+        try:
+            from fleet.notify import edit_telegram_reply_markup
+
+            edit_telegram_reply_markup(int(prev_id), keyboard=[])
+        except Exception:
+            pass
+    from router.engines.pane import _question_choice_options
+
+    choice_labels = [
+        str(o.get("label") or "").strip()
+        for o in _question_choice_options(parsed)
+        if str(o.get("label") or "").strip()
+    ]
     extra: Dict[str, Any] = {
         "mode": "status",
         "category": "error_approval",
-        "footer": _status_footer("question"),
+        "header": "",
+        "footer": "",
         "keyboard": build_question_keyboard(session, parsed.get("options") or []),
     }
+    card = f"{header}\n\n{body}".strip() if header else body
     try:
-        ok = send_telegram(session, sha, snippet, extra=extra)
+        ok = send_telegram(session, sha, card, extra=extra)
     except Exception:
         ok = False
     if ok is False:
@@ -653,6 +677,7 @@ def _emit_question_status(
     sess_state["last_status_kind"] = "question"
     sess_state["question_notice_open"] = True
     sess_state["question_fp"] = fp
+    sess_state["question_choices"] = choice_labels
     return True
 
 
@@ -782,7 +807,10 @@ def watch_turns_once(
 
         live_pane = _pane_since_prompt(pane_txt, user_prompt)
         overlay = _approval_overlay_live(live_pane)
-        question = _question_overlay_live(live_pane) or _question_overlay_live(pane_txt)
+        question = (
+            _question_overlay_live(live_pane)
+            or _question_overlay_live(pane_txt)
+        )
         if _emit_approval_status(session, live_pane, sess_state, telemetry):
             _emit_kind_feedback(session, sess_state, ts, "approval")
         if _emit_question_status(session, live_pane if _question_overlay_live(live_pane) else pane_txt, sess_state, telemetry):

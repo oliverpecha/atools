@@ -148,6 +148,7 @@ from fleet.engines.tmux_io import (
     capture_pane,
     clear_live_composer,
     inject_live_reply,
+    inject_question_overlay,
     inject_steer_reply,
     tmux_session_attached,
 )
