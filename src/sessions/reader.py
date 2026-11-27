@@ -345,10 +345,7 @@ def find_session_name(meta: Dict[str, Any], query: str, session_records: list) -
 
     created_ms = meta.get("created_ms")
     created_sec = (created_ms / 1000.0) if created_ms else None
-    ordered_records = sorted(
-        session_records or [],
-        key=lambda r: 1 if _is_synthetic_label(str(r.get("label") or r.get("session") or "")) else 0,
-    )
+    ordered_records = _ordered_records(session_records)
 
     def unique_label(candidates, stage: str) -> Optional[str]:
         # Count distinct session labels: canonical <uuid>/meta.json and legacy
@@ -1079,10 +1076,18 @@ def _goose_db_cache_key(dbp: Path) -> Optional[tuple]:
     return (str(dbp), st.st_mtime_ns, st.st_size, wal_sig)
 
 
-def get_goose_sessions() -> List[Dict[str, Any]]:
-    """Return all user sessions from Goose SQLite db, newest first (WAL-aware stat cache)."""
+def get_goose_sessions(light: bool = False) -> List[Dict[str, Any]]:
+    """Return all user sessions from Goose SQLite db, newest first (WAL-aware stat cache).
+
+    In `light` mode only the first user query per session is extracted from the
+    messages table (user-role rows only); message bodies of assistant turns and
+    per-turn counters are skipped. Used by the list view where full transcripts
+    are never rendered.
+    """
     dbp = _goose_db_path()
     cache_key = _goose_db_cache_key(dbp)
+    if cache_key is not None and light:
+        cache_key = cache_key + ("light",)
     if cache_key is None:
         return []
     cached = _GOOSE_SESSIONS_CACHE.get(cache_key)
@@ -1097,10 +1102,43 @@ def get_goose_sessions() -> List[Dict[str, Any]]:
             "SELECT * FROM sessions WHERE session_type = 'user' ORDER BY updated_at DESC, created_at DESC"
         ).fetchall()
         msgs_by_sid: Dict[str, List[Any]] = {}
-        for mr in cur.execute(
-            "SELECT session_id, role, content_json, metadata_json, created_timestamp FROM messages ORDER BY id ASC"
-        ):
-            msgs_by_sid.setdefault(mr["session_id"], []).append(mr)
+        first_query_by_sid: Dict[str, str] = {}
+        if light:
+            for mr in cur.execute(
+                "SELECT session_id, content_json, metadata_json FROM messages "
+                "WHERE lower(role) IN ('user', 'human') ORDER BY id ASC"
+            ):
+                sid = mr["session_id"]
+                if sid in first_query_by_sid:
+                    continue
+                meta_j = {}
+                if mr["metadata_json"]:
+                    try:
+                        meta_j = json.loads(mr["metadata_json"])
+                    except Exception:
+                        pass
+                if meta_j.get("turnContext") or meta_j.get("userVisible") is False:
+                    continue
+                try:
+                    blocks = json.loads(mr["content_json"] or "[]")
+                except Exception:
+                    blocks = []
+                texts = []
+                for b in (blocks if isinstance(blocks, list) else []):
+                    if not isinstance(b, dict):
+                        continue
+                    if b.get("type") == "text" and b.get("text"):
+                        texts.append(str(b["text"]).strip())
+                    elif b.get("type") == "error" and (b.get("message") or b.get("text")):
+                        texts.append(str(b.get("message") or b.get("text")).strip())
+                body = "\n".join(t for t in texts if t).strip()
+                if body:
+                    first_query_by_sid[sid] = body.replace("\n", " ").strip()
+        else:
+            for mr in cur.execute(
+                "SELECT session_id, role, content_json, metadata_json, created_timestamp FROM messages ORDER BY id ASC"
+            ):
+                msgs_by_sid.setdefault(mr["session_id"], []).append(mr)
         for r in rows:
             sid = r["id"]
             c_ms = _parse_sqlite_utc_ms(r["created_at"])
@@ -1112,7 +1150,7 @@ def get_goose_sessions() -> List[Dict[str, Any]]:
                     model_name = mc.get("model_name") or model_name
                 except Exception:
                     pass
-            msg_rows = msgs_by_sid.get(sid, [])
+            msg_rows = [] if light else msgs_by_sid.get(sid, [])
             first_query = ""
             user_turns = 0
             agent_turns = 0
@@ -1197,6 +1235,8 @@ def get_goose_sessions() -> List[Dict[str, Any]]:
                     turn_bubbles.append(body)
                     dialogue_pairs.append({"role": "assistant", "text": body})
 
+            if light:
+                first_query = first_query_by_sid.get(sid, "")
             dur_str = "0s"
             if c_ms and u_ms and u_ms >= c_ms:
                 from core.duration import format_compact_duration
@@ -1233,20 +1273,23 @@ def get_goose_sessions() -> List[Dict[str, Any]]:
                 "cost": float(r["accumulated_cost"] or 0.0),
             })
         conn.close()
-        _GOOSE_SESSIONS_CACHE.clear()
+        # Bounded FIFO cache: keep several DBs (main + pod DBs) resident so
+        # repeated lookups don't rescan the large main DB after a pod lookup.
+        if cache_key not in _GOOSE_SESSIONS_CACHE and len(_GOOSE_SESSIONS_CACHE) >= 16:
+            _GOOSE_SESSIONS_CACHE.pop(next(iter(_GOOSE_SESSIONS_CACHE)))
         _GOOSE_SESSIONS_CACHE[cache_key] = out
     except Exception:
         pass
     return list(out)
 
 
-def get_goose_sessions_from_db(dbp: Path) -> List[Dict[str, Any]]:
+def get_goose_sessions_from_db(dbp: Path, light: bool = False) -> List[Dict[str, Any]]:
     if not dbp.is_file():
         return []
     old_env = os.environ.get("GOOSE_SESSIONS_DB")
     try:
         os.environ["GOOSE_SESSIONS_DB"] = str(dbp)
-        return get_goose_sessions()
+        return get_goose_sessions(light=True) if light else get_goose_sessions()
     finally:
         if old_env is None:
             os.environ.pop("GOOSE_SESSIONS_DB", None)
@@ -1254,20 +1297,83 @@ def get_goose_sessions_from_db(dbp: Path) -> List[Dict[str, Any]]:
             os.environ["GOOSE_SESSIONS_DB"] = old_env
 
 
-def match_goose_session_for_arouter(session_name: str, strict: bool = True, db_path: Optional[Path] = None) -> Optional[Dict[str, Any]]:
-    """Resolve an arouter session label, canonical ID, or Goose ID to a Goose session dict."""
+_RECORDS_LOOKUP_CACHE: Dict[int, tuple] = {}
+_GSESSIONS_LOOKUP_CACHE: Dict[int, tuple] = {}
+_ORDERED_RECORDS_CACHE: Dict[int, tuple] = {}
+
+
+def _records_match(records: List[Dict[str, Any]], clean: str) -> List[Dict[str, Any]]:
+    """Exact-match lookup over id/session/label/name, indexed once per records list."""
+    key = id(records)
+    hit = _RECORDS_LOOKUP_CACHE.get(key)
+    if hit is None or hit[0] is not records:
+        by_field: Dict[tuple, List[int]] = {}
+        for i, r in enumerate(records):
+            for f in ("id", "session", "label", "name"):
+                v = r.get(f)
+                if v is not None:
+                    by_field.setdefault((f, v), []).append(i)
+        if len(_RECORDS_LOOKUP_CACHE) >= 4:
+            _RECORDS_LOOKUP_CACHE.pop(next(iter(_RECORDS_LOOKUP_CACHE)))
+        hit = (records, by_field)
+        _RECORDS_LOOKUP_CACHE[key] = hit
+    by_field = hit[1]
+    idxs = set()
+    for f in ("id", "session", "label", "name"):
+        idxs.update(by_field.get((f, clean), ()))
+    return [records[i] for i in sorted(idxs)]
+
+
+def _gsessions_lookup(gsessions: List[Dict[str, Any]]):
+    """Index goose sessions by lowercased id and name once per sessions list."""
+    key = id(gsessions)
+    hit = _GSESSIONS_LOOKUP_CACHE.get(key)
+    if hit is None or hit[0] is not gsessions:
+        by_id: Dict[str, List[Dict[str, Any]]] = {}
+        by_name: Dict[str, List[Dict[str, Any]]] = {}
+        for g in gsessions:
+            by_id.setdefault(str(g["id"]).lower(), []).append(g)
+            by_name.setdefault(str(g["name"]).lower(), []).append(g)
+        if len(_GSESSIONS_LOOKUP_CACHE) >= 4:
+            _GSESSIONS_LOOKUP_CACHE.pop(next(iter(_GSESSIONS_LOOKUP_CACHE)))
+        hit = (gsessions, (by_id, by_name))
+        _GSESSIONS_LOOKUP_CACHE[key] = hit
+    return hit[1]
+
+
+def _ordered_records(session_records: list) -> list:
+    """Memoized synthetic-label-last ordering used by find_session_name."""
+    key = id(session_records)
+    hit = _ORDERED_RECORDS_CACHE.get(key)
+    if hit is not None and hit[0] is session_records:
+        return hit[1]
+    ordered = sorted(
+        session_records or [],
+        key=lambda r: 1 if _is_synthetic_label(str(r.get("label") or r.get("session") or "")) else 0,
+    )
+    if len(_ORDERED_RECORDS_CACHE) >= 4:
+        _ORDERED_RECORDS_CACHE.pop(next(iter(_ORDERED_RECORDS_CACHE)))
+    _ORDERED_RECORDS_CACHE[key] = (session_records, ordered)
+    return ordered
+
+
+def match_goose_session_for_arouter(session_name: str, strict: bool = True, db_path: Optional[Path] = None,
+                                     records: Optional[List[Dict[str, Any]]] = None,
+                                     gsessions: Optional[List[Dict[str, Any]]] = None,
+                                     light: bool = False) -> Optional[Dict[str, Any]]:
+    """Resolve an arouter session label, canonical ID, or Goose ID to a Goose session dict.
+
+    `records` / `gsessions` may be pre-loaded by batch callers (e.g. the list view) to
+    avoid re-scanning the metadata dirs and Goose DB once per call; public behavior is
+    unchanged when they are omitted.
+    """
     clean = (session_name or "").strip()
     if clean.startswith("goose:"):
         clean = clean.split(":", 1)[1]
 
-    records = load_all_session_names()
-    matching_recs = [
-        r for r in records
-        if r.get("id") == clean
-        or r.get("session") == clean
-        or r.get("label") == clean
-        or r.get("name") == clean
-    ]
+    if records is None:
+        records = load_all_session_names()
+    matching_recs = _records_match(records, clean)
     if len(matching_recs) > 1:
         # Deduplicate records that share the same canonical ID or engine_session_id
         deduped = []
@@ -1300,19 +1406,22 @@ def match_goose_session_for_arouter(session_name: str, strict: bool = True, db_p
         if pod_db and Path(pod_db).is_file():
             target_db = Path(pod_db)
 
-    gsessions = get_goose_sessions_from_db(target_db) if target_db else get_goose_sessions()
+    if target_db:
+        gsessions = get_goose_sessions_from_db(target_db, light=True) if light else get_goose_sessions_from_db(target_db)
+    elif gsessions is None:
+        gsessions = get_goose_sessions(light=True) if light else get_goose_sessions()
     if not gsessions:
         return None
-    id_matches = [
-        g for g in gsessions
-        if g["id"].lower() == clean.lower()
-        or (clean.lower().startswith("none-") and g["id"].lower() == clean[5:].lower())
-    ]
+    cl = clean.lower()
+    by_id, by_name = _gsessions_lookup(gsessions)
+    id_matches = list(by_id.get(cl, []))
+    if cl.startswith("none-"):
+        id_matches += by_id.get(cl[5:], [])
     if len(id_matches) == 1:
         if target_db:
             id_matches[0]["_db_path"] = str(target_db)
         return id_matches[0]
-    name_matches = [g for g in gsessions if g["name"].lower() == clean.lower()]
+    name_matches = list(by_name.get(cl, []))
     if len(name_matches) > 1:
         from sessions.storage import AmbiguousSessionError
         raise AmbiguousSessionError(f"Ambiguous Goose session name '{clean}' matches {len(name_matches)} sessions in SQLite")
