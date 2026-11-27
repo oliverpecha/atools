@@ -33,7 +33,7 @@ Canonical `meta.json` keys (`schema_version=1`): `id`, `label`, `session`, `name
 
 - **Label** (`--label`, alias `--name`): unique arouter session tag (short flags rejected). Default new run: `arun-<tier>-<epoch>`. Default agent-origin resume: `none-<uuid8>`.
 - **1-to-1 Enforcement**: `spawn_detached_session` rejects duplicate active tmux labels or existing canonical labels with exit code `73` (`EX_CANTCREAT`) before creating metadata.
-- **Parent-Child Provenance**: When a child spawn with a distinct label inherits `ATOOLS_CANONICAL_ID` from a parent L1 session, `storage.py` records `parent_id` and mints a fresh canonical ID.
+- **Parent-Child Provenance**: When a child spawn with a distinct label inherits `ATOOLS_CANONICAL_ID` from a parent L1 session, `storage.py` records `parent_id` and mints a fresh canonical ID. `parent_id` is lineage only: `execution_class` stays `L1` unless the label ends in `-L{n}` with `n > 1`. Telegram still omits a dedicated Forum Topic for children with `parent_id`. Goose pod isolation remains the `-L2`+ suffix plus `FILES:`/`TASK:`/`VERIFY:`.
 - **Engine Name**: Native title (`meta.json` `title` for Cursor or `sessions.name` for Goose), shown as explorer **NAME** via `pick_display_name`. Generated labels (`resume-*`, `agent-resumed-*`, `none-*`, `arun-*`) are excluded from friendly display names.
 
 ---

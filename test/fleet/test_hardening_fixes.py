@@ -17,7 +17,7 @@ def test_fix2_lowercase_l2_and_parent_id_suppressed():
     assert label_depth_level("r13-cursor-l2") == 2
     assert label_depth_level("r13-cursor-L3") == 3
     assert execution_class_for_label("r13-cursor-l2") == "L2"
-    assert execution_class_for_label("worker", parent_id="parent-123") == "L2"
+    assert execution_class_for_label("worker", parent_id="parent-123") == "L1"
     assert notify.telegram_transmit_allowed("r13-cursor-l2") is False
 
     with mock.patch("router.process.load_session_metadata", return_value={"parent_id": "p1"}):

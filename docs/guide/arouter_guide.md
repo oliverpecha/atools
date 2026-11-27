@@ -70,10 +70,11 @@ When an L1 orchestrator spawns sub-agents, append a depth suffix `-L{n}` (`n >= 
 
 ### Rules for L1 Orchestrators & L2 Workers
 
-1. **Single-loop polling (L1)**: Remove stale digest files before dispatch and wait in a single blocking shell loop rather than burning turns polling `arouter ps`/`arouter logs`.
-2. **No git in L2 workspaces**: L2 pods run in isolated non-git copies of allowlisted `FILES`; never invoke `git diff` or `git status` inside L2 tasks.
-3. **Stop on green `VERIFY` (L2)**: Once the host-verified `VERIFY` command exits `0`, emit the 5-line digest immediately without extra verification churn.
-4. **Do not probe CLI docs**: Rely on this guide (`arouter guide` / `arouter --guide`) rather than spending turns running `--help`.
+1. **Label vs parent provenance**: Append `-L2` (or deeper) only when you want Goose pod isolation. A child that inherits `ATOOLS_CANONICAL_ID` records `parent_id` for lineage and skips its own Forum Topic, but stays host-class `L1` unless the label has `-L{n}` with `n > 1`. Use that for parallel Cursor helpers on the host workspace; use `-L2` plus `FILES:`/`TASK:`/`VERIFY:` for isolated Goose pods.
+2. **Single-loop polling (L1)**: Remove stale digest files before dispatch and wait in a single blocking shell loop rather than burning turns polling `arouter ps`/`arouter logs`.
+3. **No git in L2 workspaces**: L2 pods run in isolated non-git copies of allowlisted `FILES`; never invoke `git diff` or `git status` inside L2 tasks.
+4. **Stop on green `VERIFY` (L2)**: Once the host-verified `VERIFY` command exits `0`, emit the 5-line digest immediately without extra verification churn.
+5. **Do not probe CLI docs**: Rely on this guide (`arouter guide` / `arouter --guide`) rather than spending turns running `--help`.
 
 ---
 

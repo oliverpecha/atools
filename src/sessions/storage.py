@@ -264,9 +264,18 @@ def atomic_write_json(path: Path, payload: Dict[str, Any], mode: int = 0o600) ->
 
 
 def execution_class_for_label(label: str, engine: str = "", parent_id: Optional[str] = None) -> str:
-    if str(parent_id or "").strip():
-        return "L2"
-    if re.search(r"-L([2-9]|[1-9][0-9]+)$", str(label or "").strip(), re.I):
+    """Isolation class from the -L{n} suffix only.
+
+    ``parent_id`` is provenance (who spawned this session). It must not force L2
+    pod/class: Goose systemd isolation keys off ``*-L2`` in ``engines/goose.sh``.
+    Telegram still suppresses extra Forum Topics for children via ``parent_id``
+    in ``telegram_transmit_allowed``.
+    """
+    _ = (engine, parent_id)
+    from core.labels import label_depth_level
+
+    level = label_depth_level(label)
+    if level is not None and level >= 2:
         return "L2"
     return "L1"
 
