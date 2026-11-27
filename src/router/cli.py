@@ -31,7 +31,7 @@ PROCESS MANAGEMENT & PERSISTENCE:
                           log proxy (Ctrl+C → shell / resume / kill / asessions)
   arouter logs <session>
   arouter logs <session> --follow
-  arouter logs <session> --wiretap [--raw] [--limit N]
+  arouter logs <session> --wiretap [--raw] [--md] [--limit N]
   arouter kill <label>    Terminate an active session and clean process tree
   arouter resume <id|label> Resume a finished/timed-out chat (default watchdog 8h)
   arouter fleet [start|stop|status|run|wiretap]
@@ -550,12 +550,13 @@ def _resolve_session_topic_ids(label: str, canonical_id: str) -> tuple[set[int],
 
 
 def _cmd_fleet_wiretap(args: list) -> int:
-    """arouter fleet wiretap <id|label> [--raw] [--limit N]"""
+    """arouter logs <session> --wiretap [--raw] [--md] [--limit N]"""
     import json
     from datetime import datetime, timezone
     from pathlib import Path
 
     raw_mode = False
+    md_mode = False
     limit: int | None = None
     positionals: list[str] = []
     i = 0
@@ -564,9 +565,12 @@ def _cmd_fleet_wiretap(args: list) -> int:
         if tok == "--raw":
             raw_mode = True
             i += 1
+        elif tok in ("--md", "--markdown"):
+            md_mode = True
+            i += 1
         elif tok == "--limit":
             if i + 1 >= len(args):
-                print("Usage: arouter fleet wiretap <id|label> [--raw] [--limit N]", file=sys.stderr)
+                print("Usage: arouter logs <session> --wiretap [--raw] [--md] [--limit N]", file=sys.stderr)
                 return 1
             try:
                 limit = max(0, int(args[i + 1]))
@@ -589,7 +593,7 @@ def _cmd_fleet_wiretap(args: list) -> int:
             i += 1
 
     if not positionals:
-        print("Usage: arouter fleet wiretap <id|label> [--raw] [--limit N]", file=sys.stderr)
+        print("Usage: arouter logs <session> --wiretap [--raw] [--md] [--limit N]", file=sys.stderr)
         return 1
 
     target = positionals[0]
@@ -597,54 +601,78 @@ def _cmd_fleet_wiretap(args: list) -> int:
     topic_ids, msg_ids = _resolve_session_topic_ids(label, canonical_id)
     needles = {s for s in (label, canonical_id[:8] if canonical_id else "") if s}
 
-    wiretap_path = Path((os.environ.get("ATOOLS_TELEGRAM_AUDIT_LOG") or "/var/log/atools/telegram_wiretap.jsonl").strip())
-    if not wiretap_path.exists():
-        print(f"No wiretap log found at {wiretap_path}")
-        return 0
+    sessions_root = Path((os.environ.get("ATOOLS_SESSIONS_ROOT") or "/var/log/atools/sessions").strip()).expanduser()
+    canonical_wire = (sessions_root / canonical_id / "tg_wire.jsonl") if canonical_id else None
+    global_wire = Path((os.environ.get("ATOOLS_TELEGRAM_AUDIT_LOG") or "/var/log/atools/telegram_wiretap.jsonl").strip()).expanduser()
 
     matched_lines: list[tuple[str, dict]] = []
-    try:
-        for line in wiretap_path.read_text(encoding="utf-8", errors="replace").splitlines():
-            s = line.strip()
-            if not s:
-                continue
-            try:
-                rec = json.loads(s)
-            except Exception:
-                continue
-            if not isinstance(rec, dict):
-                continue
-            req = rec.get("request")
-            req_dict = req if isinstance(req, dict) else {}
-            thread_id = req_dict.get("message_thread_id")
-            thread_match = False
-            if thread_id is not None and topic_ids:
+    source_used: Path | None = None
+
+    # 1. Prefer canonical per-session <ATOOLS_SESSIONS_ROOT>/<canonical_id>/tg_wire.jsonl
+    if canonical_wire is not None and canonical_wire.is_file():
+        source_used = canonical_wire
+        try:
+            for line in canonical_wire.read_text(encoding="utf-8", errors="replace").splitlines():
+                s = line.strip()
+                if not s:
+                    continue
                 try:
-                    if int(thread_id) in topic_ids:
-                        thread_match = True
-                except (TypeError, ValueError):
-                    pass
-            msg_match = False
-            mid_val = req_dict.get("message_id")
-            if mid_val is not None and msg_ids:
+                    rec = json.loads(s)
+                except Exception:
+                    continue
+                if isinstance(rec, dict):
+                    matched_lines.append((s, rec))
+        except Exception as exc:
+            print(f"Unable to read wiretap log {canonical_wire}: {exc}")
+            return 0
+    elif global_wire.is_file():
+        # 2. Fallback to global wiretap log for fleet-level or pre-cutover sessions
+        source_used = global_wire
+        try:
+            for line in global_wire.read_text(encoding="utf-8", errors="replace").splitlines():
+                s = line.strip()
+                if not s:
+                    continue
                 try:
-                    if int(mid_val) in msg_ids:
-                        msg_match = True
-                except (TypeError, ValueError):
-                    pass
-            needle_match = False
-            if needles:
-                req_blob = json.dumps(req_dict, ensure_ascii=False)
-                if any(n in req_blob for n in needles):
-                    needle_match = True
-            if thread_match or msg_match or needle_match:
-                matched_lines.append((s, rec))
-    except Exception as exc:
-        print(f"Unable to read wiretap log {wiretap_path}: {exc}")
+                    rec = json.loads(s)
+                except Exception:
+                    continue
+                if not isinstance(rec, dict):
+                    continue
+                req = rec.get("request")
+                req_dict = req if isinstance(req, dict) else {}
+                thread_id = req_dict.get("message_thread_id")
+                thread_match = False
+                if thread_id is not None and topic_ids:
+                    try:
+                        if int(thread_id) in topic_ids:
+                            thread_match = True
+                    except (TypeError, ValueError):
+                        pass
+                msg_match = False
+                mid_val = req_dict.get("message_id")
+                if mid_val is not None and msg_ids:
+                    try:
+                        if int(mid_val) in msg_ids:
+                            msg_match = True
+                    except (TypeError, ValueError):
+                        pass
+                needle_match = False
+                if needles:
+                    req_blob = json.dumps(req_dict, ensure_ascii=False)
+                    if any(n in req_blob for n in needles):
+                        needle_match = True
+                if thread_match or msg_match or needle_match:
+                    matched_lines.append((s, rec))
+        except Exception as exc:
+            print(f"Unable to read wiretap log {global_wire}: {exc}")
+            return 0
+    else:
+        print(f"No wiretap log found at {canonical_wire or global_wire}")
         return 0
 
     if not matched_lines:
-        print(f"No wiretap entries found for session '{target}' in {wiretap_path}")
+        print(f"No wiretap entries found for session '{target}' in {source_used}")
         return 0
 
     if limit is not None:
@@ -653,6 +681,37 @@ def _cmd_fleet_wiretap(args: list) -> int:
     if raw_mode:
         for raw_line, _ in matched_lines:
             print(raw_line)
+        return 0
+
+    if md_mode:
+        hdr_id = f"{label} (`{canonical_id}`)" if canonical_id and canonical_id != label else (canonical_id or label)
+        print(f"# Telegram Wiretap — {hdr_id}")
+        print(f"- **Source:** `{source_used}`")
+        print(f"- **Events:** {len(matched_lines)}\n")
+        for idx, (_, rec) in enumerate(matched_lines, 1):
+            ts_val = rec.get("ts")
+            try:
+                utc_str = datetime.fromtimestamp(float(ts_val), tz=timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+            except Exception:
+                utc_str = str(ts_val or "")
+            method = str(rec.get("method") or "")
+            status = rec.get("status")
+            req = rec.get("request") if isinstance(rec.get("request"), dict) else {}
+            tid = req.get("message_thread_id")
+            body = str(req.get("text") or req.get("name") or req.get("caption") or "").strip()
+            print(f"## {idx}. `{method}` (HTTP {status}) · `{utc_str}`" + (f" · thread `{tid}`" if tid else ""))
+            if body:
+                print(f"```text\n{body}\n```")
+            rm = req.get("reply_markup")
+            if isinstance(rm, dict) and rm.get("inline_keyboard"):
+                rows_fmt = [
+                    " ".join(f"[{btn.get('text', '')} -> {btn.get('callback_data', '')}]" for btn in row if isinstance(btn, dict))
+                    for row in rm["inline_keyboard"]
+                    if isinstance(row, list)
+                ]
+                if rows_fmt:
+                    print("- **Buttons:** " + " | ".join(rows_fmt))
+            print()
         return 0
 
     for _, rec in matched_lines:

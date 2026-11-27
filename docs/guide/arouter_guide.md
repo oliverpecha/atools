@@ -113,4 +113,4 @@ VERIFY: <single-line host-run verification command, <=4096 bytes>
 ## 8. Mid-Run Telegram Notifications & Wiretap
 
 - **Mid-run assistant bubbles**: `fleet` forwards mid-turn updates (`pretool` / first `**Plan**` bubble, plus `**Finding**` / `**Pivot**` once wired) rather than waiting solely for the final `Ready` card.
-- **Inspecting outbound Telegram traffic**: Use `arouter fleet status` and `arouter logs <session> --wiretap [--raw] [--limit N]` (or `arouter fleet wiretap <id|label>`, backed by `ATOOLS_TELEGRAM_AUDIT_LOG` with 20 MB `.1` rotation) to inspect daemon state and outbound Telegram traffic.
+- **Inspecting outbound Telegram traffic**: Use `arouter fleet status` and `arouter logs <session> --wiretap [--raw] [--md] [--limit N]` (which reads canonical `<ATOOLS_SESSIONS_ROOT>/<id>/tg_wire.jsonl` first, falling back to `ATOOLS_TELEGRAM_AUDIT_LOG` with 20 MB `.1` rotation) to inspect daemon state and outbound Telegram traffic.

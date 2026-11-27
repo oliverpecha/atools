@@ -289,3 +289,56 @@ def test_fleet_wiretap_cli_filtering_raw_and_missing(tmp_path, monkeypatch, caps
     assert exc_info.value.code == 0
     out_logs_wt = capsys.readouterr().out
     assert "sendMessage 200 | hello topic" in out_logs_wt
+
+
+def test_canonical_per_session_tg_wire_and_markdown_dump(tmp_path, monkeypatch, capsys):
+    from router.cli import _cmd_fleet_wiretap
+
+    sessions_root = tmp_path / "sessions"
+    cid = "1122334455667788"
+    sess_dir = sessions_root / cid
+    sess_dir.mkdir(parents=True)
+    (sess_dir / "meta.json").write_text(
+        json.dumps({"canonical_id": cid, "label": "canon-demo"}),
+        encoding="utf-8",
+    )
+    (sessions_root / "arouter-fleet.topics.json").write_text(
+        json.dumps({"topics": {"canon-demo": {"thread_id": 4242, "canonical_id": cid}}}),
+        encoding="utf-8",
+    )
+
+    global_log = tmp_path / "global_wiretap.jsonl"
+    monkeypatch.setenv("ATOOLS_SESSIONS_ROOT", str(sessions_root))
+    monkeypatch.setenv("ATOOLS_TELEGRAM_AUDIT_LOG", str(global_log))
+    monkeypatch.setenv("ATOOLS_ALLOW_LIVE_TG_IN_PYTEST", "1")
+    monkeypatch.setattr("fleet.notify._session_meta_dir", lambda: sessions_root)
+    monkeypatch.setattr("sessions.storage.list_canonical_sessions", lambda: [])
+
+    fake_resp = _FakeResp(json.dumps({"ok": True, "result": {"message_id": 301}}).encode())
+    with mock.patch("urllib.request.urlopen", return_value=fake_resp):
+        tg_api.post(
+            "https://api.telegram.org/bot999:TOK/sendMessage",
+            json.dumps({
+                "chat_id": "-1001",
+                "message_thread_id": 4242,
+                "text": "Canonical wiretap check",
+                "reply_markup": {"inline_keyboard": [[{"text": "live", "callback_data": "screen:canon-demo:11223344"}]]},
+            }).encode(),
+            {"Content-Type": "application/json"},
+            is_pytest_fn=lambda: False,
+        )
+
+    canonical_wire = sess_dir / "tg_wire.jsonl"
+    assert canonical_wire.is_file()
+    assert global_log.is_file()
+    rec = json.loads(canonical_wire.read_text(encoding="utf-8").splitlines()[0])
+    assert rec["request"]["text"] == "Canonical wiretap check"
+
+    # Remove global log to prove `arouter logs <session> --wiretap` reads canonical <id>/tg_wire.jsonl directly
+    global_log.unlink()
+    rc_md = _cmd_fleet_wiretap(["11223344", "--md"])
+    assert rc_md == 0
+    md_out = capsys.readouterr().out
+    assert "# Telegram Wiretap — canon-demo (`1122334455667788`)" in md_out
+    assert "Canonical wiretap check" in md_out
+    assert "[live -> screen:canon-demo:11223344]" in md_out

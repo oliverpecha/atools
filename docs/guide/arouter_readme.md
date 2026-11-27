@@ -89,7 +89,7 @@ Canonical `meta.json` keys (`schema_version=1`): `id`, `label`, `session`, `name
 | `--guide` / `guide` | Print `docs/guide/arouter_guide.md` |
 | `--readme` / `readme` | Print this file |
 | `--help` | Short help (not the guide) |
-| `logs <session> --wiretap` / `fleet wiretap <id\|label>` | Inspect outbound Telegram wiretap calls (`ATOOLS_TELEGRAM_AUDIT_LOG`, 20 MB `.1` rotation) |
+| `logs <session> --wiretap` / `fleet wiretap <id\|label>` | Inspect canonical per-session `<id>/tg_wire.jsonl` (or global `ATOOLS_TELEGRAM_AUDIT_LOG`, `--raw`/`--md`/`--limit N`) |
 
 `asessions -l` is **`--list`**, not label. `asessions` label flag is `--label` (aliases `-n`/`--name` except `asessions rm -n` = dry-run).
 
