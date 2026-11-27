@@ -24,8 +24,15 @@ if [[ -z "${GOOGLE_API_KEY:-}" && -n "${GEMINI_API_KEY:-}" ]]; then
   export GOOGLE_API_KEY="$GEMINI_API_KEY"
 fi
 MODEL_DEFAULT="${ATOOLS_MODEL:-gemini-3.8-flash}"
-MAX_INPUT_BYTES="${ATOOLS_MAX_PIPED_BYTES:-32768}"
-[[ "$MAX_INPUT_BYTES" =~ ^[1-9][0-9]{0,5}$ ]] && (( 10#$MAX_INPUT_BYTES <= 262144 )) || { echo "invalid ATOOLS_MAX_PIPED_BYTES (1..262144)" >&2; exit 65; }
+SINGLE_SHOT_MODE=false
+[[ "${ATOOLS_SINGLE_SHOT:-0}" == "1" ]] && SINGLE_SHOT_MODE=true || true
+if [[ "$SINGLE_SHOT_MODE" == true ]]; then
+  MAX_INPUT_BYTES="${ATOOLS_MAX_PIPED_BYTES:-4194304}"
+  [[ "$MAX_INPUT_BYTES" =~ ^[1-9][0-9]{0,7}$ ]] && (( 10#$MAX_INPUT_BYTES <= 4194304 )) || { echo "invalid ATOOLS_MAX_PIPED_BYTES (1..4194304)" >&2; exit 65; }
+else
+  MAX_INPUT_BYTES="${ATOOLS_MAX_PIPED_BYTES:-32768}"
+  [[ "$MAX_INPUT_BYTES" =~ ^[1-9][0-9]{0,5}$ ]] && (( 10#$MAX_INPUT_BYTES <= 262144 )) || { echo "invalid ATOOLS_MAX_PIPED_BYTES (1..262144)" >&2; exit 65; }
+fi
 
 if [[ "${ATOOLS_TEST_MODE:-0}" == 1 ]]; then
   [[ "$EUID" -eq 0 ]] || { echo "TEST_MODE is root-supervisor only" >&2; exit 77; }
@@ -56,13 +63,26 @@ else
   RAW_TURNS="${ATOOLS_MAX_ACTIONS:-${ATOOLS_MAX_TURNS:-50}}"
   MAX_TURNS_CAP=100
 fi
-[[ "$RAW_TURNS" =~ ^[1-9][0-9]{0,8}$ ]] || { echo "invalid turn budget" >&2; exit 65; }
-(( 10#$RAW_TURNS > MAX_TURNS_CAP )) && MAX_TURNS_VAL=$MAX_TURNS_CAP || MAX_TURNS_VAL=$((10#$RAW_TURNS))
+RAW_TURNS_LC="${RAW_TURNS,,}"
+UNLIMITED_TURNS=false
+MAX_TURNS_FLAGS=()
+if [[ "$SINGLE_SHOT_MODE" == true ]]; then
+  MAX_TURNS_VAL=1
+  MAX_TURNS_FLAGS=(--max-turns 1)
+elif [[ "$RAW_TURNS_LC" == "0" || "$RAW_TURNS_LC" == "unlimited" ]]; then
+  UNLIMITED_TURNS=true
+  MAX_TURNS_VAL="unlimited"
+else
+  [[ "$RAW_TURNS" =~ ^[1-9][0-9]{0,8}$ ]] || { echo "invalid turn budget" >&2; exit 65; }
+  (( 10#$RAW_TURNS > MAX_TURNS_CAP )) && MAX_TURNS_VAL=$MAX_TURNS_CAP || MAX_TURNS_VAL=$((10#$RAW_TURNS))
+  MAX_TURNS_FLAGS=(--max-turns "$MAX_TURNS_VAL")
+fi
 RAW_CONC="${ATOOLS_MAX_CONCURRENT_PODS:-3}"
 [[ "$RAW_CONC" =~ ^[1-9][0-9]{0,8}$ ]] || { echo "invalid concurrency limit" >&2; exit 66; }
 (( 10#$RAW_CONC > 3 )) && MAX_CONCURRENT_PODS=3 || MAX_CONCURRENT_PODS=$((10#$RAW_CONC))
 if [[ "${ATOOLS_DRY_RUN_FLAGS:-0}" == 1 ]]; then
-  printf 'MAX_TURNS_VAL=%s MAX_CONCURRENT_PODS=%s IS_SUBWORKER=%s SESSION_LABEL=%s\n' "$MAX_TURNS_VAL" "$MAX_CONCURRENT_PODS" "$IS_SUBWORKER" "$SESSION_LABEL"
+  printf 'MAX_TURNS_VAL=%s UNLIMITED_TURNS=%s MAX_TURNS_FLAGS=%s SINGLE_SHOT=%s INSTRUCTIONS_FILE=%s MAX_CONCURRENT_PODS=%s IS_SUBWORKER=%s SESSION_LABEL=%s\n' \
+    "$MAX_TURNS_VAL" "$UNLIMITED_TURNS" "${MAX_TURNS_FLAGS[*]:-none}" "$SINGLE_SHOT_MODE" "${ATOOLS_INSTRUCTIONS_FILE:-}" "$MAX_CONCURRENT_PODS" "$IS_SUBWORKER" "$SESSION_LABEL"
   exit 0
 fi
 
@@ -95,9 +115,21 @@ if [[ ! -t 0 ]]; then
 fi
 RAW_MODEL=""; RESUME_FLAGS=()
 RESUME_WITH_HISTORY=false; PROMPT_PARTS=()
+INSTR_FILE="${ATOOLS_INSTRUCTIONS_FILE:-}"
 has_res=false; has_sid=false
 while (($#)); do
   case "$1" in
+    --single-shot)
+      SINGLE_SHOT_MODE=true
+      shift ;;
+    --instructions)
+      shift
+      (($#)) || { echo "missing argument for --instructions" >&2; exit 64; }
+      INSTR_FILE="$1"
+      shift ;;
+    --instructions=*)
+      INSTR_FILE="${1#*=}"
+      shift ;;
     --resume)
       shift
       if [[ "$has_res" == false ]]; then
@@ -156,8 +188,10 @@ if [[ -n "$PIPED_INPUT" ]]; then
   [[ -n "$PROMPT" ]] && PROMPT+=$'\n\nContext / Piped Input:\n'
   PROMPT+="$PIPED_INPUT"
 fi
-PROMPT_BYTES="$(printf '%s' "$PROMPT" | wc -c)"
-if (( PROMPT_BYTES > 65536 )); then echo "prompt exceeds 65536-byte limit" >&2; exit 65; fi
+if [[ "$SINGLE_SHOT_MODE" != true ]]; then
+  PROMPT_BYTES="$(printf '%s' "$PROMPT" | wc -c)"
+  if (( PROMPT_BYTES > 65536 )); then echo "prompt exceeds 65536-byte limit" >&2; exit 65; fi
+fi
 export GOOSE_PROVIDER="$PROVIDER"
 export GOOSE_MODEL="$MODEL"
 
@@ -197,6 +231,74 @@ export GOOSE_DISABLE_KEYRING=1
 export GOOSE_CLI_SHOW_THINKING="${GOOSE_CLI_SHOW_THINKING:-1}"
 export GEMINI3_THINKING_LEVEL="${GEMINI3_THINKING_LEVEL:-medium}"
 export GOOSE_MAX_TOKENS="${GOOSE_MAX_TOKENS:-65536}"
+
+# True single-shot mode: 1-turn, tool-free full-context pass (standalone or -L2).
+if [[ "$SINGLE_SHOT_MODE" == true ]]; then
+  if [[ "${ATOOLS_TEST_MODE:-0}" == "1" && -n "${ATOOLS_TEST_GOOSE_BIN:-}" ]]; then
+    [[ -x "$ATOOLS_TEST_GOOSE_BIN" && -O "$ATOOLS_TEST_GOOSE_BIN" ]] || { echo "invalid ATOOLS_TEST_GOOSE_BIN: $ATOOLS_TEST_GOOSE_BIN" >&2; exit 78; }
+    GOOSE_BIN="$ATOOLS_TEST_GOOSE_BIN"
+  fi
+  EFFECTIVE_INSTR_FILE=""
+  TEMP_INSTR_FILE=""
+  cleanup_single_shot() {
+    [[ -n "${TEMP_INSTR_FILE:-}" ]] && rm -f "$TEMP_INSTR_FILE" 2>/dev/null || true
+  }
+  trap cleanup_single_shot EXIT
+  if [[ -n "$INSTR_FILE" ]]; then
+    [[ -f "$INSTR_FILE" && -r "$INSTR_FILE" ]] || { echo "instructions file not found or unreadable: $INSTR_FILE" >&2; exit 64; }
+    EFFECTIVE_INSTR_FILE="$INSTR_FILE"
+  else
+    [[ -n "$PROMPT" ]] || { echo "single-shot mode requires --instructions <file>, prompt, or piped input" >&2; exit 64; }
+  fi
+  if [[ -z "$INSTR_FILE" || -n "$PROMPT" ]]; then
+    TEMP_INSTR_FILE="$(mktemp "${TMPDIR:-/tmp}/atools-singleshot-XXXXXX.txt")"
+    if [[ -n "$INSTR_FILE" ]]; then
+      cat "$INSTR_FILE" > "$TEMP_INSTR_FILE"
+      printf '\n\n%s\n' "$PROMPT" >> "$TEMP_INSTR_FILE"
+    else
+      printf '%s\n' "$PROMPT" > "$TEMP_INSTR_FILE"
+    fi
+    EFFECTIVE_INSTR_FILE="$TEMP_INSTR_FILE"
+  fi
+  CUR_CWD="$(pwd -P)"
+  SESSION_UUID="${ATOOLS_CANONICAL_ID:-}"
+  if [[ -n "$SESSION_LABEL" || -n "$SESSION_UUID" ]]; then
+    SS_INIT_ARGS=(init-session --label "${SESSION_LABEL:-singleshot-$(date +%s)}" --engine goose --model "$MODEL" --cwd "$CUR_CWD")
+    [[ -n "${ATOOLS_TIER:-}" ]] && SS_INIT_ARGS+=(--tier "$ATOOLS_TIER")
+    [[ -n "$SESSION_UUID" ]] && SS_INIT_ARGS+=(--canonical-id "$SESSION_UUID")
+    SESSION_UUID="$(python3 -m sessions.storage "${SS_INIT_ARGS[@]}" 2>/dev/null || echo "$SESSION_UUID")"
+    [[ -n "$SESSION_UUID" ]] && export ATOOLS_CANONICAL_ID="$SESSION_UUID"
+  fi
+  REPO_RECIPE_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/recipes" 2>/dev/null && pwd || true)"
+  SS_RECIPE_PATH="$RECIPE_DIR/single_shot.yaml"
+  [[ ! -f "$SS_RECIPE_PATH" && -n "$REPO_RECIPE_DIR" && -f "$REPO_RECIPE_DIR/single_shot.yaml" ]] && SS_RECIPE_PATH="$REPO_RECIPE_DIR/single_shot.yaml"
+  SYS_PROMPT="$(load_recipe "$SS_RECIPE_PATH" "${SESSION_LABEL:-single-shot}" "1" 0 || true)"
+  SYS_FLAGS=(); [[ -n "$SYS_PROMPT" ]] && SYS_FLAGS+=(--system "$SYS_PROMPT")
+  CONSOLE_LOG=""
+  if [[ -n "$SESSION_UUID" ]]; then
+    SESSIONS_BASE="${ATOOLS_SESSIONS_ROOT:-/var/log/atools/sessions}"
+    if [[ -d "${SESSIONS_BASE}/${SESSION_UUID}" ]]; then
+      CONSOLE_LOG="${SESSIONS_BASE}/${SESSION_UUID}/console.log"
+    fi
+  fi
+  SS_CMD=("$GOOSE_BIN" run --no-session --no-profile --max-turns 1 --provider "$PROVIDER" --model "$MODEL" "${SYS_FLAGS[@]}" --instructions "$EFFECTIVE_INSTR_FILE" -q)
+  set +e
+  if [[ -n "$CONSOLE_LOG" && ! -s "$CONSOLE_LOG" ]]; then
+    "${SS_CMD[@]}" 2>&1 | tee -a "$CONSOLE_LOG"
+    SS_EC=${PIPESTATUS[0]}
+  else
+    "${SS_CMD[@]}"
+    SS_EC=$?
+  fi
+  set -e
+  if [[ -n "$SESSION_UUID" ]]; then
+    python3 -m sessions.storage record-exit --canonical-id "$SESSION_UUID" --exit-code "$SS_EC" >/dev/null 2>&1 || true
+  fi
+  if (( SS_EC != 0 )); then
+    echo "🚨 [single-shot] Goose exited with status ${SS_EC} (session=${SESSION_LABEL:-none})" >&2
+  fi
+  exit "$SS_EC"
+fi
 
 # L1: Pacer remains interactive and does not use the L2 sandbox.
 if [[ "$IS_SUBWORKER" != true ]]; then
@@ -331,7 +433,7 @@ if [[ "$IS_SUBWORKER" != true ]]; then
     fi
   fi
   set +e
-  "$GOOSE_BIN" session "${L1_NAME_FLAGS[@]}" "${RESUME_FLAGS[@]}" "${SYS_FLAGS[@]}" --provider "$PROVIDER" --model "$MODEL" --max-turns "$MAX_TURNS_VAL" --max-tool-repetitions 3
+  "$GOOSE_BIN" session "${L1_NAME_FLAGS[@]}" "${RESUME_FLAGS[@]}" "${SYS_FLAGS[@]}" --provider "$PROVIDER" --model "$MODEL" "${MAX_TURNS_FLAGS[@]}" --max-tool-repetitions 3
   L1_EC=$?
   set -e
   if [[ -n "${SESSION_UUID:-}" ]]; then
@@ -780,7 +882,7 @@ run_runner_service() {
     --setenv="ATOOLS_NOTIFY_DISABLE=1" --setenv="ATOOLS_SESSION_LABEL=${SESSION_LABEL}" --setenv="ATOOLS_SESSION_NAME=${SESSION_LABEL}" \
     --setenv="ATOOLS_SLOT_ID=${SLOT}" --setenv="ATOOLS_POD_CONFIG=${POD_CONFIG_DIR}/config.yaml" -- \
     "${LIBEXEC}/credential_exec.sh" -- "$GOOSE_BIN" run "${SESS_ARGS[@]}" "${SYS_FLAGS[@]}" \
-    --provider "$PROVIDER" --model "$MODEL" --max-turns "$MAX_TURNS_VAL" --max-tool-repetitions 3 --text "$PROMPT"
+    --provider "$PROVIDER" --model "$MODEL" "${MAX_TURNS_FLAGS[@]}" --max-tool-repetitions 3 --text "$PROMPT"
 }
 
 run_verify_service() {

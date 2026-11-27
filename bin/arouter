@@ -64,8 +64,10 @@ Execution Options:
   --engine <adapter>    Engine adapter (cursor, codex, claude, agy, aider, vibe, goose)
   --model <spec>        Target a specific model or <provider>:<model> directly (no tier required)
   --thinking <level>    Thinking level (none, minimal, low, medium, high; clamped per model)
-  --turns <n>           Max agent turns (alias: --max-turns)
-  --actions <n>         Max action/turn budget (alias: --max-actions)
+  --turns <n>           Max agent turns or 0|unlimited (alias: --max-turns)
+  --actions <n>         Max action/turn budget or 0|unlimited (alias: --max-actions)
+  --single-shot         Run pure 1-turn tool-free full-context pass (Goose)
+  --instructions <path> Prompt/instructions file path for large payloads (bypasses ARG_MAX)
 
 Configuration Commands:
   config, --config      Interactive engine, tier, turn, and timeout configuration
@@ -217,6 +219,8 @@ parse_duration() {
 DETACH=0
 SESSION_LABEL=""
 EXPLICIT_MODEL=""
+SINGLE_SHOT="${ATOOLS_SINGLE_SHOT:-0}"
+INSTRUCTIONS_FILE="${ATOOLS_INSTRUCTIONS_FILE:-}"
 FILTERED_ARGS=()
 
 while [[ $# -gt 0 ]]; do
@@ -291,6 +295,19 @@ while [[ $# -gt 0 ]]; do
             export ATOOLS_MAX_ACTIONS="$ACTIONS"
             shift
             ;;
+        --single-shot)
+            SINGLE_SHOT=1
+            export ATOOLS_SINGLE_SHOT=1
+            shift
+            ;;
+        --instructions)
+            INSTRUCTIONS_FILE="$2"
+            shift 2
+            ;;
+        --instructions=*)
+            INSTRUCTIONS_FILE="${1#*=}"
+            shift
+            ;;
         -d)
             echo "🚨 [ERROR] Short flag '-d' is not supported. Use --detach instead of -d." >&2
             exit 2
@@ -340,6 +357,21 @@ done
 
 [[ -n "${TURNS:-}" ]] && export ATOOLS_MAX_TURNS="$TURNS"
 [[ -n "${ACTIONS:-}" ]] && export ATOOLS_MAX_ACTIONS="$ACTIONS"
+if [[ -n "${SESSION_LABEL:-}" ]]; then
+    export ATOOLS_SESSION_LABEL="$SESSION_LABEL"
+    export ATOOLS_SESSION_NAME="$SESSION_LABEL"
+fi
+if [[ "${SINGLE_SHOT:-0}" == "1" ]]; then
+    export ATOOLS_SINGLE_SHOT=1
+fi
+if [[ -n "${INSTRUCTIONS_FILE:-}" ]]; then
+    if [[ ! -f "$INSTRUCTIONS_FILE" || ! -r "$INSTRUCTIONS_FILE" ]]; then
+        echo "🚨 [ERROR] Instructions file not found or unreadable: $INSTRUCTIONS_FILE" >&2
+        exit 2
+    fi
+    INSTRUCTIONS_FILE="$(python3 -c 'import os, sys; print(os.path.abspath(sys.argv[1]))' "$INSTRUCTIONS_FILE")"
+    export ATOOLS_INSTRUCTIONS_FILE="$INSTRUCTIONS_FILE"
+fi
 
 if [[ ${#FILTERED_ARGS[@]} -gt 0 && "${FILTERED_ARGS[0]}" == "config" ]]; then
     exec python3 -m router.config config "${EXPLICIT_ENGINE:-${FILTERED_ARGS[1]:-}}"
@@ -425,7 +457,12 @@ fi
 
 PIPED_INPUT=""
 if [[ ! -t 0 ]]; then
-    PIPED_INPUT=$(cat)
+    if [[ "${ATOOLS_SINGLE_SHOT:-0}" == "1" ]]; then
+        # Leave stdin attached for goose.sh to stream up to 4 MB without hitting ARG_MAX
+        :
+    else
+        PIPED_INPUT=$(cat)
+    fi
 fi
 
 DISPATCH_ARGS=("$MODEL")
@@ -455,7 +492,7 @@ case "$ENGINE" in
     *) echo "🚨 [ERROR] Unknown engine adapter: '$ENGINE'" >&2; exit 1 ;;
 esac
 
-if [[ "$DETACH" -eq 1 || -t 1 ]]; then
+if [[ "$DETACH" -eq 1 || ( -t 1 && "${ATOOLS_SINGLE_SHOT:-0}" != "1" ) ]]; then
     if [[ -z "$SESSION_LABEL" ]]; then
         SESSION_LABEL="arun-${TARGET}-$(date +%s)"
     fi

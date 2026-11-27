@@ -1577,7 +1577,14 @@ exec bash {shlex.quote(str(runner_path))}
     )
 
     env_exports = ""
-    for env_key in ("ATOOLS_MAX_TURNS", "ATOOLS_MAX_ACTIONS", "ATOOLS_MAX_CONCURRENT_PODS", "ATOOLS_MODEL"):
+    for env_key in (
+        "ATOOLS_MAX_TURNS",
+        "ATOOLS_MAX_ACTIONS",
+        "ATOOLS_MAX_CONCURRENT_PODS",
+        "ATOOLS_MODEL",
+        "ATOOLS_SINGLE_SHOT",
+        "ATOOLS_INSTRUCTIONS_FILE",
+    ):
         env_val = os.environ.get(env_key)
         if env_val is not None and str(env_val).strip() != "":
             env_exports += f"export {env_key}={shlex.quote(str(env_val).strip())}\n"
@@ -1681,6 +1688,18 @@ def _verify_and_attach_pipe_pane(session_name: str, log_file: Path) -> bool:
 
 
 
+def _parse_max_turns_env() -> Optional[int]:
+    raw = os.environ.get("ATOOLS_MAX_ACTIONS") or os.environ.get("ATOOLS_MAX_TURNS")
+    if not raw:
+        return None
+    clean = str(raw).strip().lower()
+    if clean in ("0", "unlimited"):
+        return 0
+    if clean.isdigit():
+        return int(clean)
+    return None
+
+
 def _goose_default_provider() -> str:
     """Read active_provider from ~/.config/goose/config.yaml, falling back to env/google."""
     cfg_path = Path.home() / ".config" / "goose" / "config.yaml"
@@ -1739,7 +1758,6 @@ def spawn_detached_session(
             prompt_parts.append(arg.strip())
     prompt_text = " ".join(p for p in prompt_parts if p)
 
-    env_max_turns = os.environ.get("ATOOLS_MAX_ACTIONS") or os.environ.get("ATOOLS_MAX_TURNS")
     meta_extra: Dict[str, Any] = {
         "prompt": prompt_text,
         "watchdog": watchdog_timeout,
@@ -1747,8 +1765,13 @@ def spawn_detached_session(
         "cwd": work_dir,
         "_keep_log": keep_log,
     }
-    if env_max_turns and str(env_max_turns).strip().isdigit():
-        meta_extra["max_turns"] = int(str(env_max_turns).strip())
+    parsed_turns = _parse_max_turns_env()
+    if parsed_turns is not None:
+        meta_extra["max_turns"] = parsed_turns
+    if os.environ.get("ATOOLS_SINGLE_SHOT") == "1":
+        meta_extra["single_shot"] = True
+    if os.environ.get("ATOOLS_INSTRUCTIONS_FILE"):
+        meta_extra["instructions_file"] = str(os.environ["ATOOLS_INSTRUCTIONS_FILE"]).strip()
     env_thinking = (os.environ.get("ATOOLS_REASONING_EFFORT") or "").strip()
     if env_thinking:
         meta_extra["reasoning_effort"] = env_thinking
@@ -2181,9 +2204,9 @@ def resume_tracked_session(
     for _mk in ("provider", "vendor", "reasoning_effort", "parent_id", "session_class"):
         if old.get(_mk) not in (None, ""):
             extra[_mk] = old[_mk]
-    explicit_turns = os.environ.get("ATOOLS_MAX_ACTIONS") or os.environ.get("ATOOLS_MAX_TURNS")
-    if explicit_turns and str(explicit_turns).strip().isdigit():
-        extra["max_turns"] = int(str(explicit_turns).strip())
+    parsed_turns = _parse_max_turns_env()
+    if parsed_turns is not None:
+        extra["max_turns"] = parsed_turns
     elif old.get("max_turns"):
         try:
             saved_turns = int(old["max_turns"])

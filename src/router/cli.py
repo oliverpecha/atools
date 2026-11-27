@@ -47,7 +47,10 @@ EXECUTION OPTIONS:
   --timeout <dur>         Watchdog (e.g. 5s, 30m, 1h, 8h, off; new runs default 30m, resume 8h)
   --model <spec>          Target a specific model or <provider>:<model> directly
   --thinking <level>      Thinking level (none, minimal, low, medium, high; clamped per model)
-  --actions <n>           Max turn/action budget (alias: --max-actions)
+  --turns <n>             Max agent turns or 0|unlimited (alias: --max-turns)
+  --actions <n>           Max turn/action budget or 0|unlimited (alias: --max-actions)
+  --single-shot           Run pure 1-turn tool-free full-context pass (Goose)
+  --instructions <path>   Prompt/instructions file path for large payloads (bypasses ARG_MAX)
 
 COMMAND USAGE:
   arouter                 Launch interactive TUI to reassign model tiers
