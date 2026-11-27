@@ -944,6 +944,18 @@ def get_all_history_records(limit: Optional[int] = None, *, strict: bool = True)
     seen_canonical_ids = set()
     seen_native_ids = set()
 
+    _goose_main_box: List[Optional[list]] = [None]
+    def _goose_main():
+        # Load the main Goose DB session list at most once per list run and share
+        # it with match_goose_session_for_arouter instead of re-scanning per row.
+        if _goose_main_box[0] is None:
+            try:
+                _goose_main_box[0] = get_goose_sessions(light=True)
+            except TypeError:
+                # Test doubles may replace get_goose_sessions with a no-kwarg lambda.
+                _goose_main_box[0] = get_goose_sessions()
+        return _goose_main_box[0]
+
     for cmeta in list_canonical_sessions():
         cid = str(cmeta.get("id") or "")
         if not cid or cid in seen_canonical_ids:
@@ -971,7 +983,8 @@ def get_all_history_records(limit: Optional[int] = None, *, strict: bool = True)
         title = str(cmeta.get("name") or label)
         if engine == "goose" and native_id:
             try:
-                g = match_goose_session_for_arouter(native_id) or match_goose_session_for_arouter(cid)
+                g = (match_goose_session_for_arouter(native_id, records=session_records, gsessions=_goose_main())
+                     or match_goose_session_for_arouter(cid, records=session_records, gsessions=_goose_main()))
             except AmbiguousSessionError:
                 g = None
             if g:
@@ -1053,7 +1066,7 @@ def get_all_history_records(limit: Optional[int] = None, *, strict: bool = True)
             },
         ))
 
-    for g in get_goose_sessions():
+    for g in _goose_main():
         gid = g["id"]
         if gid in seen_canonical_ids or gid in seen_native_ids:
             continue
