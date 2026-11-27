@@ -15,6 +15,7 @@ NUDGE_TEXT = (
 )
 
 _OUT_ZERO_RE = re.compile(r"out\s+0\)", re.IGNORECASE)
+_ZERO_TOKENS_RE = re.compile(r"\bin\s+0\s*,\s*out\s+0\)", re.IGNORECASE)
 _COST_LINE_RE = re.compile(r"Cost:\s*\$[0-9.]+\s+USD\s*\([^\n]*out\s+\d+\)", re.IGNORECASE)
 _GOOSE_SID_RE = re.compile(r"\b(\d{8}_\d+)\b")
 _GOOSE_DB_PATH = os.environ.get(
@@ -96,6 +97,8 @@ def _looks_empty_turn_idle(pane: str, goose_sid: str = "") -> str:
     except Exception:
         pass
     tail = "\n".join(lines[-8:])
+    if _ZERO_TOKENS_RE.search(tail):
+        return ""
     if _OUT_ZERO_RE.search(tail):
         m = _COST_LINE_RE.search(tail)
         return m.group(0) if m else tail[-80:]

@@ -880,6 +880,7 @@ def register_ephemeral_bar(
     keyboard: Optional[List[List[Dict[str, str]]]] = None,
     kind: str = "countdown",
     now: Optional[float] = None,
+    live_session: str = "",
 ) -> None:
     _tg_ephem.register_ephemeral_bar(
         message_id,
@@ -888,6 +889,7 @@ def register_ephemeral_bar(
         keyboard=keyboard,
         kind=kind,
         now=now,
+        live_session=live_session,
         meta_dir_fn=_session_meta_dir,
     )
 
@@ -983,13 +985,7 @@ def clear_awaiting_prompt_card(session_name: str) -> bool:
     p = _awaiting_prompt_marker_path(session_name)
     if not p.is_file():
         return False
-    raw = p.read_text(encoding="utf-8").strip()
     p.unlink(missing_ok=True)
-    if raw.isdigit() and int(raw) > 0:
-        try:
-            delete_telegram_message(int(raw))
-        except Exception:
-            pass
     return True
 
 def announce_session_started(
@@ -1049,7 +1045,7 @@ def announce_session_started(
         pmid = send_telegram(
             session_name, _params_sha,
             "💬 **Ready for your prompt**\nSend a message in this topic to get started.",
-            extra={"mode": "system"},
+            extra={"mode": "system", "message_thread_id": tid},
         )
         _record_awaiting_prompt_card(session_name, pmid)
         return True

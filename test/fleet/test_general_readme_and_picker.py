@@ -1053,7 +1053,7 @@ def test_idle_topic_started_phase_and_prompt_card_cleanup(tmp_path, monkeypatch)
     monkeypatch.setattr("fleet._set_topic_phase", _fake_phase, raising=False)
     watcher._emit_processing_feedback("tg-pennies-1", {}, 100.0)
     assert phases == []
-    assert notify.clear_awaiting_prompt_card("tg-pennies-1") is True and deleted == [501]
+    assert notify.clear_awaiting_prompt_card("tg-pennies-1") is True and deleted == []
     monkeypatch.setattr(watcher, "_emit_typing", lambda *a, **k: None)
     watcher._emit_processing_feedback("tg-pennies-1", {}, 101.0)
     assert phases == [("⏳", "vibing")]
@@ -1083,3 +1083,166 @@ def test_modes_and_expert_readme_moved_under_readme_submenu(monkeypatch):
     assert "Modes 🎨" in sent[-1][0]
     assert commands.handle_callback("readme:card:expert", message_id=100) == "readme:card:expert"
     assert "Expert 🎓" in sent[-1][0] and "--label" in sent[-1][0] and "/acheap" in sent[-1][0]
+
+
+def test_live_screen_card_30s_autodelete_and_inplace_refresh(monkeypatch):
+    sent = []
+    edited = []
+    bars = []
+    captures = ["first pane snapshot", "updated pane snapshot"]
+
+    monkeypatch.setattr(commands, "capture_pane", lambda s: captures.pop(0))
+    monkeypatch.setattr("fleet.capture_pane", lambda s: captures.pop(0), raising=False)
+    monkeypatch.setattr(commands, "extract_pane_answer", lambda p: p)
+    monkeypatch.setattr(commands, "_send_telegram", lambda *a, **k: sent.append((a, k)) or 880)
+    monkeypatch.setattr("fleet._send_telegram", lambda *a, **k: sent.append((a, k)) or 880, raising=False)
+    monkeypatch.setattr("fleet.notify.edit_telegram_message", lambda mid, txt, keyboard=None: edited.append((mid, txt, keyboard)) or True)
+    monkeypatch.setattr("fleet.edit_telegram_message", lambda mid, txt, keyboard=None: edited.append((mid, txt, keyboard)) or True, raising=False)
+    monkeypatch.setattr("fleet.notify.register_ephemeral_bar", lambda *a, **k: bars.append((a, k)))
+
+    # Initial live card posts once with 30s TTL, countdown bar, and refresh button
+    assert commands.handle_callback("screen:my-sess:abc12345", message_id=700) == "screen"
+    assert len(sent) == 1
+    assert len(edited) == 0
+    extra = sent[0][1]["extra"]
+    assert extra["ttl_s"] == 30.0
+    assert "first pane snapshot" in sent[0][0][2]
+    assert extra["keyboard"][0][0]["callback_data"] == "screen_refresh:my-sess:abc12345"
+    assert len(bars) == 1 and bars[0][0] == (880,) and bars[0][1]["total_s"] == 30.0
+
+    # Refresh edits message 880 in-place and resets the 30s timer without sending a new card
+    assert commands.handle_callback("screen_refresh:my-sess:abc12345", message_id=880) == "screen_refresh"
+    assert len(sent) == 1
+    assert len(edited) == 1
+    assert edited[0][0] == 880
+    assert "updated pane snapshot" in edited[0][1]
+    assert edited[0][2][0][0]["callback_data"] == "screen_refresh:my-sess:abc12345"
+    assert len(bars) == 2 and bars[1][0] == (880,) and bars[1][1]["total_s"] == 30.0
+
+
+def test_prompt_card_and_live_card_route_to_session_topic_and_live_auto_ticks(tmp_path, monkeypatch):
+    import time
+    from fleet import notify
+    from fleet.transports.telegram import ephemeral
+    from router import empty_turn_guard
+
+    # 1) Prompt-wait card gets message_thread_id=tid (never #General)
+    monkeypatch.setattr(notify, "_session_meta_dir", lambda: tmp_path)
+    monkeypatch.setattr(notify, "telegram_transmit_allowed", lambda s: True)
+    monkeypatch.setattr(notify, "get_or_create_forum_topic", lambda s, icon="⏳", suffix="vibing", **k: 8009)
+    monkeypatch.setattr(notify, "_sync_tg_topic_file", lambda s, tid: None)
+    monkeypatch.setattr(notify, "_ensure_topic_registry", lambda s, tid, state="working": None)
+    monkeypatch.setattr(notify, "_load_params_meta_for_card", lambda s: {"id": "0af4e976", "engine": "goose", "model": "gemini-3.8-flash"})
+    sent_notify = []
+    monkeypatch.setattr(notify, "send_telegram", lambda *a, **k: (sent_notify.append((a, k)), 600 + len(sent_notify))[1])
+    assert notify.announce_session_started("Big-or-small-spent", prompt="") is True
+    assert sent_notify[1][1]["extra"]["message_thread_id"] == 8009
+
+    # 2) Live screen card routes to dedicated topic and auto-refreshes pane on ephemeral tick
+    sent_live = []
+    monkeypatch.setattr("fleet.notify.dedicated_topic_id", lambda s: 8009 if s == "Big-or-small-spent" else None)
+    snaps = ["pane tick 0", "pane tick 1"]
+    monkeypatch.setattr(commands, "capture_pane", lambda s: snaps.pop(0))
+    monkeypatch.setattr("fleet.capture_pane", lambda s: snaps.pop(0), raising=False)
+    monkeypatch.setattr(commands, "extract_pane_answer", lambda p: p)
+    monkeypatch.setattr(commands, "_send_telegram", lambda *a, **k: sent_live.append((a, k)) or 777)
+    monkeypatch.setattr("fleet._send_telegram", lambda *a, **k: sent_live.append((a, k)) or 777, raising=False)
+    monkeypatch.setattr("fleet.notify._session_meta_dir", lambda: tmp_path)
+
+    assert commands.handle_callback("screen:Big-or-small-spent:0af4e976", message_id=700) == "screen"
+    assert sent_live[0][1]["extra"]["message_thread_id"] == 8009
+    assert "pane tick 0" in sent_live[0][0][2]
+
+    edits = []
+    ephemeral.finalize_ephemeral_messages(
+        now=time.time() + 10.0,
+        meta_dir_fn=lambda: tmp_path,
+        react_fn=lambda *a, **k: True,
+        delete_fn=lambda *a, **k: True,
+        edit_fn=lambda mid, txt, keyboard=None: edits.append((mid, txt, keyboard)) or True,
+    )
+    assert len(edits) == 1 and edits[0][0] == 777
+    assert "pane tick 1" in edits[0][1]
+
+    # 3) empty_turn_guard ignores fresh 0-token Goose startup banner (in 0, out 0)
+    fresh_goose_pane = (
+        "goose is ready\n"
+        "Cost: $0.0000 USD (0 tokens: in 0, out 0)\n"
+        "> Enter to send · Ctrl+J newline\n"
+    )
+    assert empty_turn_guard._looks_empty_turn_idle(fresh_goose_pane) == ""
+    real_empty_turn = (
+        "Cost: $0.0012 USD (120 tokens: in 120, out 0)\n"
+        "> Enter to send · Ctrl+J newline\n"
+    )
+    assert empty_turn_guard._looks_empty_turn_idle(real_empty_turn) != ""
+
+
+def test_thought_card_has_live_button_and_watcher_skips_idle_startup_ready(tmp_path, monkeypatch):
+    from fleet import notify
+    from fleet.core import watcher
+
+    # 1) Thought (pretool) status card includes a 'live' button
+    sent_status = []
+    monkeypatch.setattr("fleet.notify.send_telegram", lambda *a, **k: sent_status.append((a, k)) or 901)
+    monkeypatch.setattr("fleet.state.outbox_has", lambda *a, **k: False)
+    monkeypatch.setattr("fleet.state.outbox_record", lambda *a, **k: None)
+    monkeypatch.setattr("fleet.state.turn_already_notified", lambda *a, **k: False)
+    ok = watcher._emit_status_card(
+        "Gemini-what",
+        "Checking repository files...",
+        {},
+        {"sha": "deadbeef", "user_turns": 1},
+        "pretool",
+        "evt-1",
+    )
+    assert ok is True
+    kb = sent_status[0][1]["extra"]["keyboard"]
+    assert kb == [[{"text": "live", "callback_data": "screen:Gemini-what:deadbeef"}]]
+
+    # 2) Watcher suppresses false Ready turn 1 while session is awaiting initial prompt
+    monkeypatch.setattr(notify, "_session_meta_dir", lambda: tmp_path)
+    notify._record_awaiting_prompt_card("Gemini-what", 555)
+    monkeypatch.setattr(watcher, "reconcile_forum_topics", lambda **k: None)
+    monkeypatch.setattr(watcher, "get_running_sessions", lambda: [{"session": "Gemini-what", "engine": "goose", "prompt": ""}])
+    monkeypatch.setattr(
+        watcher,
+        "capture_pane",
+        lambda s: "goose is ready\n⏳ loading extensions in background...\n> Enter to send\n",
+    )
+    monkeypatch.setattr(watcher, "_get_telemetry", lambda s, **k: {"sha": "deadbeef", "user_turns": 0, "last_role": ""})
+    state = {}
+    notified = watcher.watch_turns_once(now=1000.0, state=state)
+    assert notified == []
+    assert notify.is_awaiting_initial_prompt("Gemini-what") is True
+
+
+def test_edit_telegram_message_falls_back_to_plain_text_on_html_error():
+    from fleet.transports.telegram import api as tg_api
+
+    calls = []
+
+    def fake_post(url, body, headers, timeout=5.0):
+        import json
+        payload = json.loads(body.decode("utf-8"))
+        calls.append(payload)
+        if payload.get("parse_mode") == "HTML":
+            raise RuntimeError("HTTP 400: can't parse entities")
+        return b'{"ok": true}'
+
+    kb = [[{"text": "🔄 refresh", "callback_data": "screen_refresh:s:1"}]]
+    ok = tg_api.edit_telegram_message(
+        999,
+        "📺 **Live Screen**\n__( O)> <raw>",
+        keyboard=kb,
+        cfg={"telegram": {"token": "t", "chat_id": "1"}},
+        cfg_loader=lambda: {},
+        creds_fn=lambda c: ("tok", "123"),
+        md_to_html_fn=lambda t: "<b>bad <raw></b>",
+        post_fn=fake_post,
+    )
+    assert ok is True
+    assert len(calls) == 2
+    assert calls[0]["parse_mode"] == "HTML"
+    assert "parse_mode" not in calls[1]
+    assert calls[1]["reply_markup"] == {"inline_keyboard": kb}

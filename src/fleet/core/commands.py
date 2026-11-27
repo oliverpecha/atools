@@ -989,6 +989,7 @@ def handle_sessions_query(arg: str) -> str:
 
 
 _OPEN_TOPIC_BANNER_TTL_S = 8.0
+_LIVE_SCREEN_TTL_S = 30.0
 
 
 def _send_open_topic_banner(
@@ -1536,6 +1537,18 @@ def handle_pending_general_prompt(text: str, message_id: Optional[int] = None) -
     if not label_raw:
         return "unhandled"
     return _spawn_pending_general_session(label_override=label_raw, message_id=message_id)
+
+
+def format_live_screen_body(session: str) -> str:
+    pane = _tg_hook("capture_pane", capture_pane)(session) or ""
+    cleaned_lines = [ln.rstrip() for ln in pane.splitlines()]
+    while cleaned_lines and not cleaned_lines[-1]:
+        cleaned_lines.pop()
+    tail = "\n".join(cleaned_lines[-35:]).strip()
+    ans = tail[-2400:] if tail else "(session pane no longer active)"
+    label = _display_session(session) if session else "fleet"
+    stamp = time.strftime("%H:%M:%S", time.gmtime())
+    return f"📺 **Live Screen · {label}** · `{stamp} UTC`\n──────\n{ans}"
 
 
 def handle_callback(data: str, message_id: Optional[int] = None, thread_id: Optional[int] = None) -> str:
@@ -2172,19 +2185,68 @@ def handle_callback(data: str, message_id: Optional[int] = None, thread_id: Opti
         send_sessions_card()
         return "sessions"
 
-    if raw.startswith("screen:"):
-        rest = raw[7:]
+    if raw.startswith("screen:") or raw.startswith("screen_refresh:"):
+        is_refresh = raw.startswith("screen_refresh:")
+        rest = raw[15:] if is_refresh else raw[7:]
         parts = rest.split(":", 1)
         session = parts[0] if parts else ""
         sha = parts[1] if len(parts) > 1 else "-"
-        pane = _tg_hook("capture_pane", capture_pane)(session)
-        ans = extract_pane_answer(pane) or (pane.strip()[-1800:] if pane else "(session pane no longer active)")
-        _tg_hook("_send_telegram", _send_telegram)(
+        base_body = format_live_screen_body(session)
+        ttl_s = _LIVE_SCREEN_TTL_S
+        kb = [
+            [
+                {"text": "🔄 refresh", "callback_data": f"screen_refresh:{session}:{sha}"[:64]},
+                {"text": "✖️ close", "callback_data": "fleetopt:close"},
+            ]
+        ]
+        from fleet.cards import format_ephemeral_card_with_bar
+        from fleet.notify import dedicated_topic_id, edit_telegram_message, register_ephemeral_bar
+
+        rendered = format_ephemeral_card_with_bar(base_body, ttl_s, ttl_s)
+        if is_refresh and message_id:
+            _tg_hook("edit_telegram_message", edit_telegram_message)(
+                int(message_id),
+                rendered,
+                keyboard=kb,
+            )
+            try:
+                register_ephemeral_bar(
+                    int(message_id),
+                    base_text=base_body,
+                    total_s=ttl_s,
+                    keyboard=kb,
+                    kind="countdown",
+                    live_session=session,
+                )
+            except Exception:
+                pass
+            return "screen_refresh"
+        extra_send: Dict[str, Any] = {"mode": "system", "ttl_s": ttl_s, "keyboard": kb}
+        if session:
+            try:
+                tid = dedicated_topic_id(session)
+                if tid:
+                    extra_send["message_thread_id"] = int(tid)
+            except Exception:
+                pass
+        mid = _tg_hook("_send_telegram", _send_telegram)(
             session or "fleet",
             sha,
-            ans,
-            extra={"mode": "turn", "footer": f"📺 Live Screen Snapshot · {session}"},
+            rendered,
+            extra=extra_send,
         )
+        if isinstance(mid, int) and not isinstance(mid, bool) and mid > 0:
+            try:
+                register_ephemeral_bar(
+                    int(mid),
+                    base_text=base_body,
+                    total_s=ttl_s,
+                    keyboard=kb,
+                    kind="countdown",
+                    live_session=session,
+                )
+            except Exception:
+                pass
         return "screen"
 
     if raw.startswith("diff:"):

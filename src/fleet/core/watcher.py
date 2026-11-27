@@ -324,12 +324,22 @@ def _emit_status_card(
         except Exception:
             pass
     try:
-        status_cat = "cognition" if kind in ("plan", "thought") else "lifecycle_controls"
+        status_cat = "cognition" if kind in ("plan", "thought", "pretool") else "lifecycle_controls"
+        sha_s = str(telemetry.get("sha") or "-")
+        extra_status: Dict[str, Any] = {
+            "mode": "status",
+            "category": status_cat,
+            "footer": _status_footer(kind),
+        }
+        if kind in ("pretool", "thought"):
+            extra_status["keyboard"] = [
+                [{"text": "live", "callback_data": f"screen:{session}:{sha_s}"[:64]}]
+            ]
         ok = send_telegram(
             session,
             str(telemetry.get("sha") or ""),
             excerpt,
-            extra={"mode": "status", "category": status_cat, "footer": _status_footer(kind)},
+            extra=extra_status,
         )
     except Exception:
         return False
@@ -753,6 +763,23 @@ def watch_turns_once(
                     _tg_hook("_set_topic_phase", _set_topic_phase)(session, sess_state, "⏳", "vibing")
                     _tg_hook("_fleet_log", _fleet_log)(f"rate-limit auto-retry injected session={session} attempt={rl_retries + 1}/{max_rl_retries}")
                     continue
+
+        awaiting_init = False
+        try:
+            from fleet.notify import is_awaiting_initial_prompt
+
+            awaiting_init = bool(is_awaiting_initial_prompt(session))
+        except Exception:
+            awaiting_init = False
+        if (
+            awaiting_init
+            and cur_user_turns <= 0
+            and not init_prompt
+            and not tg_prompt
+            and not sess_state.get("await_assistant")
+        ):
+            sess_state.pop("idle_since", None)
+            continue
 
         if (
             _is_goose_session(session, pane_txt)

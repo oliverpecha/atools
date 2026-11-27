@@ -615,4 +615,24 @@ def edit_telegram_message(
         )
         return True
     except Exception:
+        if payload.get("parse_mode") == "HTML":
+            plain_payload: Dict[str, Any] = {
+                "chat_id": chat_id,
+                "message_id": mid,
+                "text": (text or "")[:4096],
+                "disable_web_page_preview": True,
+            }
+            if keyboard is not None:
+                plain_payload["reply_markup"] = {"inline_keyboard": keyboard}
+            try:
+                post_fn(
+                    url,
+                    json.dumps(plain_payload).encode("utf-8"),
+                    {"Content-Type": "application/json; charset=utf-8"},
+                    timeout=5.0,
+                )
+                return True
+            except Exception as exc2:
+                if "message is not modified" in str(exc2).lower():
+                    return True
         return False

@@ -58,6 +58,8 @@ def load_ephemeral_messages(*, meta_dir_fn: Callable[[], Path]) -> List[Dict[str
                     item["bar_total_s"] = 30.0
                 if isinstance(row.get("bar_keyboard"), list):
                     item["bar_keyboard"] = row["bar_keyboard"]
+                if isinstance(row.get("bar_live_session"), str) and row.get("bar_live_session").strip():
+                    item["bar_live_session"] = row["bar_live_session"].strip()
                 try:
                     item["bar_last_filled"] = int(row.get("bar_last_filled", 8))
                 except (TypeError, ValueError):
@@ -207,6 +209,7 @@ def register_ephemeral_bar(
     keyboard: Optional[List[List[Dict[str, str]]]] = None,
     kind: str = "countdown",
     now: Optional[float] = None,
+    live_session: str = "",
     meta_dir_fn: Callable[[], Path],
 ) -> None:
     """Attach (or refresh) an animated auto-close progress bar on an ephemeral message."""
@@ -237,6 +240,10 @@ def register_ephemeral_bar(
             row["bar_keyboard"] = keyboard
         else:
             row.pop("bar_keyboard", None)
+        if live_session:
+            row["bar_live_session"] = str(live_session)
+        else:
+            row.pop("bar_live_session", None)
         break
     if not found:
         item: Dict[str, Any] = {
@@ -249,6 +256,8 @@ def register_ephemeral_bar(
         }
         if keyboard is not None:
             item["bar_keyboard"] = keyboard
+        if live_session:
+            item["bar_live_session"] = str(live_session)
         rows.append(item)
     save_ephemeral_messages(rows, meta_dir_fn=meta_dir_fn)
 
@@ -315,6 +324,17 @@ def finalize_ephemeral_messages(
                     if filled < last_filled and rem_s >= 1.0:
                         from fleet.cards import format_ephemeral_card_with_bar
 
+                        live_sess = str(row.get("bar_live_session") or "").strip()
+                        if live_sess:
+                            try:
+                                from fleet.core.commands import format_live_screen_body
+
+                                fresh_body = format_live_screen_body(live_sess)
+                                if fresh_body:
+                                    bar_text = fresh_body
+                                    row["bar_text"] = fresh_body
+                            except Exception:
+                                pass
                         rendered = format_ephemeral_card_with_bar(bar_text, rem_s, tot_s)
                         try:
                             ok = edit_fn(mid, rendered, keyboard=row.get("bar_keyboard"))
