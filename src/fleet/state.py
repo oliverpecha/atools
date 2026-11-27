@@ -161,7 +161,7 @@ def outbox_has(
     if event_id in ids:
         return True
     parts = event_id.split(":")
-    if len(parts) >= 4 and parts[0] in ("ready", "pretool", "draft"):
+    if len(parts) >= 4 and parts[0] in ("ready", "pretool", "draft", "milestone"):
         ev_sha = parts[1]
         suffix = ":" + ":".join(parts[2:])
         prefix = parts[0] + ":"

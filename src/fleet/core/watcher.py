@@ -221,6 +221,7 @@ def _emit_typing(session: str, sess_state: Dict[str, Any], ts: float) -> None:
 _STATUS_PHASE = {
     "pretool": ("💭", "Thinking"),
     "draft": ("✍️", "Draft"),
+    "milestone": ("📍", "Milestone"),
     "pane": ("🖥", "Pane"),
     "approval": ("🔐", "Approval"),
 }
@@ -229,6 +230,8 @@ _STATUS_PHASE = {
 _STATUS_FOOTER = {
     "pretool": ("💭", "Thought"),
 }
+
+_MILESTONE_BUBBLE_RE = re.compile(r"^\s*\*\*(?:plan|finding|pivot)\*\*", re.IGNORECASE)
 
 
 def _status_footer(kind: str) -> str:
@@ -324,7 +327,7 @@ def _emit_status_card(
         except Exception:
             pass
     try:
-        status_cat = "cognition" if kind in ("plan", "thought", "pretool") else "lifecycle_controls"
+        status_cat = "cognition" if kind in ("plan", "thought", "pretool", "milestone") else "lifecycle_controls"
         sha_s = str(telemetry.get("sha") or "-")
         extra_status: Dict[str, Any] = {
             "mode": "status",
@@ -382,14 +385,27 @@ def _emit_plan_status(
         sess_state.pop("plan_bubble_idx", None)
         sess_state["plan_user_turns"] = user_turns
 
+    def _emit_milestone_bubble(idx: int, bubble_body: str) -> bool:
+        if not _MILESTONE_BUBBLE_RE.match(bubble_body):
+            return False
+        excerpt = _plan_excerpt(bubble_body)
+        event_id = f"milestone:{sha}:{user_turns}:{idx}:{bubble_fingerprint(excerpt)}"
+        return _emit_status_card(session, excerpt, sess_state, telemetry, "milestone", event_id)
+
     first = cleaned[0]
     first_excerpt = _plan_excerpt(first)
+    first_is_milestone = bool(_MILESTONE_BUBBLE_RE.match(first))
     pre_id = f"pretool:{sha}:{user_turns}:{bubble_fingerprint(first_excerpt)}"
     tel_fp = {"sha": sha, "last_msg": first, "user_turns": telemetry.get("user_turns") or 0}
     already_ready = sess_state.get("notified_fp") == fingerprint_turn(tel_fp) or turn_already_notified(
         session, tel_fp
     )
-    if len(cleaned) == 1 and not already_ready and sess_state.get("pretool_turn") != user_turns:
+    if (
+        not first_is_milestone
+        and len(cleaned) == 1
+        and not already_ready
+        and sess_state.get("pretool_turn") != user_turns
+    ):
         from fleet.state import outbox_has
 
         if outbox_has(session, pre_id):
@@ -407,6 +423,10 @@ def _emit_plan_status(
     prev_idx = sess_state.get("plan_bubble_idx")
     prev_full = str(sess_state.get("plan_full") or "").strip()
     if cur_idx != prev_idx:
+        start_idx = 0 if prev_idx is None else prev_idx + 1
+        for idx in range(start_idx, cur_idx + 1):
+            if _emit_milestone_bubble(idx, cleaned[idx]):
+                posted = True
         sess_state["plan_bubble_idx"] = cur_idx
         sess_state["plan_full"] = active
         sess_state["plan_text"] = _plan_excerpt(active)
