@@ -29,10 +29,12 @@ PROCESS MANAGEMENT & PERSISTENCE:
   arouter ps | list       List running background agent sessions
   arouter attach <label>  Attach live Cursor Agent (tmux PTY). --stream for
                           log proxy (Ctrl+C → shell / resume / kill / asessions)
-  arouter logs <label> [--follow] View or follow session log output
+  arouter logs <session>
+  arouter logs <session> --follow
+  arouter logs <session> --wiretap [--raw] [--limit N]
   arouter kill <label>    Terminate an active session and clean process tree
   arouter resume <id|label> Resume a finished/timed-out chat (default watchdog 8h)
-  arouter fleet [start|stop|status|run]
+  arouter fleet [start|stop|status|run|wiretap]
                           Manage the turn-watcher + Telegram control fleet
                           (default: status; run = foreground loop)
   arouter notify test [msg]
@@ -71,7 +73,7 @@ DEVICE NOTIFICATIONS:
     export ATOOLS_TG_CHAT_ID=<chat-id>
     # or notify.bark / notify.telegram in arouter-config.json
   Probe channels:  arouter notify test [msg]
-  Fleet daemon:    arouter fleet start|stop|status|run
+  Fleet daemon:    arouter fleet start|stop|status|run|wiretap <id|label>
 
 SHELL WRAPPERS & STDIN PIPING:
   All tier commands accept direct arguments or piped content via stdin:
@@ -157,13 +159,20 @@ def main() -> None:
                 )
             )
         elif arg == 'logs':
-            if len(sys.argv) < 3:
-                print("Usage: arouter logs <session> [--follow]", file=sys.stderr)
-                sys.exit(1)
-            if '-f' in sys.argv[2:]:
+            log_args = sys.argv[2:]
+            if '-f' in log_args:
                 sys.exit(_reject_short_flag('-f', '--follow'))
-            session = sys.argv[2]
-            follow = '--follow' in sys.argv[3:]
+            if '--wiretap' in log_args:
+                wt_args = [a for a in log_args if a != '--wiretap']
+                if not wt_args or all(a.startswith('-') for a in wt_args):
+                    print("Usage: arouter logs <session> --wiretap [--raw] [--limit N]", file=sys.stderr)
+                    sys.exit(1)
+                sys.exit(_cmd_fleet_wiretap(wt_args))
+            if not log_args:
+                print("Usage: arouter logs <session> [--follow] | arouter logs <session> --wiretap [--raw] [--limit N]", file=sys.stderr)
+                sys.exit(1)
+            session = log_args[0]
+            follow = '--follow' in log_args[1:]
             sys.exit(tail_logs(session, follow=follow))
         elif arg == 'kill':
             session = sys.argv[2] if len(sys.argv) > 2 else ""
@@ -385,9 +394,283 @@ def _cmd_fleet(args: list) -> int:
                 f"status={r['status']} created={r['created']}"
             )
         return 0
+    if action == "wiretap":
+        return _cmd_fleet_wiretap(args[1:])
 
-    print("Usage: arouter fleet [start|stop|status|run|ledger|clear|delete-all-topics]", file=sys.stderr)
+    print("Usage: arouter fleet [start|stop|status|run|ledger|clear|delete-all-topics|wiretap]", file=sys.stderr)
     return 1
+
+
+def _resolve_session_identity(target: str) -> tuple[str, str]:
+    """Return (label, canonical_id) for <id|sha|label> via sessions.storage / meta.json."""
+    import json
+    from pathlib import Path
+
+    raw = (target or "").strip()
+    if not raw:
+        return ("", "")
+    label = raw
+    canonical_id = ""
+
+    def _matches(rec: dict, fallback_id: str = "") -> tuple[bool, str, str]:
+        cid = str(rec.get("canonical_id") or rec.get("id") or fallback_id or "").strip()
+        esid = str(rec.get("engine_session_id") or rec.get("chat_id") or rec.get("session_id") or "").strip()
+        lbl = str(rec.get("label") or rec.get("session_name") or rec.get("session") or rec.get("name") or "").strip()
+        cands = [x for x in (lbl, cid, esid, fallback_id) if x]
+        hit = raw in cands or any(x.startswith(raw) for x in (cid, esid, fallback_id) if x)
+        return hit, lbl, cid
+
+    try:
+        from sessions.storage import find_canonical_session
+        found = find_canonical_session(raw)
+        if isinstance(found, dict):
+            _, lbl, cid = _matches(found)
+            if lbl:
+                label = lbl
+            if cid:
+                canonical_id = cid
+    except Exception:
+        pass
+
+    try:
+        from sessions.storage import list_canonical_sessions
+        for rec in (list_canonical_sessions() or []):
+            if not isinstance(rec, dict):
+                continue
+            hit, lbl, cid = _matches(rec)
+            if hit:
+                label = lbl or label or raw
+                canonical_id = cid or canonical_id
+                break
+    except Exception:
+        pass
+
+    meta_dirs: list[Path] = []
+    try:
+        from fleet.notify import _session_meta_dir
+        meta_dirs.append(_session_meta_dir())
+    except Exception:
+        pass
+    default_meta = Path("/var/log/atools/sessions")
+    if default_meta not in meta_dirs:
+        meta_dirs.append(default_meta)
+
+    for meta_dir in meta_dirs:
+        if not meta_dir.is_dir():
+            continue
+        for meta_file in meta_dir.glob("*/meta.json"):
+            try:
+                m_data = json.loads(meta_file.read_text(encoding="utf-8"))
+            except Exception:
+                continue
+            if not isinstance(m_data, dict):
+                continue
+            hit, lbl, cid = _matches(m_data, fallback_id=meta_file.parent.name)
+            if hit or (lbl and label == lbl):
+                if lbl and (raw == lbl or not label):
+                    label = lbl
+                if cid and not canonical_id:
+                    canonical_id = cid
+                if hit:
+                    label = lbl or label
+                    canonical_id = cid or canonical_id
+                    break
+    return (label or raw, canonical_id)
+
+
+def _resolve_session_topic_ids(label: str, canonical_id: str) -> tuple[set[int], set[int]]:
+    """Resolve Telegram (topic_ids, msg_ids) from topics.json and <label>.tg_msgs."""
+    import json
+    from pathlib import Path
+
+    topic_ids: set[int] = set()
+    msg_ids: set[int] = set()
+    meta_dirs: list[Path] = []
+    try:
+        from fleet.notify import _session_meta_dir
+        meta_dirs.append(_session_meta_dir())
+    except Exception:
+        pass
+    default_meta = Path("/var/log/atools/sessions")
+    if default_meta not in meta_dirs:
+        meta_dirs.append(default_meta)
+
+    keys = {k for k in (label, canonical_id) if k}
+    for meta_dir in meta_dirs:
+        topics_file = meta_dir / "arouter-fleet.topics.json"
+        if topics_file.exists():
+            try:
+                tdata = json.loads(topics_file.read_text(encoding="utf-8"))
+                topics_map = tdata.get("topics") if isinstance(tdata, dict) else {}
+                if isinstance(topics_map, dict):
+                    for k, val in topics_map.items():
+                        k_str = str(k)
+                        rec_cid = str(val.get("canonical_id") or "") if isinstance(val, dict) else ""
+                        if k_str in keys or (canonical_id and rec_cid == canonical_id):
+                            tid = None
+                            if isinstance(val, dict):
+                                tid = val.get("thread_id") or val.get("topic_id") or val.get("message_thread_id")
+                            elif isinstance(val, int):
+                                tid = val
+                            try:
+                                if tid is not None and int(tid) > 0:
+                                    topic_ids.add(int(tid))
+                            except (TypeError, ValueError):
+                                pass
+            except Exception:
+                pass
+
+        if label:
+            msgs_file = meta_dir / f"{label}.tg_msgs"
+            if msgs_file.exists():
+                try:
+                    from fleet.transports.telegram.topic_store import load_topic_message_records
+                    for row in load_topic_message_records(label, meta_dir_fn=lambda d=meta_dir: d):
+                        th = row.get("thread")
+                        mid = row.get("id")
+                        if isinstance(th, int) and th > 0:
+                            topic_ids.add(th)
+                        if isinstance(mid, int) and mid > 0:
+                            msg_ids.add(mid)
+                except Exception:
+                    try:
+                        raw_m = json.loads(msgs_file.read_text(encoding="utf-8"))
+                        rows = raw_m.get("messages") if isinstance(raw_m, dict) else (raw_m if isinstance(raw_m, list) else [])
+                        for r in rows:
+                            if isinstance(r, dict):
+                                th = r.get("thread") or r.get("message_thread_id")
+                                mid = r.get("id") or r.get("message_id")
+                                if th is not None and int(th) > 0:
+                                    topic_ids.add(int(th))
+                                if mid is not None and int(mid) > 0:
+                                    msg_ids.add(int(mid))
+                    except Exception:
+                        pass
+    return topic_ids, msg_ids
+
+
+def _cmd_fleet_wiretap(args: list) -> int:
+    """arouter fleet wiretap <id|label> [--raw] [--limit N]"""
+    import json
+    from datetime import datetime, timezone
+    from pathlib import Path
+
+    raw_mode = False
+    limit: int | None = None
+    positionals: list[str] = []
+    i = 0
+    while i < len(args):
+        tok = args[i]
+        if tok == "--raw":
+            raw_mode = True
+            i += 1
+        elif tok == "--limit":
+            if i + 1 >= len(args):
+                print("Usage: arouter fleet wiretap <id|label> [--raw] [--limit N]", file=sys.stderr)
+                return 1
+            try:
+                limit = max(0, int(args[i + 1]))
+            except ValueError:
+                print(f"Invalid --limit value: {args[i + 1]}", file=sys.stderr)
+                return 1
+            i += 2
+        elif tok.startswith("--limit="):
+            try:
+                limit = max(0, int(tok.split("=", 1)[1]))
+            except ValueError:
+                print(f"Invalid --limit value: {tok}", file=sys.stderr)
+                return 1
+            i += 1
+        elif tok.startswith("-"):
+            print(f"Unknown option for wiretap: {tok}", file=sys.stderr)
+            return 1
+        else:
+            positionals.append(tok)
+            i += 1
+
+    if not positionals:
+        print("Usage: arouter fleet wiretap <id|label> [--raw] [--limit N]", file=sys.stderr)
+        return 1
+
+    target = positionals[0]
+    label, canonical_id = _resolve_session_identity(target)
+    topic_ids, msg_ids = _resolve_session_topic_ids(label, canonical_id)
+    needles = {s for s in (label, canonical_id[:8] if canonical_id else "") if s}
+
+    wiretap_path = Path((os.environ.get("ATOOLS_TELEGRAM_AUDIT_LOG") or "/var/log/atools/telegram_wiretap.jsonl").strip())
+    if not wiretap_path.exists():
+        print(f"No wiretap log found at {wiretap_path}")
+        return 0
+
+    matched_lines: list[tuple[str, dict]] = []
+    try:
+        for line in wiretap_path.read_text(encoding="utf-8", errors="replace").splitlines():
+            s = line.strip()
+            if not s:
+                continue
+            try:
+                rec = json.loads(s)
+            except Exception:
+                continue
+            if not isinstance(rec, dict):
+                continue
+            req = rec.get("request")
+            req_dict = req if isinstance(req, dict) else {}
+            thread_id = req_dict.get("message_thread_id")
+            thread_match = False
+            if thread_id is not None and topic_ids:
+                try:
+                    if int(thread_id) in topic_ids:
+                        thread_match = True
+                except (TypeError, ValueError):
+                    pass
+            msg_match = False
+            mid_val = req_dict.get("message_id")
+            if mid_val is not None and msg_ids:
+                try:
+                    if int(mid_val) in msg_ids:
+                        msg_match = True
+                except (TypeError, ValueError):
+                    pass
+            needle_match = False
+            if needles:
+                req_blob = json.dumps(req_dict, ensure_ascii=False)
+                if any(n in req_blob for n in needles):
+                    needle_match = True
+            if thread_match or msg_match or needle_match:
+                matched_lines.append((s, rec))
+    except Exception as exc:
+        print(f"Unable to read wiretap log {wiretap_path}: {exc}")
+        return 0
+
+    if not matched_lines:
+        print(f"No wiretap entries found for session '{target}' in {wiretap_path}")
+        return 0
+
+    if limit is not None:
+        matched_lines = matched_lines[-limit:] if limit > 0 else []
+
+    if raw_mode:
+        for raw_line, _ in matched_lines:
+            print(raw_line)
+        return 0
+
+    for _, rec in matched_lines:
+        ts_val = rec.get("ts")
+        try:
+            dt = datetime.fromtimestamp(float(ts_val), tz=timezone.utc)
+            utc_str = dt.strftime("%Y-%m-%dT%H:%M:%SZ")
+        except Exception:
+            utc_str = str(ts_val or "")
+        method = str(rec.get("method") or "")
+        status = rec.get("status")
+        req = rec.get("request") if isinstance(rec.get("request"), dict) else {}
+        snippet_raw = req.get("text") or req.get("name") or req.get("caption") or ""
+        snippet = " ".join(str(snippet_raw).split())
+        if len(snippet) > 90:
+            snippet = snippet[:87] + "..."
+        print(f"[{utc_str}] {method} {status} | {snippet}")
+    return 0
 
 if __name__ == "__main__":
     main()

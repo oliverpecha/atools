@@ -29,6 +29,7 @@ CONFIG_FILE="${ATOOLS_CONFIG:-$HOME/.atools/arouter-config.json}"
 ENGINE="${ATOOLS_ENGINE:-cursor}"
 export ATOOLS_CONFIG="$CONFIG_FILE"
 export PYTHONPATH="$REPO_DIR/src:${PYTHONPATH:-}"
+export ATOOLS_TELEGRAM_AUDIT_LOG="${ATOOLS_TELEGRAM_AUDIT_LOG-/var/log/atools/telegram_wiretap.jsonl}"
 
 show_help() {
     cat <<'EOF'
@@ -47,10 +48,12 @@ Process Management Commands:
   ps, list              List running background agent sessions
   attach <session>      Stream-attach (Ctrl+C → shell / resume / kill / asessions)
                         --tmux for raw tmux PTY, --stream for log proxy
-  logs <session> [--follow] View or live-tail session log file
+  logs <session>
+  logs <session> --follow
+  logs <session> --wiretap [--raw] [--limit N]
   kill <session>        Terminate an active agent session and clean up
   resume <id|label>     Resume a finished/timed-out chat (default watchdog 8h)
-  fleet <cmd>           Manage Telegram fleet daemon (status, start, stop)
+  fleet <cmd>           Manage Telegram fleet daemon (status, start, stop, wiretap)
   notify test           Send a test notification to configured channels
 
 Execution Options:

@@ -7,9 +7,28 @@ import json
 import os
 import re
 import time
+from pathlib import Path
 from typing import Any, Dict, Optional
 
 _TG_BOT_TOKEN_RE = re.compile(r"(/bot)([^/]+)(/)")
+MAX_WIRETAP_BYTES = 20 * 1024 * 1024
+
+
+def _rotate_wiretap_if_needed(path_str: str, max_bytes: Optional[int] = None) -> None:
+    limit = MAX_WIRETAP_BYTES if max_bytes is None else max_bytes
+    if limit <= 0:
+        return
+    try:
+        p = Path(path_str)
+        if not p.exists():
+            return
+        if p.stat().st_size >= limit:
+            backup = Path(f"{p}.1")
+            if backup.exists():
+                backup.unlink()
+            p.replace(backup)
+    except Exception:
+        pass
 
 
 def audit_telegram_wire(
@@ -57,6 +76,7 @@ def audit_telegram_wire(
         }
         line = json.dumps(rec, ensure_ascii=False) + "\n"
         os.makedirs(os.path.dirname(os.path.abspath(audit_path)), exist_ok=True)
+        _rotate_wiretap_if_needed(audit_path)
         with open(audit_path, "a", encoding="utf-8") as fh:
             fcntl.flock(fh.fileno(), fcntl.LOCK_EX)
             try:

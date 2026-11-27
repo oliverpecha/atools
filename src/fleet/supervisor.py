@@ -135,6 +135,7 @@ def _write_fleet_unit() -> Path:
         f"WorkingDirectory={root}\n"
         "Environment=PYTHONUNBUFFERED=1\n"
         "Environment=PYTHONPATH=src\n"
+        "Environment=ATOOLS_TELEGRAM_AUDIT_LOG=/var/log/atools/telegram_wiretap.jsonl\n"
         f"Environment=PATH={path_env}\n"
         f"ExecStart={python} -m fleet\n"
         "Restart=always\n"
@@ -162,7 +163,7 @@ def _start_fleet_tmux() -> bool:
     cmd = (
         f"while true; do "
         f"echo \"$(date -u +%Y-%m-%dT%H:%M:%SZ) fleet start\" >> {log_q}; "
-        f"PATH={path_q} PYTHONUNBUFFERED=1 PYTHONPATH=src python3 -m fleet >> {log_q} 2>&1; "
+        f"PATH={path_q} PYTHONUNBUFFERED=1 PYTHONPATH=src ATOOLS_TELEGRAM_AUDIT_LOG=/var/log/atools/telegram_wiretap.jsonl python3 -m fleet >> {log_q} 2>&1; "
         f"ec=$?; "
         f"echo \"$(date -u +%Y-%m-%dT%H:%M:%SZ) fleet exit $ec\" >> {log_q}; "
         f"sleep 2; "

@@ -194,3 +194,98 @@ def test_topic_owned_excludes_general_thread_zero(tmp_path):
     )
     assert 501 in owned
     assert 502 not in owned
+
+
+def test_wiretap_rotation_keeps_single_backup(tmp_path, monkeypatch):
+    from fleet.transports.telegram import wiretap
+
+    audit = tmp_path / "wiretap.jsonl"
+    backup = tmp_path / "wiretap.jsonl.1"
+    audit.write_text("x" * 2048, encoding="utf-8")
+    backup.write_text("old-backup", encoding="utf-8")
+
+    monkeypatch.setenv("ATOOLS_TELEGRAM_AUDIT_LOG", str(audit))
+    monkeypatch.setenv("ATOOLS_ALLOW_LIVE_TG_IN_PYTEST", "1")
+    monkeypatch.setattr(wiretap, "MAX_WIRETAP_BYTES", 1024)
+
+    fake_resp = _FakeResp(json.dumps({"ok": True, "result": {"message_id": 7}}).encode())
+    with mock.patch("urllib.request.urlopen", return_value=fake_resp):
+        tg_api.post(
+            "https://api.telegram.org/bot999:TOK/sendMessage",
+            json.dumps({"chat_id": "-1001", "message_thread_id": 5, "text": "rotated"}).encode(),
+            {"Content-Type": "application/json"},
+            is_pytest_fn=lambda: False,
+        )
+
+    assert backup.exists()
+    assert backup.read_text(encoding="utf-8") == "x" * 2048
+    lines = audit.read_text(encoding="utf-8").splitlines()
+    assert len(lines) == 1
+    assert json.loads(lines[0])["request"]["text"] == "rotated"
+
+
+def test_fleet_wiretap_cli_filtering_raw_and_missing(tmp_path, monkeypatch, capsys):
+    from router.cli import _cmd_fleet_wiretap
+
+    # Missing wiretap file exits 0 cleanly
+    missing_log = tmp_path / "missing_wiretap.jsonl"
+    monkeypatch.setenv("ATOOLS_TELEGRAM_AUDIT_LOG", str(missing_log))
+    rc_missing = _cmd_fleet_wiretap(["sess-alpha"])
+    assert rc_missing == 0
+    assert "No wiretap log found" in capsys.readouterr().out
+
+    # Create metadata, topics registry, and .tg_msgs
+    meta_dir = tmp_path / "sessions"
+    sess_dir = meta_dir / "sess-alpha"
+    sess_dir.mkdir(parents=True)
+    (sess_dir / "meta.json").write_text(
+        json.dumps({"canonical_id": "abcdef1234567890", "label": "sess-alpha"}),
+        encoding="utf-8",
+    )
+    (meta_dir / "arouter-fleet.topics.json").write_text(
+        json.dumps({"topics": {"sess-alpha": {"thread_id": 77}}}),
+        encoding="utf-8",
+    )
+    (meta_dir / "sess-alpha.tg_msgs").write_text(
+        json.dumps({"messages": [{"id": 10, "thread": 77}]}),
+        encoding="utf-8",
+    )
+
+    monkeypatch.setattr("fleet.notify._session_meta_dir", lambda: meta_dir)
+    monkeypatch.setattr("sessions.storage.list_canonical_sessions", lambda: [])
+
+    wiretap_file = tmp_path / "wiretap.jsonl"
+    records = [
+        {"ts": 1700000000.0, "method": "createForumTopic", "status": 200, "request": {"chat_id": "-1001", "name": "sess-alpha (abcdef12)"}},
+        {"ts": 1700000005.0, "method": "sendMessage", "status": 200, "request": {"chat_id": "-1001", "message_thread_id": 77, "text": "hello topic"}},
+        {"ts": 1700000010.0, "method": "sendMessage", "status": 200, "request": {"chat_id": "-1001", "message_thread_id": 999, "text": "other session"}},
+    ]
+    wiretap_file.write_text("\n".join(json.dumps(r) for r in records) + "\n", encoding="utf-8")
+    monkeypatch.setenv("ATOOLS_TELEGRAM_AUDIT_LOG", str(wiretap_file))
+
+    rc_by_label = _cmd_fleet_wiretap(["sess-alpha"])
+    assert rc_by_label == 0
+    out_label = capsys.readouterr().out
+    assert "createForumTopic 200 | sess-alpha (abcdef12)" in out_label
+    assert "sendMessage 200 | hello topic" in out_label
+    assert "other session" not in out_label
+
+    rc_by_prefix = _cmd_fleet_wiretap(["abcdef12", "--raw", "--limit", "1"])
+    assert rc_by_prefix == 0
+    out_raw = capsys.readouterr().out.strip()
+    parsed = json.loads(out_raw)
+    assert parsed["method"] == "sendMessage"
+    assert parsed["request"]["message_thread_id"] == 77
+
+    rc_zero = _cmd_fleet_wiretap(["nonexistent-session"])
+    assert rc_zero == 0
+    assert "No wiretap entries found" in capsys.readouterr().out
+
+    # Verify `arouter logs <session> --wiretap` CLI routing without repeating session ref
+    import router.cli as rcli
+    monkeypatch.setattr(sys, "argv", ["arouter", "logs", "sess-alpha", "--wiretap", "--limit", "1"])
+    with pytest.raises(SystemExit) as exc_info:
+        rcli.main()
+    assert exc_info.value.code == 0
+    out_logs_wt = capsys.readouterr().out
+    assert "sendMessage 200 | hello topic" in out_logs_wt
