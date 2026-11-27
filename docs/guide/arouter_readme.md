@@ -84,7 +84,10 @@ Canonical `meta.json` keys (`schema_version=1`): `id`, `label`, `session`, `name
 | `--timeout` | Watchdog (`off` / `0` disables; bare int = minutes) |
 | `--model` | Direct `<model>` or `<provider>:<model>` target |
 | `--thinking` | Thinking level (`none`, `minimal`, `low`, `medium`, `high`; clamped per model, L1 ≥ medium, L2 = low) |
-| `--actions`, `--max-actions` | Max turn/action budget (short flags `-a`/`-m` rejected) |
+| `--turns`, `--max-turns` | Max turn budget (`0` or `unlimited` omits `--max-turns`) |
+| `--actions`, `--max-actions` | Max turn/action budget (`0` or `unlimited` omits `--max-turns`; short flags `-a`/`-m` rejected) |
+| `--single-shot` | Run pure 1-turn tool-free full-context pass (`single_shot.yaml`, `ATOOLS_SINGLE_SHOT=1`) |
+| `--instructions <path>` | File path for large single-shot prompt/context (`ATOOLS_INSTRUCTIONS_FILE`, up to 4 MB) |
 | `config` / `--config` | Interactive engine, tier, turn, and timeout configuration |
 | `--guide` / `guide` | Print `docs/guide/arouter_guide.md` |
 | `--readme` / `readme` | Print this file |
@@ -105,6 +108,6 @@ Canonical `meta.json` keys (`schema_version=1`): `id`, `label`, `session`, `name
 
 ## 8. Execution Levels, L2 Dispatch & Fleet Wiretap Sync
 
-- **L0 / L1 / L2 Limits & Input Caps**: L0/L1 run on host (`goose session`, turns default `50` / cap `100`, `0` rejected, no auto-exit; `-L0` skips `pacer.yaml`). L2/L3+ run in transient systemd unit `atools-runner-<label>` with ephemeral UID (`goose run --text`, turns default `15` / cap `25`, max `3` concurrent pods with exit `75` when full, auto-exits and writes `~/.atools/arouter/digests/<label>.digest`). Piped stdin is capped by `ATOOLS_MAX_PIPED_BYTES` (default `32 KB`, max `256 KB`); inline args hit Linux `MAX_ARG_STRLEN` (`~128 KB`).
+- **L0 / L1 / L2 Limits, Unlimited Turns & Single-Shot Mode**: L0/L1 run on host (`goose session`, turns default `50` / cap `100`, no auto-exit; `-L0` skips `pacer.yaml`). L2/L3+ run in transient systemd unit `atools-runner-<label>` with ephemeral UID (`goose run --text`, turns default `15` / cap `25`, max `3` concurrent pods with exit `75` when full, auto-exits and writes `~/.atools/arouter/digests/<label>.digest`). Passing `0` or `unlimited` to `--turns`/`--actions` omits `--max-turns` for unlimited turns. `--single-shot` (`single_shot.yaml`, `ATOOLS_SINGLE_SHOT=1`) runs `goose run --no-session --no-profile --max-turns 1 --instructions <file> -q` (up to 4 MB via `--instructions`, recording `exit.code` in canonical storage for standalone and `-L2` labels). Piped stdin in normal mode is capped by `ATOOLS_MAX_PIPED_BYTES` (default `32 KB`, max `256 KB`).
 - **L2 Dispatch, TOCTOU & Digest Contract**: Prompt requires `FILES:` (relative non-symlink non-`.git` paths, no `..` or globs; missing targets allowed as new outputs), `TASK:` (avoid backticks/`$()` inside double-quoted bash strings), and `VERIFY:` (single-line host verification command `<=4096` bytes). `pod_fs.py` hashes `FILES:` pre-run and aborts publish on host drift (avoid live Syncthing dirs; stage in `/tmp`). L2 ends with the 5-line `runner.yaml` digest; L1 polls `~/.atools/arouter/digests/<label>.digest` in a single blocking loop requiring `RUNNER_EXIT_CODE: 0` + `VERIFIER_EXIT_CODE: 0`.
-- **Mid-Run Fleet Notifications & Wiretap**: `fleet` forwards mid-turn bubbles (`pretool` / first `**Plan**`, plus `**Finding**` / `**Pivot**` when wired) ahead of the final `Ready` card; inspect via `arouter fleet status` and `arouter fleet wiretap <id|label>` (if enabled).
+- **Mid-Run Fleet Notifications & Wiretap**: `fleet` forwards `**Plan**`, `**Finding**`, and `**Pivot**` bubbles equally as `📍 Milestone` cards (`category="cognition"`, alongside unprefixed initial `pretool` `💭 Thought` cards) ahead of the final `Ready` card; inspect via `arouter fleet status` and `arouter fleet wiretap <id|label>` (if enabled).

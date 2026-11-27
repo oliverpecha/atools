@@ -21,8 +21,9 @@ acheap --label hotfix --detach "fix the flaky test"
 
 - **Engines (`--engine`)**: `goose` (multi-provider via Goose CLI: `nvidia`, `google`, `openrouter`, etc.) or `cursor` (Cursor `agent` CLI). Defaults resolve from `~/.atools/arouter/config.json`.
 - **Tiers**: `cheap`, `balanced`, `smart` (or shorthand wrappers `acheap`, `abalanced`, `asmart`). `auto` is only valid on engines with an explicit `auto` tier mapping (e.g., `cursor`); passing `auto` to `goose` fails fast with exit code `2`.
-- **Budgets & Watchdog**:
-  - `--actions` / `--max-actions`: Maximum agent turn/action budget.
+- **Budgets, Single-Shot & Watchdog**:
+  - `--turns` / `--max-turns` and `--actions` / `--max-actions`: Maximum agent turn/action budget (`0` or `unlimited` omits `--max-turns` for unlimited turns).
+  - `--single-shot` and `--instructions <path>`: Run a pure 1-turn, tool-free full-context pass (`goose run --no-session --no-profile --max-turns 1 --instructions <file> -q` using `single_shot.yaml`), bypassing `MAX_ARG_STRLEN` (128 KB) and the 256 KB stdin cap (up to 4 MB), recording `exit.code` in canonical storage for both standalone and `-L2` labels.
   - `--thinking`: Thinking level (`none`, `minimal`, `low`, `medium`, `high`). Capability-aware: L1 defaults ≥ `medium`, L2 defaults to `low`, clamped to model floor, and omitted on non-thinking models.
   - `--model`: Target a specific `<model>` or `<provider>:<model>` directly.
   - `--timeout`: Watchdog timeout (default `30m` for new spawns, `8h` for resume; bare integer = minutes; `off` or `0` disables).
@@ -82,7 +83,7 @@ When an L1 orchestrator spawns sub-agents, append a depth suffix `-L{n}` (`n >= 
 |---|---|---|
 | **Workspace & Unit** | Host workspace; interactive `goose session` | Transient systemd unit (`atools-runner-<label>`) with ephemeral UID; `goose run --text` |
 | **Telegram Topic** | Enabled (except `-L{n}` with `n > 1` suppressed) | Suppressed (grouped under `ACTIVE SUB`) |
-| **Turn / Action Budget** | Default `50`, hard cap `100` (`--turns`/`--actions` clamped by `engines/goose.sh`; `0` rejected) | Default `15`, hard cap `25` |
+| **Turn / Action Budget** | Default `50`, hard cap `100` (`0` or `unlimited` omits `--max-turns` for unlimited turns) | Default `15`, hard cap `25` (`0` or `unlimited` omits `--max-turns`) |
 | **Concurrency** | Interactive tmux session (subject to label uniqueness / exit `73`) | Max `3` concurrent pods (exit `75` when full) |
 | **Exit & Digest Behavior** | Does NOT auto-exit after final turn (stays at `> Enter to send` until `/exit` or watchdog timeout); `-L0` skips `pacer.yaml` | Auto-exits and writes `~/.atools/arouter/digests/<label>.digest` |
 
@@ -90,7 +91,7 @@ When an L1 orchestrator spawns sub-agents, append a depth suffix `-L{n}` (`n >= 
 
 - **Piped `stdin`**: Capped at `ATOOLS_MAX_PIPED_BYTES` (default `32 KB`, hard cap `256 KB`).
 - **Inline prompt strings**: Subject to Linux `MAX_ARG_STRLEN` (`~128 KB`).
-- **Large payloads**: For payloads exceeding these limits, pass file paths or use file-based instructions rather than inline/piped text.
+- **Large payloads (`--single-shot` + `--instructions`)**: Use `--single-shot --instructions <file>` (supports up to 4 MB without hitting Linux `MAX_ARG_STRLEN` or the 256 KB piped stdin cap).
 
 ---
 
@@ -112,5 +113,5 @@ VERIFY: <single-line host-run verification command, <=4096 bytes>
 
 ## 8. Mid-Run Telegram Notifications & Wiretap
 
-- **Mid-run assistant bubbles**: `fleet` forwards mid-turn updates (`pretool` / first `**Plan**` bubble, plus `**Finding**` / `**Pivot**` once wired) rather than waiting solely for the final `Ready` card.
+- **Mid-run assistant bubbles**: `fleet` forwards `**Plan**`, `**Finding**`, and `**Pivot**` bubbles equally as `📍 Milestone` cards (`category="cognition"`, alongside unprefixed initial `pretool` `💭 Thought` cards) rather than waiting solely for the final `Ready` card.
 - **Inspecting outbound Telegram traffic**: Use `arouter fleet status` and `arouter logs <session> --wiretap [--raw] [--md] [--limit N]` (which reads canonical `<ATOOLS_SESSIONS_ROOT>/<id>/tg_wire.jsonl` first, falling back to `ATOOLS_TELEGRAM_AUDIT_LOG` with 20 MB `.1` rotation) to inspect daemon state and outbound Telegram traffic.
