@@ -62,6 +62,7 @@ Execution Options:
                         Alias: --name. Cursor title is NAME, not the label.
   --timeout <dur>       Watchdog timeout (e.g. 5s, 30m, 1h, 8h, off; new runs default 30m, resume default 8h)
   --engine <adapter>    Engine adapter (cursor, codex, claude, agy, aider, vibe, goose)
+  --tier <name>         cheap|balanced|smart|auto (alias for positional tier)
   --model <spec>        Target a specific model or <provider>:<model> directly (no tier required)
   --thinking <level>    Thinking level (none, minimal, low, medium, high; clamped per model)
   --turns <n>           Max agent turns or 0|unlimited (alias: --max-turns)
@@ -219,6 +220,7 @@ parse_duration() {
 DETACH=0
 SESSION_LABEL=""
 EXPLICIT_MODEL=""
+EXPLICIT_TIER=""
 SINGLE_SHOT="${ATOOLS_SINGLE_SHOT:-0}"
 INSTRUCTIONS_FILE="${ATOOLS_INSTRUCTIONS_FILE:-}"
 FILTERED_ARGS=()
@@ -253,6 +255,14 @@ while [[ $# -gt 0 ]]; do
         --engine=*)
             ENGINE="${1#*=}"
             EXPLICIT_ENGINE="${1#*=}"
+            shift
+            ;;
+        --tier)
+            EXPLICIT_TIER="$2"
+            shift 2
+            ;;
+        --tier=*)
+            EXPLICIT_TIER="${1#*=}"
             shift
             ;;
         --model)
@@ -349,6 +359,10 @@ while [[ $# -gt 0 ]]; do
             exit 2
             ;;
         *)
+            if [[ "$1" == -* ]]; then
+                echo "🚨 [ERROR] Unknown flag '$1'." >&2
+                exit 2
+            fi
             FILTERED_ARGS+=("$1")
             shift
             ;;
@@ -420,6 +434,18 @@ case "${FILTERED_ARGS[0]:-}" in
         PROMPT_ARGS=("${FILTERED_ARGS[@]}")
         ;;
 esac
+if [[ -n "${EXPLICIT_TIER:-}" ]]; then
+    case "${EXPLICIT_TIER}" in
+        cheap|balanced|smart|auto|acheap|abalanced|asmart|aauto)
+            TARGET="${EXPLICIT_TIER}"
+            if [[ "$TARGET" != auto ]]; then TARGET="${TARGET#a}"; fi
+            ;;
+        *)
+            echo "🚨 [ERROR] Invalid --tier '${EXPLICIT_TIER}'. Use cheap|balanced|smart|auto." >&2
+            exit 2
+            ;;
+    esac
+fi
 
 # Resolve model: explicit --model via router.model_resolver, else tier via router.config
 if [[ -n "${EXPLICIT_MODEL:-}" ]]; then

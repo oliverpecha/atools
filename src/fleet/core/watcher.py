@@ -20,11 +20,15 @@ from fleet.engines.pane import (
     _pane_chrome_excerpt,
     _pane_nonempty_tail,
     _pane_since_prompt,
+    _question_overlay_live,
+    _question_snippet,
     build_approval_keyboard,
+    build_question_keyboard,
     composer_draft_from_pane,
     extract_pane_answer,
     extract_pane_error,
     pane_looks_idle_at_followup,
+    parse_cursor_question,
 )
 from fleet.core.reconciler import reconcile_forum_topics
 from fleet.supervisor import FLEET_SESSION_NAME, _fleet_log
@@ -224,6 +228,7 @@ _STATUS_PHASE = {
     "milestone": ("📍", "Milestone"),
     "pane": ("🖥", "Pane"),
     "approval": ("🔐", "Approval"),
+    "question": ("❓", "Question"),
 }
 
 
@@ -608,6 +613,49 @@ def _emit_approval_status(
     return posted
 
 
+def _emit_question_status(
+    session: str,
+    pane_txt: str,
+    sess_state: Dict[str, Any],
+    telemetry: Dict[str, Any],
+) -> bool:
+    from fleet.state import bubble_fingerprint, outbox_has, outbox_record
+    from fleet.notify import send_telegram
+
+    if not _question_overlay_live(pane_txt):
+        sess_state.pop("question_notice_open", None)
+        return False
+    parsed = parse_cursor_question(pane_txt) or {}
+    snippet = _question_snippet(pane_txt)
+    if not snippet:
+        return False
+    sha = str(telemetry.get("sha") or "")
+    fp = bubble_fingerprint(snippet)[:16]
+    event_id = f"question:{sha}:{fp}"
+    if outbox_has(session, event_id):
+        sess_state["question_notice_open"] = True
+        return False
+    extra: Dict[str, Any] = {
+        "mode": "status",
+        "category": "error_approval",
+        "footer": _status_footer("question"),
+        "keyboard": build_question_keyboard(session, parsed.get("options") or []),
+    }
+    try:
+        ok = send_telegram(session, sha, snippet, extra=extra)
+    except Exception:
+        ok = False
+    if ok is False:
+        return False
+    if isinstance(ok, int) and not isinstance(ok, bool):
+        sess_state["question_msg_id"] = int(ok)
+    outbox_record(session, event_id)
+    sess_state["last_status_kind"] = "question"
+    sess_state["question_notice_open"] = True
+    sess_state["question_fp"] = fp
+    return True
+
+
 def _busy_tick(
     session: str,
     sess_state: Dict[str, Any],
@@ -620,6 +668,7 @@ def _busy_tick(
     live_pane = _pane_since_prompt(pane_txt, user_prompt)
     posted = False
     posted = _emit_approval_status(session, live_pane, sess_state, telemetry) or posted
+    posted = _emit_question_status(session, live_pane, sess_state, telemetry) or posted
     topic_ready = bool(sess_state.get("topic_ready"))
     if not topic_ready:
         try:
@@ -733,11 +782,18 @@ def watch_turns_once(
 
         live_pane = _pane_since_prompt(pane_txt, user_prompt)
         overlay = _approval_overlay_live(live_pane)
+        question = _question_overlay_live(live_pane) or _question_overlay_live(pane_txt)
         if _emit_approval_status(session, live_pane, sess_state, telemetry):
             _emit_kind_feedback(session, sess_state, ts, "approval")
+        if _emit_question_status(session, live_pane if _question_overlay_live(live_pane) else pane_txt, sess_state, telemetry):
+            _emit_kind_feedback(session, sess_state, ts, "question")
         if overlay and _auto_approve_overlays_enabled():
             _unstall_approval_prompt(session, sess_state)
         if overlay and not _pane_approval_rejected(live_pane):
+            sess_state.pop("idle_since", None)
+            _busy_tick(session, sess_state, telemetry, pane_txt, user_prompt, ts)
+            continue
+        if question:
             sess_state.pop("idle_since", None)
             _busy_tick(session, sess_state, telemetry, pane_txt, user_prompt, ts)
             continue

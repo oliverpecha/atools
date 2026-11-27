@@ -35,6 +35,7 @@ from router.engines.pane import (
     _followup_composer_visible,
     _followups_panel_open,
     _hud_looks_busy,
+    _question_overlay_live,
     composer_draft_from_pane,
     composer_ready_for_inject,
     composer_ready_for_steer,
@@ -170,6 +171,26 @@ def inject_live_reply(session_name: str, text: str) -> bool:
         return False
     try:
         pane_before = _tg_hook("capture_pane", capture_pane)(session_name)
+        if _question_overlay_live(pane_before):
+            flat_payload = " ".join(ln.strip() for ln in payload.splitlines() if ln.strip())
+            r1 = subprocess.run(
+                ["tmux", "send-keys", "-t", session_name, "-l", flat_payload],
+                capture_output=True,
+                text=True,
+                check=False,
+                timeout=10,
+            )
+            if r1.returncode != 0:
+                return False
+            time.sleep(0.08)
+            r2 = subprocess.run(
+                ["tmux", "send-keys", "-t", session_name, "C-m"],
+                capture_output=True,
+                text=True,
+                check=False,
+                timeout=10,
+            )
+            return r2.returncode == 0
         if _tg_hook("_is_goose_session", lambda s, p="": False)(session_name, pane_before):
             if not pane_looks_idle_at_followup(pane_before, engine="goose"):
                 return False

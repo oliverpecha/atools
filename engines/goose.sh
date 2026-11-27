@@ -379,6 +379,13 @@ if [[ "$IS_SUBWORKER" != true ]]; then
     # active pane, which may NOT be the pane running Goose when a session has
     # multiple panes. Resolve labels to a pane only when TMUX_PANE is absent.
     TARGET_PANE="${TMUX_PANE:-}"
+    if [[ -n "$TARGET_PANE" && -n "${SESSION_LABEL:-}" ]]; then
+      _pane_sess="$(tmux display-message -p -t "$TARGET_PANE" '#{session_name}' 2>/dev/null || true)"
+      if [[ "$_pane_sess" != "$SESSION_LABEL" ]]; then
+        TARGET_PANE=""
+      fi
+      unset _pane_sess
+    fi
     if [[ -z "$TARGET_PANE" && -n "${SESSION_LABEL:-}" ]]; then
       TARGET_PANE="$(tmux display-message -p -t "$SESSION_LABEL" '#{pane_id}' 2>/dev/null || true)"
     fi
@@ -387,47 +394,63 @@ if [[ "$IS_SUBWORKER" != true ]]; then
     fi
     if [[ -n "$TARGET_PANE" ]]; then
       (
-        # Wait until bottom lines settle on the active "Enter to send" input bar
-        stable_hits=0
-        prev_tail=""
+        # Wait until Goose finished extension load AND the idle composer is focused.
+        # "Enter to send" appears before extensions are ready; sending C-m then
+        # either swallows the prompt or interrupts the TUI (Ctrl+C-style exit).
+        # Never write to this pane: stdout/stderr is Goose's TTY.
+        pane_ready() {
+          printf '%s' "$1" | python3 -c 'import sys
+from router.engines.pane import goose_initial_prompt_ready
+sys.exit(0 if goose_initial_prompt_ready(sys.stdin.read()) else 1)'
+        }
+        pane_idle() {
+          printf '%s' "$1" | python3 -c 'import sys
+from router.engines.pane import goose_tui_idle_composer
+sys.exit(0 if goose_tui_idle_composer(sys.stdin.read()) else 1)'
+        }
         pane=""
-        for _ in $(seq 1 160); do
+        idle_hits=0
+        for _ in $(seq 1 240); do
           pane="$(tmux capture-pane -p -t "$TARGET_PANE" 2>/dev/null || true)"
-          tail_box="$(printf '%s\n' "$pane" | sed '/^[[:space:]]*$/d' | tail -n 3)"
-          if [[ "$tail_box" == *"Enter to send"* && "$tail_box" == "$prev_tail" ]]; then
-            stable_hits=$((stable_hits + 1))
-            (( stable_hits >= 4 )) && break
-          else
-            stable_hits=0
-          fi
-          prev_tail="$tail_box"
-          sleep 0.25
-        done
-        sleep 0.8
-        before_pane="$(tmux capture-pane -p -t "$TARGET_PANE" 2>/dev/null || true)"
-        before_sig="$(printf '%s' "$before_pane" | sha256sum | cut -d' ' -f1)"
-        FLAT_PROMPT="$(printf '%s' "$PROMPT" | tr '\n' ' ')"
-        tmux send-keys -t "$TARGET_PANE" -l "$FLAT_PROMPT" 2>/dev/null || true
-        sleep 0.5
-        tmux send-keys -t "$TARGET_PANE" C-m 2>/dev/null || true
-        for _ in 1 2 3 4; do
-          sleep 1.2
-          pane_after="$(tmux capture-pane -p -t "$TARGET_PANE" 2>/dev/null || true)"
-          after_sig="$(printf '%s' "$pane_after" | sha256sum | cut -d' ' -f1)"
-          tail_after="$(printf '%s\n' "$pane_after" | sed '/^[[:space:]]*$/d' | tail -n 3)"
-          if [[ "$tail_after" == *"> Enter to send"* && "$after_sig" == "$before_sig" ]]; then
-            # Pane is completely unchanged (keystrokes swallowed before input bar focused); re-send once
-            tmux send-keys -t "$TARGET_PANE" -l "$FLAT_PROMPT" 2>/dev/null || true
-            sleep 0.5
-            tmux send-keys -t "$TARGET_PANE" C-m 2>/dev/null || true
-          elif [[ "$tail_after" == *"${FLAT_PROMPT:0:20}"* ]]; then
-            # Prompt text is in the input box but Enter was not registered yet
-            tmux send-keys -t "$TARGET_PANE" C-m 2>/dev/null || true
-          else
+          if pane_ready "$pane"; then
+            idle_hits=0
             break
           fi
+          if pane_idle "$pane"; then
+            idle_hits=$((idle_hits + 1))
+            (( idle_hits >= 12 )) && break
+          else
+            idle_hits=0
+          fi
+          sleep 0.25
         done
-      ) &
+        sleep 0.4
+        pane="$(tmux capture-pane -p -t "$TARGET_PANE" 2>/dev/null || true)"
+        if ! pane_ready "$pane" && ! pane_idle "$pane"; then
+          exit 0
+        fi
+        FLAT_PROMPT="$(printf '%s' "$PROMPT" | tr '\n' ' ')"
+        needle="${FLAT_PROMPT:0:24}"
+        submitted=0
+        for _ in 1 2 3 4 5; do
+          tmux send-keys -t "$TARGET_PANE" -l "$FLAT_PROMPT" 2>/dev/null || true
+          sleep 0.45
+          pane_after="$(tmux capture-pane -p -t "$TARGET_PANE" 2>/dev/null || true)"
+          if [[ -n "$needle" && "$pane_after" == *"$needle"* ]]; then
+            tmux send-keys -t "$TARGET_PANE" C-m 2>/dev/null || true
+            submitted=1
+            sleep 0.4
+            pane_sent="$(tmux capture-pane -p -t "$TARGET_PANE" 2>/dev/null || true)"
+            tail_sent="$(printf '%s\n' "$pane_sent" | sed '/^[[:space:]]*$/d' | tail -n 4)"
+            if [[ "$tail_sent" == *"$needle"* && "$tail_sent" == *"Enter to send"* ]]; then
+              tmux send-keys -t "$TARGET_PANE" C-m 2>/dev/null || true
+            fi
+            break
+          fi
+          sleep 0.5
+        done
+        : "$submitted"
+      ) >/dev/null 2>&1 &
     else
       echo "WARNING: no tmux pane target available; interactive prompt was not injected." >&2
     fi

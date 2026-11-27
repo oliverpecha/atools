@@ -16,10 +16,12 @@ from typing import Any, Dict, List, Optional, Tuple
 from fleet.engines.pane import (
     _approval_overlay_live,
     _followup_composer_visible,
+    _question_overlay_live,
     composer_ready_for_inject,
     composer_ready_for_steer,
     extract_pane_answer,
     pane_looks_idle_at_followup,
+    parse_cursor_question,
 )
 from fleet.core.reconciler import reconcile_forum_topics
 from fleet.supervisor import FLEET_SESSION_NAME, _fleet_log
@@ -269,7 +271,9 @@ def handle_swipe_reply(session_name: str, sha: str, text: str, message_id: Optio
         pane_txt = _tg_hook("capture_pane", capture_pane)(session_name)
         is_goose = _is_goose_session(session_name, pane_txt)
         eng = "goose" if is_goose else _session_engine(session_name)
-        if is_goose:
+        if _question_overlay_live(pane_txt):
+            busy = False
+        elif is_goose:
             busy = not pane_looks_idle_at_followup(pane_txt, engine="goose")
         else:
             busy = not composer_ready_for_inject(pane_txt, engine=eng)
@@ -1125,6 +1129,32 @@ def handle_approval_callback(session_name: str, action: str, message_id: Optiona
         edit_telegram_reply_markup(message_id, keyboard=[])
     _WATCH_STATE.get(session_name, {}).pop("approval_notice_open", None)
     return f"approval:{act}"
+
+
+def handle_question_callback(session_name: str, action: str, message_id: Optional[int] = None) -> str:
+    """Submit a Cursor AskQuestion option from Telegram (index or Other text)."""
+    pane = _tg_hook("capture_pane", capture_pane)(session_name)
+    from fleet.notify import edit_telegram_reply_markup
+    parsed = parse_cursor_question(pane) or {}
+    if not _question_overlay_live(pane):
+        if message_id:
+            edit_telegram_reply_markup(message_id, keyboard=[])
+        return "question:already_resolved"
+    options = list(parsed.get("options") or [])
+    act = (action or "").strip()
+    answer = act
+    if act.isdigit():
+        idx = int(act)
+        if 0 <= idx < len(options):
+            answer = str(options[idx].get("label") or "").strip()
+    if not answer:
+        return "question:empty"
+    if not _tg_hook("inject_live_reply", inject_live_reply)(session_name, answer):
+        return "question:inject_failed"
+    if message_id:
+        edit_telegram_reply_markup(message_id, keyboard=[])
+    _WATCH_STATE.get(session_name, {}).pop("question_notice_open", None)
+    return f"question:{act}"
 
 
 def _session_params_text(session: str, sha: str = "-") -> str:
@@ -2069,6 +2099,12 @@ def handle_callback(data: str, message_id: Optional[int] = None, thread_id: Opti
         if len(parts) == 3:
             _, act, sess = parts
             return _tg_hook("handle_approval_callback", handle_approval_callback)(sess, act, message_id=message_id)
+
+    if raw.startswith("qst:"):
+        parts = raw.split(":", 2)
+        if len(parts) == 3:
+            _, act, sess = parts
+            return _tg_hook("handle_question_callback", handle_question_callback)(sess, act, message_id=message_id)
 
     if raw.startswith("reopen:"):
         rest = raw[7:]

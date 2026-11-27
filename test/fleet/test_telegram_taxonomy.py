@@ -25,6 +25,7 @@ def test_resolve_category_from_modes_explicit_and_methods():
     assert resolve_category("user_turn") == MessageCategory.TRANSCRIPT
     assert resolve_category("thought") == MessageCategory.COGNITION
     assert resolve_category("approval") == MessageCategory.ERROR_APPROVAL
+    assert resolve_category("question") == MessageCategory.ERROR_APPROVAL
     assert resolve_category("spawn") == MessageCategory.LIFECYCLE_CONTROLS
     assert resolve_category("ps") == MessageCategory.SESSION_PANEL
     assert resolve_category("system", explicit="session_panel") == MessageCategory.SESSION_PANEL

@@ -113,6 +113,11 @@ _APPROVAL_REJECT_RE = re.compile(
     r"user rejected|rejected by user|rejected this (?:command|tool)",
     re.I,
 )
+_ASKQUESTION_HEADER_RE = re.compile(
+    r"^\s*AskQuestion\s+(.+?)(?:\s+\((\d+)\))?\s*$",
+    re.I,
+)
+_QUESTION_OPTION_RE = re.compile(r"^\s*\[([ xX])\]\s+(\S.*)$")
 
 _SPINNER_CHARS = ("⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏", "◐", "◓", "◑", "◒")
 _ACTIVE_STATUS_WORDS = ("thinking", "generating", "streaming", "working", "running")
@@ -341,6 +346,127 @@ def _pane_needs_approval(pane_text: str) -> bool:
     return _approval_overlay_live(pane_text)
 
 
+def parse_cursor_question(pane_text: str) -> Optional[Dict[str, Any]]:
+    """Parse the last Cursor AskQuestion overlay from a tmux pane snapshot."""
+    lines = (pane_text or "").splitlines()
+    start = -1
+    title = ""
+    for idx, ln in enumerate(lines):
+        m = _ASKQUESTION_HEADER_RE.match(ln.rstrip())
+        if m:
+            start = idx
+            title = (m.group(1) or "").strip()
+    if start < 0:
+        return None
+    prompt_lines: List[str] = []
+    options: List[Dict[str, Any]] = []
+    for ln in lines[start + 1 :]:
+        s = ln.rstrip()
+        if not s.strip():
+            if options:
+                break
+            continue
+        opt = _QUESTION_OPTION_RE.match(s)
+        if opt:
+            options.append(
+                {
+                    "selected": opt.group(1).strip().lower() == "x",
+                    "label": opt.group(2).strip(),
+                }
+            )
+            continue
+        if options:
+            # Wrapped continuation of the previous option label.
+            if s.startswith(" ") and options:
+                options[-1]["label"] = (options[-1]["label"] + " " + s.strip()).strip()
+            else:
+                break
+            continue
+        low = s.strip().lower()
+        if "add a follow-up" in low or "ctrl+c to stop" in low:
+            break
+        if _CURSOR_BOTTOM_STATUS_RE.match(s.strip()):
+            break
+        prompt_lines.append(s.strip())
+    if not options:
+        return None
+    return {
+        "title": title,
+        "prompt": " ".join(prompt_lines).strip(),
+        "options": options,
+    }
+
+
+def _question_overlay_live(pane_text: str) -> bool:
+    """True when an unanswered Cursor AskQuestion form is still blocking the turn."""
+    parsed = parse_cursor_question(pane_text)
+    if not parsed:
+        return False
+    if any(bool(opt.get("selected")) for opt in parsed["options"]):
+        return False
+    return True
+
+
+def _question_snippet(pane_text: str) -> str:
+    parsed = parse_cursor_question(pane_text)
+    if not parsed:
+        return ""
+    lines = [f"AskQuestion {parsed['title']}".strip()]
+    if parsed.get("prompt"):
+        lines.append(str(parsed["prompt"]))
+    for idx, opt in enumerate(parsed["options"], start=1):
+        mark = "x" if opt.get("selected") else " "
+        lines.append(f"{idx}. [{mark}] {opt.get('label') or ''}")
+    return "\n".join(lines).strip()
+
+
+def build_question_keyboard(session_name: str, options: Optional[List[Dict[str, Any]]] = None) -> List[List[Dict[str, str]]]:
+    rows: List[List[Dict[str, str]]] = []
+    for idx, opt in enumerate(options or []):
+        if idx >= 8:
+            break
+        label = str(opt.get("label") or f"Option {idx + 1}").strip()
+        if len(label) > 48:
+            label = label[:45] + "..."
+        rows.append(
+            [
+                {
+                    "text": f"{idx + 1}. {label}",
+                    "callback_data": f"qst:{idx}:{session_name}"[:64],
+                }
+            ]
+        )
+    return rows
+
+
+def goose_tui_idle_composer(pane_text: str) -> bool:
+    """True when Goose showed an empty idle composer (extensions may still be loading)."""
+    if not pane_text:
+        return False
+    low = pane_text.lower()
+    if "press ctrl+c again to exit" in low or "session closed" in low:
+        return False
+    if "goose is ready" not in low and "extensions ready" not in low:
+        return False
+    if "enter to send" not in low and not re.search(r"(?m)^>\s*$", pane_text):
+        return False
+    return composer_ready_for_inject(pane_text, engine="goose")
+
+
+def goose_initial_prompt_ready(pane_text: str) -> bool:
+    """True when Goose finished extension load and the empty composer can take keys."""
+    if not goose_tui_idle_composer(pane_text):
+        return False
+    low = pane_text.lower()
+    if "extensions ready" not in low:
+        return False
+    ready_idx = low.rfind("extensions ready")
+    load_idx = low.rfind("loading extensions")
+    if load_idx > ready_idx:
+        return False
+    return True
+
+
 def _pane_approval_rejected(pane_text: str) -> bool:
     tail = [
         ln.strip()
@@ -444,6 +570,8 @@ def composer_draft_from_pane(pane_text: str) -> str:
 
 def composer_ready_for_inject(pane_text: str, engine: str = "") -> bool:
     """True only for a truly idle empty follow-up box (no steer / no draft / no HUD)."""
+    if _question_overlay_live(pane_text) or _approval_overlay_live(pane_text):
+        return False
     if not pane_looks_idle_at_followup(pane_text, engine=engine):
         return False
     if _FOLLOWUPS_PANEL_RE.search(pane_text or ""):
@@ -464,7 +592,7 @@ def composer_ready_for_steer(pane_text: str) -> bool:
     """True when a turn is running and the follow-up box can accept a mid-turn steer."""
     if not pane_text:
         return False
-    if _approval_overlay_live(pane_text):
+    if _approval_overlay_live(pane_text) or _question_overlay_live(pane_text):
         return False
     if not _followup_composer_visible(pane_text):
         return False
@@ -482,7 +610,7 @@ class BasePaneAdapter:
     def is_idle(self, pane_text: str) -> bool:
         if not pane_text:
             return False
-        if _approval_overlay_live(pane_text):
+        if _approval_overlay_live(pane_text) or _question_overlay_live(pane_text):
             return False
         lines = [ln.rstrip() for ln in pane_text.splitlines()]
         nonempty = [ln for ln in lines if ln.strip()]
@@ -704,7 +832,7 @@ class GoosePaneAdapter(BasePaneAdapter):
     def is_idle(self, pane_text: str) -> bool:
         if not pane_text:
             return False
-        if _approval_overlay_live(pane_text):
+        if _approval_overlay_live(pane_text) or _question_overlay_live(pane_text):
             return False
         lines = [ln.rstrip() for ln in pane_text.splitlines()]
         nonempty = [ln for ln in lines if ln.strip()]

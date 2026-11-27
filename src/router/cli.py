@@ -46,6 +46,7 @@ EXECUTION OPTIONS:
                           Alias: --name. Cursor chat title is NAME, not label.
   --timeout <dur>         Watchdog (e.g. 5s, 30m, 1h, 8h, off; new runs default 30m, resume 8h)
   --model <spec>          Target a specific model or <provider>:<model> directly
+  --tier <name>           cheap|balanced|smart|auto (alias for positional tier)
   --thinking <level>      Thinking level (none, minimal, low, medium, high; clamped per model)
   --turns <n>             Max agent turns or 0|unlimited (alias: --max-turns)
   --actions <n>           Max turn/action budget or 0|unlimited (alias: --max-actions)

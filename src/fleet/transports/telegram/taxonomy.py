@@ -99,6 +99,7 @@ _MODE_TO_CATEGORY: Dict[str, MessageCategory] = {
     # 3. Error & Approval Cards
     "error": MessageCategory.ERROR_APPROVAL,
     "approval": MessageCategory.ERROR_APPROVAL,
+    "question": MessageCategory.ERROR_APPROVAL,
     "max_turns": MessageCategory.ERROR_APPROVAL,
     # 4. Lifecycle & Controls
     "spawn": MessageCategory.LIFECYCLE_CONTROLS,

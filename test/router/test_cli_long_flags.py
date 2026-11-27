@@ -63,6 +63,40 @@ def test_router_cli_rejects_short_flags(cli_args, expected_hint):
     assert expected_hint in res.stderr
 
 
+def test_bin_arouter_rejects_unknown_long_flag():
+    res = subprocess.run(
+        ["bash", str(BIN_AROUTER), "--engine", "goose", "--tier", "cheap", "--nope", "hi"],
+        capture_output=True,
+        text=True,
+    )
+    assert res.returncode == 2
+    assert "Unknown flag '--nope'" in res.stderr
+
+
+def test_bin_arouter_tier_flag_not_leaked_into_prompt_dry_run():
+    env = {**os.environ, "ATOOLS_DRY_RUN_FLAGS": "1", "ATOOLS_NOTIFY_DISABLE": "1"}
+    res = subprocess.run(
+        [
+            "bash",
+            str(BIN_AROUTER),
+            "--engine",
+            "goose",
+            "--model",
+            "google:gemini-3.8-flash",
+            "--tier",
+            "cheap",
+            "--label",
+            "tier-flag-L1",
+            "Reply with ok",
+        ],
+        capture_output=True,
+        text=True,
+        env=env,
+    )
+    assert res.returncode == 0, res.stderr
+    assert "MAX_TURNS_VAL=" in res.stdout
+
+
 def test_bin_arouter_help_long_flag_succeeds():
     res = subprocess.run(
         ["bash", str(BIN_AROUTER), "--help"],
