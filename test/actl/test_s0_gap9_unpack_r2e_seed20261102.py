@@ -5,6 +5,7 @@ from __future__ import annotations
 import io
 import json
 import shutil
+import signal
 import subprocess
 import sys
 from pathlib import Path
@@ -28,6 +29,22 @@ from actl.unpack import (
     read_input_bytes,
     resolve_unpack_turn,
 )
+
+
+@pytest.fixture(autouse=True)
+def _hard_timeout():
+    """Hard 8 s wall-clock limit per test (SIGALRM): a mutant that makes _read_paste_stdin loop forever (unpack.py:206, `not` deleted) fails fast."""
+
+    def _on_alarm(signum, frame):
+        raise TimeoutError("hard timeout: test did not finish within 8 s")
+
+    old = signal.signal(signal.SIGALRM, _on_alarm)
+    signal.alarm(8)
+    try:
+        yield
+    finally:
+        signal.alarm(0)
+        signal.signal(signal.SIGALRM, old)
 
 TAG = "2026-11-02_r2e"
 
@@ -176,7 +193,12 @@ def test_read_paste_stdin_buffer_readline_reads_data(monkeypatch: pytest.MonkeyP
 def test_read_paste_stdin_fallback_eof_breaks_loop(monkeypatch: pytest.MonkeyPatch) -> None:
     """Line 197: when stdin buffer is None, readline returning None must return empty line without crashing."""
     class FakeTextStdin:
+        calls = 0
+
         def readline(self) -> Any:
+            type(self).calls += 1
+            if type(self).calls > 1000:
+                raise AssertionError("readline called more than 1000 times: _read_paste_stdin did not stop at EOF (unpack.py:206)")
             return None
 
     monkeypatch.setattr(sys, "stdin", FakeTextStdin())
