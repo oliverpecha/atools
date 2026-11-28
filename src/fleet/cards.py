@@ -498,7 +498,7 @@ def format_params_card(
     if not provider and vendor:
         provider = vendor
 
-    effort = _na(m.get("reasoning_effort") or m.get("thinking_effort") or m.get("thinking"))
+    effort = _na(m.get("thinking") or m.get("thinking_effort") or m.get("reasoning_effort"))
     sess_id = _na(m.get("id") or sha)
     if sess_id != "n/a":
         sess_id = sess_id[:12]

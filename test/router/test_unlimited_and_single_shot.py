@@ -187,7 +187,7 @@ def test_single_shot_execution_large_instructions_and_canonical_exit(tmp_path, l
         "GOOGLE_API_KEY": "dummy-key",
         "ATOOLS_SESSIONS_ROOT": str(sessions_root),
         "ATOOLS_NOTIFY_DISABLE": "1",
-        "ATOOLS_REASONING_EFFORT": "high",
+        "ATOOLS_THINKING": "high",
     }
     res = subprocess.run(
         [
