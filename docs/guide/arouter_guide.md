@@ -23,7 +23,7 @@ acheap --label hotfix --detach "fix the flaky test"
 - **Tiers**: `cheap`, `balanced`, `smart` (or shorthand wrappers `acheap`, `abalanced`, `asmart`). `auto` is only valid on engines with an explicit `auto` tier mapping (e.g., `cursor`); passing `auto` to `goose` fails fast with exit code `2`.
 - **Budgets, Single-Shot & Watchdog**:
   - `--turns` / `--max-turns` and `--actions` / `--max-actions`: Maximum agent turn/action budget (`0` or `unlimited` omits `--max-turns` for unlimited turns).
-  - `--single-shot` and `--instructions <path>`: Run a pure 1-turn, tool-free full-context pass (`goose run --no-session --no-profile --max-turns 1 --instructions <file> -q` using `single_shot.yaml`), bypassing `MAX_ARG_STRLEN` (128 KB) and the 256 KB stdin cap (up to 4 MB), recording `exit.code` in canonical storage for both standalone and `-L2` labels.
+  - `--single-shot` and `--instructions <path>`: Run a pure 1-turn, tool-free full-context pass (`goose run --no-session --no-profile --max-turns 1 --instructions <file> -q` using `single_shot.yaml`), bypassing `MAX_ARG_STRLEN` (128 KB) and the 256 KB stdin cap (up to 4 MB), setting `GOOSE_AUTO_COMPACT_THRESHOLD=0.0` (auto-compaction disabled) and `GOOSE_DISABLE_SESSION_NAMING=true`, and recording `exit.code` in canonical storage for both standalone and `-L2` labels.
   - `--thinking`: Thinking level (`none`, `minimal`, `low`, `medium`, `high`). Capability-aware: L1 defaults ≥ `medium`, L2 defaults to `low`, clamped to model floor, and omitted on non-thinking models.
   - `--model`: Target a specific `<model>` or `<provider>:<model>` directly.
   - `--timeout`: Watchdog timeout (default `30m` for new spawns, `8h` for resume; bare integer = minutes; `off` or `0` disables).
@@ -86,6 +86,7 @@ When an L1 orchestrator spawns sub-agents, append a depth suffix `-L{n}` (`n >= 
 | **Telegram Topic** | Enabled (except `-L{n}` with `n > 1` suppressed) | Suppressed (grouped under `ACTIVE SUB`) |
 | **Turn / Action Budget** | Default `50`, hard cap `100` (`0` or `unlimited` omits `--max-turns` for unlimited turns) | Default `15`, hard cap `25` (`0` or `unlimited` omits `--max-turns`) |
 | **Concurrency** | Interactive tmux session (subject to label uniqueness / exit `73`) | Max `3` concurrent pods (exit `75` when full) |
+| **Goose Auto-Compact Threshold** | `-L0` standalone: `0.80`; `-L1` / unlabeled orchestrator: `0.50` (`--single-shot` sets `0.0` + `GOOSE_DISABLE_SESSION_NAMING=true`; overridable via `GOOSE_AUTO_COMPACT_THRESHOLD`) | `0.80` (`--single-shot` sets `0.0`; overridable via `GOOSE_AUTO_COMPACT_THRESHOLD`) |
 | **Exit & Digest Behavior** | Does NOT auto-exit after final turn (stays at `> Enter to send` until `/exit` or watchdog timeout); `-L0` skips `pacer.yaml` | Auto-exits and writes `~/.atools/arouter/digests/<label>.digest` |
 
 ### Input Size Limits

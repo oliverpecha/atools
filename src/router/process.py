@@ -1576,6 +1576,14 @@ exec bash {shlex.quote(str(runner_path))}
         else f"ℹ️  [arouter] Engine: {engine} | Model: {model} (tier: {tier}) | Watchdog: off"
     )
 
+    is_single_shot = os.environ.get("ATOOLS_SINGLE_SHOT") == "1"
+    eff_compact_threshold = resolve_goose_auto_compact_threshold(
+        session_name,
+        execution_class=os.environ.get("ATOOLS_EXECUTION_CLASS"),
+        single_shot=is_single_shot,
+        explicit_threshold=os.environ.get("GOOSE_AUTO_COMPACT_THRESHOLD"),
+    )
+
     env_exports = ""
     for env_key in (
         "ATOOLS_MAX_TURNS",
@@ -1588,13 +1596,21 @@ exec bash {shlex.quote(str(runner_path))}
         "ATOOLS_NOTIFY_DISABLE",
         "ATOOLS_TEST_MODE",
         "ATOOLS_TEST_GOOSE_BIN",
+        "ATOOLS_EXECUTION_CLASS",
         "PYTHONPATH",
         "ATOOLS_THINKING",
         "GOOSE_THINKING_EFFORT",
+        "GOOSE_AUTO_COMPACT_TOKEN_LIMIT",
+        "GOOSE_DISABLE_SESSION_NAMING",
+        "ATOOLS_FORCE_SINGLE_SHOT_COMPACT",
     ):
         env_val = os.environ.get(env_key)
         if env_val is not None and str(env_val).strip() != "":
             env_exports += f"export {env_key}={shlex.quote(str(env_val).strip())}\n"
+    if str(engine or "").strip().lower() == "goose":
+        env_exports += f"export GOOSE_AUTO_COMPACT_THRESHOLD={shlex.quote(eff_compact_threshold)}\n"
+        if is_single_shot and not os.environ.get("GOOSE_DISABLE_SESSION_NAMING"):
+            env_exports += "export GOOSE_DISABLE_SESSION_NAMING=true\n"
     if str(engine or "").strip().lower() == "goose" and ":" in str(model or ""):
         _prov, _mod = str(model).split(":", 1)
         if _prov.strip() and _mod.strip():
@@ -1705,6 +1721,58 @@ def _parse_max_turns_env() -> Optional[int]:
     if clean.isdigit():
         return int(clean)
     return None
+
+
+def execution_class_for_session(
+    session_name: str,
+    explicit_class: Optional[str] = None,
+    subworker_active: Optional[bool] = None,
+) -> str:
+    """Resolve canonical execution class: L0 (explicit -L0), L1 (default/orchestrator), or L2 (worker pod)."""
+    raw_cls = str(explicit_class or "").strip().upper()
+    if raw_cls in ("L0", "L1", "L2"):
+        return raw_cls
+    if subworker_active is None:
+        subworker_active = os.environ.get("ATOOLS_SUBWORKER_ACTIVE") == "1"
+    from core.labels import label_depth_level
+
+    level = label_depth_level(session_name)
+    if subworker_active or (level is not None and level >= 2):
+        return "L2"
+    if level == 0:
+        return "L0"
+    return "L1"
+
+
+def resolve_goose_auto_compact_threshold(
+    session_name: str = "",
+    *,
+    execution_class: Optional[str] = None,
+    single_shot: bool = False,
+    explicit_threshold: Optional[str] = None,
+    subworker_active: Optional[bool] = None,
+) -> str:
+    """Compute role-aware GOOSE_AUTO_COMPACT_THRESHOLD (L0=0.80, L1=0.50, L2=0.80, single-shot=0.0)."""
+    raw_override = (
+        explicit_threshold
+        if explicit_threshold is not None
+        else os.environ.get("GOOSE_AUTO_COMPACT_THRESHOLD", "")
+    )
+    override = str(raw_override or "").strip()
+    if single_shot:
+        if override and os.environ.get("ATOOLS_FORCE_SINGLE_SHOT_COMPACT") == "1":
+            return override
+        return "0.0"
+    if override:
+        return override
+    role = execution_class_for_session(
+        session_name,
+        explicit_class=execution_class,
+        subworker_active=subworker_active,
+    )
+    if role == "L1":
+        return "0.50"
+    return "0.80"
 
 
 def _goose_default_provider() -> str:

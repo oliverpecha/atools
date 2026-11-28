@@ -463,11 +463,34 @@ else
 fi
 export ATOOLS_TIER="$TARGET"
 
+# Resolve canonical execution class (L0 vs L1 vs L2) and role-aware Goose compaction threshold
+EXEC_CLASS="L1"
+if [[ "${ATOOLS_SUBWORKER_ACTIVE:-0}" == "1" || "${SESSION_LABEL:-}" =~ -[Ll]([2-9]|[1-9][0-9]+)$ ]]; then
+    EXEC_CLASS="L2"
+elif [[ "${SESSION_LABEL:-}" =~ -[Ll]0$ ]]; then
+    EXEC_CLASS="L0"
+fi
+export ATOOLS_EXECUTION_CLASS="$EXEC_CLASS"
+
+if [[ "$ENGINE" == "goose" ]]; then
+    if [[ "${SINGLE_SHOT:-0}" == "1" || "${ATOOLS_SINGLE_SHOT:-0}" == "1" ]]; then
+        if [[ -z "${GOOSE_AUTO_COMPACT_THRESHOLD:-}" || "${ATOOLS_FORCE_SINGLE_SHOT_COMPACT:-0}" != "1" ]]; then
+            export GOOSE_AUTO_COMPACT_THRESHOLD="0.0"
+        fi
+        export GOOSE_DISABLE_SESSION_NAMING="${GOOSE_DISABLE_SESSION_NAMING:-true}"
+    elif [[ -z "${GOOSE_AUTO_COMPACT_THRESHOLD:-}" ]]; then
+        case "$EXEC_CLASS" in
+            L1) export GOOSE_AUTO_COMPACT_THRESHOLD="0.50" ;;
+            L0|L2|*) export GOOSE_AUTO_COMPACT_THRESHOLD="0.80" ;;
+        esac
+    fi
+fi
+
 # Resolve unified (engine, provider, vendor, model, thinking); fail fast if explicit --thinking cannot reach wire
 THINKING_ROLE=""
-if [[ "${ATOOLS_SUBWORKER_ACTIVE:-0}" == "1" || "${SESSION_LABEL:-}" =~ -L2$ ]]; then
+if [[ "$EXEC_CLASS" == "L2" ]]; then
     THINKING_ROLE="L2"
-elif [[ "${SESSION_LABEL:-}" =~ -L1$ ]]; then
+elif [[ "$EXEC_CLASS" == "L1" && "${SESSION_LABEL:-}" =~ -[Ll]1$ ]]; then
     THINKING_ROLE="L1"
 fi
 if THINKING_JSON=$(python3 -m router.model_resolver thinking "$MODEL" "$TARGET" "${EXPLICIT_THINKING:-}" "$THINKING_ROLE" "$ENGINE" 2>/dev/null); then

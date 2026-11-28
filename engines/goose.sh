@@ -51,9 +51,42 @@ if [[ -n "$SESSION_LABEL" ]]; then
   [[ "$SESSION_LABEL" =~ ^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$ && "$SESSION_LABEL" != *".."* ]] || { echo "invalid ATOOLS_SESSION_NAME" >&2; exit 64; }
 fi
 IS_SUBWORKER=false
-[[ "$SESSION_LABEL" =~ -L([2-9]|[1-9][0-9]+)$ ]] && IS_SUBWORKER=true || true
+[[ "$SESSION_LABEL" =~ -[Ll]([2-9]|[1-9][0-9]+)$ ]] && IS_SUBWORKER=true || true
 if [[ "${ATOOLS_SUBWORKER_ACTIVE:-0}" == 1 && "$IS_SUBWORKER" == true ]]; then
   echo "nested Runner dispatch rejected (77)" >&2; exit 77
+fi
+
+EXECUTION_CLASS="L1"
+if [[ "$IS_SUBWORKER" == true || "${ATOOLS_SUBWORKER_ACTIVE:-0}" == "1" ]]; then
+  EXECUTION_CLASS="L2"
+elif [[ "$SESSION_LABEL" =~ -[Ll]0$ ]]; then
+  EXECUTION_CLASS="L0"
+fi
+export ATOOLS_EXECUTION_CLASS="$EXECUTION_CLASS"
+
+CALLER_COMPACT_THRESHOLD="${GOOSE_AUTO_COMPACT_THRESHOLD:-}"
+resolve_role_compact_threshold() {
+  if [[ "$SINGLE_SHOT_MODE" == true ]]; then
+    if [[ -n "$CALLER_COMPACT_THRESHOLD" && "${ATOOLS_FORCE_SINGLE_SHOT_COMPACT:-0}" == "1" ]]; then
+      printf '%s' "$CALLER_COMPACT_THRESHOLD"
+    else
+      printf '0.0'
+    fi
+    return
+  fi
+  if [[ -n "$CALLER_COMPACT_THRESHOLD" ]]; then
+    printf '%s' "$CALLER_COMPACT_THRESHOLD"
+    return
+  fi
+  case "$EXECUTION_CLASS" in
+    L1) printf '0.50' ;;
+    L0|L2|*) printf '0.80' ;;
+  esac
+}
+EFFECTIVE_COMPACT_THRESHOLD="$(resolve_role_compact_threshold)"
+export GOOSE_AUTO_COMPACT_THRESHOLD="$EFFECTIVE_COMPACT_THRESHOLD"
+if [[ "$SINGLE_SHOT_MODE" == true ]]; then
+  export GOOSE_DISABLE_SESSION_NAMING="${GOOSE_DISABLE_SESSION_NAMING:-true}"
 fi
 
 if [[ "$IS_SUBWORKER" == true ]]; then
@@ -81,8 +114,8 @@ RAW_CONC="${ATOOLS_MAX_CONCURRENT_PODS:-3}"
 [[ "$RAW_CONC" =~ ^[1-9][0-9]{0,8}$ ]] || { echo "invalid concurrency limit" >&2; exit 66; }
 (( 10#$RAW_CONC > 3 )) && MAX_CONCURRENT_PODS=3 || MAX_CONCURRENT_PODS=$((10#$RAW_CONC))
 if [[ "${ATOOLS_DRY_RUN_FLAGS:-0}" == 1 ]]; then
-  printf 'MAX_TURNS_VAL=%s UNLIMITED_TURNS=%s MAX_TURNS_FLAGS=%s SINGLE_SHOT=%s INSTRUCTIONS_FILE=%s MAX_CONCURRENT_PODS=%s IS_SUBWORKER=%s SESSION_LABEL=%s\n' \
-    "$MAX_TURNS_VAL" "$UNLIMITED_TURNS" "${MAX_TURNS_FLAGS[*]:-none}" "$SINGLE_SHOT_MODE" "${ATOOLS_INSTRUCTIONS_FILE:-}" "$MAX_CONCURRENT_PODS" "$IS_SUBWORKER" "$SESSION_LABEL"
+  printf 'MAX_TURNS_VAL=%s UNLIMITED_TURNS=%s MAX_TURNS_FLAGS=%s SINGLE_SHOT=%s INSTRUCTIONS_FILE=%s MAX_CONCURRENT_PODS=%s IS_SUBWORKER=%s SESSION_LABEL=%s EXECUTION_CLASS=%s GOOSE_AUTO_COMPACT_THRESHOLD=%s GOOSE_DISABLE_SESSION_NAMING=%s\n' \
+    "$MAX_TURNS_VAL" "$UNLIMITED_TURNS" "${MAX_TURNS_FLAGS[*]:-none}" "$SINGLE_SHOT_MODE" "${ATOOLS_INSTRUCTIONS_FILE:-}" "$MAX_CONCURRENT_PODS" "$IS_SUBWORKER" "$SESSION_LABEL" "$EXECUTION_CLASS" "$GOOSE_AUTO_COMPACT_THRESHOLD" "${GOOSE_DISABLE_SESSION_NAMING:-}"
   exit 0
 fi
 
@@ -121,6 +154,9 @@ while (($#)); do
   case "$1" in
     --single-shot)
       SINGLE_SHOT_MODE=true
+      EFFECTIVE_COMPACT_THRESHOLD="$(resolve_role_compact_threshold)"
+      export GOOSE_AUTO_COMPACT_THRESHOLD="$EFFECTIVE_COMPACT_THRESHOLD"
+      export GOOSE_DISABLE_SESSION_NAMING="${GOOSE_DISABLE_SESSION_NAMING:-true}"
       shift ;;
     --instructions)
       shift
@@ -234,14 +270,19 @@ export GOOSE_MAX_TOKENS="${GOOSE_MAX_TOKENS:-65536}"
 
 # True single-shot mode: 1-turn, tool-free full-context pass (standalone or -L2).
 if [[ "$SINGLE_SHOT_MODE" == true ]]; then
+  EFFECTIVE_COMPACT_THRESHOLD="$(resolve_role_compact_threshold)"
+  export GOOSE_AUTO_COMPACT_THRESHOLD="$EFFECTIVE_COMPACT_THRESHOLD"
+  export GOOSE_DISABLE_SESSION_NAMING="${GOOSE_DISABLE_SESSION_NAMING:-true}"
   if [[ "${ATOOLS_TEST_MODE:-0}" == "1" && -n "${ATOOLS_TEST_GOOSE_BIN:-}" ]]; then
     [[ -x "$ATOOLS_TEST_GOOSE_BIN" && -O "$ATOOLS_TEST_GOOSE_BIN" ]] || { echo "invalid ATOOLS_TEST_GOOSE_BIN: $ATOOLS_TEST_GOOSE_BIN" >&2; exit 78; }
     GOOSE_BIN="$ATOOLS_TEST_GOOSE_BIN"
   fi
   EFFECTIVE_INSTR_FILE=""
   TEMP_INSTR_FILE=""
+  SS_ISOLATED_HOME=""
   cleanup_single_shot() {
     [[ -n "${TEMP_INSTR_FILE:-}" ]] && rm -f "$TEMP_INSTR_FILE" 2>/dev/null || true
+    [[ -n "${SS_ISOLATED_HOME:-}" && -d "$SS_ISOLATED_HOME" ]] && rm -rf "$SS_ISOLATED_HOME" 2>/dev/null || true
   }
   trap cleanup_single_shot EXIT
   if [[ -n "$INSTR_FILE" ]]; then
@@ -281,13 +322,16 @@ if [[ "$SINGLE_SHOT_MODE" == true ]]; then
       CONSOLE_LOG="${SESSIONS_BASE}/${SESSION_UUID}/console.log"
     fi
   fi
+  SS_ISOLATED_HOME="$(mktemp -d "${TMPDIR:-/tmp}/atools-ss-home-XXXXXX")"
+  mkdir -p "$SS_ISOLATED_HOME/.config/goose" "$SS_ISOLATED_HOME/.local/share"
   SS_CMD=("$GOOSE_BIN" run --no-session --no-profile --max-turns 1 --provider "$PROVIDER" --model "$MODEL" "${SYS_FLAGS[@]}" --instructions "$EFFECTIVE_INSTR_FILE" -q)
+  SS_ENV=(env "HOME=$SS_ISOLATED_HOME" "XDG_CONFIG_HOME=$SS_ISOLATED_HOME/.config" "XDG_DATA_HOME=$SS_ISOLATED_HOME/.local/share")
   set +e
   if [[ -n "$CONSOLE_LOG" && ! -s "$CONSOLE_LOG" ]]; then
-    "${SS_CMD[@]}" 2>&1 | tee -a "$CONSOLE_LOG"
+    "${SS_ENV[@]}" "${SS_CMD[@]}" 2>&1 | tee -a "$CONSOLE_LOG"
     SS_EC=${PIPESTATUS[0]}
   else
-    "${SS_CMD[@]}"
+    "${SS_ENV[@]}" "${SS_CMD[@]}"
     SS_EC=$?
   fi
   set -e
@@ -681,7 +725,7 @@ for root in paths:
 PY
 
 cat > "${POD_CONFIG_DIR}/config.yaml" <<CFG
-GOOSE_AUTO_COMPACT_THRESHOLD: 0.50
+GOOSE_AUTO_COMPACT_THRESHOLD: ${EFFECTIVE_COMPACT_THRESHOLD}
 GOOSE_CONTEXT_STRATEGY: summarize
 GOOSE_MAX_TOKENS: 65536
 GOOSE_CLI_SHOW_COST: true
@@ -897,7 +941,7 @@ run_runner_service() {
     --setenv="XDG_STATE_HOME=${POD_HOME}/.local/state" --setenv="TMPDIR=${POD_TMP}" \
     --setenv="PATH=${pod_path}" --setenv="GOOSE_PROVIDER=${PROVIDER}" --setenv="ATOOLS_CRED_ENV_KEY=${CRED_ENV_KEY}" --setenv="GOOSE_MODEL=${MODEL}" \
     --setenv="GOOSE_DISABLE_KEYRING=1" --setenv="GOOSE_TELEMETRY=false" --setenv="GOOSE_TELEMETRY_ENABLED=false" \
-    --setenv="GOOSE_AUTO_COMPACT_THRESHOLD=${GOOSE_AUTO_COMPACT_THRESHOLD:-0.50}" \
+    --setenv="GOOSE_AUTO_COMPACT_THRESHOLD=${EFFECTIVE_COMPACT_THRESHOLD}" \
     --setenv="GOOSE_CONTEXT_STRATEGY=${GOOSE_CONTEXT_STRATEGY:-summarize}" \
     --setenv="GOOSE_MAX_TOKENS=${GOOSE_MAX_TOKENS:-65536}" --setenv="ATOOLS_SUBWORKER_ACTIVE=1" \
     --setenv="ATOOLS_PROGRESS_MODE=silent" \
