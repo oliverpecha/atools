@@ -1584,6 +1584,11 @@ exec bash {shlex.quote(str(runner_path))}
         "ATOOLS_MODEL",
         "ATOOLS_SINGLE_SHOT",
         "ATOOLS_INSTRUCTIONS_FILE",
+        "ATOOLS_SESSIONS_ROOT",
+        "ATOOLS_NOTIFY_DISABLE",
+        "ATOOLS_TEST_MODE",
+        "ATOOLS_TEST_GOOSE_BIN",
+        "PYTHONPATH",
     ):
         env_val = os.environ.get(env_key)
         if env_val is not None and str(env_val).strip() != "":
