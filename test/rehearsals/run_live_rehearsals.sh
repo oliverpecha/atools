@@ -15,12 +15,12 @@ while [[ $# -gt 0 ]]; do
             shift
             ;;
         -h|--help)
-            echo "Usage: ATOOLS_LIVE_REHEARSAL=1 $0 [--scenario 1..9|all]"
+            echo "Usage: ATOOLS_LIVE_REHEARSAL=1 $0 [--scenario 1..9|r46|all]"
             exit 0
             ;;
         *)
             echo "Unknown argument: $1" >&2
-            echo "Usage: ATOOLS_LIVE_REHEARSAL=1 $0 [--scenario 1..9|all]" >&2
+            echo "Usage: ATOOLS_LIVE_REHEARSAL=1 $0 [--scenario 1..9|r46|all]" >&2
             exit 2
             ;;
     esac
@@ -28,7 +28,7 @@ done
 
 if [[ "${ATOOLS_LIVE_REHEARSAL:-0}" != "1" ]]; then
     echo "SKIPPED: Live rehearsals are gated behind ATOOLS_LIVE_REHEARSAL=1."
-    echo "Usage: ATOOLS_LIVE_REHEARSAL=1 $0 [--scenario 1..9|all]"
+    echo "Usage: ATOOLS_LIVE_REHEARSAL=1 $0 [--scenario 1..9|r46|all]"
     exit 0
 fi
 
@@ -71,8 +71,12 @@ run_scenario() {
             echo "[Rehearsal 9] 250KB log flood, python3 tee shim, secret scrubbing & setsid cgroup reap (s4-flood-L2)"
             pytest -q /root/atools/test/router/test_rehearsal_contracts.py -k "test_r5_r6 or test_r9"
             ;;
+        46|r46|R46)
+            echo "[Rehearsal R46] abench multi-engine live suite (SSE, LiteLLM, Goose, Cursor CLI, auto-404, resume)"
+            bash /root/atools/test/rehearsals/run_r46_abench_rehearsal.sh
+            ;;
         *)
-            echo "Invalid scenario: $num (expected 1..9 or all)" >&2
+            echo "Invalid scenario: $num (expected 1..9, r46, or all)" >&2
             exit 2
             ;;
     esac

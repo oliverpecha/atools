@@ -161,6 +161,11 @@ Core lifecycle rehearsals run across all three engine/provider blocks. Note: `sr
 * **Goal:** Verify `/remove_inactive_topics` splits 4+ inactive topics cleanly on topic boundaries with balanced Markdown (`format_removed_inactive_summary_chunks()`) and zero HTTP 400 fallbacks, and `#General` `⚙️ options` → `🗑 remove all topics` → `⚠️ confirm remove all` (and `/remove_all_topics`) emits `🧹 Removed N forum topic(s).`.
 * **Pass Criteria:** Wiretap/unit tests confirm multi-chunk balanced Markdown delivery and two-step confirmation.
 
+### R46 — `abench` Multi-Engine Live Suite (`direct_openai_sse`, `litellm`, `arouter_goose`, `cursor_cli`, Auto-404 & Auto-Resume)
+* **Goal:** Verify the zero-orchestrator-token `abench` CLI end-to-end across all 4 built-in adapters (`direct_openai_sse`, `litellm` with `reasoning_effort=low` + `allowed_openai_params`, `arouter_goose --single-shot`, and `cursor_cli -p --mode ask --output-format json`), automatic `404` catalog-drift pre-filtering (`gemma-3-12b-it` via `router.model_resolver`), detached `tmux` execution, instant auto-resume `SKIP (already PASS)`, token-usage normalization in `abench index`, and zero secret leakage.
+* **Runner:** `ATOOLS_LIVE_REHEARSAL=1 bash test/rehearsals/run_r46_abench_rehearsal.sh` (or `ATOOLS_LIVE_REHEARSAL=1 bash test/rehearsals/run_live_rehearsals.sh --scenario r46`).
+* **Pass Criteria:** `abench validate` + `abench probe --ping` succeed, all 4 live engines return `PASS` matching pinned fixture SHA-256 and rubric regexes, `gemma-3-12b-it` emits a `404` stub with 0s latency, second run skips all 4 `PASS` reports in <=5s, `r46_index.md` captures token usage for SSE/LiteLLM/Cursor, zero secret prefixes leak into archived artifacts, and `SHA256SUMS.txt` attests the run folder.
+
 > **Prompt Diversity Rule for Rehearsal Batches:** For all new rehearsal runs, use varied, colorful, domain-specific prompts (e.g., short trivia, mini code fixes, Barcelona/astronomy/history questions, haikus, quick shell inspections) instead of repeating `"Reply with exactly: ..."`. Distinct prompts and answers make topics, General recap cards, and wiretap transcripts immediately distinguishable.
 
 ## 5. Living Run Ledger
@@ -186,6 +191,7 @@ Append one row per rehearsal execution:
 | 2026-11-25 | `c583763+` | `R41` | `goose/nvidia`, `afleet` | PASS | `20261125T0055Z_r41_readme_picker_kill_live` | `/clear` posted & pinned `#General` README card, interactive `start session` engine->tier->cancel picker + `options` sheet verified, `kill:` 8s countdown (`ttl_s=8.0` via 2B taxonomy) + `removed after killed 🛑` General recap verified; `125/125` tests green |
 | 2026-11-25 | `c583763+` | `R42`, `R43`, `R44` | `goose/nvidia`, `afleet` | PASS | `20261125T0115Z_r42_r43_live` | Startup `setMyCommands` deduplicated to 3 calls; `R42` pinned README (`⚡ new session`) preserved on `sessions:open` (0 deletes) + full 3-step `#General` prompt launch verified; `R43` starred topic preserved on timeout (`124`) & skipped by `/remove_inactive_topics`, dynamic `unstar ☆` toggled & removed on sweep; `130/130` tests green |
 
+| 2026-11-29 | `wip/arouter_v2` | `R46` | `direct_openai_sse`, `litellm`, `arouter_goose`, `cursor_cli` | PASS | `20261129T1640Z_r46_abench_live` | Live 4-engine probe `--ping` + detached queue (`4/4 PASS`, `1` auto-404, `4/4` instant auto-resume SKIP, normalized SSE/LiteLLM/Cursor token usage, 0 secret leaks, `48/48` pytest green) |
 ---
 
 ## 6. Learnings & Regressions Log
@@ -213,3 +219,5 @@ Record every defect uncovered during live rehearsals and link it to its permanen
 | 2026-11-25 | `R42` | Tapping `📋 show sessions` on the pinned `#General` README deleted the README card because `handle_callback()` deleted `message_id` unconditionally on `sessions:all` | *(uncommitted)* | `test/fleet/test_general_readme_and_picker.py` |
 | 2026-11-25 | `R43` | Starred (`keep=True`) topics were overwritten with `🏴‍☠️ Hijacked` on timeout (`124`/`137`) and swept by `/remove_inactive_topics` | *(uncommitted)* | `test/fleet/test_general_readme_and_picker.py` |
 | 2026-11-25 | `R43` | `_LEVEL_DISPLAY_RE` in `notify.py` was case-sensitive (`-L\d+` only), leaving lowercase `-l1`/`-l2` suffixes in display labels | *(uncommitted)* | `test/fleet/test_general_readme_and_picker.py` |
+| 2026-11-29 | `R46` | LiteLLM `nvidia_nim` raised `UnsupportedParamsError` on `reasoning_effort` unless `allowed_openai_params=['reasoning_effort']` was forwarded | *(uncommitted)* | `test/bench/test_adapters_and_cli.py` |
+| 2026-11-29 | `R46` | Cursor CLI `-p --output-format json` reports camelCase `usage` (`inputTokens`/`outputTokens`/`reasoningTokens`); normalized into `AdapterResult.usage` for `abench index` | *(uncommitted)* | `test/bench/test_adapters_and_cli.py` |
