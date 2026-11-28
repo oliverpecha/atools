@@ -4,6 +4,7 @@ from __future__ import annotations
 import os
 import stat
 import subprocess
+import time
 from pathlib import Path
 
 import pytest
@@ -231,6 +232,74 @@ def test_single_shot_execution_large_instructions_and_canonical_exit(tmp_path, l
     console_log = exit_files[0].parent / "console.log"
     assert console_log.is_file()
     assert "SINGLE_SHOT_OK_RESPONSE" in console_log.read_text(encoding="utf-8")
+
+
+def test_single_shot_piped_stdin_detach_persists_instructions(tmp_path):
+    fake_goose, args_log = _make_fake_goose(tmp_path)
+    sessions_root = tmp_path / "sessions"
+    sessions_root.mkdir()
+    label = f"ss-pipe-detach-{os.getpid()}"
+    payload = "PIPED_DETACH_MARKER\nkeep this across tmux spawn\n"
+
+    env = {
+        **os.environ,
+        "PYTHONPATH": str(REPO_ROOT / "src"),
+        "ATOOLS_TEST_MODE": "1",
+        "ATOOLS_TEST_GOOSE_BIN": str(fake_goose),
+        "ATOOLS_TEST_API_KEY": "dummy-key",
+        "GOOGLE_API_KEY": "dummy-key",
+        "ATOOLS_SESSIONS_ROOT": str(sessions_root),
+        "ATOOLS_NOTIFY_DISABLE": "1",
+    }
+    for drop in (
+        "TMUX",
+        "TMUX_PANE",
+        "ATOOLS_CANONICAL_ID",
+        "ATOOLS_SESSION_LABEL",
+        "ATOOLS_SESSION_NAME",
+        "ATOOLS_INSTRUCTIONS_FILE",
+    ):
+        env.pop(drop, None)
+
+    res = subprocess.run(
+        [
+            "bash",
+            str(BIN_AROUTER),
+            "--engine",
+            "goose",
+            "--model",
+            "google:gemini-3.8-flash",
+            "--single-shot",
+            "--detach",
+            "--label",
+            label,
+            "--timeout",
+            "30s",
+        ],
+        input=payload,
+        capture_output=True,
+        text=True,
+        env=env,
+        check=False,
+    )
+    assert res.returncode == 0, res.stderr + res.stdout
+    assert "spawned" in res.stdout.lower() or "Detached session" in res.stdout
+
+    exit_path = None
+    for _ in range(80):
+        exits = list(sessions_root.glob("*/exit.code"))
+        if exits:
+            exit_path = exits[0]
+            if exit_path.read_text(encoding="utf-8").strip() != "":
+                break
+        time.sleep(0.25)
+    assert exit_path is not None, f"detached single-shot never wrote exit.code\nstdout={res.stdout}\nstderr={res.stderr}"
+    assert exit_path.read_text(encoding="utf-8").strip() == "0"
+
+    argv_lines = [x for x in args_log.read_bytes().decode("utf-8").split("\0") if x != ""]
+    assert "--instructions" in argv_lines
+    passed_instr = Path(argv_lines[argv_lines.index("--instructions") + 1])
+    assert payload.strip() in passed_instr.read_text(encoding="utf-8")
 
 
 def test_single_shot_records_nonzero_exit_code(tmp_path):

@@ -484,8 +484,37 @@ fi
 PIPED_INPUT=""
 if [[ ! -t 0 ]]; then
     if [[ "${ATOOLS_SINGLE_SHOT:-0}" == "1" ]]; then
-        # Leave stdin attached for goose.sh to stream up to 4 MB without hitting ARG_MAX
-        :
+        if [[ "$DETACH" -eq 1 ]]; then
+            # tmux spawn cannot inherit the pipe; persist stdin as --instructions (up to 4 MB)
+            SS_PIPE_MAX=4194304
+            SS_PIPE_TMP="$(mktemp "${TMPDIR:-/tmp}/atools-ss-pipe-XXXXXX.txt")"
+            head -c "$((SS_PIPE_MAX + 1))" > "$SS_PIPE_TMP" || true
+            SS_PIPE_BYTES="$(wc -c < "$SS_PIPE_TMP" | tr -d ' ')"
+            [[ "$SS_PIPE_BYTES" =~ ^[0-9]+$ ]] || SS_PIPE_BYTES=0
+            if (( SS_PIPE_BYTES > SS_PIPE_MAX )); then
+                rm -f "$SS_PIPE_TMP"
+                echo "🚨 [ERROR] Piped single-shot input exceeds 4 MB." >&2
+                exit 65
+            fi
+            if (( SS_PIPE_BYTES > 0 )); then
+                if [[ -n "${INSTRUCTIONS_FILE:-}" ]]; then
+                    SS_COMBINED="$(mktemp "${TMPDIR:-/tmp}/atools-ss-pipe-XXXXXX.txt")"
+                    cat "$INSTRUCTIONS_FILE" > "$SS_COMBINED"
+                    printf '\n\n' >> "$SS_COMBINED"
+                    cat "$SS_PIPE_TMP" >> "$SS_COMBINED"
+                    rm -f "$SS_PIPE_TMP"
+                    INSTRUCTIONS_FILE="$SS_COMBINED"
+                else
+                    INSTRUCTIONS_FILE="$SS_PIPE_TMP"
+                fi
+                export ATOOLS_INSTRUCTIONS_FILE="$INSTRUCTIONS_FILE"
+            else
+                rm -f "$SS_PIPE_TMP"
+            fi
+        else
+            # Leave stdin attached for goose.sh to stream up to 4 MB without hitting ARG_MAX
+            :
+        fi
     else
         PIPED_INPUT=$(cat)
     fi
