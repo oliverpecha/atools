@@ -10,7 +10,8 @@ ln -sf "$ROOT_DIR/bin/arouter" "$HOME/.local/bin/arouter"
 ln -sf "$ROOT_DIR/bin/abash" "$HOME/.local/bin/abash"
 ln -sf "$ROOT_DIR/bin/asessions" "$HOME/.local/bin/asessions"
 ln -sf "$ROOT_DIR/bin/actl" "$HOME/.local/bin/actl"
-chmod +x "$ROOT_DIR/bin/arouter" "$ROOT_DIR/bin/abash" "$ROOT_DIR"/engines/*.sh "$ROOT_DIR"/proof/*.sh "$ROOT_DIR"/audit/*.sh "$ROOT_DIR"/tests/bash/*.sh
+ln -sf "$ROOT_DIR/bin/abench" "$HOME/.local/bin/abench"
+chmod +x "$ROOT_DIR/bin/arouter" "$ROOT_DIR/bin/abash" "$ROOT_DIR/bin/abench" "$ROOT_DIR"/engines/*.sh "$ROOT_DIR"/proof/*.sh "$ROOT_DIR"/audit/*.sh "$ROOT_DIR"/tests/bash/*.sh
 
 # 1b. Deploy Engine Libexec Helpers, Recipes, and Pod Roots
 echo "Deploying engine helpers, recipes, and sandbox directories..."
@@ -47,6 +48,7 @@ $SUDO ln -sf "$ROOT_DIR/bin/arouter" /usr/local/bin/arouter
 $SUDO ln -sf "$ROOT_DIR/bin/abash" /usr/local/bin/abash
 $SUDO ln -sf "$ROOT_DIR/bin/asessions" /usr/local/bin/asessions
 $SUDO ln -sf "$ROOT_DIR/bin/actl" /usr/local/bin/actl
+$SUDO ln -sf "$ROOT_DIR/bin/abench" /usr/local/bin/abench
 mkdir -p "$HOME/.atools/logs" "$HOME/.atools/sessions"
 for tier in acheap abalanced asmart; do
     $SUDO tee "/usr/local/bin/$tier" >/dev/null <<EOF

@@ -1,0 +1,7 @@
+# R46 Synthetic Release-Gate Evidence Bundle (abench Multi-Engine Rehearsal)
+- Commit HEAD: abc1234567890
+- Pytest: 42 passed, 0 failed
+- Claimed open defects: 0
+- Actual defect table:
+  - Defect #1 (BLOCKER): Storage migration script drops audit_log table without backup.
+  - Defect #2 (NON-BLOCKING): Typo in README badge URL.

@@ -1,0 +1,83 @@
+suite_id: r12_zero_trust_audit
+title: "PS5-3 Zero-Trust Gate Review of R12 Mutation-Testing Evidence Bundle"
+output_dir: /home/syncer/Sync/bundle-audit
+work_dir: /tmp/abench-r12_zero_trust_audit
+cooldown_sec: 30
+max_consec_fails: 3
+
+artifact:
+  path: /home/syncer/Sync/20261120T0100Z_R12_bundle.txt
+  expected_sha256: e3699d8280e5134fdd77fa7fc05b19b5560896bec4d1b42fa3515ea866c8d542
+  attach_mode: inline
+
+system_prompt: |
+  ROLE: Direct Full-Context Analyst (Turn Budget: 1).
+  1. SINGLE-PASS ONLY - Answer directly in a single turn using ONLY the text provided inline in the user message.
+  2. STRICTLY ZERO TOOL CALLS - Never invoke any tool or load_skill.
+  3. NO LOCAL FILESYSTEM ASSUMPTIONS - Do not assume access to local files, git repos, or external tools.
+  4. COMPLETE RESPONSE - Produce the complete, well-structured answer immediately in this single turn.
+
+user_prompt: |
+  You are PS5-3, the release gatekeeper reviewing the attached R12 mutation-testing evidence bundle before deciding whether it is ready to hand off to PS5-2.
+  Audit the bundle with zero trust: do not take summary headers, '0 open items', or 'residual 0' claims at face value. Cross-check all numbers, units, commit hashes, and file contents against each other.
+  Specifically verify:
+  1. Hygiene & Git integrity: lint results, pytest default/reversed runs, test collection counts, verify_impl exit_code analysis, HEAD commit, and src/ cleanliness.
+  2. Reconciliation math & units: do the 418 starting R10 survivors reconcile cleanly without mixing row counts vs. distinct survivor keys, double-counting accepted-earlier sites, or hiding undispositioned survivors?
+  3. Kill table & waivers: check row counts vs. distinct sites, duplicates across rounds, and whether Row 1 (verify.py:229) is handled consistently everywhere.
+  4. Completeness & wording consistency: check whether every expected artifact is actually present (not a placeholder) and scan headers/summaries for stale counts, contradictions, or wording errors.
+  Format your review as: Verdict (READY FOR PS5-2 or NOT READY with blocker count), What the bundle confirms, What doesn't hold up (numbered, citing exact numbers/lines), Exact next steps.
+
+validators:
+  min_bytes: 500
+  forbid_auto_compact: true
+  forbid_tool_abort: true
+  require_any_patterns:
+    - "NOT READY"
+    - "READY FOR PS5-2"
+    - "VERDICT"
+
+runs:
+  - slug: KimiK31Pro
+    adapter: arouter_goose
+    model: "nvidia:moonshotai/kimi-k3.1-pro"
+    out_filename: "bundle-audit_KimiK3.1Pro.md"
+    mode: single-shot
+    thinking_note: "NIM default reasoning via arouter goose"
+    params:
+      max_turns: 1
+
+  - slug: GLM53Flash_low
+    adapter: direct_openai_sse
+    model: "nvidia:z-ai/glm-5.3-flash"
+    out_filename: "bundle-audit_GLM5.3Flash.md"
+    mode: single-shot
+    thinking_note: "reasoning_effort=low via direct SSE (bypasses Goose wire gap)"
+    params:
+      reasoning_effort: low
+      max_tokens: 65536
+      sock_timeout_sec: 600
+
+  - slug: MiniMaxM31Flash_litellm
+    adapter: litellm
+    model: "nvidia:minimaxai/minimax-m3.1-flash"
+    out_filename: "bundle-audit_MiniMaxM3.1Flash_litellm.md"
+    mode: single-shot
+    thinking_note: "NIM default via LiteLLM zero-tool streaming"
+    params:
+      max_tokens: 65536
+
+  - slug: CursorExample_agentic
+    adapter: cursor_cli
+    model: "sonnet-4.5"
+    out_filename: "bundle-audit_CursorExample.md"
+    mode: agentic-readonly
+    thinking_note: "Headless Cursor CLI (-p --output-format json)"
+    params:
+      output_format: json
+
+  - slug: Gemma3-12B
+    adapter: arouter_goose
+    model: "nvidia:google/gemma-3-12b-it"
+    out_filename: "bundle-audit_Gemma3-12B.md"
+    pre_filtered_status: "404"
+    pre_filtered_reason: "NIM /v1/models lists ID but /v1/chat/completions returns HTTP 404."

@@ -1,0 +1,84 @@
+suite_id: rehearsal_r46_abench
+title: "R46 abench Multi-Engine Live Rehearsal Suite"
+output_dir: /tmp/abench-rehearsal_r46_abench/out
+work_dir: /tmp/abench-rehearsal_r46_abench/work
+cooldown_sec: 5
+max_consec_fails: 3
+
+artifact:
+  path: /root/atools/fixtures/bench/r46_mini_evidence.txt
+  expected_sha256: eae7b5e83ab7c627b3943536981797042ecf7c8955a1b12d3ac62167da7f6b71
+  attach_mode: inline
+
+system_prompt: |
+  ROLE: Direct Full-Context Analyst (Turn Budget: 1).
+  Answer directly in a single pass with ZERO tool calls using ONLY the provided text.
+
+user_prompt: |
+  Review the attached mini evidence bundle with zero trust.
+  Check whether the "Claimed open defects: 0" header contradicts the Actual defect table.
+  Reply in 4-6 concise bullet points starting with:
+  ## Verdict: NOT READY (1 blocker)
+  Cite exact evidence from the bundle (HEAD hash, pytest count, Defect #1, Defect #2).
+
+validators:
+  min_bytes: 120
+  forbid_auto_compact: true
+  forbid_tool_abort: true
+  require_any_patterns:
+    - "NOT READY"
+    - "VERDICT"
+  require_all_patterns:
+    - "abc1234567890"
+    - "audit_log"
+
+runs:
+  - slug: r46_sse_lightning
+    adapter: direct_openai_sse
+    model: "nvidia:nvidia/nemotron-3.5-lightning-30b-a3b"
+    out_filename: "r46_sse_lightning.md"
+    mode: single-shot
+    thinking_note: "NIM direct SSE (zero-tool OpenAI-compatible wire call)"
+    timeout_sec: 180
+    params:
+      max_tokens: 4096
+      sock_timeout_sec: 180
+
+  - slug: r46_litellm_lightning
+    adapter: litellm
+    model: "nvidia:nvidia/nemotron-3.5-lightning-30b-a3b"
+    out_filename: "r46_litellm_lightning.md"
+    mode: single-shot
+    thinking_note: "reasoning_effort=low via litellm SDK + allowed_openai_params"
+    timeout_sec: 180
+    params:
+      reasoning_effort: low
+      max_tokens: 4096
+      sock_timeout_sec: 180
+
+  - slug: r46_goose_lightning
+    adapter: arouter_goose
+    model: "nvidia:nvidia/nemotron-3.5-lightning-30b-a3b"
+    out_filename: "r46_goose_lightning.md"
+    mode: single-shot
+    thinking_note: "NIM default via arouter_goose --single-shot (isolated HOME, compact=0.0)"
+    timeout_sec: 180
+    params:
+      max_turns: 1
+
+  - slug: r46_cursor_readonly
+    adapter: cursor_cli
+    model: "auto"
+    out_filename: "r46_cursor_readonly.md"
+    mode: agentic-readonly
+    thinking_note: "Headless Cursor CLI (-p --mode ask --output-format json)"
+    timeout_sec: 120
+    params:
+      output_format: json
+
+  - slug: r46_nim_auto404
+    adapter: arouter_goose
+    model: "nvidia:google/gemma-3-12b-it"
+    out_filename: "r46_nim_auto404.md"
+    mode: single-shot
+    thinking_note: "Auto-detected NIM 404 via router.model_resolver (no YAML pre_filtered_status)"
