@@ -463,22 +463,30 @@ else
 fi
 export ATOOLS_TIER="$TARGET"
 
-# Resolve capability-aware thinking level (fail-open for models without thinking support)
+# Resolve unified (engine, provider, vendor, model, thinking); fail fast if explicit --thinking cannot reach wire
 THINKING_ROLE=""
 if [[ "${ATOOLS_SUBWORKER_ACTIVE:-0}" == "1" || "${SESSION_LABEL:-}" =~ -L2$ ]]; then
     THINKING_ROLE="L2"
 elif [[ "${SESSION_LABEL:-}" =~ -L1$ ]]; then
     THINKING_ROLE="L1"
 fi
-if THINKING_JSON=$(python3 -m router.model_resolver thinking "$MODEL" "$TARGET" "${EXPLICIT_THINKING:-}" "$THINKING_ROLE" 2>/dev/null); then
+if THINKING_JSON=$(python3 -m router.model_resolver thinking "$MODEL" "$TARGET" "${EXPLICIT_THINKING:-}" "$THINKING_ROLE" "$ENGINE" 2>/dev/null); then
     eval "$(python3 -c '
 import json, shlex, sys
 data = json.loads(sys.argv[1])
-for k, v in (data.get("env") or {}).items():
-    print(f"export {k}={shlex.quote(str(v))}")
-if data.get("clamped") and data.get("reason"):
-    print(f"echo {shlex.quote("ℹ️ [arouter] " + str(data["reason"]))} >&2")
+if data.get("fail_fast"):
+    msg = str(data.get("error") or "requested --thinking cannot be propagated by this engine/provider")
+    print(f"echo {shlex.quote("🚨 [ERROR] " + msg)} >&2")
+    print("exit 2")
+else:
+    for k, v in (data.get("env") or {}).items():
+        print(f"export {k}={shlex.quote(str(v))}")
+    if data.get("clamped") and data.get("reason"):
+        print(f"echo {shlex.quote("ℹ️ [arouter] " + str(data["reason"]))} >&2")
 ' "$THINKING_JSON")"
+elif [[ -n "${EXPLICIT_THINKING:-}" ]]; then
+    echo "🚨 [ERROR] Failed to resolve --thinking '${EXPLICIT_THINKING}' for ${ENGINE}/${MODEL}." >&2
+    exit 2
 fi
 
 PIPED_INPUT=""

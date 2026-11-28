@@ -1584,6 +1584,8 @@ exec bash {shlex.quote(str(runner_path))}
         "ATOOLS_MODEL",
         "ATOOLS_SINGLE_SHOT",
         "ATOOLS_INSTRUCTIONS_FILE",
+        "ATOOLS_THINKING",
+        "GOOSE_THINKING_EFFORT",
     ):
         env_val = os.environ.get(env_key)
         if env_val is not None and str(env_val).strip() != "":
@@ -1772,9 +1774,9 @@ def spawn_detached_session(
         meta_extra["single_shot"] = True
     if os.environ.get("ATOOLS_INSTRUCTIONS_FILE"):
         meta_extra["instructions_file"] = str(os.environ["ATOOLS_INSTRUCTIONS_FILE"]).strip()
-    env_thinking = (os.environ.get("ATOOLS_REASONING_EFFORT") or "").strip()
+    env_thinking = (os.environ.get("ATOOLS_THINKING") or "").strip()
     if env_thinking:
-        meta_extra["reasoning_effort"] = env_thinking
+        meta_extra["thinking"] = env_thinking
     if extra:
         meta_extra.update(extra)
 
@@ -2201,7 +2203,7 @@ def resume_tracked_session(
         extra["canonical_id"] = canonical_id
     if orig_start is not None:
         extra["original_start_time"] = orig_start
-    for _mk in ("provider", "vendor", "reasoning_effort", "parent_id", "session_class"):
+    for _mk in ("provider", "vendor", "thinking", "reasoning_effort", "parent_id", "session_class"):
         if old.get(_mk) not in (None, ""):
             extra[_mk] = old[_mk]
     parsed_turns = _parse_max_turns_env()
@@ -2226,22 +2228,27 @@ def resume_tracked_session(
                 pass
 
     saved_env_backup: Dict[str, Optional[str]] = {}
-    stored_reasoning = str(old.get("reasoning_effort") or "").strip()
-    if stored_reasoning and model:
+    stored_thinking = str(old.get("thinking") or old.get("reasoning_effort") or "").strip()
+    if stored_thinking and model:
         try:
-            from router.model_resolver import resolve_reasoning_effort
+            from router.model_resolver import resolve_thinking
             _r_prov = str(old.get("provider") or "").strip().lower()
             _r_mod = model.split(":", 1)[1] if ":" in model else model
             if not _r_prov and ":" in model:
                 _r_prov = model.split(":", 1)[0].strip().lower()
-            _res_eff = resolve_reasoning_effort(_r_prov or resolved_engine, _r_mod, requested=stored_reasoning)
+            _res_eff = resolve_thinking(
+                _r_prov,
+                _r_mod,
+                requested=stored_thinking,
+                engine=resolved_engine,
+            )
             for _ek, _ev in (_res_eff.get("env") or {}).items():
                 if _ev is not None:
                     saved_env_backup[_ek] = os.environ.get(_ek)
                     os.environ[_ek] = str(_ev)
         except Exception:
-            saved_env_backup["ATOOLS_REASONING_EFFORT"] = os.environ.get("ATOOLS_REASONING_EFFORT")
-            os.environ["ATOOLS_REASONING_EFFORT"] = stored_reasoning
+            saved_env_backup["ATOOLS_THINKING"] = os.environ.get("ATOOLS_THINKING")
+            os.environ["ATOOLS_THINKING"] = stored_thinking
 
     print(f"▶️  Resuming {full_id or canonical_id} as '{session_name}' (watchdog {watchdog}, engine {resolved_engine})")
     try:
