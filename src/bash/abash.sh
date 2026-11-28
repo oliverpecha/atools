@@ -15,9 +15,13 @@ fi
 SYNC_DIR="${ABASH_SYNC_DIR:-/home/syncer/Sync}"
 RUN_DIR="${ABASH_RUN_DIR:-$SYNC_DIR/abash/run}"
 FLUSH_DIR="${ABASH_FLUSH_DIR:-$SYNC_DIR/abash/flushed}"
+SCRIPT_OUTPUT_DIR="${ABASH_SCRIPT_OUTPUT_DIR:-$SYNC_DIR/abash/output}"
+SCRIPT_ARCHIVE_DIR="$SCRIPT_OUTPUT_DIR/archived"
 
 LOG_INDEX="$ABASH_DIR/history.log"
 OUTPUT_DIR="$ABASH_DIR/outputs"
+DETACHED_DIR="$ABASH_DIR/detached"
+TMUX_SOCKET="${ABASH_TMUX_SOCKET:-abash}"
 STATE_FILE="$ABASH_DIR/state"
 PID_FILE="$ABASH_DIR/daemon.pid"
 HOLD_FILE="$ABASH_DIR/hold.list"
@@ -55,12 +59,96 @@ fi
 # Ensure runtime directories and files exist ONLY for mutating commands.
 # Read-only commands never create directories or touch files.
 ensure_runtime_dirs() {
-  mkdir -p "$ABASH_DIR" "$OUTPUT_DIR" "$SYNC_DIR" "$RUN_DIR" "$FLUSH_DIR"
+  mkdir -p "$ABASH_DIR" "$OUTPUT_DIR" "$DETACHED_DIR" "$SYNC_DIR" "$RUN_DIR" "$FLUSH_DIR" "$SCRIPT_OUTPUT_DIR"
   [ ! -f "$STATE_FILE" ] && echo "STOPPED" > "$STATE_FILE"
   [ ! -f "$LOG_INDEX" ] && touch "$LOG_INDEX"
   [ ! -f "$HOLD_FILE" ] && touch "$HOLD_FILE"
   [ ! -f "$LIVE_STREAM" ] && touch "$LIVE_STREAM"
   return 0
+}
+
+# Move script output artifacts older than 30 minutes into output/archived/
+archive_stale_script_outputs() {
+  [ -d "$SCRIPT_OUTPUT_DIR" ] || return 0
+  local stale=()
+  while IFS= read -r -d '' item; do
+    stale+=("$item")
+  done < <(find "$SCRIPT_OUTPUT_DIR" -mindepth 1 -maxdepth 1 ! -name "archived" -mmin +30 -print0 2>/dev/null)
+
+  if [ ${#stale[@]} -gt 0 ]; then
+    mkdir -p "$SCRIPT_ARCHIVE_DIR"
+    local item
+    for item in "${stale[@]}"; do
+      mv -f "$item" "$SCRIPT_ARCHIVE_DIR/" 2>/dev/null || true
+    done
+  fi
+}
+
+# Parse '# abash: detach [id=<name>]' directive from script header (first 25 lines)
+parse_detach_directive() {
+  local filepath="$1"
+  local line
+  line=$(head -n 25 "$filepath" 2>/dev/null | grep -E '^[[:space:]]*#[[:space:]]*abash:[[:space:]]*detach([[:space:]]|$)' | head -n 1 || true)
+  [ -n "$line" ] || return 1
+  local custom_id=""
+  if [[ "$line" =~ id=([A-Za-z0-9_.-]+) ]]; then
+    custom_id="${BASH_REMATCH[1]}"
+  fi
+  echo "$custom_id"
+  return 0
+}
+
+format_elapsed_compact() {
+  local secs="${1:-0}"
+  [ "$secs" -lt 0 ] 2>/dev/null && secs=0
+  if [ "$secs" -lt 60 ]; then
+    printf "%ds" "$secs"
+  elif [ "$secs" -lt 3600 ]; then
+    printf "%dm %02ds" $((secs / 60)) $((secs % 60))
+  else
+    printf "%dh %02dm" $((secs / 3600)) $(((secs % 3600) / 60))
+  fi
+}
+
+# Reconcile detached jobs (detect dead tmux sessions if wrapper was killed externally)
+reconcile_detached_jobs() {
+  [ -d "$DETACHED_DIR" ] || return 0
+  local meta_file
+  for meta_file in "$DETACHED_DIR"/*.meta; do
+    [ -f "$meta_file" ] || continue
+    local sha ts_utc fname start_s tmux_sess label
+    IFS=$'	' read -r sha ts_utc fname start_s tmux_sess label < "$meta_file" || continue
+    [ -n "$sha" ] || continue
+    if [ -f "$DETACHED_DIR/$sha.done" ]; then
+      rm -f "$meta_file" 2>/dev/null || true
+      continue
+    fi
+    if ! tmux -L "$TMUX_SOCKET" has-session -t "$tmux_sess" 2>/dev/null; then
+      printf "rc=137	end=%s
+" "$(date -u '+%Y-%m-%d %H:%M:%S')" > "$DETACHED_DIR/$sha.done"
+      if [ -f "$LOG_INDEX" ]; then
+        awk -F'	' -v OFS='	' -v id="$sha" '$1 == id && $3 == "DETACHED" { $3 = "FAIL" } { print }' "$LOG_INDEX" > "$LOG_INDEX.tmp" && mv -f "$LOG_INDEX.tmp" "$LOG_INDEX"
+      fi
+      rm -f "$meta_file" 2>/dev/null || true
+    fi
+  done
+}
+
+# List active detached jobs: sha 	 label 	 fname 	 start_s 	 tmux_sess
+list_active_detached() {
+  [ -d "$DETACHED_DIR" ] || return 0
+  local meta_file
+  for meta_file in "$DETACHED_DIR"/*.meta; do
+    [ -f "$meta_file" ] || continue
+    local sha ts_utc fname start_s tmux_sess label
+    IFS=$'	' read -r sha ts_utc fname start_s tmux_sess label < "$meta_file" || continue
+    [ -n "$sha" ] || continue
+    [ -f "$DETACHED_DIR/$sha.done" ] && continue
+    if tmux -L "$TMUX_SOCKET" has-session -t "$tmux_sess" 2>/dev/null; then
+      printf "%s	%s	%s	%s	%s
+" "$sha" "${label:--}" "$fname" "${start_s:-0}" "$tmux_sess"
+    fi
+  done
 }
 
 page_output() {
@@ -350,11 +438,77 @@ execute_file() {
     tail -n 2000 "$LIVE_STREAM" > "$LIVE_STREAM.tmp" 2>/dev/null && mv -f "$LIVE_STREAM.tmp" "$LIVE_STREAM"
   fi
 
-  echo "$archived_fname (ID: $sha | Started: $ts_utc UTC)" > "$ACTIVE_FILE"
   start_s=$(date +%s)
-
-  printf "\n${BOLD}${CYAN}==== RUNTIME LOG START: %s | %s UTC ====${RESET}\n" "$archived_fname" "$ts_utc" >> "$LIVE_STREAM"
   : > "$OUTPUT_DIR/$sha.log"
+
+  local detach_label=""
+  if detach_label=$(parse_detach_directive "$destpath"); then
+    if ! command -v tmux >/dev/null 2>&1; then
+      printf "[FAIL] # abash: detach requested, but tmux is not installed.\n" >> "$OUTPUT_DIR/$sha.log"
+      printf "%s\t%s\tFAIL\t%s\n" "$sha" "$ts_utc" "$archived_fname" >> "$LOG_INDEX"
+      flock -u "$lock_fd" 2>/dev/null || true
+      eval "exec ${lock_fd}>&-"
+      echo "$sha"
+      return 0
+    fi
+
+    local tmux_sess="abash-$sha"
+    local wrapper="$DETACHED_DIR/$sha.runner.sh"
+    local label_disp="${detach_label:-$sha}"
+    printf "%s\t%s\t%s\t%s\t%s\t%s\n" "$sha" "$ts_utc" "$archived_fname" "$start_s" "$tmux_sess" "$label_disp" > "$DETACHED_DIR/$sha.meta"
+
+    cat > "$wrapper" << 'WRAP_EOF'
+#!/usr/bin/env bash
+set +e
+SHA="$1"
+DESTPATH="$2"
+ARCHIVED_FNAME="$3"
+START_S="$4"
+OUT_LOG="$5"
+LOG_INDEX="$6"
+DETACHED_DIR="$7"
+
+DEBIAN_FRONTEND=noninteractive bash "$DESTPATH" < /dev/null >> "$OUT_LOG" 2>&1
+RC=$?
+END_S=$(date +%s)
+DUR=$((END_S - START_S))
+END_UTC=$(date -u '+%Y-%m-%d %H:%M:%S')
+
+if [ "$RC" -eq 0 ]; then
+  ST="OK"
+else
+  ST="FAIL"
+fi
+
+printf "
+==== DETACHED LOG END: %s | [%s] (rc=%d, %ds) | %s UTC ====
+" "$ARCHIVED_FNAME" "$ST" "$RC" "$DUR" "$END_UTC" >> "$OUT_LOG"
+printf "rc=%d	end=%s	dur=%d
+" "$RC" "$END_UTC" "$DUR" > "$DETACHED_DIR/$SHA.done"
+
+if [ -f "$LOG_INDEX" ]; then
+  awk -F'	' -v OFS='	' -v id="$SHA" -v st="$ST" '$1 == id && $3 == "DETACHED" { $3 = st } { print }' "$LOG_INDEX" > "$LOG_INDEX.tmp.$SHA" && mv -f "$LOG_INDEX.tmp.$SHA" "$LOG_INDEX"
+fi
+rm -f "$DETACHED_DIR/$SHA.meta" "$DETACHED_DIR/$SHA.runner.sh" 2>/dev/null || true
+WRAP_EOF
+    chmod +x "$wrapper"
+
+    printf "==== DETACHED LOG START: %s | ID: %s | Label: %s | %s UTC ====
+" "$archived_fname" "$sha" "$label_disp" "$ts_utc" >> "$OUTPUT_DIR/$sha.log"
+    printf "\n${BOLD}${CYAN}==== [DETACHED] %s | ID: %s | Label: %s | Session: %s | %s UTC ====${RESET}\n" "$archived_fname" "$sha" "$label_disp" "$tmux_sess" "$ts_utc" >> "$LIVE_STREAM"
+
+    tmux -L "$TMUX_SOCKET" new-session -d -s "$tmux_sess" "bash '$wrapper' '$sha' '$destpath' '$archived_fname' '$start_s' '$OUTPUT_DIR/$sha.log' '$LOG_INDEX' '$DETACHED_DIR'"
+    printf "%s\t%s\tDETACHED\t%s\n" "$sha" "$ts_utc" "$archived_fname" >> "$LOG_INDEX"
+
+    flock -u "$lock_fd" 2>/dev/null || true
+    eval "exec ${lock_fd}>&-"
+
+    echo "$sha"
+    return 0
+  fi
+
+  echo "$archived_fname (ID: $sha | Started: $ts_utc UTC)" > "$ACTIVE_FILE"
+  printf "\n${BOLD}${CYAN}==== RUNTIME LOG START: %s | %s UTC ====${RESET}\n" "$archived_fname" "$ts_utc" >> "$LIVE_STREAM"
 
   # Use a dedicated FIFO rather than anonymous process substitution > >(tee ...)
   # so the logger process never leaks as an orphan if the script spawns background
@@ -395,6 +549,12 @@ execute_file() {
   end_s=$(date +%s)
   dur=$((end_s - start_s))
   rm -f "$ACTIVE_FILE" "$ACTIVE_PID_FILE"
+
+  if [ "$dur" -gt 180 ]; then
+    local warn_msg="[WARN] Foreground script '$archived_fname' ran for ${dur}s (>180s) and blocked the queue. Add '# abash: detach' at the top of long scripts."
+    printf "%s\n" "$warn_msg" >> "$OUTPUT_DIR/$sha.log"
+    printf "${YELLOW}%s${RESET}\n" "$warn_msg" >> "$LIVE_STREAM"
+  fi
 
   if [ "$code" -eq 0 ]; then
     status="OK"
@@ -447,6 +607,7 @@ cmd_worker() {
   while [ "$WORKER_STOP" -eq 0 ]; do
     local state
     state=$(get_state)
+    archive_stale_script_outputs
     if [ "$state" = "LIVE" ]; then
       while IFS= read -r fname; do
         [ -n "$fname" ] || continue
@@ -472,8 +633,103 @@ cmd_worker() {
   done
 }
 
-render_status() {
-  local state daemon_stat total_runs active_job
+format_status_badge() {
+  local st="$1"
+  case "$st" in
+    OK)       printf "${GREEN}[OK]${RESET}" ;;
+    DETACHED) printf "${CYAN}[DETACH]${RESET}" ;;
+    *)        printf "${RED}[FAIL]${RESET}" ;;
+  esac
+}
+
+# Attach/stream a specific run ID from line 1 until exit or Ctrl+C
+stream_run_from_start() {
+  local target_sha="$1"
+  local logfile="$OUTPUT_DIR/$target_sha.log"
+  if [ ! -f "$logfile" ]; then
+    echo -e "${RED}❌ Log file not found for ID: $target_sha${RESET}"
+    return 1
+  fi
+
+  echo -e "${BOLD}${CYAN}--- Streaming $target_sha from start (Press Ctrl+C to detach) ---${RESET}"
+  (
+    trap 'exit 0' INT TERM
+    tail -n +1 -f "$logfile" &
+    local tpid=$!
+    while kill -0 "$tpid" 2>/dev/null; do
+      local still_running=0
+      if [ -f "$ACTIVE_FILE" ] && grep -q "ID: $target_sha " "$ACTIVE_FILE" 2>/dev/null; then
+        still_running=1
+      elif [ -f "$DETACHED_DIR/$target_sha.meta" ] && [ ! -f "$DETACHED_DIR/$target_sha.done" ]; then
+        still_running=1
+      fi
+      if [ "$still_running" -eq 0 ]; then
+        sleep 0.25
+        kill "$tpid" 2>/dev/null || true
+        break
+      fi
+      sleep 0.3
+    done
+    wait "$tpid" 2>/dev/null || true
+  ) || true
+  echo ""
+  echo -e "${BOLD}${CYAN}--- Detached from stream ($target_sha) ---${RESET}"
+}
+
+# Collect running jobs (FG + DETACH) into _RUN_ROWS ("kind	id	label	fname	elapsed_s	last_line")
+collect_running_jobs() {
+  _RUN_ROWS=()
+  local now_s
+  now_s=$(date +%s)
+
+  if [[ -f "$ACTIVE_PID_FILE" && -s "$ACTIVE_PID_FILE" ]]; then
+    local apid
+    apid=$(tr -d '[:space:]' < "$ACTIVE_PID_FILE" 2>/dev/null || true)
+    if [[ -n "$apid" ]] && kill -0 "$apid" 2>/dev/null; then
+      local jdesc="" fg_sha="active" fg_fname="active" el_s=0
+      [ -f "$ACTIVE_FILE" ] && jdesc=$(cat "$ACTIVE_FILE" 2>/dev/null || true)
+      fg_fname=$(echo "$jdesc" | awk '{print $1}')
+      if [[ "$jdesc" =~ ID:[[:space:]]*([0-9a-f]{7}) ]]; then
+        fg_sha="${BASH_REMATCH[1]}"
+      fi
+      if [ -d "/proc/$apid" ]; then
+        local pstart
+        pstart=$(stat -c %Y "/proc/$apid" 2>/dev/null || echo "$now_s")
+        el_s=$((now_s - pstart))
+      fi
+      local last_out=""
+      if [ -f "$OUTPUT_DIR/$fg_sha.log" ] && [ -s "$OUTPUT_DIR/$fg_sha.log" ]; then
+        last_out=$(grep -v '^[[:space:]]*$' "$OUTPUT_DIR/$fg_sha.log" 2>/dev/null | tail -n 1 | tr '	
+' '  ')
+      fi
+      _RUN_ROWS+=("$(printf "FG	%s	PID:%s	%s	%s	%s" "$fg_sha" "$apid" "$fg_fname" "$el_s" "$last_out")")
+    fi
+  fi
+
+  local dline
+  while IFS= read -r dline; do
+    [ -n "$dline" ] || continue
+    local d_sha d_label d_fname d_start d_sess
+    IFS=$'	' read -r d_sha d_label d_fname d_start d_sess <<< "$dline"
+    local el_s=$((now_s - ${d_start:-$now_s}))
+    local last_out=""
+    if [ -f "$OUTPUT_DIR/$d_sha.log" ] && [ -s "$OUTPUT_DIR/$d_sha.log" ]; then
+      last_out=$(grep -v '^[[:space:]]*$' "$OUTPUT_DIR/$d_sha.log" 2>/dev/null | tail -n 1 | tr '	
+' '  ')
+    fi
+    _RUN_ROWS+=("$(printf "DETACH	%s	%s	%s	%s	%s" "$d_sha" "$d_label" "$d_fname" "$el_s" "$last_out")")
+  done < <(list_active_detached)
+}
+
+render_status_frame() {
+  local interactive="${1:-0}"
+  local sel_idx="${2:-0}"
+
+  if [ -d "$DETACHED_DIR" ] && [ -w "$DETACHED_DIR" ]; then
+    reconcile_detached_jobs
+  fi
+
+  local state daemon_stat total_runs
   state=$(get_state)
 
   if is_daemon_running; then
@@ -481,6 +737,8 @@ render_status() {
   else
     daemon_stat="${RED}Stopped${RESET}"
   fi
+
+  collect_running_jobs
 
   local pending_oldest_first=()
   while IFS= read -r fn; do
@@ -492,81 +750,149 @@ render_status() {
   else
     total_runs=0
   fi
-  active_job=$(cat "$ACTIVE_FILE" 2>/dev/null || true)
 
-  echo -e "= 🛠️  ${BOLD}ABASH STATUS${RESET} =============================================================="
+  _STATUS_ITEMS=()
+  local row_idx=0
+
+  echo -e "= 🛠️  ${BOLD}ABASH STATUS${RESET} ====================================================================================="
   echo -e " State:           $([ "$state" = "LIVE" ] && echo -e "${GREEN}🟢 LIVE${RESET}" || echo -e "${YELLOW}⏸️  STOPPED${RESET}")"
   echo -e " Background:      $daemon_stat"
-  [ -n "$active_job" ] && echo -e " Active Job:      ${YELLOW}⚙️  Running $active_job${RESET}"
   echo -e " Sync Directory:  ${CYAN}$SYNC_DIR${RESET}"
+  echo -e " Output Dir:      ${CYAN}$SCRIPT_OUTPUT_DIR${RESET} (auto-archived after 30m)"
   echo -e " Completed (run): ${CYAN}$RUN_DIR${RESET}"
   echo -e " Flushed:         ${CYAN}$FLUSH_DIR${RESET}"
   echo -e " Runtime Dir:     ${CYAN}$ABASH_DIR${RESET}"
   echo -e " Logged Runs:     $total_runs"
-  echo -e " Queue Pending:   ${#pending_oldest_first[@]}"
+  echo -e " Running / Queue: ${#_RUN_ROWS[@]} running, ${#pending_oldest_first[@]} pending"
   echo ""
-  echo " Last 5 processed:"
-  echo "--------------------------------------------------------------------------------------------------"
-  printf " %-7s  %-20s  %-36s  %-20s  %s\n" "ID" "LANDED (UTC)" "FILENAME" "RUN (UTC)" "EXIT"
-  echo "--------------------------------------------------------------------------------------------------"
 
-  if [ -s "$LOG_INDEX" ]; then
-    local recent_lines
-    recent_lines=$(tail -n 5 "$LOG_INDEX" | tac)
-    while IFS=$'\t' read -r sha ts status fname; do
-      [ -z "$sha" ] && continue
-      ts="${ts// UTC/}"
-      ts="${ts//UTC/}"
-      ts=$(echo "$ts" | xargs)
-
-      local run_aligned
-      run_aligned=$(format_aligned_date "$ts")
-
-      local landed_aligned
-      landed_aligned=$(parse_landed_time "$fname")
-
-      local fn_trunc
-      fn_trunc=$(truncate_str "$fname" 36)
-
-      local status_display
-      if [ "$status" = "OK" ]; then
-        status_display="${GREEN}[OK]${RESET}"
+  # Category 1: Running
+  echo -e " ${BOLD}[● 1. RUNNING (${#_RUN_ROWS[@]})]${RESET}"
+  echo "----------------------------------------------------------------------------------------------------"
+  printf "    %-7s  %-7s  %-14s  %-34s  %-9s  %s
+" "ID" "MODE" "LABEL/PID" "FILENAME" "ELAPSED" "LATEST OUTPUT"
+  echo "----------------------------------------------------------------------------------------------------"
+  if [ ${#_RUN_ROWS[@]} -gt 0 ]; then
+    local rline
+    for rline in "${_RUN_ROWS[@]}"; do
+      local r_mode r_sha r_lbl r_fn r_els r_last
+      IFS=$'	' read -r r_mode r_sha r_lbl r_fn r_els r_last <<< "$rline"
+      _STATUS_ITEMS+=("running	$r_sha	$r_mode	$r_fn")
+      local is_sel=0
+      [ "$interactive" -eq 1 ] && [ "$row_idx" -eq "$sel_idx" ] && is_sel=1
+      local gutter="   "
+      [ "$is_sel" -eq 1 ] && gutter=" ${CYAN}❯${RESET} "
+      local el_fmt fn_t lbl_t last_t mode_c
+      el_fmt=$(format_elapsed_compact "$r_els")
+      fn_t=$(truncate_str "$r_fn" 34)
+      lbl_t=$(truncate_str "$r_lbl" 14)
+      last_t=$(truncate_str "${r_last:-...}" 22)
+      if [ "$r_mode" = "DETACH" ]; then
+        mode_c="${CYAN}DETACH${RESET} "
       else
-        status_display="${RED}[FAIL]${RESET}"
+        mode_c="${YELLOW}FG${RESET}     "
       fi
-
-      printf " %-7s  %s  %-36s  %s  %b\n" "$sha" "$landed_aligned" "$fn_trunc" "$run_aligned" "$status_display"
-    done <<< "$recent_lines"
+      if [ "$is_sel" -eq 1 ]; then
+        printf "%b${BOLD}${GREEN} %-7s${RESET}  %b  %-14s  ${BOLD}%-34s${RESET}  ${GREEN}%-9s${RESET}  %s
+" "$gutter" "$r_sha" "$mode_c" "$lbl_t" "$fn_t" "$el_fmt" "$last_t"
+      else
+        printf "%b %-7s  %b  %-14s  %-34s  ${GREEN}%-9s${RESET}  %s
+" "$gutter" "$r_sha" "$mode_c" "$lbl_t" "$fn_t" "$el_fmt" "$last_t"
+      fi
+      row_idx=$((row_idx + 1))
+    done
   else
-    echo " (No processed runs yet)"
+    echo -e "    ${CYAN}(No active foreground or detached scripts running)${RESET}"
   fi
 
+  # Category 2: Pending
   echo ""
-  echo " All Pending:"
-  echo "--------------------------------------------------------------------------------------------------"
-  printf " %-8s %-20s  %s\n" "ID" "LANDED (UTC)" "FILENAME (NEWEST FIRST)"
-  echo "--------------------------------------------------------------------------------------------------"
-
+  echo -e " ${BOLD}[⏳ 2. PENDING (${#pending_oldest_first[@]})]${RESET}"
+  echo "----------------------------------------------------------------------------------------------------"
+  printf "    %-8s %-20s  %-42s  %s
+" "QUEUE #" "LANDED (UTC)" "FILENAME (NEWEST FIRST)" "STATE"
+  echo "----------------------------------------------------------------------------------------------------"
   local count=${#pending_oldest_first[@]}
   if [ "$count" -gt 0 ]; then
     local idx
     for ((idx = count - 1; idx >= 0; idx--)); do
       local item="${pending_oldest_first[$idx]}"
       local cur_num=$((idx + 1))
-      local landed_aligned
+      _STATUS_ITEMS+=("pending	$cur_num	$item	$item")
+      local is_sel=0
+      [ "$interactive" -eq 1 ] && [ "$row_idx" -eq "$sel_idx" ] && is_sel=1
+      local gutter="   "
+      [ "$is_sel" -eq 1 ] && gutter=" ${CYAN}❯${RESET} "
+      local landed_aligned fn_trunc state_label
       landed_aligned=$(parse_landed_time "$item")
-      local fn_trunc
-      fn_trunc=$(truncate_str "$item" 36)
-      local state_label="⏳ Queued"
+      fn_trunc=$(truncate_str "$item" 42)
+      state_label="⏳ Queued"
       if [ -f "$HOLD_FILE" ] && grep -Fxq "$item" "$HOLD_FILE" 2>/dev/null; then
-        state_label="⏳ On hold"
+        state_label="⏸️  On hold"
       fi
-      printf " #%-7d %s  %-36s  %s\n" "$cur_num" "$landed_aligned" "$fn_trunc" "$state_label"
+      if [ "$is_sel" -eq 1 ]; then
+        printf "%b${BOLD}#%-7d %s  %-42s  %s${RESET}
+" "$gutter" "$cur_num" "$landed_aligned" "$fn_trunc" "$state_label"
+      else
+        printf "%b#%-7d %s  %-42s  %s
+" "$gutter" "$cur_num" "$landed_aligned" "$fn_trunc" "$state_label"
+      fi
+      row_idx=$((row_idx + 1))
     done
   else
-    echo -e " ${GREEN}✨ All snippets executed. Queue is clean.${RESET}"
+    echo -e "    ${GREEN}✨ All snippets executed. Queue is clean.${RESET}"
   fi
-  echo "=================================================================================================="
+
+  # Category 3: Recent (Last 5 processed)
+  echo ""
+  echo -e " ${BOLD}[○ 3. RECENT (Last 5 Processed)]${RESET}"
+  echo "----------------------------------------------------------------------------------------------------"
+  printf "    %-7s  %-20s  %-36s  %-20s  %s
+" "ID" "LANDED (UTC)" "FILENAME" "RUN (UTC)" "EXIT"
+  echo "----------------------------------------------------------------------------------------------------"
+  if [ -s "$LOG_INDEX" ]; then
+    local recent_lines
+    recent_lines=$(tail -n 5 "$LOG_INDEX" | tac)
+    while IFS=$'	' read -r sha ts status fname; do
+      [ -z "$sha" ] && continue
+      _STATUS_ITEMS+=("recent	$sha	$status	$fname")
+      local is_sel=0
+      [ "$interactive" -eq 1 ] && [ "$row_idx" -eq "$sel_idx" ] && is_sel=1
+      local gutter="   "
+      [ "$is_sel" -eq 1 ] && gutter=" ${CYAN}❯${RESET} "
+
+      ts="${ts// UTC/}"
+      ts="${ts//UTC/}"
+      ts=$(echo "$ts" | xargs)
+
+      local run_aligned landed_aligned fn_trunc status_display
+      run_aligned=$(format_aligned_date "$ts")
+      landed_aligned=$(parse_landed_time "$fname")
+      fn_trunc=$(truncate_str "$fname" 36)
+      status_display=$(format_status_badge "$status")
+
+      if [ "$is_sel" -eq 1 ]; then
+        printf "%b${BOLD}%-7s${RESET}  %s  ${BOLD}%-36s${RESET}  %s  %b
+" "$gutter" "$sha" "$landed_aligned" "$fn_trunc" "$run_aligned" "$status_display"
+      else
+        printf "%b%-7s  %s  %-36s  %s  %b
+" "$gutter" "$sha" "$landed_aligned" "$fn_trunc" "$run_aligned" "$status_display"
+      fi
+      row_idx=$((row_idx + 1))
+    done <<< "$recent_lines"
+  else
+    echo "    (No processed runs yet)"
+  fi
+
+  if [ "$interactive" -eq 1 ]; then
+    echo "----------------------------------------------------------------------------------------------------"
+    echo -e " ${BOLD}Keys:${RESET} [↑/↓] Nav  [Enter/a] Attach/View from start  [o] Full log  [r] Run/Retry  [k] Kill  [q] Quit"
+  fi
+  echo "===================================================================================================="
+}
+
+render_status() {
+  render_status_frame 0 0
 }
 
 _cmd_status_render() {
@@ -591,69 +917,102 @@ cmd_status() {
     return $?
   fi
 
-  _cmd_status_render "$@"
-
-  # Always use resolved runtime files ($ACTIVE_PID_FILE, $ACTIVE_FILE, $LIVE_STREAM)
-  if [[ -f "$ACTIVE_PID_FILE" && -s "$ACTIVE_PID_FILE" ]]; then
-    local _apid
-    _apid="$(tr -d '[:space:]' < "$ACTIVE_PID_FILE" 2>/dev/null || true)"
-    if [[ -n "$_apid" ]] && kill -0 "$_apid" 2>/dev/null; then
-      local _jdesc=""
-      [[ -f "$ACTIVE_FILE" ]] && _jdesc="$(tr '\t' ' ' < "$ACTIVE_FILE" 2>/dev/null || true)"
-      local _elapsed=""
-      if [[ -d "/proc/$_apid" ]]; then
-        local _pstart _now _diff
-        _pstart="$(stat -c %Y "/proc/$_apid" 2>/dev/null || date +%s)"
-        _now="$(date +%s)"
-        _diff=$(( _now - _pstart ))
-        _elapsed="$(printf "%02dm:%02ds" $(( _diff / 60 )) $(( _diff % 60 )))"
-      fi
-
-      echo ""
-      echo "=================================================================================================="
-      echo -e " ${BOLD}${YELLOW}⚡ ACTIVE SCRIPT EXECUTING${RESET} | PID: ${BOLD}${_apid}${RESET} | Elapsed: ${BOLD}${GREEN}${_elapsed:-running}${RESET}"
-      [[ -n "$_jdesc" ]] && echo "    Job Info: $_jdesc"
-      echo "--------------------------------------------------------------------------------------------------"
-      echo " Recent Live Output (last 5 lines):"
-      if [[ -f "$LIVE_STREAM" && -s "$LIVE_STREAM" ]]; then
-        tail -n 5 "$LIVE_STREAM" 2>/dev/null | sed 's/^/   │ /'
-      else
-        echo "   │ (waiting for output...)"
-      fi
-      echo "=================================================================================================="
-
-      if [[ -t 0 && -t 1 ]] && [[ -e /dev/tty ]] && [[ -z "${ABASH_NONINTERACTIVE:-}" ]]; then
-        while kill -0 "$_apid" 2>/dev/null; do
-          printf "\n \033[1;36mAction:\033[0m [\033[1;32ma\033[0m] Attach live stream (from start)  [\033[1;31mk\033[0m] Kill running job  [\033[1;37mq/Enter\033[0m] Exit: " > /dev/tty
-          local _choice=""
-          IFS= read -r -n 1 _choice < /dev/tty || break
-          echo "" > /dev/tty
-          case "$_choice" in
-            a|A)
-              cmd_live
-              if kill -0 "$_apid" 2>/dev/null; then
-                echo -e "\033[1;33mJob (PID $_apid) is still running in the background.\033[0m" > /dev/tty
-              else
-                echo -e "\033[1;32mJob (PID $_apid) has finished executing.\033[0m" > /dev/tty
-                break
-              fi
-              ;;
-            k|K)
-              echo -e "\033[1;31mTerminating active job (PID $_apid)...\033[0m" > /dev/tty
-              cmd_kill
-              break
-              ;;
-            ""|q|Q|n|N)
-              break
-              ;;
-            *)
-              echo "Invalid option '$_choice'. Press 'a' to attach, 'k' to kill, or Enter/q to exit." > /dev/tty
-              ;;
-          esac
-        done
-      fi
-    fi
+  if [[ ! -t 0 || ! -t 1 ]] || [[ ! -e /dev/tty ]] || [[ -n "${ABASH_NONINTERACTIVE:-}" ]]; then
+    _cmd_status_render "$@"
+    return 0
   fi
+
+  local sel_idx=0
+  local prev_lines=0
+  local stty_saved=""
+  stty_saved=$(stty -g < /dev/tty 2>/dev/null || true)
+  trap '[ -n "$stty_saved" ] && stty "$stty_saved" < /dev/tty 2>/dev/null || true' RETURN
+
+  while true; do
+    local frame_out
+    frame_out=$(render_status_frame 1 "$sel_idx")
+    local total_items=${#_STATUS_ITEMS[@]}
+    if [ "$total_items" -gt 0 ] && [ "$sel_idx" -ge "$total_items" ]; then
+      sel_idx=$((total_items - 1))
+      frame_out=$(render_status_frame 1 "$sel_idx")
+    fi
+
+    if [ "$prev_lines" -gt 0 ]; then
+      printf "
+[%dA[J" "$prev_lines"
+    fi
+    printf "%s
+" "$frame_out"
+    prev_lines=$(printf "%s
+" "$frame_out" | wc -l)
+
+    local key=""
+    IFS= read -rsn1 -t 1 key < /dev/tty || true
+    if [ "$key" = $'' ]; then
+      local seq=""
+      IFS= read -rsn2 -t 0.05 seq < /dev/tty || true
+      key="${key}${seq}"
+    fi
+
+    case "$key" in
+      "")
+        # 1s tick timeout vs Enter key
+        ;;
+      $'[A'|w|W)
+        [ "$sel_idx" -gt 0 ] && sel_idx=$((sel_idx - 1))
+        ;;
+      $'[B'|s|S)
+        [ "$total_items" -gt 0 ] && [ "$sel_idx" -lt $((total_items - 1)) ] && sel_idx=$((sel_idx + 1))
+        ;;
+      a|A|o|O)
+        if [ "$total_items" -gt 0 ]; then
+          local itype iid imode ifname
+          IFS=$'	' read -r itype iid imode ifname <<< "${_STATUS_ITEMS[$sel_idx]}"
+          [ -n "$stty_saved" ] && stty "$stty_saved" < /dev/tty 2>/dev/null || true
+          echo ""
+          if [ "$itype" = "running" ]; then
+            stream_run_from_start "$iid"
+          elif [ "$itype" = "recent" ]; then
+            cmd_show_shas "$iid" | page_output
+          elif [ "$itype" = "pending" ]; then
+            cmd_cat "$iid" | page_output
+          fi
+          prev_lines=0
+        fi
+        ;;
+      r|R)
+        if [ "$total_items" -gt 0 ]; then
+          local itype iid imode ifname
+          IFS=$'	' read -r itype iid imode ifname <<< "${_STATUS_ITEMS[$sel_idx]}"
+          echo ""
+          if [ "$itype" = "pending" ]; then
+            cmd_replay "$iid" || true
+            sleep 0.5
+          elif [ "$itype" = "recent" ]; then
+            cmd_retry "$iid" || true
+            sleep 0.5
+          fi
+          prev_lines=0
+        fi
+        ;;
+      k|K)
+        if [ "$total_items" -gt 0 ]; then
+          local itype iid imode ifname
+          IFS=$'	' read -r itype iid imode ifname <<< "${_STATUS_ITEMS[$sel_idx]}"
+          if [ "$itype" = "running" ]; then
+            echo ""
+            cmd_kill "$iid" || true
+            sleep 0.3
+            prev_lines=0
+          fi
+        fi
+        ;;
+      q|Q|$'')
+        echo ""
+        return 0
+        ;;
+    esac
+  done
 }
 
 cmd_start() {
@@ -694,7 +1053,51 @@ cmd_restart() {
   cmd_start "KEEP_HOLD"
 }
 
+kill_detached_by_id() {
+  local target_id="$1"
+  local meta_file="$DETACHED_DIR/$target_id.meta"
+  local tmux_sess="abash-$target_id"
+  local fname="$target_id"
+  if [ -f "$meta_file" ]; then
+    local sha ts_utc fn start_s sess lbl
+    IFS=$'	' read -r sha ts_utc fn start_s sess lbl < "$meta_file" || true
+    [ -n "$sess" ] && tmux_sess="$sess"
+    [ -n "$fn" ] && fname="$fn"
+  fi
+  if tmux -L "$TMUX_SOCKET" has-session -t "$tmux_sess" 2>/dev/null; then
+    local pane_pids
+    pane_pids=$(tmux -L "$TMUX_SOCKET" list-panes -t "$tmux_sess" -F '#{pane_pid}' 2>/dev/null || true)
+    local pp
+    for pp in $pane_pids; do
+      terminate_process_tree "$pp" TERM
+    done
+    sleep 0.1
+    tmux -L "$TMUX_SOCKET" kill-session -t "$tmux_sess" 2>/dev/null || true
+    printf "rc=137	end=%s
+" "$(date -u '+%Y-%m-%d %H:%M:%S')" > "$DETACHED_DIR/$target_id.done"
+    if [ -f "$LOG_INDEX" ]; then
+      awk -F'	' -v OFS='	' -v id="$target_id" '$1 == id && $3 == "DETACHED" { $3 = "FAIL" } { print }' "$LOG_INDEX" > "$LOG_INDEX.tmp.$target_id" && mv -f "$LOG_INDEX.tmp.$target_id" "$LOG_INDEX"
+    fi
+    rm -f "$meta_file" "$DETACHED_DIR/$target_id.runner.sh" 2>/dev/null || true
+    echo -e "${RED}🛑 Aborted detached job:${RESET} $fname (ID: $target_id, session: $tmux_sess)"
+    return 0
+  fi
+  return 1
+}
+
 cmd_kill() {
+  local target_id="${1:-}"
+  if [ -n "$target_id" ]; then
+    if [ -f "$ACTIVE_FILE" ] && grep -q "ID: $target_id " "$ACTIVE_FILE" 2>/dev/null; then
+      target_id=""
+    elif kill_detached_by_id "$target_id"; then
+      return 0
+    else
+      echo -e "${YELLOW}No running job found with ID '$target_id'.${RESET}"
+      return 1
+    fi
+  fi
+
   if [ -f "$ACTIVE_PID_FILE" ]; then
     local apid
     apid=$(tr -d '[:space:]' < "$ACTIVE_PID_FILE" 2>/dev/null || true)
@@ -709,6 +1112,28 @@ cmd_kill() {
     fi
     rm -f "$ACTIVE_FILE" "$ACTIVE_PID_FILE" 2>/dev/null || true
   fi
+
+  # If no foreground job is active, check if a single detached job is running
+  local active_det=()
+  local dline
+  while IFS= read -r dline; do
+    [ -n "$dline" ] && active_det+=("$dline")
+  done < <(list_active_detached)
+
+  if [ "${#active_det[@]}" -eq 1 ]; then
+    local sole_sha
+    sole_sha=$(echo "${active_det[0]}" | cut -f1)
+    kill_detached_by_id "$sole_sha"
+    return $?
+  elif [ "${#active_det[@]}" -gt 1 ]; then
+    echo -e "${YELLOW}Multiple detached jobs are running. Specify an ID: abash kill <id>${RESET}"
+    local item
+    for item in "${active_det[@]}"; do
+      echo "  - $(echo "$item" | cut -f1) ($(echo "$item" | cut -f3))"
+    done
+    return 1
+  fi
+
   echo -e "${GREEN}✨ No active running script to kill.${RESET}"
 }
 
@@ -721,7 +1146,7 @@ cmd_retry() {
 
   local entry
   if [ -n "$target_sha" ]; then
-    entry=$(awk -F'\t' -v s="$target_sha" '$1 == s { line=$0 } END { if (line) print line }' "$LOG_INDEX")
+    entry=$(awk -F'	' -v s="$target_sha" '$1 == s { line=$0 } END { if (line) print line }' "$LOG_INDEX")
   else
     entry=$(tail -n 1 "$LOG_INDEX")
   fi
@@ -753,10 +1178,13 @@ cmd_retry() {
     return 1
   fi
 
-  status=$(awk -F'\t' -v s="$new_sha" '$1 == s { print $3; exit }' "$LOG_INDEX")
+  status=$(awk -F'	' -v s="$new_sha" '$1 == s { print $3; exit }' "$LOG_INDEX")
   if [ "$status" = "OK" ]; then
     echo -e "   Result: ${GREEN}[OK]${RESET} (New ID: $new_sha)"
     cmd_std_single "$new_sha"
+    return 0
+  elif [ "$status" = "DETACHED" ]; then
+    echo -e "   Result: ${CYAN}[DETACHED]${RESET} (New ID: $new_sha) -> Running in tmux"
     return 0
   else
     echo -e "   Result: ${RED}[FAIL]${RESET} (New ID: $new_sha)"
@@ -767,14 +1195,34 @@ cmd_retry() {
 
 cmd_live() {
   ensure_runtime_dirs
+  local target_id="${1:-}"
+  if [ -n "$target_id" ]; then
+    stream_run_from_start "$target_id"
+    return $?
+  fi
+
+  # If a foreground script is currently active, stream its full log from line 1
+  if [[ -f "$ACTIVE_PID_FILE" && -s "$ACTIVE_PID_FILE" ]] && [[ -f "$ACTIVE_FILE" ]]; then
+    local apid jdesc fg_sha=""
+    apid=$(tr -d '[:space:]' < "$ACTIVE_PID_FILE" 2>/dev/null || true)
+    jdesc=$(cat "$ACTIVE_FILE" 2>/dev/null || true)
+    if [[ "$jdesc" =~ ID:[[:space:]]*([0-9a-f]{7}) ]]; then
+      fg_sha="${BASH_REMATCH[1]}"
+    fi
+    if [[ -n "$apid" ]] && kill -0 "$apid" 2>/dev/null && [[ -n "$fg_sha" ]] && [[ -f "$OUTPUT_DIR/$fg_sha.log" ]]; then
+      stream_run_from_start "$fg_sha"
+      return $?
+    fi
+  fi
+
   local stream_file="$LIVE_STREAM"
-  echo -e "\033[1;36m--- Attached to live execution stream waiting for incoming (Press Ctrl+C to detach) ---\033[0m"
+  echo -e "[1;36m--- Attached to live execution stream (showing current output + live updates; Ctrl+C to detach) ---[0m"
   (
     trap 'exit 0' INT TERM
-    tail -n 0 -f "$stream_file"
+    tail -n +1 -f "$stream_file"
   ) || true
   echo ""
-  echo -e "\033[1;36m--- Detached from live stream ---\033[0m"
+  echo -e "[1;36m--- Detached from live stream ---[0m"
 }
 
 # Supports complex multi-selectors like: "3-9, 15", "#4 #8-10", "1,3,5-7"
@@ -858,6 +1306,8 @@ cmd_replay() {
 
     if [ "$status" = "OK" ]; then
       echo -e "     Result: ${GREEN}OK${RESET} (ID: $sha) -> Moved to run/"
+    elif [ "$status" = "DETACHED" ]; then
+      echo -e "     Result: ${CYAN}DETACHED${RESET} (ID: $sha) -> Running in tmux (moved to run/)"
     else
       echo -e "     Result: ${RED}FAIL${RESET} (ID: $sha) -> Moved to run/"
       any_fail=1
@@ -945,8 +1395,8 @@ print_log_entry() {
   local fname="$4"
   local idx_label="$5"
 
-  local badge="${GREEN}[OK]${RESET}"
-  [ "$status" != "OK" ] && badge="${RED}[FAIL]${RESET}"
+  local badge
+  badge=$(format_status_badge "$status")
 
   local logfile="$OUTPUT_DIR/$sha.log"
   echo -e "${BOLD}${CYAN}==== RUNTIME LOG START ${idx_label}: $fname | SHA: $sha | $ts UTC | $badge ${BOLD}${CYAN}====${RESET}"
@@ -1077,11 +1527,7 @@ render_log() {
     fn_trunc=$(truncate_str "$fname" 36)
 
     local status_display
-    if [ "$status" = "OK" ]; then
-      status_display="${GREEN}[OK]${RESET}"
-    else
-      status_display="${RED}[FAIL]${RESET}"
-    fi
+    status_display=$(format_status_badge "$status")
 
     printf " %-7s  %s  %-36s  %s  %b\n" "$sha" "$landed_aligned" "$fn_trunc" "$run_aligned" "$status_display"
   done <<< "$lines"
@@ -1186,12 +1632,12 @@ Default & Interactive Log Stepping:
   -<n>                 Print latest <n> runs, then press [Enter] to step through older logs
 
 Engine Control:
-  status               Display engine state, last 5 runs, and pending queue (paged)
+  status               Interactive live explorer (Running, Pending, Recent; 1s refresh) or static table
   start                Start background daemon watching Sync directory (holds pre-existing queue)
   stop                 Stop background daemon (incoming scripts stay in queue; active job finishes)
   restart              Restart background daemon cleanly while preserving hold.list
-  live                 Attach real-time streaming console (Ctrl+C to detach)
-  kill                 Abort an active script and its descendant process tree immediately
+  live [id]            Stream running job from line 1 (or live console with current buffer; Ctrl+C to detach)
+  kill [id]            Abort active foreground script or specific detached tmux job (<id>)
   retry [id]           Re-run the latest executed script (or specific 7-char run ID) from run/
 
 Queue Management (supports single IDs, ranges, and commas: e.g. 3-9, 15):
@@ -1237,13 +1683,13 @@ abash_main() {
       cmd_restart
       ;;
     kill)
-      cmd_kill
+      cmd_kill "${2:-}"
       ;;
     retry)
       cmd_retry "${2:-}"
       ;;
     live)
-      cmd_live
+      cmd_live "${2:-}"
       ;;
     replay|run)
       cmd_replay "${@:2}"

@@ -224,7 +224,67 @@ check T6_shared_execution_lock t_shared_execution_lock
 check T7_kill_descendants_and_no_orphan_tee t_kill_descendants_and_no_orphan_tee
 check T8_reject_symlinks t_reject_symlinks
 check T9_stale_pid_protection t_stale_pid_protection
+# T11: # abash: detach runs in tmux without blocking queue and tracks in status/kill
+t_detach_directive_and_kill() {
+  command -v tmux >/dev/null 2>&1 || return 0
+  local rt="$T/t11_rt"
+  local sy="$T/t11_sync"
+  local sock="abash_test_$$"
+  mkdir -p "$sy"
+  cat << 'EOF' > "$sy/20261031T2130Z_long_detached.sh"
+#!/usr/bin/env bash
+# abash: detach id=bgjob1
+echo "DETACH_STARTED"
+sleep 15
+echo "DETACH_FINISHED"
+EOF
+  printf '#!/usr/bin/env bash
+echo "FAST_FOLLOWUP"
+' > "$sy/20261031T2131Z_fast.sh"
+
+  # Run detached script: returns immediately without blocking
+  ABASH_RUNTIME_DIR="$rt" ABASH_SYNC_DIR="$sy" ABASH_TMUX_SOCKET="$sock" ABASH_NONINTERACTIVE=1 "$ABASH_BIN" run 1 || return 1
+
+  # Queue is immediately unlocked so fast script runs right away
+  ABASH_RUNTIME_DIR="$rt" ABASH_SYNC_DIR="$sy" ABASH_TMUX_SOCKET="$sock" ABASH_NONINTERACTIVE=1 "$ABASH_BIN" run 1 || return 1
+
+  sleep 0.3
+  local det_sha
+  det_sha=$(grep "20261031T2130Z_long_detached.sh" "$rt/history.log" | cut -f1)
+  [[ "$det_sha" =~ ^[0-9a-f]{7}$ ]] || return 1
+
+  local st_out
+  st_out=$(ABASH_RUNTIME_DIR="$rt" ABASH_SYNC_DIR="$sy" ABASH_TMUX_SOCKET="$sock" ABASH_NONINTERACTIVE=1 "$ABASH_BIN" status)
+  [[ "$st_out" == *"1. RUNNING (1)"* && "$st_out" == *"bgjob1"* ]] || return 1
+
+  # Kill detached job by ID
+  ABASH_RUNTIME_DIR="$rt" ABASH_SYNC_DIR="$sy" ABASH_TMUX_SOCKET="$sock" ABASH_NONINTERACTIVE=1 "$ABASH_BIN" kill "$det_sha" || return 1
+  tmux -L "$sock" kill-server 2>/dev/null || true
+
+  local final_st
+  final_st=$(grep "^$det_sha" "$rt/history.log" | cut -f3)
+  [[ "$final_st" == "FAIL" ]]
+}
+
+# T12: Stale script outputs (>30m) are archived to output/archived/
+t_archive_stale_outputs() {
+  local rt="$T/t12_rt"
+  local sy="$T/t12_sync"
+  mkdir -p "$sy/abash/output"
+  echo "OLD" > "$sy/abash/output/old_report.txt"
+  echo "NEW" > "$sy/abash/output/new_report.txt"
+  touch -d "45 minutes ago" "$sy/abash/output/old_report.txt"
+
+  ABASH_RUNTIME_DIR="$rt" ABASH_SYNC_DIR="$sy" ABASH_NONINTERACTIVE=1 "$ABASH_BIN" start || return 1
+  sleep 0.4
+  ABASH_RUNTIME_DIR="$rt" ABASH_SYNC_DIR="$sy" ABASH_NONINTERACTIVE=1 "$ABASH_BIN" stop || return 1
+
+  [[ -f "$sy/abash/output/archived/old_report.txt" && -f "$sy/abash/output/new_report.txt" ]]
+}
+
 check T10_selectors_cat_and_flush t_selectors_cat_and_flush
+check T11_detach_directive_and_kill t_detach_directive_and_kill
+check T12_archive_stale_outputs t_archive_stale_outputs
 
 echo "=========================================="
 echo "Abash Suite Summary: $PASS Passed, $FAIL Failed"
