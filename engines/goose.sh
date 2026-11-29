@@ -324,7 +324,7 @@ if [[ "$SINGLE_SHOT_MODE" == true ]]; then
   fi
   SS_ISOLATED_HOME="$(mktemp -d "${TMPDIR:-/tmp}/atools-ss-home-XXXXXX")"
   mkdir -p "$SS_ISOLATED_HOME/.config/goose" "$SS_ISOLATED_HOME/.local/share"
-  SS_CMD=("$GOOSE_BIN" run --no-session --no-profile --max-turns 1 --provider "$PROVIDER" --model "$MODEL" "${SYS_FLAGS[@]}" --instructions "$EFFECTIVE_INSTR_FILE" -q)
+  SS_CMD=("$GOOSE_BIN" run --no-session --no-profile --max-turns "${ATOOLS_SINGLE_SHOT_MAX_TURNS:-1}" --provider "$PROVIDER" --model "$MODEL" "${SYS_FLAGS[@]}" --instructions "$EFFECTIVE_INSTR_FILE" -q)
   SS_ENV=(env "HOME=$SS_ISOLATED_HOME" "XDG_CONFIG_HOME=$SS_ISOLATED_HOME/.config" "XDG_DATA_HOME=$SS_ISOLATED_HOME/.local/share")
   set +e
   if [[ -n "$CONSOLE_LOG" && ! -s "$CONSOLE_LOG" ]]; then
