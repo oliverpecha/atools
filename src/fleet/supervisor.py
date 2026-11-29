@@ -37,6 +37,8 @@ def _fleet_log_path() -> Path:
 
 
 def _fleet_log(msg: str) -> None:
+    if os.environ.get("PYTEST_CURRENT_TEST") and not os.environ.get("ATOOLS_LOG_DIR"):
+        return
     line = f"{time.strftime('%Y-%m-%dT%H:%M:%SZ', time.gmtime())} {msg}\n"
     try:
         path = _fleet_log_path()
@@ -136,6 +138,7 @@ def _write_fleet_unit() -> Path:
         "Environment=PYTHONUNBUFFERED=1\n"
         "Environment=PYTHONPATH=src\n"
         "Environment=ATOOLS_TELEGRAM_AUDIT_LOG=/var/log/atools/telegram_wiretap.jsonl\n"
+        "UnsetEnvironment=ATOOLS_TOPIC_TTL_HOURS\n"
         f"Environment=PATH={path_env}\n"
         f"ExecStart={python} -m fleet\n"
         "Restart=always\n"

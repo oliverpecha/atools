@@ -100,7 +100,13 @@ def run_fleet(
     set_active_transports(active_transports)
     log = _tg_hook("_fleet_log", _fleet_log)
     names = ", ".join(getattr(t, "name", type(t).__name__) for t in active_transports)
-    log(f"fleet daemon starting (pid={os.getpid()}, transports=[{names}])")
+    ttl_env = os.environ.get("ATOOLS_TOPIC_TTL_HOURS") or os.environ.get("ATOOLS_FLEET_TOPIC_TTL_HOURS")
+    log(
+        f"fleet daemon starting (pid={os.getpid()}, transports=[{names}], "
+        f"topic_ttl_hours={t_cfg.topic_ttl_hours}, ttl_env={ttl_env!r})"
+    )
+    if t_cfg.topic_ttl_hours <= 0:
+        log("WARNING: topic_ttl_hours <= 0; idle forum topic auto-sweep is DISABLED")
 
     for transport in active_transports:
         try:
@@ -148,18 +154,30 @@ def run_fleet(
 
         now = time.time()
         if (not autoclose_active) or (now - last_watch >= t_cfg.daemon_watch_interval_during_autoclose_s):
+            t_w0 = time.monotonic()
             try:
-                _tg_hook("watch_turns_once", watch_turns_once)(state=_WATCH_STATE)
+                wt_fn = _tg_hook("watch_turns_once", watch_turns_once)
+                try:
+                    wt_fn(state=_WATCH_STATE, reconcile=False)
+                except TypeError:
+                    wt_fn(state=_WATCH_STATE)
             except Exception as exc:
                 log(f"watch_turns_once error: {exc}")
+            dt_w = time.monotonic() - t_w0
+            if dt_w >= 5.0:
+                log(f"slow daemon phase=watch duration={dt_w:.2f}s")
             last_watch = now
 
         now = time.time()
         if (not autoclose_active) and (now - last_reconcile >= t_cfg.daemon_reconcile_interval_s):
+            t_r0 = time.monotonic()
             try:
                 _tg_hook("reconcile_forum_topics", reconcile_forum_topics)(now=now, state=_WATCH_STATE)
             except Exception as exc:
                 log(f"reconcile_forum_topics error: {exc}")
+            dt_r = time.monotonic() - t_r0
+            if dt_r >= 5.0:
+                log(f"slow daemon phase=reconcile duration={dt_r:.2f}s")
             last_reconcile = now
 
         ticks += 1

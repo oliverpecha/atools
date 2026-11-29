@@ -355,9 +355,12 @@ def _topic_ttl_seconds(cfg: Optional[Dict[str, Any]] = None) -> float:
 _file_mtime = _fleet_state.file_mtime
 
 
-def session_last_activity_ts(session_name: str) -> float:
+def session_last_activity_ts(session_name: str, *, include_transcript: bool = True) -> float:
     return _fleet_state.session_last_activity_ts(
-        session_name, meta_dir_fn=_session_meta_dir, topic_path_fn=_topic_path
+        session_name,
+        meta_dir_fn=_session_meta_dir,
+        topic_path_fn=_topic_path,
+        include_transcript=include_transcript,
     )
 
 

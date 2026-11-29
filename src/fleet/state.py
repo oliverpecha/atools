@@ -376,6 +376,7 @@ def session_last_activity_ts(
     *,
     meta_dir_fn: Callable[[], Path] = session_meta_dir,
     topic_path_fn: Optional[Callable[[str], Path]] = None,
+    include_transcript: bool = True,
 ) -> float:
     """Last conversational activity, not adoption/.tg_topic/log-pipe stamps."""
     import json
@@ -385,39 +386,40 @@ def session_last_activity_ts(
         return 0.0
     conv: List[float] = []
     transcript_mtime = 0.0
-    try:
-        from sessions.reader import get_session_turn_telemetry
+    if include_transcript:
+        try:
+            from sessions.reader import get_session_turn_telemetry
 
-        tel = get_session_turn_telemetry(session_name) or {}
-        sha = str(tel.get("sha") or "")
-        full_id = str(tel.get("full_id") or "")
-        chat_id = ""
-        meta_path = meta_dir_fn() / f"{session_name}.json"
-        if meta_path.is_file():
-            try:
-                meta = json.loads(meta_path.read_text(encoding="utf-8"))
-                if isinstance(meta, dict):
-                    chat_id = str(meta.get("chat_id") or meta.get("resumed_from") or "")
-            except Exception:
-                chat_id = ""
-        matched = bool(
-            (sha and (session_name == sha or session_name.startswith(sha) or sha.startswith(session_name)))
-            or (
-                full_id
-                and (
-                    session_name == full_id
-                    or session_name.startswith(full_id[:8])
-                    or full_id.startswith(session_name)
+            tel = get_session_turn_telemetry(session_name) or {}
+            sha = str(tel.get("sha") or "")
+            full_id = str(tel.get("full_id") or "")
+            chat_id = ""
+            meta_path = meta_dir_fn() / f"{session_name}.json"
+            if meta_path.is_file():
+                try:
+                    meta = json.loads(meta_path.read_text(encoding="utf-8"))
+                    if isinstance(meta, dict):
+                        chat_id = str(meta.get("chat_id") or meta.get("resumed_from") or "")
+                except Exception:
+                    chat_id = ""
+            matched = bool(
+                (sha and (session_name == sha or session_name.startswith(sha) or sha.startswith(session_name)))
+                or (
+                    full_id
+                    and (
+                        session_name == full_id
+                        or session_name.startswith(full_id[:8])
+                        or full_id.startswith(session_name)
+                    )
                 )
+                or (chat_id and sha and (chat_id.startswith(sha) or sha.startswith(chat_id[:8])))
+                or (chat_id and full_id and (full_id.startswith(chat_id) or chat_id.startswith(full_id[:8])))
             )
-            or (chat_id and sha and (chat_id.startswith(sha) or sha.startswith(chat_id[:8])))
-            or (chat_id and full_id and (full_id.startswith(chat_id) or chat_id.startswith(full_id[:8])))
-        )
-        transcript_mtime = float(tel.get("mtime") or 0.0) if matched else 0.0
-        if transcript_mtime > 0:
-            conv.append(transcript_mtime)
-    except Exception:
-        transcript_mtime = 0.0
+            transcript_mtime = float(tel.get("mtime") or 0.0) if matched else 0.0
+            if transcript_mtime > 0:
+                conv.append(transcript_mtime)
+        except Exception:
+            transcript_mtime = 0.0
 
     mt = file_mtime(meta_dir_fn() / f"{session_name}.turn_stamp")
     if mt > 0:
@@ -432,20 +434,21 @@ def session_last_activity_ts(
                     conv.append(start)
         except Exception:
             pass
-    try:
-        from router.process import load_session_metadata
-        cmeta = load_session_metadata(session_name) or {}
-        cstart = float(cmeta.get("start_time") or 0.0)
-        if cstart > 0:
-            conv.append(cstart)
-    except Exception:
-        pass
+    if include_transcript:
+        try:
+            from router.process import load_session_metadata
+            cmeta = load_session_metadata(session_name) or {}
+            cstart = float(cmeta.get("start_time") or 0.0)
+            if cstart > 0:
+                conv.append(cstart)
+        except Exception:
+            pass
     if conv:
         return max(conv)
 
     fallback: List[float] = []
     exit_mtime = file_mtime(meta_dir_fn() / f"{session_name}.exit")
-    if exit_mtime <= 0:
+    if exit_mtime <= 0 and include_transcript:
         try:
             from router.process import get_exit_path
             exit_mtime = file_mtime(get_exit_path(session_name))
@@ -454,7 +457,7 @@ def session_last_activity_ts(
     if exit_mtime > 0:
         fallback.append(exit_mtime)
     json_mtime = file_mtime(meta_path)
-    if json_mtime <= 0:
+    if json_mtime <= 0 and include_transcript:
         try:
             from router.process import get_metadata_path
             json_mtime = file_mtime(get_metadata_path(session_name))
@@ -462,14 +465,15 @@ def session_last_activity_ts(
             json_mtime = 0.0
     if json_mtime > 0:
         fallback.append(json_mtime)
-    try:
-        from router.process import get_log_path
+    if include_transcript:
+        try:
+            from router.process import get_log_path
 
-        log_mtime = file_mtime(get_log_path(session_name))
-        if log_mtime > 0:
-            fallback.append(log_mtime)
-    except Exception:
-        pass
+            log_mtime = file_mtime(get_log_path(session_name))
+            if log_mtime > 0:
+                fallback.append(log_mtime)
+        except Exception:
+            pass
     if fallback:
         return max(fallback)
     tpath = topic_path_fn(session_name) if topic_path_fn is not None else (meta_dir_fn() / f"{session_name}.tg_topic")

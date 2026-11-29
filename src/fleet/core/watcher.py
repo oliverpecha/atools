@@ -799,15 +799,17 @@ def watch_turns_once(
     now: float | None = None,
     idle_grace: float = 2.5,
     state: dict | None = None,
+    reconcile: bool = True,
 ) -> list:
     if state is None:
         state = _WATCH_STATE
     ts = time.time() if now is None else float(now)
     notified: List[str] = []
-    try:
-        _tg_hook("reconcile_forum_topics", reconcile_forum_topics)(now=ts, state=state)
-    except Exception:
-        pass
+    if reconcile:
+        try:
+            _tg_hook("reconcile_forum_topics", reconcile_forum_topics)(now=ts, state=state)
+        except Exception as exc:
+            _fleet_log(f"watch_turns_once reconcile error: {exc}")
 
     try:
         sessions = _tg_hook("get_running_sessions", get_running_sessions)()

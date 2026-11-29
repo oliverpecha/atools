@@ -71,7 +71,12 @@ def reconcile_inbound_topic(message: Dict[str, Any], chat_id: Any) -> Optional[s
     return sess
 
 
-def reconcile_forum_topics(now: Optional[float] = None, state: Optional[dict] = None) -> Dict[str, List[str]]:
+def reconcile_forum_topics(
+    now: Optional[float] = None,
+    state: Optional[dict] = None,
+    *,
+    max_purges: int = 5,
+) -> Dict[str, List[str]]:
     """Sync Forum Topics to asessions: adopt/reopen live, close exited, purge expired."""
     from fleet.notify import (
         bind_resumed_topic,
@@ -253,44 +258,42 @@ def reconcile_forum_topics(now: Optional[float] = None, state: Optional[dict] = 
 
     ttl = _topic_ttl_seconds()
     if ttl > 0:
+        purged_this_tick = 0
         for session, rec in list((load_topics_registry().get("topics") or {}).items()):
+            if max_purges > 0 and purged_this_tick >= max_purges:
+                break
             if not isinstance(rec, dict) or rec.get("keep") or rec.get("state") == "purged":
                 continue
             if session == FLEET_SESSION_NAME or session in running_names:
                 continue
-            rec = clamp_stale_topic_timestamps(session, rec)
+            state_name = str(rec.get("state") or "")
+            if state_name not in ("closed", "working", "ready"):
+                continue
+            if state_name != "closed":
+                rec = clamp_stale_topic_timestamps(session, rec)
             try:
                 tid = int(rec.get("thread_id") or 0)
             except (TypeError, ValueError):
                 tid = 0
-            state_name = str(rec.get("state") or "")
             if tid and tid in live_tids and state_name not in ("working", "ready"):
                 continue
-            activity = session_last_activity_ts(session)
+            try:
+                activity = session_last_activity_ts(session, include_transcript=(state_name != "closed"))
+            except TypeError:
+                activity = session_last_activity_ts(session)
             try:
                 closed_ref = float(rec.get("closed_at") or rec.get("last_active_at") or rec.get("created_at") or 0.0)
             except (TypeError, ValueError):
                 closed_ref = 0.0
             ref_candidates = [v for v in (activity, closed_ref) if v and v > 0]
             ref_ts = min(ref_candidates) if ref_candidates else 0.0
-            if session in running_names:
-                try:
-                    started = float((live_by_name.get(session) or {}).get("started") or 0.0)
-                except (TypeError, ValueError):
-                    started = 0.0
-                if started > 0:
-                    ref_ts = max(ref_ts, started)
             idle_long = ref_ts > 0 and (ts - ref_ts) >= ttl
             if not idle_long:
                 continue
-            if state_name in ("working", "ready"):
-                try:
-                    if session in running_names:
-                        kill_session(session)
-                except Exception:
-                    pass
-                pass  # close_forum_topic permanently disabled
-            elif state_name != "closed":
+            if tid <= 0 and not _topic_path(session).is_file():
+                upsert_topic_record(session, state="purged", kill_close_at=None, close_kind=None)
+                result["purged"].append(session)
+                purged_this_tick += 1
                 continue
             deleted = False
             try:
@@ -298,6 +301,7 @@ def reconcile_forum_topics(now: Optional[float] = None, state: Optional[dict] = 
             except Exception:
                 deleted = False
             result["purged"].append(session)
+            purged_this_tick += 1
             if deleted:
                 sha = str(rec.get("sha") or "")
                 try:
