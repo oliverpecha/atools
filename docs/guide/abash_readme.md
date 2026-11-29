@@ -34,13 +34,17 @@ This document specifies the internal architecture, filesystem layout, and mainte
 ## 2. Command Semantics & Active Execution Behavior
 
 - **Run ID Derivation:** Each execution generates a 7-character lowercase hex identifier from `sha1sum("<filename>-<epoch_ns>")`. It is a unique per-run execution tracking identifier, **not** a content hash.
-- **Detached Directive (`# abash: detach [id=<label>]`):** Scripts declaring `# abash: detach` in their first 25 lines launch in a detached `tmux` session on socket `abash` (`tmux -L abash`), log directly to `outputs/<id>.log`, release `exec.lock` immediately, and update `history.log` from `DETACHED` to `OK`/`FAIL` on exit.
+- **Detached Directive (`# abash: detach [id=<label>]`):** Scripts declaring `# abash: detach` in their first 5 lines launch in a detached `tmux` session on socket `abash` (`tmux -L abash`), log directly to `outputs/<id>.log`, release `exec.lock` immediately, and update `history.log` from `DETACHED` to `OK`/`FAIL` on exit.
 - **180s Foreground Guard:** Foreground scripts exceeding 180s emit a `[WARN]` notice to `live.stream` and `outputs/<id>.log`.
 - **Read-Only Purity:** `abash status` (non-TTY), `log`/`logs`, `std`, `<id>`, `cat`, `guide`, `readme`, and `--help` never create directories or mutate runtime state files.
-- **Interactive Status Explorer (`abash status`):** On a TTY, displays 3 categories (**Running**, **Pending**, **Recent**) with 1-second live refresh and `asessions`-style keyboard actions (`↑`/`↓` navigation, `Enter`/`a` attach/stream from line 1, `o` full log, `r` run/retry, `k` kill, `q` quit).
+- **Interactive Status Explorer (`abash status`):** On a TTY, uses an `asessions`-style Python `termios`/`select` loop (CSI + SS3 arrows, 1s refresh) showing **Running** (hidden when idle; includes last 10 lines of live output), **Pending**, and **Recent (Last 10)** with desired filename resolution (`▶ <name>.sh`) and `└─ src:` traceability under the highlighted row with 1-second live refresh and `asessions`-style keyboard actions (`↑`/`↓` navigation, `Enter`/`a` attach/stream from line 1, `o` full log, `r` run/retry, `k` kill, `q` quit).
 - **Lifecycle Controls:**
   - `abash stop`: Sets engine state to `STOPPED` and terminates the background polling worker (`daemon.pid`). Active foreground or detached jobs continue running.
   - `abash kill [id]`: Terminates a specific detached `tmux` job `<id>`, or (with no ID) terminates the active foreground script (`active.pid`) and its descendant tree (or the sole active detached job).
   - `abash live [id]`: Streams a running job's output log from line 1 (`tail -n +1 -f`) so early output is always visible, or dumps the current `live.stream` buffer and tails live.
   - `abash restart`: Terminates the background polling worker and starts a fresh worker while preserving `hold.list` (`KEEP_HOLD`).
   - `abash retry [id]`: Re-executes the archived script from `run/` under the shared `exec.lock`.
+
+- **Provider Emoji Registry:** `/root/atools/config/abash_providers.conf` maps `# abash: provider=<name>` (first 5 lines) or `gemini-code*` to a status/log emoji column.
+- **Output Exit Suffixing:** `.txt` reports created in `/home/syncer/Sync/abash/output/` are automatically renamed to `*_OK.txt` or `*_FAIL.txt` on exit.
+- **External Tmux Discovery:** `ABASH_EXTRA_TMUX_SOCKETS` (default `ps52` on live host) surfaces external tmux sessions in `[● RUNNING]` with read-only log tailing via `/proc/<pid>/fd/1`.
