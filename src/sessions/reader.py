@@ -677,6 +677,23 @@ def _extract_assistant_prose(entry: Dict[str, Any]) -> str:
     return ""
 
 
+def _extract_assistant_thoughts(entry: Dict[str, Any]) -> List[str]:
+    """Extract native model thinking/reasoning blocks from an assistant JSONL entry."""
+    msg = entry.get("message", entry.get("content", ""))
+    blocks = msg.get("content", msg) if isinstance(msg, dict) else msg
+    if not isinstance(blocks, list):
+        return []
+    thoughts: List[str] = []
+    for b in blocks:
+        if not isinstance(b, dict):
+            continue
+        if str(b.get("type") or "") in ("thinking", "reasoning", "thought"):
+            raw_th = str(b.get("thinking") or b.get("text") or b.get("content") or "").strip()
+            if raw_th:
+                thoughts.append(raw_th)
+    return thoughts
+
+
 def _collect_tool_names(entry: Dict[str, Any]) -> List[str]:
     """Extract tool names from a transcript entry (blocks + tool-like roles)."""
     names: List[str] = []
@@ -888,6 +905,8 @@ def get_session_turn_telemetry(session_name: str, engine: str = "") -> Dict[str,
         "last_user_msg": None,
         "last_msg": None,
         "turn_bubbles": [],
+        "turn_thoughts": [],
+        "prev_turn_thoughts": [],
         "dialogue": [],
         "recent_tools": [],
         "approval_events": [],
@@ -951,6 +970,8 @@ def get_session_turn_telemetry(session_name: str, engine: str = "") -> Dict[str,
                 "last_msg": g.get("last_msg"),
                 "is_error": bool(g.get("is_error")),
                 "turn_bubbles": list(g.get("turn_bubbles") or []),
+                "turn_thoughts": list(g.get("turn_thoughts") or []),
+                "prev_turn_thoughts": list(g.get("prev_turn_thoughts") or []),
                 "dialogue": list(g.get("dialogue_pairs") or []),
                 "recent_tools": list(g.get("recent_tools") or []),
                 "approval_events": [],
@@ -971,6 +992,8 @@ def get_session_turn_telemetry(session_name: str, engine: str = "") -> Dict[str,
     dialogue: List[Dict[str, str]] = []
     tool_names: List[str] = []
     turn_bubbles: List[str] = []
+    turn_thoughts: List[str] = []
+    prev_turn_thoughts: List[str] = []
     approval_events: List[Dict[str, str]] = []
     question_events: List[Dict[str, Any]] = []
     pending_tools: List[Dict[str, str]] = []
@@ -997,6 +1020,9 @@ def get_session_turn_telemetry(session_name: str, engine: str = "") -> Dict[str,
                         last_user_msg = u_txt
                         last_msg = None
                         turn_bubbles = []
+                        if turn_thoughts:
+                            prev_turn_thoughts = list(turn_thoughts)
+                        turn_thoughts = []
                         pending_tools = []
                         approval_events = []
                         question_events = []
@@ -1005,6 +1031,9 @@ def get_session_turn_telemetry(session_name: str, engine: str = "") -> Dict[str,
                         dialogue.append({"role": "user", "text": u_txt})
                 elif str(role or "").lower() in ("assistant", "model", "agent"):
                     assistant_turns += 1
+                    th_list = _extract_assistant_thoughts(entry)
+                    if th_list:
+                        turn_thoughts.extend(th_list)
                     txt = _extract_assistant_prose(entry)
                     if txt and not _looks_like_tool_payload(txt):
                         turn_bubbles.append(txt)
@@ -1073,6 +1102,8 @@ def get_session_turn_telemetry(session_name: str, engine: str = "") -> Dict[str,
         "last_user_msg": last_user_msg,
         "last_msg": last_msg,
         "turn_bubbles": list(turn_bubbles),
+        "turn_thoughts": list(turn_thoughts),
+        "prev_turn_thoughts": list(prev_turn_thoughts),
         "dialogue": dialogue,
         "recent_tools": tool_names[-8:],
         "approval_events": list(approval_events),
@@ -1208,6 +1239,8 @@ def get_goose_sessions(light: bool = False) -> List[Dict[str, Any]]:
             last_user_msg = None
             last_turn_is_error = False
             turn_bubbles: List[str] = []
+            turn_thoughts: List[str] = []
+            prev_turn_thoughts: List[str] = []
             recent_tools: List[str] = []
             batch_tool_calls = 0
             total_tool_calls = 0
@@ -1228,6 +1261,7 @@ def get_goose_sessions(light: bool = False) -> List[Dict[str, Any]]:
                 except Exception:
                     pass
                 texts = []
+                row_thoughts: List[str] = []
                 row_has_error = False
                 row_has_text = False
                 for b in (blocks if isinstance(blocks, list) else []):
@@ -1237,6 +1271,10 @@ def get_goose_sessions(light: bool = False) -> List[Dict[str, Any]]:
                     if btype == "text" and b.get("text"):
                         texts.append(str(b["text"]).strip())
                         row_has_text = True
+                    elif btype in ("thinking", "reasoning", "thought"):
+                        raw_th = str(b.get("thinking") or b.get("text") or b.get("content") or "").strip()
+                        if raw_th:
+                            row_thoughts.append(raw_th)
                     elif btype == "error" and (b.get("message") or b.get("text")):
                         err_msg = str(b.get("message") or b.get("text")).strip()
                         texts.append(f"⚠️ **Engine / API Error**\n\n{err_msg}")
@@ -1258,6 +1296,8 @@ def get_goose_sessions(light: bool = False) -> List[Dict[str, Any]]:
                                 recent_tools.append(f"{t_name}: {t_args.get('path')}")
                             else:
                                 recent_tools.append(t_name)
+                if role in ("assistant", "agent", "model") and row_thoughts:
+                    turn_thoughts.extend(row_thoughts)
                 body = "\n".join(t for t in texts if t).strip()
                 if not body:
                     continue
@@ -1268,6 +1308,9 @@ def get_goose_sessions(light: bool = False) -> List[Dict[str, Any]]:
                     last_msg = None
                     last_turn_is_error = False
                     turn_bubbles = []
+                    if turn_thoughts:
+                        prev_turn_thoughts = list(turn_thoughts)
+                    turn_thoughts = []
                     recent_tools = []
                     batch_tool_calls = 0
                     if not first_query:
@@ -1311,6 +1354,8 @@ def get_goose_sessions(light: bool = False) -> List[Dict[str, Any]]:
                 "last_user_msg": last_user_msg,
                 "is_error": last_turn_is_error,
                 "turn_bubbles": turn_bubbles,
+                "turn_thoughts": turn_thoughts,
+                "prev_turn_thoughts": prev_turn_thoughts,
                 "recent_tools": recent_tools[-6:],
                 "batch_tool_calls": batch_tool_calls,
                 "total_tool_calls": total_tool_calls,

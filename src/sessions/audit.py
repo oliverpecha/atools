@@ -73,6 +73,31 @@ def is_harness_prompt(txt: str) -> bool:
     ])
 
 
+_MILESTONE_TEXT_RE = re.compile(
+    r"^\s*(?:[^\w\s*`#]+\s*)*\*\*(Plan|Finding|Pivot)\*\*(?:\s*(?:\n|$)|\s*:)",
+    re.I,
+)
+
+
+def _is_milestone_text(text: str) -> bool:
+    return bool(_MILESTONE_TEXT_RE.match(text or ""))
+
+
+def _parse_milestone_heading_and_body(text: str) -> tuple[str, str]:
+    lines = str(text or "").splitlines()
+    if not lines:
+        return "Milestone", ""
+    first = lines[0].strip()
+    m = re.match(r"^(?:[^\w\s*`#]+\s*)*\*\*(.+?)\*\*(.*)$", first)
+    if m:
+        title = m.group(1).strip()
+        rest_first = m.group(2).lstrip(" :—-").strip()
+        tail_lines = ([rest_first] if rest_first else []) + lines[1:]
+        return title or "Milestone", "\n".join(tail_lines).strip()
+    cleaned = first.replace("**", "").strip()
+    return cleaned or "Milestone", "\n".join(lines[1:]).strip()
+
+
 def format_tool(name: str, args) -> str:
     if isinstance(args, dict):
         if name == "Shell" or "command" in args:
@@ -190,8 +215,11 @@ def _load_goose_session_audit(fpath: str, full_id: str) -> Dict[str, Any]:
                         elif btype == "text" and str(b.get("text") or "").strip():
                             txt = str(b["text"]).strip()
                             dialogue_chars += len(txt)
-                            is_thought = txt.startswith("**") and "\n" in txt and not txt.startswith("###")
-                            dialogue.append(["THOUGHT" if is_thought else "AGENT", txt])
+                            if _is_milestone_text(txt):
+                                dialogue.append(["MILESTONE", txt])
+                            else:
+                                is_thought = txt.startswith("**") and "\n" in txt and not txt.startswith("###")
+                                dialogue.append(["THOUGHT" if is_thought else "AGENT", txt])
                         elif btype in ("toolRequest", "tool_use", "tool_call"):
                             tool_calls += 1
                             tc = b.get("toolCall", b)
@@ -424,8 +452,11 @@ def _load_session_audit(fpath: str, full_id: str) -> Dict[str, Any]:
                                 dialogue.append(["THOUGHT", raw_th])
                         elif b.get("type") == "text" and b.get("text", "").strip():
                             raw_t = b.get("text", "").strip()
-                            is_thought = raw_t.startswith("**") and "\n" in raw_t and not raw_t.startswith("###")
-                            dialogue.append(["THOUGHT" if is_thought else "AGENT", raw_t])
+                            if _is_milestone_text(raw_t):
+                                dialogue.append(["MILESTONE", raw_t])
+                            else:
+                                is_thought = raw_t.startswith("**") and "\n" in raw_t and not raw_t.startswith("###")
+                                dialogue.append(["THOUGHT" if is_thought else "AGENT", raw_t])
                         elif b.get("type") in ("tool_use", "tool_call") or "name" in b:
                             tool_calls += 1
                             t_name = b.get("name", "Tool")
@@ -625,6 +656,13 @@ def format_session_markdown(audit: Dict[str, Any]) -> str:
             if body:
                 lines.extend(_cli._md_blockquote(body))
                 lines.append("")
+        elif role == "MILESTONE":
+            m_title, m_body = _parse_milestone_heading_and_body(str(text))
+            lines.append(f"## 📍 {m_title}")
+            lines.append("")
+            if m_body:
+                lines.extend(_cli._md_blockquote(m_body))
+                lines.append("")
         elif role == "DRAFT":
             lines.append("## ✍️ Draft")
             lines.append("")
@@ -677,6 +715,11 @@ def _print_dialogue(dialogue: List[List[str]]) -> None:
             print(f"\n  {C.GRAY}💭 {C.BOLD}{title}{C.RESET}")
             if body:
                 print(wrap_indent(format_inline_md(body), prefix=f"    {C.GRAY}│{C.RESET} "))
+        elif role == "MILESTONE":
+            m_title, m_body = _parse_milestone_heading_and_body(text)
+            print(f"\n  {C.CYAN}📍 {C.BOLD}{m_title}{C.RESET}")
+            if m_body:
+                print(wrap_indent(format_inline_md(m_body), prefix=f"    {C.GRAY}│{C.RESET} "))
         elif role == "AGENT":
             print(f"\n{C.GREEN}{C.BOLD}🤖 AGENT:{C.RESET}")
             print(render_markdown(text, base_pad="  ") + "\n")

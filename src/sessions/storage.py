@@ -744,6 +744,10 @@ def export_goose_sqlite_to_transcript_jsonl(
             btype = str(b.get("type") or "")
             if btype == "text" and str(b.get("text") or "").strip():
                 norm_blocks.append({"type": "text", "text": str(b["text"])})
+            elif btype in ("thinking", "reasoning", "thought"):
+                raw_th = str(b.get("thinking") or b.get("text") or b.get("content") or "").strip()
+                if raw_th:
+                    norm_blocks.append({"type": "thinking", "thinking": raw_th})
             elif btype in ("toolRequest", "tool_use", "tool_call"):
                 tc = b.get("toolCall", b)
                 if isinstance(tc, dict) and "value" in tc:
