@@ -82,6 +82,8 @@ chmod +x "$HOME/.config/git/hooks/pre-commit"
 cp "$ROOT_DIR/hooks/commit-msg" "$HOME/.config/git/hooks/commit-msg"
 chmod +x "$HOME/.config/git/hooks/commit-msg"
 git config --global core.hooksPath "$HOME/.config/git/hooks"
+mkdir -p "$HOME/.config/goose"
+cp "$ROOT_DIR/rules/goosehints" "$HOME/.config/goose/.goosehints"
 
 # 4. Synchronize In-Repo Worker Skill to global Cursor store
 mkdir -p "$HOME/.cursor/skills/atools-repair"
