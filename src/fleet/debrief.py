@@ -436,10 +436,36 @@ def format_max_turns_pause_card(session_name: str, telemetry: Dict[str, Any]) ->
         for t in recent_tools[-5:]:
             parts.append(f"  ◦ `{t}`")
 
+    reasoning_section = ""
+    try:
+        from fleet.cards import format_approval_reasoning_section
+        from fleet.core.watcher import _WATCH_STATE
+        from fleet.notify import forward_thinking_enabled
+
+        thoughts_on = bool(forward_thinking_enabled(session_name))
+        ws = _WATCH_STATE.get(session_name) or {}
+        emitted_cnt = (
+            int(ws.get("emitted_thought_count") or 0)
+            if ws.get("emitted_thought_turn") == (tel.get("user_turns") or 0)
+            else 0
+        )
+        reasoning_section = format_approval_reasoning_section(
+            tel.get("turn_thoughts"),
+            tel.get("prev_turn_thoughts"),
+            already_emitted_count=emitted_cnt,
+            thoughts_enabled=thoughts_on,
+        )
+    except Exception:
+        reasoning_section = ""
+
     if last_note:
         parts.append("")
-        parts.append("💭 **Last Agent Note:**")
+        parts.append("📝 **Last Agent Note:**")
         parts.append(_md_quote_block(last_note))
+
+    if reasoning_section:
+        parts.append("")
+        parts.append(reasoning_section)
 
     parts.append("")
     parts.append("Tap **▶️ Continue (Yes)** below (or reply `Yes`) to grant another turn batch.")

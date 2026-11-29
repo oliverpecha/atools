@@ -96,6 +96,107 @@ def _md_quote_block(text: str) -> str:
     return "\n".join(f"> {ln}" if ln.strip() else ">" for ln in lines)
 
 
+def _split_thought_heading_and_body(text: str) -> tuple[str, str]:
+    raw = (text or "").strip()
+    if not raw:
+        return "", ""
+    lines = [ln.rstrip() for ln in raw.splitlines()]
+    first = lines[0].strip()
+    m = re.match(r"^\*\*(.+?)\*\*\s*(.*)$", first)
+    if m:
+        title = m.group(1).strip()
+        rest_first = m.group(2).strip()
+        body_lines = ([rest_first] if rest_first else []) + lines[1:]
+        return title, "\n".join(body_lines).strip()
+    if len(lines) > 1 and len(first) <= 72 and not first.endswith((".", "!", "?", ":")):
+        return first, "\n".join(lines[1:]).strip()
+    return "", raw
+
+
+def format_thinking_card_body(thought_text: str, limit: int = 900) -> str:
+    """Format a native model thinking block cleanly for a silent Telegram card."""
+    raw = (thought_text or "").strip()
+    if not raw:
+        return ""
+    title, body = _split_thought_heading_and_body(raw)
+    if title and body:
+        clipped = _excerpt(body, limit=max(120, limit - len(title) - 16))
+        return f"**{title}**\n{_md_quote_block(clipped)}"
+    clipped = _excerpt(body or title, limit=limit)
+    return _md_quote_block(clipped)
+
+
+def _compact_thought_step(text: str, body_limit: int = 165) -> str:
+    title, body = _split_thought_heading_and_body(text)
+    flat_body = re.sub(r"\s+", " ", (body or "").strip())
+    if len(flat_body) > body_limit:
+        flat_body = flat_body[: body_limit - 1].rstrip() + "…"
+    if title and flat_body:
+        return f"**{title}** — {flat_body}"
+    if title:
+        return f"**{title}**"
+    flat = re.sub(r"\s+", " ", (text or "").strip())
+    if len(flat) > body_limit:
+        flat = flat[: body_limit - 1].rstrip() + "…"
+    return flat
+
+
+def format_approval_reasoning_section(
+    turn_thoughts: Optional[List[str]] = None,
+    prev_turn_thoughts: Optional[List[str]] = None,
+    *,
+    already_emitted_count: int = 0,
+    thoughts_enabled: bool = False,
+) -> str:
+    """Build a scannable, non-redundant reasoning block for approval & max-turns cards."""
+    cur = [str(t or "").strip() for t in (turn_thoughts or []) if str(t or "").strip()]
+    prev = [str(t or "").strip() for t in (prev_turn_thoughts or []) if str(t or "").strip()]
+
+    if thoughts_enabled:
+        unemitted = cur[max(0, int(already_emitted_count)) :]
+        if not unemitted:
+            return ""
+        latest = _compact_thought_step(unemitted[-1], body_limit=220)
+        return f"──────\n💭 **Latest thought**\n{_md_quote_block(latest)}"
+
+    quote_lines: List[str] = []
+    used_prev = False
+    if len(cur) < 2 and prev:
+        used_prev = True
+        tail_prev = prev[-2:]
+        quote_lines.append("↩️ _Prior turn context:_")
+        for p_item in tail_prev:
+            quote_lines.append(f"• {_compact_thought_step(p_item, body_limit=140)}")
+        if cur:
+            quote_lines.append("")
+
+    if cur:
+        total = len(cur)
+        if total <= 4:
+            for idx, item in enumerate(cur, 1):
+                quote_lines.append(f"{idx}. {_compact_thought_step(item)}")
+        else:
+            skipped = total - 4
+            quote_lines.append(f"1. {_compact_thought_step(cur[0])}")
+            quote_lines.append(f"… _({skipped} earlier step{'s' if skipped != 1 else ''} omitted)_ …")
+            for offset, item in enumerate(cur[-3:], total - 2):
+                quote_lines.append(f"{offset}. {_compact_thought_step(item)}")
+
+    if not quote_lines:
+        return ""
+
+    step_n = len(cur)
+    if step_n > 0 and used_prev:
+        meta = f"{step_n} step{'s' if step_n != 1 else ''} + prior turn"
+    elif step_n > 0:
+        meta = f"{step_n} step{'s' if step_n != 1 else ''}"
+    else:
+        meta = "prior turn"
+    body = "\n".join(quote_lines)
+    hint = " · tap to expand" if len(body) > 280 else ""
+    return f"──────\n💭 **Agent Reasoning** _({meta}{hint})_\n{_md_quote_block(body)}"
+
+
 def session_run_seconds(session_name: str) -> float:
     try:
         from router.process import load_session_metadata

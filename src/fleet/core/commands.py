@@ -1907,11 +1907,11 @@ def handle_callback(data: str, message_id: Optional[int] = None, thread_id: Opti
 
     if raw == "readme:options":
         from fleet.cards import format_ephemeral_card_with_bar, format_general_options_card
-        from fleet.notify import register_ephemeral_bar
+        from fleet.notify import global_forward_thinking_enabled, register_ephemeral_bar
         from fleet.transports.telegram.keyboards import build_general_options_keyboard
 
         base_body = format_general_options_card()
-        kb = build_general_options_keyboard()
+        kb = build_general_options_keyboard(forward_thinking=global_forward_thinking_enabled())
         ttl_s = _live_timer("fleet_options_ttl_s", _FLEET_OPTIONS_TTL_S, _FLEET_TIMEOUTS.fleet_options_ttl_s)
         rendered = format_ephemeral_card_with_bar(base_body, ttl_s, ttl_s)
         mid = _tg_hook("_send_telegram", _send_telegram)(
@@ -1937,6 +1937,34 @@ def handle_callback(data: str, message_id: Optional[int] = None, thread_id: Opti
 
     if raw.startswith("fleetopt:"):
         action = raw[9:].strip()
+        if action == "toggle_thoughts":
+            from fleet.cards import format_ephemeral_card_with_bar, format_general_options_card
+            from fleet.notify import (
+                edit_telegram_message,
+                global_forward_thinking_enabled,
+                register_ephemeral_bar,
+                set_global_forward_thinking,
+            )
+            from fleet.transports.telegram.keyboards import build_general_options_keyboard
+
+            new_val = set_global_forward_thinking(not global_forward_thinking_enabled())
+            base_body = format_general_options_card()
+            kb = build_general_options_keyboard(forward_thinking=new_val)
+            ttl_s = _live_timer("fleet_options_ttl_s", _FLEET_OPTIONS_TTL_S, _FLEET_TIMEOUTS.fleet_options_ttl_s)
+            if message_id:
+                _tg_hook("edit_telegram_message", edit_telegram_message)(
+                    int(message_id),
+                    format_ephemeral_card_with_bar(base_body, ttl_s, ttl_s),
+                    keyboard=kb,
+                )
+                register_ephemeral_bar(
+                    int(message_id),
+                    base_text=base_body,
+                    total_s=ttl_s,
+                    keyboard=kb,
+                    kind="countdown",
+                )
+            return f"fleetopt:toggle_thoughts:{'on' if new_val else 'off'}"
         if action == "close":
             if message_id:
                 try:
@@ -2382,6 +2410,61 @@ def handle_callback(data: str, message_id: Optional[int] = None, thread_id: Opti
                 pass
         return "deltopic"
 
+    if raw.startswith("think:"):
+        parts = raw.split(":")
+        sub = (parts[1] if len(parts) > 1 else "").strip().lower()
+        session = (parts[2] if len(parts) > 2 else "").strip()
+        sha = (parts[3] if len(parts) > 3 else "-") or "-"
+        if session:
+            try:
+                from fleet.notify import (
+                    edit_telegram_reply_markup,
+                    forward_thinking_enabled,
+                    get_topic_record,
+                    set_topic_forward_thinking,
+                )
+                from fleet.transports.telegram.keyboards import build_options_keyboard
+
+                if sub == "off":
+                    set_topic_forward_thinking(session, False)
+                    eff = False
+                elif sub == "on":
+                    set_topic_forward_thinking(session, True)
+                    eff = True
+                elif sub == "default":
+                    set_topic_forward_thinking(session, None)
+                    eff = forward_thinking_enabled(session)
+                else:
+                    eff = not forward_thinking_enabled(session)
+                    set_topic_forward_thinking(session, eff)
+
+                if sub == "toggle" and message_id:
+                    is_starred = bool((get_topic_record(session) or {}).get("keep"))
+                    kb = build_options_keyboard(session, sha, starred=is_starred, thoughts_enabled=eff)
+                    _tg_hook("edit_telegram_reply_markup", edit_telegram_reply_markup)(
+                        int(message_id), keyboard=kb
+                    )
+                elif message_id and sub in ("on", "off"):
+                    next_btn = (
+                        {"text": "🔕 mute thoughts", "callback_data": f"think:off:{session}"[:64]}
+                        if eff
+                        else {"text": "🔔 unmute thoughts", "callback_data": f"think:on:{session}"[:64]}
+                    )
+                    _tg_hook("edit_telegram_reply_markup", edit_telegram_reply_markup)(
+                        int(message_id), keyboard=[[next_btn]]
+                    )
+                    state_txt = "ON" if eff else "OFF (muted for this topic)"
+                    _tg_hook("_send_telegram", _send_telegram)(
+                        session,
+                        sha,
+                        f"💭 Silent thinking cards: **{state_txt}**.",
+                        extra={"mode": "status", "category": "lifecycle_controls", "disable_notification": True, "keyboard": []},
+                    )
+                return f"think:{'on' if eff else 'off'}"
+            except Exception:
+                pass
+        return "think"
+
     if raw.startswith("opts:"):
         rest = raw[5:]
         parts = rest.split(":", 1)
@@ -2389,11 +2472,16 @@ def handle_callback(data: str, message_id: Optional[int] = None, thread_id: Opti
         sha = (parts[1] if len(parts) > 1 else "-") or "-"
         if session:
             try:
-                from fleet.notify import edit_telegram_reply_markup, get_topic_record
+                from fleet.notify import (
+                    edit_telegram_reply_markup,
+                    forward_thinking_enabled,
+                    get_topic_record,
+                )
                 from fleet.transports.telegram.keyboards import build_options_keyboard
 
                 is_starred = bool((get_topic_record(session) or {}).get("keep"))
-                kb = build_options_keyboard(session, sha, starred=is_starred)
+                th_on = forward_thinking_enabled(session)
+                kb = build_options_keyboard(session, sha, starred=is_starred, thoughts_enabled=th_on)
                 if message_id:
                     _tg_hook("edit_telegram_reply_markup", edit_telegram_reply_markup)(
                         int(message_id), keyboard=kb
@@ -2562,6 +2650,57 @@ def handle_slash(
         "kill",
     ):
         _delete_slash_command_msg(message_id)
+
+    if cmd in ("thoughts", "thinking"):
+        from fleet.notify import (
+            forward_thinking_enabled,
+            global_forward_thinking_enabled,
+            resolve_session_by_topic,
+            set_global_forward_thinking,
+            set_topic_forward_thinking,
+            topic_forward_thinking_override,
+        )
+
+        target_sess = ""
+        if isinstance(thread_id, int) and thread_id > 1:
+            target_sess = resolve_session_by_topic(thread_id) or ""
+
+        low_arg = arg.lower()
+        if not target_sess:
+            if low_arg in ("on", "1", "true", "enable"):
+                val = set_global_forward_thinking(True)
+            elif low_arg in ("off", "0", "false", "disable", "mute"):
+                val = set_global_forward_thinking(False)
+            elif low_arg in ("toggle", ""):
+                val = set_global_forward_thinking(not global_forward_thinking_enabled())
+            else:
+                val = global_forward_thinking_enabled()
+            _tg_hook("_send_telegram", _send_telegram)(
+                FLEET_SESSION_NAME,
+                "-",
+                f"💭 Global silent thinking cards: **{'ON' if val else 'OFF'}**.",
+                extra={"mode": "system", "category": "lifecycle_controls", "disable_notification": True},
+            )
+            return f"thoughts:global:{'on' if val else 'off'}"
+
+        if low_arg in ("on", "1", "true", "enable"):
+            set_topic_forward_thinking(target_sess, True)
+        elif low_arg in ("off", "0", "false", "disable", "mute"):
+            set_topic_forward_thinking(target_sess, False)
+        elif low_arg in ("default", "reset", "inherit"):
+            set_topic_forward_thinking(target_sess, None)
+        elif low_arg in ("toggle", ""):
+            set_topic_forward_thinking(target_sess, not forward_thinking_enabled(target_sess))
+        eff = forward_thinking_enabled(target_sess)
+        ovr = topic_forward_thinking_override(target_sess)
+        scope_note = "topic override" if isinstance(ovr, bool) else "inherits #General"
+        _tg_hook("_send_telegram", _send_telegram)(
+            target_sess,
+            "-",
+            f"💭 Silent thinking cards for `{target_sess}`: **{'ON' if eff else 'OFF'}** ({scope_note}).",
+            extra={"mode": "status", "category": "lifecycle_controls", "disable_notification": True, "keyboard": []},
+        )
+        return f"thoughts:topic:{'on' if eff else 'off'}"
 
     if cmd in ("clear", "cls"):
         from fleet.notify import (

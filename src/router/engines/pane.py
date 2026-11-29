@@ -296,13 +296,18 @@ def _auto_approve_overlays_enabled() -> bool:
     return os.environ.get("ATOOLS_AUTO_APPROVE_OVERLAY", "").strip().lower() in ("1", "true", "yes")
 
 
-def build_approval_keyboard(session_name: str) -> List[List[Dict[str, str]]]:
+def build_approval_keyboard(session_name: str, sha: str = "-") -> List[List[Dict[str, str]]]:
+    sha_s = str(sha or "-")
     return [
         [
             {"text": "allow (y)", "callback_data": f"appr:y:{session_name}"[:64]},
             {"text": "always (tab)", "callback_data": f"appr:tab:{session_name}"[:64]},
             {"text": "reject (n)", "callback_data": f"appr:n:{session_name}"[:64]},
-        ]
+        ],
+        [
+            {"text": "📜 log", "callback_data": f"log:{session_name}:{sha_s}"[:64]},
+            {"text": "📺 live", "callback_data": f"screen:{session_name}:{sha_s}"[:64]},
+        ],
     ]
 
 

@@ -224,6 +224,7 @@ def _emit_typing(session: str, sess_state: Dict[str, Any], ts: float) -> None:
 
 _STATUS_PHASE = {
     "pretool": ("💭", "Thinking"),
+    "thought": ("💭", "Thought"),
     "draft": ("✍️", "Draft"),
     "milestone": ("📍", "Milestone"),
     "pane": ("🖥", "Pane"),
@@ -234,6 +235,7 @@ _STATUS_PHASE = {
 
 _STATUS_FOOTER = {
     "pretool": ("💭", "Thought"),
+    "thought": ("💭", "Thought"),
 }
 
 _MILESTONE_BUBBLE_RE = re.compile(r"^\s*\*\*(?:plan|finding|pivot)\*\*", re.IGNORECASE)
@@ -326,7 +328,7 @@ def _emit_status_card(
         return False
     if turn_already_notified(session, tel_fp):
         return False
-    if kind in _STATUS_PHASE:
+    if kind in _STATUS_PHASE and kind != "thought":
         try:
             _emit_kind_feedback(session, sess_state, time.time(), kind)
         except Exception:
@@ -339,7 +341,12 @@ def _emit_status_card(
             "category": status_cat,
             "footer": _status_footer(kind),
         }
-        if kind in ("pretool", "thought"):
+        if kind == "thought":
+            extra_status["disable_notification"] = True
+            extra_status["keyboard"] = [
+                [{"text": "🔕 mute thoughts", "callback_data": f"think:off:{session}"[:64]}]
+            ]
+        elif kind == "pretool":
             extra_status["keyboard"] = [
                 [{"text": "live", "callback_data": f"screen:{session}:{sha_s}"[:64]}]
             ]
@@ -448,6 +455,47 @@ def _emit_plan_status(
     return posted
 
 
+def _emit_native_thoughts(
+    session: str,
+    sess_state: Dict[str, Any],
+    telemetry: Dict[str, Any],
+) -> bool:
+    """Silently emit new native model thinking blocks when enabled for this topic."""
+    from fleet.cards import format_thinking_card_body
+    from fleet.notify import forward_thinking_enabled
+    from fleet.state import bubble_fingerprint, outbox_has
+
+    if not forward_thinking_enabled(session):
+        return False
+
+    thoughts = [str(t or "").strip() for t in (telemetry.get("turn_thoughts") or []) if str(t or "").strip()]
+    if not thoughts:
+        return False
+
+    sha = str(telemetry.get("sha") or "")
+    user_turns = telemetry.get("user_turns") or 0
+    if sess_state.get("emitted_thought_turn") != user_turns:
+        sess_state["emitted_thought_turn"] = user_turns
+        sess_state["emitted_thought_count"] = 0
+
+    emitted_count = int(sess_state.get("emitted_thought_count") or 0)
+    posted = False
+    for idx in range(emitted_count, len(thoughts)):
+        raw_th = thoughts[idx]
+        card_body = format_thinking_card_body(raw_th)
+        if not card_body:
+            sess_state["emitted_thought_count"] = idx + 1
+            continue
+        event_id = f"thought:{sha}:{user_turns}:{idx}:{bubble_fingerprint(raw_th)}"
+        if outbox_has(session, event_id):
+            sess_state["emitted_thought_count"] = idx + 1
+            continue
+        if _emit_status_card(session, card_body, sess_state, telemetry, "thought", event_id):
+            sess_state["emitted_thought_count"] = idx + 1
+            posted = True
+    return posted
+
+
 def _emit_pane_chrome(
     session: str,
     pane_txt: str,
@@ -480,7 +528,13 @@ def _emit_pane_chrome(
         return False
 
 
-def _approval_notice_from_event(event: Dict[str, str]) -> str:
+def _approval_notice_from_event(
+    event: Dict[str, str],
+    *,
+    telemetry: Optional[Dict[str, Any]] = None,
+    sess_state: Optional[Dict[str, Any]] = None,
+    session: str = "",
+) -> str:
     tool = str(event.get("tool") or "").strip()
     kind = str(event.get("kind") or "")
     snippet = str(event.get("snippet") or "").strip()
@@ -488,12 +542,34 @@ def _approval_notice_from_event(event: Dict[str, str]) -> str:
         if tool:
             return f"{tool} was rejected on the VPS. Telegram cannot approve or retry it."
         return "A VPS permission prompt was rejected. Telegram cannot approve or retry it."
-    body = "🔐 Waiting on a permission prompt on the VPS — approve or reject below, or reply with instructions to reject & steer:"
-    if tool:
-        body = f"{body}\n`{tool}`"
+    fence = chr(96) * 3
+    header = f"🔐 **Permission Required** · `{tool}`" if tool else "🔐 **Permission Required**"
+    parts = [header]
     if snippet:
-        body = f"{body}\n```\n{snippet}\n```"
-    return body
+        parts.append(f"{fence}\n{snippet}\n{fence}")
+    if telemetry is not None:
+        try:
+            from fleet.cards import format_approval_reasoning_section
+            from fleet.notify import forward_thinking_enabled
+
+            thoughts_on = bool(forward_thinking_enabled(session)) if session else False
+            emitted_cnt = 0
+            if isinstance(sess_state, dict):
+                cur_ut = telemetry.get("user_turns") or 0
+                if sess_state.get("emitted_thought_turn") == cur_ut:
+                    emitted_cnt = int(sess_state.get("emitted_thought_count") or 0)
+            reasoning = format_approval_reasoning_section(
+                telemetry.get("turn_thoughts"),
+                telemetry.get("prev_turn_thoughts"),
+                already_emitted_count=emitted_cnt,
+                thoughts_enabled=thoughts_on,
+            )
+            if reasoning:
+                parts.append(reasoning)
+        except Exception:
+            pass
+    parts.append("_Waiting on a permission prompt on the VPS — approve or reject below, or reply with instructions to reject & steer._")
+    return "\n\n".join(parts)
 
 
 def _approval_events_for_tick(
@@ -583,14 +659,19 @@ def _emit_approval_status(
         if outbox_has(session, event_id):
             sess_state["approval_sent"] = event.get("kind")
             continue
-        notice = _approval_notice_from_event(event)
+        notice = _approval_notice_from_event(
+            event,
+            telemetry=telemetry,
+            sess_state=sess_state,
+            session=session,
+        )
         extra: Dict[str, Any] = {
             "mode": "status",
             "category": "error_approval",
             "footer": _status_footer("approval"),
         }
         if event.get("kind") == "waiting":
-            extra["keyboard"] = build_approval_keyboard(session)
+            extra["keyboard"] = build_approval_keyboard(session, sha=sha)
         try:
             ok = send_telegram(
                 session,
@@ -705,9 +786,10 @@ def _busy_tick(
         except Exception:
             topic_ready = True
     if topic_ready:
+        posted = _emit_native_thoughts(session, sess_state, telemetry) or posted
         posted = _emit_plan_status(session, sess_state, telemetry, user_prompt) or posted
     kind = str(sess_state.get("last_status_kind") or "")
-    if posted and kind in _STATUS_PHASE:
+    if posted and kind in _STATUS_PHASE and kind != "thought":
         _emit_kind_feedback(session, sess_state, ts, kind)
     else:
         _emit_processing_feedback(session, sess_state, ts)
