@@ -383,6 +383,67 @@ def upsert_topic_record(session_name: str, **fields: Any) -> Dict[str, Any]:
     return _tg_topic_store.upsert_topic_record(session_name, meta_dir_fn=_session_meta_dir, **fields)
 
 
+def _parse_bool_env(name: str) -> Optional[bool]:
+    raw = os.environ.get(name)
+    if raw is None or not str(raw).strip():
+        return None
+    low = str(raw).strip().lower()
+    if low in ("1", "true", "yes", "on"):
+        return True
+    if low in ("0", "false", "no", "off"):
+        return False
+    return None
+
+
+def global_forward_thinking_enabled(cfg: Optional[Dict[str, Any]] = None) -> bool:
+    """Global default for silent thinking cards (default ON)."""
+    env_val = _parse_bool_env("ATOOLS_FLEET_FORWARD_THINKING")
+    if env_val is not None:
+        return env_val
+    stored = _tg_topic_store.get_fleet_setting(
+        "forward_thinking", None, meta_dir_fn=_session_meta_dir
+    )
+    if isinstance(stored, bool):
+        return stored
+    effective_cfg = _load_notify_cfg() if cfg is None else cfg
+    tg = effective_cfg.get("telegram") if isinstance(effective_cfg, dict) else None
+    if isinstance(tg, dict) and isinstance(tg.get("forward_thinking"), bool):
+        return bool(tg["forward_thinking"])
+    return True
+
+
+def set_global_forward_thinking(enabled: bool) -> bool:
+    return bool(
+        _tg_topic_store.set_fleet_setting(
+            "forward_thinking", bool(enabled), meta_dir_fn=_session_meta_dir
+        )
+    )
+
+
+def topic_forward_thinking_override(session_name: str) -> Optional[bool]:
+    return _tg_topic_store.get_topic_forward_thinking(
+        session_name, meta_dir_fn=_session_meta_dir
+    )
+
+
+def set_topic_forward_thinking(session_name: str, value: Optional[bool]) -> Optional[bool]:
+    return _tg_topic_store.set_topic_forward_thinking(
+        session_name, value, meta_dir_fn=_session_meta_dir
+    )
+
+
+def forward_thinking_enabled(
+    session_name: str = "",
+    cfg: Optional[Dict[str, Any]] = None,
+) -> bool:
+    """Effective setting for a topic: per-topic override -> global default (ON)."""
+    if session_name:
+        override = topic_forward_thinking_override(session_name)
+        if isinstance(override, bool):
+            return override
+    return global_forward_thinking_enabled(cfg=cfg)
+
+
 def _sync_tg_topic_file(session_name: str, thread_id: int) -> None:
     _tg_topic_store.sync_tg_topic_file(session_name, thread_id, meta_dir_fn=_session_meta_dir)
 

@@ -143,6 +143,79 @@ def upsert_topic_record(
                 pass
 
 
+def get_fleet_setting(
+    key: str,
+    default: Any = None,
+    *,
+    meta_dir_fn: Callable[[], Path],
+) -> Any:
+    if not key:
+        return default
+    settings = load_topics_registry(meta_dir_fn=meta_dir_fn).get("settings")
+    if isinstance(settings, dict) and key in settings:
+        return settings[key]
+    return default
+
+
+def set_fleet_setting(
+    key: str,
+    value: Any,
+    *,
+    meta_dir_fn: Callable[[], Path],
+) -> Any:
+    if not key:
+        return value
+    lock_path = _registry_lock_path(meta_dir_fn=meta_dir_fn)
+    lock_fh = None
+    try:
+        lock_path.parent.mkdir(parents=True, exist_ok=True)
+        lock_fh = lock_path.open("w", encoding="utf-8")
+        fcntl.flock(lock_fh.fileno(), fcntl.LOCK_EX)
+        data = load_topics_registry(meta_dir_fn=meta_dir_fn)
+        settings = data.get("settings")
+        if not isinstance(settings, dict):
+            settings = {}
+            data["settings"] = settings
+        if value is None:
+            settings.pop(key, None)
+        else:
+            settings[key] = value
+        _save_topics_registry_unlocked(data, meta_dir_fn=meta_dir_fn)
+        return value
+    finally:
+        if lock_fh is not None:
+            try:
+                fcntl.flock(lock_fh.fileno(), fcntl.LOCK_UN)
+                lock_fh.close()
+            except Exception:
+                pass
+
+
+def get_topic_forward_thinking(
+    session_name: str,
+    *,
+    meta_dir_fn: Callable[[], Path],
+) -> Optional[bool]:
+    rec = get_topic_record(session_name, meta_dir_fn=meta_dir_fn)
+    if not isinstance(rec, dict):
+        return None
+    val = rec.get("forward_thinking")
+    return val if isinstance(val, bool) else None
+
+
+def set_topic_forward_thinking(
+    session_name: str,
+    value: Optional[bool],
+    *,
+    meta_dir_fn: Callable[[], Path],
+) -> Optional[bool]:
+    if not session_name:
+        return None
+    norm = bool(value) if isinstance(value, bool) else None
+    upsert_topic_record(session_name, meta_dir_fn=meta_dir_fn, forward_thinking=norm)
+    return norm
+
+
 def clamp_stale_topic_timestamps(
     session_name: str,
     rec: Optional[Dict[str, Any]] = None,

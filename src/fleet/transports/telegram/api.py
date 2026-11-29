@@ -502,6 +502,8 @@ def send_telegram(
             payload["reply_markup"] = {"inline_keyboard": keyboard}
         if send_mode:
             payload["parse_mode"] = send_mode
+        if extra.get("disable_notification"):
+            payload["disable_notification"] = True
         try:
             raw = post_fn(url, json.dumps(payload).encode("utf-8"), headers)
             ok = True
