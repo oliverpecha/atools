@@ -73,8 +73,13 @@ def is_harness_prompt(txt: str) -> bool:
     ])
 
 
+_MILESTONE_KEYWORDS = r"Plan|Finding|Pivot|Milestone|Blocked"
 _MILESTONE_TEXT_RE = re.compile(
-    r"^\s*(?:[^\w\s*`#]+\s*)*\*\*(Plan|Finding|Pivot)\*\*(?:\s*(?:\n|$)|\s*:)",
+    r"^\s*(?:"
+    r"(?:[^\w\s*`#]+\s*)*\*\*(?:[^\w\s*`#]+\s*)*(?:" + _MILESTONE_KEYWORDS + r")(?::)?\*\*(?=\s*(?:\n|$|:)|\s+)"
+    r"|"
+    r"(?:[^\w\s*`#]+\s*)*(?:" + _MILESTONE_KEYWORDS + r"):(?=\s|$)"
+    r")",
     re.I,
 )
 
@@ -88,10 +93,20 @@ def _parse_milestone_heading_and_body(text: str) -> tuple[str, str]:
     if not lines:
         return "Milestone", ""
     first = lines[0].strip()
-    m = re.match(r"^(?:[^\w\s*`#]+\s*)*\*\*(.+?)\*\*(.*)$", first)
+    m = re.match(r"^(?:[^\w\s*`#]+\s*)*\*\*(?:[^\w\s*`#]+\s*)*(.+?)\*\*(.*)$", first)
     if m:
-        title = m.group(1).strip()
+        title = m.group(1).rstrip(":").strip()
         rest_first = m.group(2).lstrip(" :—-").strip()
+        tail_lines = ([rest_first] if rest_first else []) + lines[1:]
+        return title or "Milestone", "\n".join(tail_lines).strip()
+    m_plain = re.match(
+        r"^(?:[^\w\s*`#]+\s*)*(" + _MILESTONE_KEYWORDS + r")\s*:(.*)$",
+        first,
+        re.I,
+    )
+    if m_plain:
+        title = m_plain.group(1).strip().capitalize()
+        rest_first = m_plain.group(2).strip()
         tail_lines = ([rest_first] if rest_first else []) + lines[1:]
         return title or "Milestone", "\n".join(tail_lines).strip()
     cleaned = first.replace("**", "").strip()

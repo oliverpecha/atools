@@ -105,6 +105,8 @@ def _is_prompt_echo(body: str, prompt: str) -> bool:
     last = p.splitlines()[-1].strip()
     if last and b == last:
         return True
+    if _MILESTONE_BUBBLE_RE.match(b):
+        return False
     try:
         from fleet.state import prompts_match as _prompts_match
 
@@ -494,14 +496,19 @@ def _flush_unposted_milestones_before_ready(
     from fleet.state import bubble_fingerprint
 
     bubbles = _turn_bubbles_from_telemetry(telemetry, user_prompt)
-    if len(bubbles) < 2:
+    if not bubbles:
         return False
+    has_max_turns = is_max_turns_prompt_text(str(telemetry.get("last_msg") or ""))
     cleaned: List[str] = []
     for raw in bubbles:
         body = strip_tui_chrome_lines(raw)
-        if is_usable_turn_text(body) and not is_max_turns_prompt_text(body):
+        if is_max_turns_prompt_text(body):
+            has_max_turns = True
+            continue
+        if is_usable_turn_text(body):
             cleaned.append(body)
-    if len(cleaned) < 2:
+    end_idx = len(cleaned) if has_max_turns else (len(cleaned) - 1)
+    if end_idx <= 0:
         return False
 
     sha = str(telemetry.get("sha") or "")
@@ -515,7 +522,7 @@ def _flush_unposted_milestones_before_ready(
     prev_idx = sess_state.get("plan_bubble_idx")
     start_idx = 0 if prev_idx is None else int(prev_idx) + 1
     posted = False
-    for idx in range(start_idx, len(cleaned) - 1):
+    for idx in range(start_idx, end_idx):
         bubble_body = cleaned[idx]
         if not _MILESTONE_BUBBLE_RE.match(bubble_body):
             continue
@@ -523,8 +530,8 @@ def _flush_unposted_milestones_before_ready(
         event_id = f"milestone:{sha}:{user_turns}:{idx}:{bubble_fingerprint(excerpt)}"
         if _emit_status_card(session, excerpt, sess_state, telemetry, "milestone", event_id):
             posted = True
-    if len(cleaned) - 2 >= start_idx:
-        sess_state["plan_bubble_idx"] = len(cleaned) - 2
+    if end_idx - 1 >= start_idx:
+        sess_state["plan_bubble_idx"] = end_idx - 1
     return posted
 
 

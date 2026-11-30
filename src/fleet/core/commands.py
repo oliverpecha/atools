@@ -2217,8 +2217,9 @@ def handle_callback(data: str, message_id: Optional[int] = None, thread_id: Opti
                 try:
                     from sessions.cli import session_markdown_dump
 
-                    target = sha if (sha and sha != "-") else session
-                    md_text = session_markdown_dump(target) or session_markdown_dump(session) or ""
+                    md_text = session_markdown_dump(session) or (
+                        session_markdown_dump(sha) if (sha and sha != "-") else ""
+                    ) or ""
                 except Exception:
                     md_text = ""
                 if not md_text.strip():

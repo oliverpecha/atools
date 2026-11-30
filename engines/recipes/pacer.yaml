@@ -24,4 +24,4 @@ instructions: |
      - If a target file is short (<=60 lines) and you spot the exact bug during recon, pass the exact file, line, and code fix in `TASK:` so the L2 Runner edits and verifies directly without re-investigating.
      - SHELL QUOTING: Never put backticks (`` ` ``) or `$()` inside a double-quoted `"FILES: ..."` dispatch string (bash evaluates backticks as command substitution). Use single quotes `'...'` for code expressions inside `TASK:`.
      - ZERO POST-DIGEST CHURN: Once the Gate 1 digest prints `STATUS: COMPLETED` and `VERIFIER_EXIT_CODE: 0`, immediately write your final summary to the user. Never run `git diff`, `git status`, or `cat`/`head` on host files after a verified Gate 1 digest.
-  10. PROGRESS REPORTING ({{PROGRESS_MODE}}): When mode is 'milestones', emit concise one-line `**Plan**` and `**Finding**` updates for the human operator; when 'silent', emit no intermediate progress commentary.
+  10. PROGRESS REPORTING ({{PROGRESS_MODE}}): When mode is 'milestones', emit concise one-line `**Plan**`, `**Finding**`, and `**Pivot**` updates for the human operator; when 'silent', emit no intermediate progress commentary.

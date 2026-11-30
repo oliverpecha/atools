@@ -613,3 +613,68 @@ def test_emit_native_thoughts_skips_already_notified_completed_turn(monkeypatch)
     }
     assert watcher._emit_native_thoughts("live-p1", {}, tel) is False
     assert sent == []
+
+
+def test_pacer_recipe_includes_plan_finding_and_pivot_milestones():
+    from pathlib import Path
+
+    pacer = Path("/root/atools/engines/recipes/pacer.yaml").read_text(encoding="utf-8")
+    assert "**Plan**" in pacer
+    assert "**Finding**" in pacer
+    assert "**Pivot**" in pacer
+
+
+def test_milestone_quoted_in_user_prompt_is_not_dropped_as_prompt_echo():
+    prompt = (
+        "First output '📍 Plan: Inspecting host stats in 3 separate steps.' and run uname -r. "
+        "Next output '🔍 Finding: Kernel checked, now checking disk.' and run df -h /."
+    )
+    b0 = "📍 Plan: Inspecting host stats in 3 separate steps."
+    b1 = "🔍 Finding: Kernel checked, now checking disk."
+
+    assert watcher._is_prompt_echo(b0, prompt) is False
+    assert watcher._is_prompt_echo(b1, prompt) is False
+    # Exact full-prompt echo is still filtered
+    assert watcher._is_prompt_echo(b0, b0) is True
+
+
+def test_max_turns_pause_flushes_all_unposted_milestones_including_last(monkeypatch):
+    sent = []
+    outbox = set()
+    monkeypatch.setattr("fleet.notify.send_telegram", lambda s, sha, txt, extra=None: sent.append((txt, extra)) or 91)
+    monkeypatch.setattr(watcher, "_emit_kind_feedback", lambda *a, **k: None)
+    monkeypatch.setattr("fleet.state.outbox_has", lambda _s, eid: eid in outbox)
+    monkeypatch.setattr("fleet.state.outbox_record", lambda _s, eid: outbox.add(eid))
+    monkeypatch.setattr("fleet.state.turn_already_notified", lambda _s, _t: False)
+
+    tel = {
+        "sha": "6b315e9b",
+        "user_turns": 1,
+        "last_role": "assistant",
+        "last_msg": "I've reached the maximum number of actions I can do without user input. Would you like me to continue?",
+        "turn_bubbles": [
+            "📍 Plan: Inspecting host stats in 3 separate steps.",
+            "🔍 Finding: Kernel checked, now checking disk.",
+            "I've reached the maximum number of actions I can do without user input. Would you like me to continue?",
+        ],
+    }
+    sess_state = {}
+    posted = watcher._flush_unposted_milestones_before_ready("live-p3", sess_state, tel, user_prompt="check stats")
+
+    assert posted is True
+    assert [t for t, _ in sent] == [
+        "**Plan**: Inspecting host stats in 3 separate steps.",
+        "**Finding**: Kernel checked, now checking disk.",
+    ]
+    assert all(ex["footer"] == "📍 Milestone" and ex["disable_notification"] is True for _, ex in sent)
+
+
+def test_audit_markdown_recognizes_unbolded_emoji_milestones():
+    from sessions import audit
+
+    assert audit._is_milestone_text("📍 Plan: Inspecting host stats in 3 separate steps.") is True
+    assert audit._is_milestone_text("🔍 Finding: Kernel checked, now checking disk.") is True
+    assert audit._is_milestone_text("🔄 Pivot: Switching strategy.") is True
+    assert audit._parse_milestone_heading_and_body("📍 Plan: Inspecting host stats.") == ("Plan", "Inspecting host stats.")
+    assert audit._parse_milestone_heading_and_body("🔍 Finding: Disk at 86%.") == ("Finding", "Disk at 86%.")
+    assert audit._parse_milestone_heading_and_body("🔄 Pivot: Using SQLite index.") == ("Pivot", "Using SQLite index.")
