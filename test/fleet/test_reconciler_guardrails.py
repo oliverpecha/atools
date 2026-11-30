@@ -292,3 +292,144 @@ def test_fleet_log_isolated_under_pytest_unless_log_dir_explicit(tmp_path, monke
     monkeypatch.setattr(supervisor, "_fleet_log_path", lambda: explicit_dir / "arouter-fleet.log")
     supervisor._fleet_log("allowed-with-explicit-dir")
     assert "allowed-with-explicit-dir" in (explicit_dir / "arouter-fleet.log").read_text(encoding="utf-8")
+
+
+def test_goose_single_session_lookup_avoids_full_db_scan_and_stays_fast(tmp_path, monkeypatch):
+    import json
+    import sqlite3
+    from sessions import reader as sess_reader
+
+    dbp = tmp_path / "sessions.db"
+    conn = sqlite3.connect(dbp)
+    conn.execute(
+        """CREATE TABLE sessions (
+            id TEXT PRIMARY KEY,
+            name TEXT,
+            working_dir TEXT,
+            session_type TEXT,
+            created_at TEXT,
+            updated_at TEXT,
+            model_config_json TEXT,
+            provider_name TEXT,
+            accumulated_input_tokens INTEGER,
+            input_tokens INTEGER,
+            accumulated_output_tokens INTEGER,
+            output_tokens INTEGER,
+            accumulated_cache_read_tokens INTEGER,
+            cache_read_tokens INTEGER,
+            accumulated_total_tokens INTEGER,
+            total_tokens INTEGER,
+            accumulated_cost REAL
+        )"""
+    )
+    conn.execute(
+        """CREATE TABLE messages (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            session_id TEXT,
+            role TEXT,
+            content_json TEXT,
+            metadata_json TEXT,
+            created_timestamp INTEGER
+        )"""
+    )
+    # Seed 50 historical sessions x 50 messages = 2,500 unrelated JSON blobs
+    old_blocks = json.dumps([{"type": "text", "text": "historical noise " * 20}])
+    for i in range(50):
+        sid = f"hist-{i:03d}"
+        conn.execute(
+            "INSERT INTO sessions VALUES (?,?,?,?,?,?,?,?,0,0,0,0,0,0,0,0,0.0)",
+            (sid, sid, "/tmp", "user", "2026-11-28 00:00:00", "2026-11-28 00:01:00", None, "google"),
+        )
+        conn.executemany(
+            "INSERT INTO messages (session_id, role, content_json, metadata_json, created_timestamp) VALUES (?,?,?,?,?)",
+            [(sid, "assistant", old_blocks, "{}", 1700000000 + m) for m in range(50)],
+        )
+
+    target_sid = "goose-target-999"
+    conn.execute(
+        "INSERT INTO sessions VALUES (?,?,?,?,?,?,?,?,10,10,20,20,0,0,30,30,0.001)",
+        (target_sid, "target-uuid", "/root/atools", "user", "2026-11-30 10:00:00", "2026-11-30 10:00:10", None, "google"),
+    )
+    conn.execute(
+        "INSERT INTO messages (session_id, role, content_json, metadata_json, created_timestamp) VALUES (?,?,?,?,?)",
+        (target_sid, "user", json.dumps([{"type": "text", "text": "Check kernel"}]), "{}", 1796000001),
+    )
+    conn.execute(
+        "INSERT INTO messages (session_id, role, content_json, metadata_json, created_timestamp) VALUES (?,?,?,?,?)",
+        (
+            target_sid,
+            "assistant",
+            json.dumps([
+                {"type": "thinking", "thinking": "Inspecting uname"},
+                {"type": "text", "text": "Linux 6.8"},
+            ]),
+            "{}",
+            1796000005,
+        ),
+    )
+    conn.commit()
+    conn.close()
+
+    sess_reader._GOOSE_SESSIONS_CACHE.clear()
+    records = [{"id": "target-uuid", "label": "live-fast", "engine_session_id": target_sid}]
+
+    t0 = time.monotonic()
+    got = sess_reader.match_goose_session_for_arouter(
+        "live-fast", strict=True, db_path=dbp, records=records
+    )
+    dt = time.monotonic() - t0
+
+    assert got is not None
+    assert got["id"] == target_sid
+    assert got["turn_thoughts"] == ["Inspecting uname"]
+    assert got["last_msg"] == "Linux 6.8"
+    assert dt < 0.1, f"Single-session lookup took too long: {dt:.3f}s"
+    assert len(sess_reader._GOOSE_SESSIONS_CACHE) == 0, "Single lookup must not populate full-DB cache"
+
+
+def test_goose_match_still_respects_monkeypatched_get_goose_sessions(monkeypatch):
+    from sessions import reader as sess_reader
+
+    called = []
+    monkeypatch.setattr(sess_reader, "get_goose_sessions", lambda light=False: called.append(light) or [])
+    res = sess_reader.match_goose_session_for_arouter("missing-sess", strict=True, records=[])
+    assert res is None
+    assert called == [False]
+
+
+def test_emoji_prefixed_milestone_classified_as_milestone_and_silent(monkeypatch):
+    sent = []
+    monkeypatch.setattr("fleet.notify.send_telegram", lambda s, sha, txt, extra=None: sent.append((txt, extra)) or 42)
+    monkeypatch.setattr(watcher, "_emit_kind_feedback", lambda *a, **k: None)
+    monkeypatch.setattr("fleet.state.outbox_has", lambda *a, **k: False)
+    monkeypatch.setattr("fleet.state.outbox_record", lambda *a, **k: None)
+    monkeypatch.setattr("fleet.state.turn_already_notified", lambda *a, **k: False)
+
+    sess_state = {}
+    tel = {
+        "sha": "abcd1234",
+        "user_turns": 1,
+        "last_role": "assistant",
+        "turn_bubbles": ["📍 **Plan**: Inspect host kernel and OS release metadata."],
+    }
+    posted = watcher._emit_plan_status("live-p1", sess_state, tel, user_prompt="check os")
+
+    assert posted is True
+    assert sess_state["last_status_kind"] == "milestone"
+    assert len(sent) == 1
+    assert sent[0][1]["footer"] == "📍 Milestone"
+    assert sent[0][1]["disable_notification"] is True
+
+
+def test_cognition_status_cards_are_silent_while_pretool_keeps_live_button(monkeypatch):
+    sent = []
+    monkeypatch.setattr("fleet.notify.send_telegram", lambda s, sha, txt, extra=None: sent.append(extra) or 55)
+    monkeypatch.setattr(watcher, "_emit_kind_feedback", lambda *a, **k: None)
+    monkeypatch.setattr("fleet.state.outbox_has", lambda *a, **k: False)
+    monkeypatch.setattr("fleet.state.outbox_record", lambda *a, **k: None)
+    monkeypatch.setattr("fleet.state.turn_already_notified", lambda *a, **k: False)
+
+    ok = watcher._emit_status_card("s1", "Checking files", {}, {"sha": "abc12345"}, "pretool", "ev-pre")
+    assert ok is True
+    assert sent[0]["disable_notification"] is True
+    assert sent[0]["keyboard"] == [[{"text": "live", "callback_data": "screen:s1:abc12345"}]]

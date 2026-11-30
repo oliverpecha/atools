@@ -1156,6 +1156,261 @@ def _goose_db_cache_key(dbp: Path) -> Optional[tuple]:
     return (str(dbp), st.st_mtime_ns, st.st_size, wal_sig)
 
 
+def _build_goose_session_dict(
+    r: Any,
+    msg_rows: List[Any],
+    *,
+    light: bool = False,
+    first_query_override: str = "",
+) -> Dict[str, Any]:
+    sid = r["id"]
+    c_ms = _parse_sqlite_utc_ms(r["created_at"])
+    u_ms = _parse_sqlite_utc_ms(r["updated_at"]) or c_ms
+    model_name = "gemini-3.8-flash"
+    if r["model_config_json"]:
+        try:
+            mc = json.loads(r["model_config_json"])
+            model_name = mc.get("model_name") or model_name
+        except Exception:
+            pass
+    first_query = ""
+    user_turns = 0
+    agent_turns = 0
+    last_role = ""
+    last_msg = None
+    last_user_msg = None
+    last_turn_is_error = False
+    turn_bubbles: List[str] = []
+    turn_thoughts: List[str] = []
+    prev_turn_thoughts: List[str] = []
+    recent_tools: List[str] = []
+    batch_tool_calls = 0
+    total_tool_calls = 0
+    dialogue_pairs: List[Dict[str, str]] = []
+    for mr in ([] if light else msg_rows):
+        meta_j = {}
+        if mr["metadata_json"]:
+            try:
+                meta_j = json.loads(mr["metadata_json"])
+            except Exception:
+                pass
+        if meta_j.get("turnContext") or meta_j.get("userVisible") is False:
+            continue
+        role = str(mr["role"] or "").lower()
+        blocks = []
+        try:
+            blocks = json.loads(mr["content_json"] or "[]")
+        except Exception:
+            pass
+        texts = []
+        row_thoughts: List[str] = []
+        row_has_error = False
+        row_has_text = False
+        for b in (blocks if isinstance(blocks, list) else []):
+            if not isinstance(b, dict):
+                continue
+            btype = str(b.get("type") or "")
+            if btype == "text" and b.get("text"):
+                texts.append(str(b["text"]).strip())
+                row_has_text = True
+            elif btype in ("thinking", "reasoning", "thought"):
+                raw_th = str(b.get("thinking") or b.get("text") or b.get("content") or "").strip()
+                if raw_th:
+                    row_thoughts.append(raw_th)
+            elif btype == "error" and (b.get("message") or b.get("text")):
+                err_msg = str(b.get("message") or b.get("text")).strip()
+                texts.append(f"⚠️ **Engine / API Error**\n\n{err_msg}")
+                row_has_error = True
+            elif btype in ("toolRequest", "tool_use", "tool_call"):
+                batch_tool_calls += 1
+                total_tool_calls += 1
+                tc = b.get("toolCall", b)
+                if isinstance(tc, dict) and "value" in tc:
+                    tc = tc["value"]
+                if isinstance(tc, dict):
+                    t_name = str(tc.get("name") or "tool")
+                    t_args = tc.get("arguments", tc.get("input", {}))
+                    if isinstance(t_args, dict) and "command" in t_args:
+                        cmd_1 = str(t_args.get("command") or "").strip().splitlines()
+                        cmd_s = cmd_1[0][:72] if cmd_1 else ""
+                        recent_tools.append(f"shell: {cmd_s}" if cmd_s else "shell")
+                    elif isinstance(t_args, dict) and "path" in t_args:
+                        recent_tools.append(f"{t_name}: {t_args.get('path')}")
+                    else:
+                        recent_tools.append(t_name)
+        if role in ("assistant", "agent", "model") and row_thoughts:
+            turn_thoughts.extend(row_thoughts)
+        body = "\n".join(t for t in texts if t).strip()
+        if not body:
+            continue
+        if role in ("user", "human"):
+            user_turns += 1
+            last_role = "user"
+            last_user_msg = body
+            last_msg = None
+            last_turn_is_error = False
+            turn_bubbles = []
+            if turn_thoughts:
+                prev_turn_thoughts = list(turn_thoughts)
+            turn_thoughts = []
+            recent_tools = []
+            batch_tool_calls = 0
+            if not first_query:
+                first_query = body.replace("\n", " ").strip()
+            dialogue_pairs.append({"role": "user", "text": body})
+        elif role in ("assistant", "agent", "model"):
+            if row_has_text or not row_has_error:
+                agent_turns += 1
+                last_turn_is_error = False
+            else:
+                last_turn_is_error = True
+            last_role = "assistant"
+            last_msg = body
+            turn_bubbles.append(body)
+            dialogue_pairs.append({"role": "assistant", "text": body})
+
+    if light:
+        first_query = first_query_override
+    dur_str = "0s"
+    if c_ms and u_ms and u_ms >= c_ms:
+        from core.duration import format_compact_duration
+        dur_str = format_compact_duration(int((u_ms - c_ms) / 1000))
+
+    return {
+        "id": sid,
+        "vpath": f"goose:{sid}",
+        "name": r["name"] or sid,
+        "cwd": r["working_dir"] or "unknown",
+        "created_ms": c_ms,
+        "updated_ms": u_ms,
+        "created_utc": format_pretty_utc(c_ms),
+        "updated_utc": format_pretty_utc(u_ms),
+        "duration": dur_str,
+        "model": model_name,
+        "provider": r["provider_name"] or "google",
+        "first_query": first_query or "N/A",
+        "user_turns": user_turns,
+        "agent_turns": agent_turns,
+        "last_role": last_role,
+        "last_msg": last_msg,
+        "last_user_msg": last_user_msg,
+        "is_error": last_turn_is_error,
+        "turn_bubbles": turn_bubbles,
+        "turn_thoughts": turn_thoughts,
+        "prev_turn_thoughts": prev_turn_thoughts,
+        "recent_tools": recent_tools[-6:],
+        "batch_tool_calls": batch_tool_calls,
+        "total_tool_calls": total_tool_calls,
+        "dialogue_pairs": dialogue_pairs,
+        "input_tokens": int(r["accumulated_input_tokens"] or r["input_tokens"] or 0),
+        "output_tokens": int(r["accumulated_output_tokens"] or r["output_tokens"] or 0),
+        "cache_read_tokens": int(r["accumulated_cache_read_tokens"] or r["cache_read_tokens"] or 0),
+        "total_tokens": int(r["accumulated_total_tokens"] or r["total_tokens"] or 0),
+        "cost": float(r["accumulated_cost"] or 0.0),
+    }
+
+
+def _fetch_single_goose_session_from_db(
+    dbp: Path,
+    clean: str,
+    rec: Optional[Dict[str, Any]],
+    *,
+    strict: bool = True,
+) -> tuple[bool, Optional[Dict[str, Any]]]:
+    """Targeted SQLite lookup for one Goose session (avoids parsing all DB messages).
+
+    Returns (handled, session_dict_or_none). When handled is False, caller falls back
+    to the full get_goose_sessions() path.
+    """
+    if not dbp or not dbp.is_file():
+        return (False, None)
+    cl = clean.lower()
+    id_keys = [cl]
+    if cl.startswith("none-"):
+        id_keys.append(cl[5:])
+    conn = None
+    try:
+        conn = sqlite3.connect(f"file:{dbp}?mode=ro", uri=True, timeout=2.0)
+        conn.row_factory = sqlite3.Row
+        cur = conn.cursor()
+
+        def _load_one(row: Any) -> Dict[str, Any]:
+            msg_rows = cur.execute(
+                "SELECT session_id, role, content_json, metadata_json, created_timestamp "
+                "FROM messages WHERE session_id = ? ORDER BY id ASC",
+                (row["id"],),
+            ).fetchall()
+            return _build_goose_session_dict(row, msg_rows, light=False)
+
+        ph = ",".join("?" for _ in id_keys)
+        id_rows = cur.execute(
+            f"SELECT * FROM sessions WHERE session_type = 'user' AND lower(id) IN ({ph}) "
+            "ORDER BY updated_at DESC, created_at DESC",
+            tuple(id_keys),
+        ).fetchall()
+        if len(id_rows) == 1:
+            return (True, _load_one(id_rows[0]))
+
+        name_rows = cur.execute(
+            "SELECT * FROM sessions WHERE session_type = 'user' AND lower(name) = ? "
+            "ORDER BY updated_at DESC, created_at DESC",
+            (cl,),
+        ).fetchall()
+        if len(name_rows) > 1:
+            from sessions.storage import AmbiguousSessionError
+            raise AmbiguousSessionError(
+                f"Ambiguous Goose session name '{clean}' matches {len(name_rows)} sessions in SQLite"
+            )
+        if len(name_rows) == 1 and not strict:
+            return (True, _load_one(name_rows[0]))
+
+        if rec:
+            cid = str(
+                rec.get("engine_session_id")
+                or rec.get("chat_id")
+                or rec.get("resumed_from")
+                or rec.get("session_id")
+                or ""
+            ).strip()
+            if cid and cid != clean:
+                cid_l = cid.lower()
+                cid_row = cur.execute(
+                    "SELECT * FROM sessions WHERE session_type = 'user' "
+                    "AND (lower(id) = ? OR lower(name) = ?) "
+                    "ORDER BY updated_at DESC, created_at DESC LIMIT 1",
+                    (cid_l, cid_l),
+                ).fetchone()
+                if cid_row is not None:
+                    return (True, _load_one(cid_row))
+
+            rec_uuid = str(rec.get("id") or "").strip()
+            if rec_uuid:
+                ru_l = rec_uuid.lower()
+                uuid_rows = cur.execute(
+                    "SELECT * FROM sessions WHERE session_type = 'user' "
+                    "AND (lower(name) = ? OR lower(id) = ?) "
+                    "ORDER BY updated_at DESC, created_at DESC",
+                    (ru_l, ru_l),
+                ).fetchall()
+                if len(uuid_rows) == 1:
+                    return (True, _load_one(uuid_rows[0]))
+
+            if strict:
+                return (True, None)
+        return (False, None)
+    except Exception as exc:
+        from sessions.storage import AmbiguousSessionError
+        if isinstance(exc, AmbiguousSessionError):
+            raise
+        return (False, None)
+    finally:
+        if conn is not None:
+            try:
+                conn.close()
+            except Exception:
+                pass
+
+
 def get_goose_sessions(light: bool = False) -> List[Dict[str, Any]]:
     """Return all user sessions from Goose SQLite db, newest first (WAL-aware stat cache).
 
@@ -1221,155 +1476,18 @@ def get_goose_sessions(light: bool = False) -> List[Dict[str, Any]]:
                 msgs_by_sid.setdefault(mr["session_id"], []).append(mr)
         for r in rows:
             sid = r["id"]
-            c_ms = _parse_sqlite_utc_ms(r["created_at"])
-            u_ms = _parse_sqlite_utc_ms(r["updated_at"]) or c_ms
-            model_name = "gemini-3.8-flash"
-            if r["model_config_json"]:
-                try:
-                    mc = json.loads(r["model_config_json"])
-                    model_name = mc.get("model_name") or model_name
-                except Exception:
-                    pass
             msg_rows = [] if light else msgs_by_sid.get(sid, [])
-            first_query = ""
-            user_turns = 0
-            agent_turns = 0
-            last_role = ""
-            last_msg = None
-            last_user_msg = None
-            last_turn_is_error = False
-            turn_bubbles: List[str] = []
-            turn_thoughts: List[str] = []
-            prev_turn_thoughts: List[str] = []
-            recent_tools: List[str] = []
-            batch_tool_calls = 0
-            total_tool_calls = 0
-            dialogue_pairs: List[Dict[str, str]] = []
-            for mr in msg_rows:
-                meta_j = {}
-                if mr["metadata_json"]:
-                    try:
-                        meta_j = json.loads(mr["metadata_json"])
-                    except Exception:
-                        pass
-                if meta_j.get("turnContext") or meta_j.get("userVisible") is False:
-                    continue
-                role = str(mr["role"] or "").lower()
-                blocks = []
-                try:
-                    blocks = json.loads(mr["content_json"] or "[]")
-                except Exception:
-                    pass
-                texts = []
-                row_thoughts: List[str] = []
-                row_has_error = False
-                row_has_text = False
-                for b in (blocks if isinstance(blocks, list) else []):
-                    if not isinstance(b, dict):
-                        continue
-                    btype = str(b.get("type") or "")
-                    if btype == "text" and b.get("text"):
-                        texts.append(str(b["text"]).strip())
-                        row_has_text = True
-                    elif btype in ("thinking", "reasoning", "thought"):
-                        raw_th = str(b.get("thinking") or b.get("text") or b.get("content") or "").strip()
-                        if raw_th:
-                            row_thoughts.append(raw_th)
-                    elif btype == "error" and (b.get("message") or b.get("text")):
-                        err_msg = str(b.get("message") or b.get("text")).strip()
-                        texts.append(f"⚠️ **Engine / API Error**\n\n{err_msg}")
-                        row_has_error = True
-                    elif btype in ("toolRequest", "tool_use", "tool_call"):
-                        batch_tool_calls += 1
-                        total_tool_calls += 1
-                        tc = b.get("toolCall", b)
-                        if isinstance(tc, dict) and "value" in tc:
-                            tc = tc["value"]
-                        if isinstance(tc, dict):
-                            t_name = str(tc.get("name") or "tool")
-                            t_args = tc.get("arguments", tc.get("input", {}))
-                            if isinstance(t_args, dict) and "command" in t_args:
-                                cmd_1 = str(t_args.get("command") or "").strip().splitlines()
-                                cmd_s = cmd_1[0][:72] if cmd_1 else ""
-                                recent_tools.append(f"shell: {cmd_s}" if cmd_s else "shell")
-                            elif isinstance(t_args, dict) and "path" in t_args:
-                                recent_tools.append(f"{t_name}: {t_args.get('path')}")
-                            else:
-                                recent_tools.append(t_name)
-                if role in ("assistant", "agent", "model") and row_thoughts:
-                    turn_thoughts.extend(row_thoughts)
-                body = "\n".join(t for t in texts if t).strip()
-                if not body:
-                    continue
-                if role in ("user", "human"):
-                    user_turns += 1
-                    last_role = "user"
-                    last_user_msg = body
-                    last_msg = None
-                    last_turn_is_error = False
-                    turn_bubbles = []
-                    if turn_thoughts:
-                        prev_turn_thoughts = list(turn_thoughts)
-                    turn_thoughts = []
-                    recent_tools = []
-                    batch_tool_calls = 0
-                    if not first_query:
-                        first_query = body.replace("\n", " ").strip()
-                    dialogue_pairs.append({"role": "user", "text": body})
-                elif role in ("assistant", "agent", "model"):
-                    if row_has_text or not row_has_error:
-                        agent_turns += 1
-                        last_turn_is_error = False
-                    else:
-                        last_turn_is_error = True
-                    last_role = "assistant"
-                    last_msg = body
-                    turn_bubbles.append(body)
-                    dialogue_pairs.append({"role": "assistant", "text": body})
-
-            if light:
-                first_query = first_query_by_sid.get(sid, "")
-            dur_str = "0s"
-            if c_ms and u_ms and u_ms >= c_ms:
-                from core.duration import format_compact_duration
-                dur_str = format_compact_duration(int((u_ms - c_ms) / 1000))
-
-            out.append({
-                "id": sid,
-                "vpath": f"goose:{sid}",
-                "name": r["name"] or sid,
-                "cwd": r["working_dir"] or "unknown",
-                "created_ms": c_ms,
-                "updated_ms": u_ms,
-                "created_utc": format_pretty_utc(c_ms),
-                "updated_utc": format_pretty_utc(u_ms),
-                "duration": dur_str,
-                "model": model_name,
-                "provider": r["provider_name"] or "google",
-                "first_query": first_query or "N/A",
-                "user_turns": user_turns,
-                "agent_turns": agent_turns,
-                "last_role": last_role,
-                "last_msg": last_msg,
-                "last_user_msg": last_user_msg,
-                "is_error": last_turn_is_error,
-                "turn_bubbles": turn_bubbles,
-                "turn_thoughts": turn_thoughts,
-                "prev_turn_thoughts": prev_turn_thoughts,
-                "recent_tools": recent_tools[-6:],
-                "batch_tool_calls": batch_tool_calls,
-                "total_tool_calls": total_tool_calls,
-                "dialogue_pairs": dialogue_pairs,
-                "input_tokens": int(r["accumulated_input_tokens"] or r["input_tokens"] or 0),
-                "output_tokens": int(r["accumulated_output_tokens"] or r["output_tokens"] or 0),
-                "cache_read_tokens": int(r["accumulated_cache_read_tokens"] or r["cache_read_tokens"] or 0),
-                "total_tokens": int(r["accumulated_total_tokens"] or r["total_tokens"] or 0),
-                "cost": float(r["accumulated_cost"] or 0.0),
-            })
+            out.append(
+                _build_goose_session_dict(
+                    r,
+                    msg_rows,
+                    light=light,
+                    first_query_override=first_query_by_sid.get(sid, ""),
+                )
+            )
         conn.close()
-        # Bounded FIFO cache: keep several DBs (main + pod DBs) resident so
-        # repeated lookups don't rescan the large main DB after a pod lookup.
-        if cache_key not in _GOOSE_SESSIONS_CACHE and len(_GOOSE_SESSIONS_CACHE) >= 16:
+        # Bounded FIFO cache: cap at 4 DB snapshots so full-history copies don't bloat RSS.
+        if cache_key not in _GOOSE_SESSIONS_CACHE and len(_GOOSE_SESSIONS_CACHE) >= 4:
             _GOOSE_SESSIONS_CACHE.pop(next(iter(_GOOSE_SESSIONS_CACHE)))
         _GOOSE_SESSIONS_CACHE[cache_key] = out
     except Exception:
@@ -1389,6 +1507,10 @@ def get_goose_sessions_from_db(dbp: Path, light: bool = False) -> List[Dict[str,
             os.environ.pop("GOOSE_SESSIONS_DB", None)
         else:
             os.environ["GOOSE_SESSIONS_DB"] = old_env
+
+
+_DEFAULT_GET_GOOSE_SESSIONS = get_goose_sessions
+_DEFAULT_GET_GOOSE_SESSIONS_FROM_DB = get_goose_sessions_from_db
 
 
 _RECORDS_LOOKUP_CACHE: Dict[int, tuple] = {}
@@ -1499,6 +1621,21 @@ def match_goose_session_for_arouter(session_name: str, strict: bool = True, db_p
         )
         if pod_db and Path(pod_db).is_file():
             target_db = Path(pod_db)
+
+    # Fast single-session SQLite path for unmocked active-turn telemetry lookups
+    if (
+        gsessions is None
+        and not light
+        and get_goose_sessions is _DEFAULT_GET_GOOSE_SESSIONS
+        and get_goose_sessions_from_db is _DEFAULT_GET_GOOSE_SESSIONS_FROM_DB
+    ):
+        eff_db = target_db if target_db is not None else _goose_db_path()
+        if eff_db and eff_db.is_file():
+            handled, single_g = _fetch_single_goose_session_from_db(eff_db, clean, rec, strict=strict)
+            if handled:
+                if single_g is not None and target_db:
+                    single_g["_db_path"] = str(target_db)
+                return single_g
 
     if target_db:
         gsessions = get_goose_sessions_from_db(target_db, light=True) if light else get_goose_sessions_from_db(target_db)

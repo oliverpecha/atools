@@ -238,7 +238,7 @@ _STATUS_FOOTER = {
     "thought": ("💭", "Thought"),
 }
 
-_MILESTONE_BUBBLE_RE = re.compile(r"^\s*\*\*(?:plan|finding|pivot)\*\*", re.IGNORECASE)
+_MILESTONE_BUBBLE_RE = re.compile(r"^\s*(?:[📍🔍🔄]\s*)?\*\*(?:plan|finding|pivot)\*\*", re.IGNORECASE)
 
 
 def _status_footer(kind: str) -> str:
@@ -341,8 +341,9 @@ def _emit_status_card(
             "category": status_cat,
             "footer": _status_footer(kind),
         }
-        if kind == "thought":
+        if status_cat == "cognition":
             extra_status["disable_notification"] = True
+        if kind == "thought":
             extra_status["keyboard"] = [
                 [{"text": "🔕 mute thoughts", "callback_data": f"think:off:{session}"[:64]}]
             ]
