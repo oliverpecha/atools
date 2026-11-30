@@ -238,10 +238,34 @@ _STATUS_FOOTER = {
     "thought": ("💭", "Thought"),
 }
 
+_MILESTONE_KEYWORDS = r"plan|finding|pivot|milestone|blocked"
 _MILESTONE_BUBBLE_RE = re.compile(
-    r"^\s*(?:[^\w\s*`#]+\s*)*\*\*(?:plan|finding|pivot|milestone|blocked)\*\*(?:\s*(?:\n|$)|\s*:|\s+)",
+    r"^\s*(?:"
+    r"(?P<blead>(?:[^\w\s*`#]+\s*)*)\*\*(?P<bemoji>(?:[^\w\s*`#]+\s*)*)(?P<bkw>" + _MILESTONE_KEYWORDS + r")(?P<bcolon>:)?\*\*(?=\s*(?:\n|$|:)|\s+)"
+    r"|"
+    r"(?P<ulead>(?:[^\w\s*`#]+\s*)*)(?P<ukw>" + _MILESTONE_KEYWORDS + r")(?P<ucolon>:)(?=\s|$)"
+    r")",
     re.IGNORECASE,
 )
+
+
+def _format_milestone_excerpt(bubble_body: str) -> str:
+    """Normalize milestone headers: strip redundant leading emoji and bold keyword (e.g. '**Plan**: ...')."""
+    raw = (bubble_body or "").strip()
+    m = _MILESTONE_BUBBLE_RE.match(raw)
+    if not m:
+        return _plan_excerpt(raw)
+    if m.group("bkw"):
+        if not m.group("blead") and not m.group("bemoji") and not m.group("bcolon"):
+            return _plan_excerpt(raw)
+        kw = m.group("bkw")
+        colon = m.group("bcolon") or ""
+        rest = raw[m.end():]
+        return _plan_excerpt(f"**{kw}**{colon}{rest}")
+    kw = m.group("ukw")
+    colon = m.group("ucolon") or ""
+    rest = raw[m.end():]
+    return _plan_excerpt(f"**{kw}**{colon}{rest}")
 
 
 def _status_footer(kind: str) -> str:
@@ -404,7 +428,7 @@ def _emit_plan_status(
     def _emit_milestone_bubble(idx: int, bubble_body: str) -> bool:
         if not _MILESTONE_BUBBLE_RE.match(bubble_body):
             return False
-        excerpt = _plan_excerpt(bubble_body)
+        excerpt = _format_milestone_excerpt(bubble_body)
         event_id = f"milestone:{sha}:{user_turns}:{idx}:{bubble_fingerprint(excerpt)}"
         return _emit_status_card(session, excerpt, sess_state, telemetry, "milestone", event_id)
 
@@ -495,7 +519,7 @@ def _flush_unposted_milestones_before_ready(
         bubble_body = cleaned[idx]
         if not _MILESTONE_BUBBLE_RE.match(bubble_body):
             continue
-        excerpt = _plan_excerpt(bubble_body)
+        excerpt = _format_milestone_excerpt(bubble_body)
         event_id = f"milestone:{sha}:{user_turns}:{idx}:{bubble_fingerprint(excerpt)}"
         if _emit_status_card(session, excerpt, sess_state, telemetry, "milestone", event_id):
             posted = True
@@ -521,8 +545,20 @@ def _emit_native_thoughts(
     if not thoughts:
         return False
 
+    from fleet.state import turn_already_notified
+
     sha = str(telemetry.get("sha") or "")
     user_turns = telemetry.get("user_turns") or 0
+    armed_ut = sess_state.get("armed_user_turns")
+    if (
+        sess_state.get("await_assistant")
+        and armed_ut is not None
+        and int(armed_ut) > 0
+        and int(user_turns) <= int(armed_ut)
+    ):
+        return False
+    if turn_already_notified(session, telemetry):
+        return False
     if sess_state.get("emitted_thought_turn") != user_turns:
         sess_state["emitted_thought_turn"] = user_turns
         sess_state["emitted_thought_count"] = 0

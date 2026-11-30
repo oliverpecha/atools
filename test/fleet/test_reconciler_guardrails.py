@@ -535,3 +535,81 @@ def test_goose_strict_miss_avoids_full_db_fallback_and_cache_fill(tmp_path):
     assert got is None
     assert dt < 0.1
     assert len(sess_reader._GOOSE_SESSIONS_CACHE) == 0
+
+
+def test_unbolded_and_emoji_milestones_normalize_to_bold_keyword_and_milestone_footer(monkeypatch):
+    sent = []
+    monkeypatch.setattr("fleet.notify.send_telegram", lambda s, sha, txt, extra=None: sent.append((txt, extra)) or 88)
+    monkeypatch.setattr(watcher, "_emit_kind_feedback", lambda *a, **k: None)
+    monkeypatch.setattr("fleet.state.outbox_has", lambda *a, **k: False)
+    monkeypatch.setattr("fleet.state.outbox_record", lambda *a, **k: None)
+    monkeypatch.setattr("fleet.state.turn_already_notified", lambda *a, **k: False)
+
+    cases = [
+        ("📍 Plan: Checking memory.", "**Plan**: Checking memory."),
+        ("📍 **Plan**: Checking memory.", "**Plan**: Checking memory."),
+        ("**📍 Plan:** Checking memory.", "**Plan**: Checking memory."),
+        ("🔍 Finding: Swap usage is 1.5 GiB.", "**Finding**: Swap usage is 1.5 GiB."),
+        ("Pivot: Switching approach.", "**Pivot**: Switching approach."),
+    ]
+    for idx, (raw, expected) in enumerate(cases, 1):
+        sent.clear()
+        sess_state = {}
+        tel = {"sha": "abc12345", "user_turns": idx, "last_role": "assistant", "turn_bubbles": [raw]}
+        posted = watcher._emit_plan_status(f"sess-m-{idx}", sess_state, tel, user_prompt="check")
+        assert posted is True, f"Failed to post milestone for {raw!r}"
+        assert sess_state["last_status_kind"] == "milestone"
+        assert sent[0][0] == expected
+        assert sent[0][1]["footer"] == "📍 Milestone"
+        assert sent[0][1]["disable_notification"] is True
+
+
+def test_prose_starting_with_plan_without_colon_not_misclassified_as_milestone():
+    assert not watcher._MILESTONE_BUBBLE_RE.match("Plan to check memory later.")
+    assert not watcher._MILESTONE_BUBBLE_RE.match("**Plan**ing the next step.")
+
+
+def test_emit_native_thoughts_skips_stale_turn_while_awaiting_resumed_followup(monkeypatch):
+    sent = []
+    monkeypatch.setattr("fleet.notify.forward_thinking_enabled", lambda _s: True)
+    monkeypatch.setattr("fleet.notify.send_telegram", lambda *a, **k: sent.append(a) or 99)
+    monkeypatch.setattr("fleet.state.outbox_has", lambda *a, **k: False)
+    monkeypatch.setattr("fleet.state.outbox_record", lambda *a, **k: None)
+    monkeypatch.setattr("fleet.state.turn_already_notified", lambda *a, **k: False)
+
+    sess_state = {"await_assistant": True, "armed_user_turns": 2}
+    stale_tel = {
+        "sha": "97a0c300",
+        "user_turns": 2,
+        "last_msg": "Uptime is 236 days.",
+        "turn_thoughts": ["**Assessing Uptime Data**\nOld turn 2 thought."],
+    }
+    assert watcher._emit_native_thoughts("live-p1", sess_state, stale_tel) is False
+    assert sent == []
+
+    # Once Turn 3 arrives in telemetry, new thoughts stream normally
+    new_tel = {
+        "sha": "97a0c300",
+        "user_turns": 3,
+        "last_msg": None,
+        "turn_thoughts": ["**Reviewing Memory Status**\nFresh turn 3 thought."],
+    }
+    assert watcher._emit_native_thoughts("live-p1", sess_state, new_tel) is True
+    assert len(sent) == 1
+
+
+def test_emit_native_thoughts_skips_already_notified_completed_turn(monkeypatch):
+    sent = []
+    monkeypatch.setattr("fleet.notify.forward_thinking_enabled", lambda _s: True)
+    monkeypatch.setattr("fleet.notify.send_telegram", lambda *a, **k: sent.append(a) or 99)
+    monkeypatch.setattr("fleet.state.outbox_has", lambda *a, **k: False)
+    monkeypatch.setattr("fleet.state.turn_already_notified", lambda _s, _t: True)
+
+    tel = {
+        "sha": "97a0c300",
+        "user_turns": 2,
+        "last_msg": "Already delivered answer.",
+        "turn_thoughts": ["**Old Thought**\nShould not replay."],
+    }
+    assert watcher._emit_native_thoughts("live-p1", {}, tel) is False
+    assert sent == []
