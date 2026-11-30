@@ -1539,8 +1539,15 @@ def create_runner_script(
             f"--canonical-id {shlex.quote(cid)} --exit-code \"$ec\" >/dev/null 2>&1 || true"
         )
 
+    boot_sessions_root = (os.environ.get("ATOOLS_SESSIONS_ROOT") or "").strip()
+    boot_env_exports = (
+        f"export ATOOLS_SESSIONS_ROOT={shlex.quote(boot_sessions_root)}\n"
+        if boot_sessions_root
+        else ""
+    )
+
     boot_content = f"""#!/usr/bin/env bash
-for _ in $(seq 1 300); do
+{boot_env_exports}for _ in $(seq 1 300); do
     [[ -f {shlex.quote(str(gate_path))} ]] && break
     sleep 0.01
 done
