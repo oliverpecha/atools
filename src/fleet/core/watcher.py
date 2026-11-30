@@ -238,7 +238,10 @@ _STATUS_FOOTER = {
     "thought": ("💭", "Thought"),
 }
 
-_MILESTONE_BUBBLE_RE = re.compile(r"^\s*(?:[📍🔍🔄]\s*)?\*\*(?:plan|finding|pivot)\*\*", re.IGNORECASE)
+_MILESTONE_BUBBLE_RE = re.compile(
+    r"^\s*(?:[^\w\s*`#]+\s*)*\*\*(?:plan|finding|pivot|milestone|blocked)\*\*(?:\s*(?:\n|$)|\s*:|\s+)",
+    re.IGNORECASE,
+)
 
 
 def _status_footer(kind: str) -> str:
@@ -453,6 +456,51 @@ def _emit_plan_status(
     elif not sess_state.get("plan_full"):
         sess_state["plan_full"] = first
         sess_state["plan_text"] = first_excerpt
+    return posted
+
+
+def _flush_unposted_milestones_before_ready(
+    session: str,
+    sess_state: Dict[str, Any],
+    telemetry: Dict[str, Any],
+    user_prompt: str = "",
+) -> bool:
+    """Emit any unposted intermediate milestone bubbles (Plan/Finding/Pivot/...) before Ready."""
+    from fleet.cards import is_max_turns_prompt_text, is_usable_turn_text, strip_tui_chrome_lines
+    from fleet.state import bubble_fingerprint
+
+    bubbles = _turn_bubbles_from_telemetry(telemetry, user_prompt)
+    if len(bubbles) < 2:
+        return False
+    cleaned: List[str] = []
+    for raw in bubbles:
+        body = strip_tui_chrome_lines(raw)
+        if is_usable_turn_text(body) and not is_max_turns_prompt_text(body):
+            cleaned.append(body)
+    if len(cleaned) < 2:
+        return False
+
+    sha = str(telemetry.get("sha") or "")
+    user_turns = telemetry.get("user_turns") or 0
+    if sess_state.get("plan_user_turns") != user_turns:
+        sess_state["plan_full"] = ""
+        sess_state["plan_text"] = ""
+        sess_state.pop("plan_bubble_idx", None)
+        sess_state["plan_user_turns"] = user_turns
+
+    prev_idx = sess_state.get("plan_bubble_idx")
+    start_idx = 0 if prev_idx is None else int(prev_idx) + 1
+    posted = False
+    for idx in range(start_idx, len(cleaned) - 1):
+        bubble_body = cleaned[idx]
+        if not _MILESTONE_BUBBLE_RE.match(bubble_body):
+            continue
+        excerpt = _plan_excerpt(bubble_body)
+        event_id = f"milestone:{sha}:{user_turns}:{idx}:{bubble_fingerprint(excerpt)}"
+        if _emit_status_card(session, excerpt, sess_state, telemetry, "milestone", event_id):
+            posted = True
+    if len(cleaned) - 2 >= start_idx:
+        sess_state["plan_bubble_idx"] = len(cleaned) - 2
     return posted
 
 
@@ -1056,6 +1104,10 @@ def watch_turns_once(
             _tg_hook("_flush_pending_followup", lambda *a, **k: False)(session, sess_state, str(telemetry.get("sha") or ""))
             continue
 
+        try:
+            _flush_unposted_milestones_before_ready(session, sess_state, telemetry, user_prompt)
+        except Exception:
+            pass
         sess_state.pop("topic_working_icon", None)
         sess_state.pop("topic_phase", None)
         if _tg_hook("_notify_turn", _notify_turn)(session, telemetry):

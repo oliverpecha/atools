@@ -1397,6 +1397,8 @@ def _fetch_single_goose_session_from_db(
 
             if strict:
                 return (True, None)
+        if strict:
+            return (True, None)
         return (False, None)
     except Exception as exc:
         from sessions.storage import AmbiguousSessionError

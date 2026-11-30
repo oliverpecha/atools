@@ -64,7 +64,7 @@ def build_ready_options_menu(
         ],
     ]
     if thoughts_enabled is not None:
-        th_label = "💭 thoughts: ON" if thoughts_enabled else "💭 thoughts: OFF"
+        th_label = "🔕 mute thoughts" if thoughts_enabled else "🔔 unmute thoughts"
         rows.append(
             [{"text": th_label, "callback_data": f"think:toggle:{session_name}:{sha_s}"[:64]}]
         )
@@ -146,7 +146,7 @@ def build_general_options_keyboard(
         [{"text": "🗑 remove all topics", "callback_data": "fleetopt:remove_all_confirm"}],
     ]
     if forward_thinking is not None:
-        th_txt = "💭 thoughts: ON (global)" if forward_thinking else "💭 thoughts: OFF (global)"
+        th_txt = "🔕 mute thoughts (global)" if forward_thinking else "🔔 unmute thoughts (global)"
         rows.append([{"text": th_txt, "callback_data": "fleetopt:toggle_thoughts"}])
     rows.append([{"text": "✖️ close", "callback_data": "fleetopt:close"}])
     return rows

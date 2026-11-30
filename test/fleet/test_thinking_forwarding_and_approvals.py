@@ -370,7 +370,7 @@ def test_general_and_topic_toggle_callbacks_and_slash_commands(tmp_path, monkeyp
     res_g = commands.handle_callback("fleetopt:toggle_thoughts", message_id=501)
     assert res_g == "fleetopt:toggle_thoughts:off"
     assert notify.global_forward_thinking_enabled() is False
-    assert edited_msg and "OFF (global)" in edited_msg[-1][2][-2][0]["text"]
+    assert edited_msg and "🔔 unmute thoughts (global)" in edited_msg[-1][2][-2][0]["text"]
 
     # Topic card button flips sess-xyz ON individually
     res_t = commands.handle_callback("think:on:sess-xyz", message_id=601)

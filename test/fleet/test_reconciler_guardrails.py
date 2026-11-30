@@ -433,3 +433,105 @@ def test_cognition_status_cards_are_silent_while_pretool_keeps_live_button(monke
     assert ok is True
     assert sent[0]["disable_notification"] is True
     assert sent[0]["keyboard"] == [[{"text": "live", "callback_data": "screen:s1:abc12345"}]]
+
+
+def test_options_keyboards_use_matching_mute_unmute_thought_labels():
+    from fleet.transports.telegram import keyboards
+
+    topic_on = [b["text"] for row in keyboards.build_options_keyboard("s1", "abcd1234", thoughts_enabled=True) for b in row]
+    topic_off = [b["text"] for row in keyboards.build_options_keyboard("s1", "abcd1234", thoughts_enabled=False) for b in row]
+    gen_on = [b["text"] for row in keyboards.build_general_options_keyboard(forward_thinking=True) for b in row]
+    gen_off = [b["text"] for row in keyboards.build_general_options_keyboard(forward_thinking=False) for b in row]
+
+    assert "🔕 mute thoughts" in topic_on
+    assert "🔔 unmute thoughts" in topic_off
+    assert "🔕 mute thoughts (global)" in gen_on
+    assert "🔔 unmute thoughts (global)" in gen_off
+
+
+def test_milestone_regex_matches_categories_with_and_without_emojis():
+    positives = [
+        "**Plan**: Inspect disk usage.",
+        "📍 **Plan**: Checking disk usage.",
+        "🔍 **Finding**: Root partition at 86%.",
+        "🔄 **Pivot**\nSwitching to single-session SQLite query.",
+        "🚧 **Blocked**: Waiting on approval.",
+        "📌 **Milestone**: Phase 2 verified.",
+    ]
+    negatives = [
+        "The host system is running Ubuntu 24.04.",
+        "Plan to check disk usage later.",
+    ]
+    for sample in positives:
+        assert watcher._MILESTONE_BUBBLE_RE.match(sample), f"Expected milestone match: {sample!r}"
+    for sample in negatives:
+        assert not watcher._MILESTONE_BUBBLE_RE.match(sample), f"Unexpected milestone match: {sample!r}"
+
+
+def test_fast_idle_turn_flushes_unposted_milestone_before_ready_even_when_thoughts_muted(monkeypatch):
+    events = []
+    outbox = set()
+
+    monkeypatch.setattr(watcher, "_tg_hook", lambda _n, d: d)
+    monkeypatch.setattr(watcher, "get_running_sessions", lambda: [{"session": "fast-sess", "engine": "goose", "prompt": "check df"}])
+    monkeypatch.setattr(watcher, "capture_pane", lambda _s: "( O)> ")
+    monkeypatch.setattr(watcher, "pane_looks_idle_at_followup", lambda _p, engine="": True)
+    monkeypatch.setattr(watcher, "_emit_kind_feedback", lambda *a, **k: None)
+    monkeypatch.setattr(watcher, "_emit_processing_feedback", lambda *a, **k: None)
+    monkeypatch.setattr(watcher, "_transcript_still_writing", lambda _t, _ts: False)
+    monkeypatch.setattr(watcher, "_get_telemetry", lambda _s, engine="": {
+        "sha": "45be67fc",
+        "engine": "goose",
+        "user_turns": 1,
+        "assistant_turns": 2,
+        "last_role": "assistant",
+        "last_msg": "Root has 5.3 GB free.",
+        "turn_bubbles": [
+            "📍 **Plan**: Checking disk usage.",
+            "Root has 5.3 GB free.",
+        ],
+        "mtime": 90.0,
+    })
+    monkeypatch.setattr("fleet.notify.forward_thinking_enabled", lambda _s: False)
+    monkeypatch.setattr("fleet.notify.is_awaiting_initial_prompt", lambda _s: False)
+    monkeypatch.setattr("fleet.notify.send_telegram", lambda s, sha, txt, extra=None: events.append(("status", extra.get("footer"), extra.get("disable_notification"), txt)) or 77)
+    monkeypatch.setattr(watcher, "_notify_turn", lambda s, tel: events.append(("ready", tel.get("last_msg"))) or True)
+    monkeypatch.setattr("fleet.state.outbox_has", lambda _s, eid: eid in outbox)
+    monkeypatch.setattr("fleet.state.outbox_record", lambda _s, eid: outbox.add(eid))
+    monkeypatch.setattr("fleet.state.turn_already_notified", lambda _s, _t: False)
+
+    state = {}
+    # First tick arms idle_since; second tick passes idle_grace and emits Milestone -> Ready
+    watcher.watch_turns_once(now=100.0, idle_grace=2.5, state=state, reconcile=False)
+    notified = watcher.watch_turns_once(now=103.5, idle_grace=2.5, state=state, reconcile=False)
+    # Third tick must not duplicate either card
+    watcher.watch_turns_once(now=106.0, idle_grace=2.5, state=state, reconcile=False)
+
+    assert notified == ["fast-sess"]
+    assert len(events) == 2
+    assert events[0][0] == "status"
+    assert events[0][1] == "📍 Milestone"
+    assert events[0][2] is True
+    assert "Plan" in events[0][3]
+    assert events[1] == ("ready", "Root has 5.3 GB free.")
+
+
+def test_goose_strict_miss_avoids_full_db_fallback_and_cache_fill(tmp_path):
+    import sqlite3
+    from sessions import reader as sess_reader
+
+    dbp = tmp_path / "sessions.db"
+    conn = sqlite3.connect(dbp)
+    conn.execute("CREATE TABLE sessions (id TEXT PRIMARY KEY, name TEXT, working_dir TEXT, session_type TEXT, created_at TEXT, updated_at TEXT, model_config_json TEXT, provider_name TEXT, accumulated_input_tokens INTEGER, input_tokens INTEGER, accumulated_output_tokens INTEGER, output_tokens INTEGER, accumulated_cache_read_tokens INTEGER, cache_read_tokens INTEGER, accumulated_total_tokens INTEGER, total_tokens INTEGER, accumulated_cost REAL)")
+    conn.execute("CREATE TABLE messages (id INTEGER PRIMARY KEY AUTOINCREMENT, session_id TEXT, role TEXT, content_json TEXT, metadata_json TEXT, created_timestamp INTEGER)")
+    conn.commit()
+    conn.close()
+
+    sess_reader._GOOSE_SESSIONS_CACHE.clear()
+    t0 = time.monotonic()
+    got = sess_reader.match_goose_session_for_arouter("brand-new-missing-sess", strict=True, db_path=dbp, records=[])
+    dt = time.monotonic() - t0
+
+    assert got is None
+    assert dt < 0.1
+    assert len(sess_reader._GOOSE_SESSIONS_CACHE) == 0
