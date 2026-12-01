@@ -267,6 +267,13 @@ export GOOSE_DISABLE_KEYRING=1
 export GOOSE_CLI_SHOW_THINKING="${GOOSE_CLI_SHOW_THINKING:-1}"
 [[ -n "${GOOSE_THINKING_EFFORT:-}" ]] && export GOOSE_THINKING_EFFORT
 export GOOSE_MAX_TOKENS="${GOOSE_MAX_TOKENS:-65536}"
+GOOSE_WIRE_PROVIDER="$PROVIDER"
+if [[ "$PROVIDER" == "nvidia" && "${ATOOLS_TEST_MODE:-0}" != "1" && "${ATOOLS_NIM_PROXY:-1}" != "0" ]]; then
+  if [[ -f /root/.config/goose/custom_providers/nvidia_proxy.json ]] && (exec 3<>/dev/tcp/127.0.0.1/18432) 2>/dev/null; then
+    GOOSE_WIRE_PROVIDER="nvidia_proxy"
+    export GOOSE_PROVIDER="nvidia_proxy"
+  fi
+fi
 
 # True single-shot mode: 1-turn, tool-free full-context pass (standalone or -L2).
 if [[ "$SINGLE_SHOT_MODE" == true ]]; then
@@ -502,9 +509,9 @@ sys.exit(0 if goose_tui_idle_composer(sys.stdin.read()) else 1)'
   set +e
   if [[ -n "$INSTR_FILE" ]]; then
     [[ -f "$INSTR_FILE" && -r "$INSTR_FILE" ]] || { echo "instructions file not found or unreadable: $INSTR_FILE" >&2; exit 64; }
-    "$GOOSE_BIN" run "${L1_NAME_FLAGS[@]}" "${RESUME_FLAGS[@]}" "${SYS_FLAGS[@]}" --provider "$PROVIDER" --model "$MODEL" "${MAX_TURNS_FLAGS[@]}" --max-tool-repetitions 3 --instructions "$INSTR_FILE"
+    "$GOOSE_BIN" run "${L1_NAME_FLAGS[@]}" "${RESUME_FLAGS[@]}" "${SYS_FLAGS[@]}" --provider "$GOOSE_WIRE_PROVIDER" --model "$MODEL" "${MAX_TURNS_FLAGS[@]}" --max-tool-repetitions 3 --instructions "$INSTR_FILE"
   else
-    "$GOOSE_BIN" session "${L1_NAME_FLAGS[@]}" "${RESUME_FLAGS[@]}" "${SYS_FLAGS[@]}" --provider "$PROVIDER" --model "$MODEL" "${MAX_TURNS_FLAGS[@]}" --max-tool-repetitions 3
+    "$GOOSE_BIN" session "${L1_NAME_FLAGS[@]}" "${RESUME_FLAGS[@]}" "${SYS_FLAGS[@]}" --provider "$GOOSE_WIRE_PROVIDER" --model "$MODEL" "${MAX_TURNS_FLAGS[@]}" --max-tool-repetitions 3
   fi
   L1_EC=$?
   set -e
