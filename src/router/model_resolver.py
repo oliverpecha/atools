@@ -503,7 +503,7 @@ def main(argv: Optional[List[str]] = None) -> int:
 # Boundaries:
 #   CLI flag       : --thinking <none|minimal|low|medium|high>
 #   Router env/meta: ATOOLS_THINKING -> meta.json["thinking"]
-#   Goose wire env : GOOSE_THINKING_EFFORT (single native Goose 1.60.1 knob; none -> off)
+#   Goose wire env : GOOSE_THINKING_EFFORT (single native Goose >=1.61.1 knob; none -> off)
 # ---------------------------------------------------------------------------
 
 _THINKING_ALIASES: Dict[str, str] = {
@@ -671,28 +671,20 @@ def check_engine_thinking_wire(
             f"engine '{eng}' does not have a verified --thinking wire adapter for {prov}:{model}",
         )
 
-    # Verified Goose 1.60.1 wire matrix (empirical loopback HTTP capture):
+    # Verified Goose 1.61.1 wire matrix (empirical loopback HTTP capture):
     # - google: gemini-3* -> generationConfig.thinkingConfig.thinkingLevel (SUPPORTED)
-    # - google: gemini-4-* -> thinkingConfig omitted on wire (UPSTREAM GOOSE GAP)
+    # - google: gemini-4-* -> generationConfig.thinkingConfig.thinkingLevel (SUPPORTED in Goose >=1.61.1, PR #13673)
     # - anthropic: claude-* -> output_config.effort / thinking.type=disabled (SUPPORTED)
     # - openai: o1/o3/o4/gpt-5 -> reasoning.effort (SUPPORTED)
     # - openrouter: anthropic/* -> reasoning.effort (SUPPORTED)
-    # - openrouter: google/gemini-4* -> reasoning omitted on wire (UPSTREAM GOOSE GAP)
+    # - openrouter: google/gemini-4* -> reasoning unverified on wire (UPSTREAM GOOSE GAP)
     # - nvidia (OpenAiCompatibleProvider): GOOSE_THINKING_EFFORT omitted on /v1/chat/completions (UPSTREAM GOOSE GAP)
     if prov == "google":
-        if "gemini-4-" in ml:
-            return (
-                False,
-                (
-                    f"upstream Goose 1.60.1 omits generationConfig.thinkingConfig on the wire for "
-                    f"google:{model}; refusing --thinking so the model does not silently run at default HIGH budget"
-                ),
-            )
-        if "gemini-3" in ml:
+        if "gemini-4-" in ml or "gemini-3" in ml:
             return True, ""
         return (
             False,
-            f"upstream Goose 1.60.1 google provider has no verified thinkingConfig wire mapping for {model}",
+            f"upstream Goose 1.61.1 google provider has no verified thinkingConfig wire mapping for {model}",
         )
 
     if prov == "anthropic" and vendor == "anthropic":

@@ -40,16 +40,15 @@ def test_gemini_38_flash_clamps_none_to_low():
 
 @pytest.mark.parametrize("model", ["gemini-4-neon", "gemini-4-hydrogen", "gemini-4-carbon"])
 @pytest.mark.parametrize("level", ["low", "medium", "high"])
-def test_gemini_4_family_advertises_levels_and_fails_fast_on_goose_gap(model, level):
+def test_gemini_4_family_advertises_levels_and_forwards_wire_on_goose_1611(model, level):
     res = resolve_thinking("google", model, tier="smart", requested=level, engine="goose")
     assert res["supported"] is True
     assert res["thinking"] == level
     assert res["clamped"] is False
-    assert res["wire_supported"] is False
-    assert res["fail_fast"] is True
-    assert "does not advertise thinking levels" not in res["error"]
-    assert "Goose 1.60.1" in res["error"]
-    assert res["env"] == {}
+    assert res["wire_supported"] is True
+    assert res["fail_fast"] is False
+    assert res["error"] == ""
+    assert res["env"] == {"ATOOLS_THINKING": level, "GOOSE_THINKING_EFFORT": level}
 
 
 @pytest.mark.parametrize("model", ["gemini-4-neon", "gemini-4-hydrogen", "gemini-4-carbon"])
@@ -57,12 +56,15 @@ def test_gemini_4_family_clamps_none_to_low_and_allows_unrequested_default(model
     req_none = resolve_thinking("google", model, tier="smart", requested="none", engine="goose")
     assert req_none["thinking"] == "low"
     assert req_none["clamped"] is True
-    assert req_none["fail_fast"] is True
+    assert req_none["wire_supported"] is True
+    assert req_none["fail_fast"] is False
+    assert req_none["env"] == {"ATOOLS_THINKING": "low", "GOOSE_THINKING_EFFORT": "low"}
 
     no_req = resolve_thinking("google", model, tier="smart", requested=None, engine="goose")
     assert no_req["supported"] is True
+    assert no_req["wire_supported"] is True
     assert no_req["fail_fast"] is False
-    assert no_req["env"] == {}
+    assert no_req["env"] == {"ATOOLS_THINKING": "high", "GOOSE_THINKING_EFFORT": "high"}
 
 
 @pytest.mark.parametrize(
@@ -201,14 +203,14 @@ def test_runner_script_exports_only_unified_thinking_env(tmp_path, monkeypatch):
     assert "export GOOSE_MODEL=gemini-3.8-flash" in runner
 
 
-def test_cli_arouter_fails_fast_for_gemini_4_neon_thinking_medium(tmp_path):
+def test_cli_arouter_fails_fast_for_nvidia_thinking_medium(tmp_path):
     cat = tmp_path / "catalog.json"
     cat.write_text(
-        '{"fetched_at": 9999999999, "ttl_seconds": 3600, "routes": {"goose/google": ["gemini-4-neon", "gemini-3.8-flash"]}}',
+        '{"fetched_at": 9999999999, "ttl_seconds": 3600, "routes": {"goose/nvidia": ["mistralai/mistral-large-4-1t-a52b"]}}',
         encoding="utf-8",
     )
     cfg = tmp_path / "config.json"
-    cfg.write_text('{"route_priority": ["goose/google"]}', encoding="utf-8")
+    cfg.write_text('{"route_priority": ["goose/nvidia"]}', encoding="utf-8")
     env = {
         **os.environ,
         "ATOOLS_CONFIG": str(cfg),
@@ -216,7 +218,7 @@ def test_cli_arouter_fails_fast_for_gemini_4_neon_thinking_medium(tmp_path):
         "ATOOLS_NOTIFY_DISABLE": "1",
     }
     res = subprocess.run(
-        ["bash", str(BIN_AROUTER), "--engine", "goose", "--model", "gemini-4-neon", "--thinking", "medium", "hello"],
+        ["bash", str(BIN_AROUTER), "--engine", "goose", "--model", "mistralai/mistral-large-4-1t-a52b", "--thinking", "medium", "hello"],
         input="",
         capture_output=True,
         text=True,
@@ -225,4 +227,4 @@ def test_cli_arouter_fails_fast_for_gemini_4_neon_thinking_medium(tmp_path):
     )
     assert res.returncode == 2
     assert "omitting provider param" not in res.stderr
-    assert "Goose 1.60.1" in res.stderr
+    assert "OpenAiCompatibleProvider" in res.stderr
