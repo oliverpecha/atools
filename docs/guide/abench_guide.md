@@ -33,7 +33,7 @@ abench index /root/atools/suites/r12_zero_trust_audit.yaml
 
 | Adapter | Modes | Wire Behavior | When to Use |
 | :--- | :--- | :--- | :--- |
-| `arouter_goose` | `single-shot`, `agentic-readonly`, `agentic-workspace` | Invokes `arouter --engine goose` (isolated HOME & auto-compact disabled in single-shot; isolated workspace copy + `git diff --stat` in agentic) | Testing Goose harness parity or Goose agentic runs |
+| `arouter_goose` | `single-shot`, `agentic-readonly`, `agentic-workspace` | Invokes `arouter --engine goose` (isolated HOME & `compact=0.0` in single-shot; headless L1 `goose run --instructions` in agentic with `{{WORKSPACE}}` substitution, `workspace_dir` meta, `asessions` telemetry, and `git diff --stat`) | Testing Goose harness parity or multi-turn agentic workspace benchmarks |
 | `litellm` | `single-shot` | `litellm.completion(..., stream=True, stream_options={"include_usage": True})`, normalizes `nvidia:` -> `nvidia_nim/`, `google:` -> `gemini/` | Multi-provider tool-free full-context runs with explicit `reasoning_effort` |
 | `direct_openai_sse` | `single-shot` | Pure stdlib `urllib.request` SSE against any `/v1/chat/completions` endpoint (NVIDIA NIM, OpenRouter, OpenAI, vLLM, Ollama) | Zero-dependency zero-tool streaming (proven on NIM `glm-5.3-flash`) |
 | `cursor_cli` | `agentic-readonly`, `agentic-workspace` | Headless `agent -p --output-format json|stream-json` inside isolated workspace copy with hard process-group watchdog | Agentic/codebase benchmarks capturing `duration_ms`, `tool_calls`, and diffs |
@@ -77,7 +77,49 @@ All 10 failure modes encountered during the R12 zero-trust release-gate audit (`
 - **Top NIM / Open-Weight:** Kimi K3.1 Pro (`7.5/10`, zero false positives) and MiniMax M3.1 Flash (`7.0/10`); union covers `9/10` defect classes at `$0.00` on NIM.
 - **Thinking-label caveat:** `glm-5.3-flash` at `reasoning_effort="low"` still spent `15,309` reasoning tokens (`44,267` chars) and scored `5.0/10` — always judge depth by logged `reasoning_tokens`.
 
-## 5. Using `abench` via `abash`
+## 5. Multi-Turn Agentic Benchmarks (`agentic-workspace`)
+
+Use `mode: agentic-workspace` (or `agentic-readonly`) with `adapter: arouter_goose` when benchmarking multi-turn tool-calling workflows:
+
+1. **Headless L1 Execution & Telemetry (`engines/goose.sh`):** Passing `--instructions <file>` without `--single-shot` runs `goose run --instructions` inside the L1 branch, preserving `pacer.yaml`, L1 auto-compaction (`0.50`), `sessions.db` binding, and full `asessions` telemetry (turns, tool calls, wire tokens, cache %) while exiting cleanly without a TTY. Set `params.max_turns: 0` for unlimited turns.
+2. **Isolated Workspaces & `{{WORKSPACE}}` Templating:** Set `artifact.attach_mode: workspace_copy` pointing at a clean seed directory. `arouter_goose` copies it into `work_dir/runs/<slug>/workspace`, replaces every `{{WORKSPACE}}` token in `user_prompt` with that run's workspace path, and records `workspace_dir` in `extra_meta` so sequential runs never clobber live files.
+3. **Validator Overrides for Agentic Runs:** `forbid_auto_compact` and `forbid_tool_abort` default to `true` (for single-shot). Always set both to `false` on multi-turn suites so legitimate tool calls or compactions do not trigger `rc=42`/`rc=44`.
+4. **Slug Hygiene & `nvidia:*` `--thinking` Guard:**
+   - **Never put dots (`.`) in `slug` or `--label`** (dots trigger tmux `pipe-pane` `rc=78`; use `KimiK31Pro`, not `KimiK3.1Pro`).
+   - **Do not pass `thinking` on `arouter_goose` for `nvidia:*` models:** Goose `OpenAiCompatibleProvider` omits `GOOSE_THINKING_EFFORT` on the wire (`rc=2` guard active). Omit `thinking` to run default NIM reasoning; use `litellm` or `direct_openai_sse` for explicit `reasoning_effort` in single-shot suites.
+
+```yaml
+artifact:
+  path: /home/syncer/Sync/bundle-audit/xc47-toolcall/workspace_template
+  attach_mode: workspace_copy
+
+validators:
+  min_bytes: 200
+  forbid_auto_compact: false
+  forbid_tool_abort: false
+  require_any_patterns: ["DOCS DONE", "DOCS FAILED"]
+
+runs:
+  - slug: KimiK31Pro
+    adapter: arouter_goose
+    model: "nvidia:moonshotai/kimi-k3.1-pro"
+    out_filename: "xc47_KimiK31Pro.md"
+    mode: agentic-workspace
+    timeout_sec: 7200
+    params:
+      max_turns: 0
+      max_tokens: 65536
+```
+
+## 6. Reference Benchmarks & Canonical Files
+
+| Track / Suite | Mode & Adapter | Manifest & Reference Files |
+| :--- | :--- | :--- |
+| **Track 1: R12 Single-Shot Zero-Trust Audit** | `single-shot` (`arouter_goose`, `litellm`, `direct_openai_sse`, `cursor_cli`) | **Suite:** `/root/atools/suites/r12_zero_trust_audit.yaml`<br>**Artifact:** `/home/syncer/Sync/20261120T0100Z_R12_bundle.txt` (SHA-256 `e3699d8280e5134fdd77fa7fc05b19b5560896bec4d1b42fa3515ea866c8d542`)<br>**Outputs & Index:** `/home/syncer/Sync/bundle-audit/` (`INDEX.md`, `single-shot/wave1_scored/`, `single-shot/wave2_nim_scored/`, `memos/`) |
+| **Track 2: XC4-7 Multi-Turn Tool-Calling** | `agentic-workspace` (`arouter_goose`, headless L1, `cooldown_sec: 60`) | **Suite:** `/root/atools/suites/xc47_nim_toolcall.yaml`<br>**Brief:** `/home/syncer/Sync/20261120T0050Z_PS5-3_to_XC4-7_DOCS_BRIEF.md`<br>**Workspace Template (pre-XC4-7, 335 rows):** `/home/syncer/Sync/bundle-audit/xc47-toolcall/workspace_template/`<br>**Read-Only Worktree (`d3da26c`):** `/tmp/xc47-wt-d3da26c`<br>**Wave 1 Baseline Memo:** `/home/syncer/Sync/bundle-audit/memos/PS5-3-XC4-7_MODEL_BENCHMARK_MEMO.md`<br>**Wave 2 Outputs:** `/home/syncer/Sync/bundle-audit/xc47-toolcall/wave2_nim_clean/` (workspaces in `/tmp/abench-xc47_nim_toolcall/runs/<slug>/workspace`) |
+| **Smoke Rehearsal (Multi-Engine)** | `single-shot` + `agentic-readonly` | **Suite:** `/root/atools/suites/rehearsal_r46_smoke.yaml`<br>**Fixture:** `/root/atools/fixtures/bench/r46_mini_evidence.txt` |
+
+## 7. Using `abench` via `abash`
 
 When triggering long runs via `abash`, always pass `--detach` so the `abash` script returns immediately while the detached `tmux` session (`abench-<suite_id>`) runs the queue cleanly:
 
@@ -85,4 +127,9 @@ When triggering long runs via `abash`, always pass `--detach` so the `abash` scr
 abench validate /root/atools/suites/r12_zero_trust_audit.yaml
 abench run /root/atools/suites/r12_zero_trust_audit.yaml --detach
 abench status r12_zero_trust_audit
+
+# Track 2 (multi-turn agentic-workspace)
+abench validate /root/atools/suites/xc47_nim_toolcall.yaml
+abench run /root/atools/suites/xc47_nim_toolcall.yaml --detach
+abench status xc47_nim_toolcall
 ```

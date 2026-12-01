@@ -92,10 +92,11 @@ class ArouterGooseAdapter(BaseAdapter):
 
         run_dir = work_dir / "runs" / spec.slug
         run_dir.mkdir(parents=True, exist_ok=True)
-        instr_file = run_dir / "instructions.txt"
-        instr_file.write_text(staged_prompt, encoding="utf-8")
-
         ws_dir = self._prepare_workspace(suite, spec, run_dir)
+
+        effective_prompt = staged_prompt.replace("{{WORKSPACE}}", str(ws_dir))
+        instr_file = run_dir / "instructions.txt"
+        instr_file.write_text(effective_prompt, encoding="utf-8")
         ts = datetime.now(timezone.utc).strftime("%H%M%S")
         label = f"abench-{spec.slug}-{ts}"
         cmd = self.build_command(spec, instr_file, label)
@@ -159,7 +160,7 @@ class ArouterGooseAdapter(BaseAdapter):
 
         elapsed = round(time.monotonic() - t0, 1)
         raw = raw_out_path.read_text(encoding="utf-8", errors="replace") if raw_out_path.is_file() else ""
-        extra_meta = {"label": label, "mode": spec.mode}
+        extra_meta = {"label": label, "mode": spec.mode, "workspace_dir": str(ws_dir)}
         if spec.mode != "single-shot":
             diff_stat = capture_git_diff_stat(ws_dir)
             if diff_stat:

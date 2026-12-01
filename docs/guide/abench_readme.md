@@ -45,6 +45,7 @@ register_adapter("codex_cli", CodexCliAdapter)
 2. **Process-Group Cleanup:** Subprocess adapters MUST spawn with `start_new_session=True` and call `kill_process_group(proc)` on watchdog timeout (`exit_code=124`).
 3. **Workspace Isolation:** Any agentic adapter with write/shell tools MUST run inside an isolated copy under `work_dir / "runs" / spec.slug / "workspace"` unless explicitly opted out.
 4. **Reasoning Separation:** Capture hidden reasoning separately (`AdapterResult.reasoning`) and persist raw thoughts to `run_dir / "reasoning.txt"` so visible reports stay clean.
+5. **Workspace Templating & Headless L1 Parity:** Agentic adapters should substitute `{{WORKSPACE}}` in `staged_prompt` with the run's isolated workspace path and record `workspace_dir` in `extra_meta`. For `arouter_goose`, `engines/goose.sh` executes headless `goose run --instructions` in the L1 branch when `--instructions` is passed without `--single-shot` (keeping `asessions` telemetry and clean exit without a TTY). Avoid dots in run slugs (tmux `pipe-pane` `rc=78`) and set `forbid_auto_compact: false` / `forbid_tool_abort: false` on multi-turn suites.
 
 ## 3. Running Tests
 
@@ -52,3 +53,9 @@ register_adapter("codex_cli", CodexCliAdapter)
 cd /root/atools
 env -u PYTHONPATH pytest -q test/bench test/router/test_unlimited_and_single_shot.py
 ```
+
+## 4. Reference Suites
+
+- `suites/r12_zero_trust_audit.yaml` — Track 1 single-shot zero-trust gate review (`/home/syncer/Sync/20261120T0100Z_R12_bundle.txt`, outputs in `/home/syncer/Sync/bundle-audit/`).
+- `suites/xc47_nim_toolcall.yaml` — Track 2 multi-turn `agentic-workspace` benchmark (brief `/home/syncer/Sync/20261120T0050Z_PS5-3_to_XC4-7_DOCS_BRIEF.md`, clean 335-row template `/home/syncer/Sync/bundle-audit/xc47-toolcall/workspace_template/`, read-only worktree `/tmp/xc47-wt-d3da26c`, outputs in `/home/syncer/Sync/bundle-audit/xc47-toolcall/wave2_nim_clean/`).
+- `suites/rehearsal_r46_smoke.yaml` — Fast multi-engine smoke rehearsal (`fixtures/bench/r46_mini_evidence.txt`).

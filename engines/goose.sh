@@ -500,7 +500,12 @@ sys.exit(0 if goose_tui_idle_composer(sys.stdin.read()) else 1)'
     fi
   fi
   set +e
-  "$GOOSE_BIN" session "${L1_NAME_FLAGS[@]}" "${RESUME_FLAGS[@]}" "${SYS_FLAGS[@]}" --provider "$PROVIDER" --model "$MODEL" "${MAX_TURNS_FLAGS[@]}" --max-tool-repetitions 3
+  if [[ -n "$INSTR_FILE" ]]; then
+    [[ -f "$INSTR_FILE" && -r "$INSTR_FILE" ]] || { echo "instructions file not found or unreadable: $INSTR_FILE" >&2; exit 64; }
+    "$GOOSE_BIN" run "${L1_NAME_FLAGS[@]}" "${RESUME_FLAGS[@]}" "${SYS_FLAGS[@]}" --provider "$PROVIDER" --model "$MODEL" "${MAX_TURNS_FLAGS[@]}" --max-tool-repetitions 3 --instructions "$INSTR_FILE"
+  else
+    "$GOOSE_BIN" session "${L1_NAME_FLAGS[@]}" "${RESUME_FLAGS[@]}" "${SYS_FLAGS[@]}" --provider "$PROVIDER" --model "$MODEL" "${MAX_TURNS_FLAGS[@]}" --max-tool-repetitions 3
+  fi
   L1_EC=$?
   set -e
   if [[ -n "${SESSION_UUID:-}" ]]; then
