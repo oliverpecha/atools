@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import os
+import shlex
 import shutil
 import subprocess
 import threading
@@ -124,12 +125,40 @@ class ArouterGooseAdapter(BaseAdapter):
         if hb_thread:
             hb_thread.start()
 
+        hide_paths = [str(x) for x in (spec.params.get("hide_paths") or []) if str(x).strip()]
+        launch_cmd = list(cmd)
+        if hide_paths and shutil.which("unshare") and os.environ.get("ATOOLS_TEST_MODE") != "1":
+            hide_lines = [
+                "set -e",
+                "for hp in " + " ".join(shlex.quote(h) for h in hide_paths) + "; do",
+                "  if [ -d \"$hp\" ]; then mount -t tmpfs -o size=1M,ro tmpfs \"$hp\";",
+                "  elif [ -f \"$hp\" ]; then mount --bind /dev/null \"$hp\"; fi",
+                "done",
+                "exec \"$@\"",
+            ]
+            launch_cmd = ["unshare", "--mount", "--propagation", "private", "bash", "-c", "\n".join(hide_lines), "_", *launch_cmd]
+
+        scope_unit = None
+        if shutil.which("systemd-run") and os.environ.get("ATOOLS_TEST_MODE") != "1":
+            safe_slug = "".join(c if c.isalnum() or c in "-_" else "_" for c in spec.slug)
+            scope_unit = f"abench-{safe_slug}-{ts}-{os.getpid()}"
+            launch_cmd = [
+                "systemd-run",
+                "--scope",
+                "--quiet",
+                f"--unit={scope_unit}",
+                "--property=KillMode=control-group",
+                "--",
+                *launch_cmd,
+            ]
+
         timed_out = False
         rc = 1
+        proc = None
         try:
             with raw_out_path.open("w", encoding="utf-8", errors="replace") as out_fp:
                 proc = subprocess.Popen(
-                    cmd,
+                    launch_cmd,
                     stdout=out_fp,
                     stderr=subprocess.STDOUT,
                     env=env,
@@ -142,6 +171,8 @@ class ArouterGooseAdapter(BaseAdapter):
                     timed_out = True
                     kill_process_group(proc)
                     rc = 124
+            if rc == 124:
+                timed_out = True
         except FileNotFoundError:
             stop_hb.set()
             return AdapterResult(
@@ -154,6 +185,19 @@ class ArouterGooseAdapter(BaseAdapter):
                 error="arouter binary not found on PATH",
             )
         finally:
+            if scope_unit:
+                try:
+                    subprocess.run(
+                        ["systemctl", "stop", f"{scope_unit}.scope"],
+                        stdout=subprocess.DEVNULL,
+                        stderr=subprocess.DEVNULL,
+                        timeout=4,
+                        check=False,
+                    )
+                except Exception:
+                    pass
+            if proc is not None and proc.poll() is None:
+                kill_process_group(proc)
             stop_hb.set()
             if hb_thread:
                 hb_thread.join(timeout=1.0)
