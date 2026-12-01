@@ -165,7 +165,7 @@ def test_canonical_export_and_markdown_dump_preserve_thoughts_and_emoji_mileston
     assert "AGENT" in roles
 
     md = sess_audit.format_session_markdown(audit)
-    assert "## 📍 Plan" in md
+    assert "## 📝 Plan" in md
     assert "## 🧠 Mulling: Diagnosing lock" in md
     assert "## 🧠 Mulling: Tool-only reasoning" in md
     assert "## ✅ Ready" in md

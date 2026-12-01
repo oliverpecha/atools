@@ -678,3 +678,12 @@ def test_audit_markdown_recognizes_unbolded_emoji_milestones():
     assert audit._parse_milestone_heading_and_body("📍 Plan: Inspecting host stats.") == ("Plan", "Inspecting host stats.")
     assert audit._parse_milestone_heading_and_body("🔍 Finding: Disk at 86%.") == ("Finding", "Disk at 86%.")
     assert audit._parse_milestone_heading_and_body("🔄 Pivot: Using SQLite index.") == ("Pivot", "Using SQLite index.")
+
+
+def test_audit_milestone_emoji_uses_memo_for_plan():
+    from sessions import audit
+
+    assert audit._milestone_emoji("Plan") == "📝"
+    assert audit._milestone_emoji("plan") == "📝"
+    assert audit._milestone_emoji("Finding") == "📍"
+    assert audit._milestone_emoji("Pivot") == "📍"

@@ -113,6 +113,15 @@ def _parse_milestone_heading_and_body(text: str) -> tuple[str, str]:
     return cleaned or "Milestone", "\n".join(lines[1:]).strip()
 
 
+_MILESTONE_EMOJIS = {
+    "plan": "📝",
+}
+
+
+def _milestone_emoji(title: str) -> str:
+    return _MILESTONE_EMOJIS.get((title or "").strip().lower(), "📍")
+
+
 def format_tool(name: str, args) -> str:
     if isinstance(args, dict):
         if name == "Shell" or "command" in args:
@@ -673,7 +682,7 @@ def format_session_markdown(audit: Dict[str, Any]) -> str:
                 lines.append("")
         elif role == "MILESTONE":
             m_title, m_body = _parse_milestone_heading_and_body(str(text))
-            lines.append(f"## 📍 {m_title}")
+            lines.append(f"## {_milestone_emoji(m_title)} {m_title}")
             lines.append("")
             if m_body:
                 lines.extend(_cli._md_blockquote(m_body))
@@ -732,7 +741,7 @@ def _print_dialogue(dialogue: List[List[str]]) -> None:
                 print(wrap_indent(format_inline_md(body), prefix=f"    {C.GRAY}│{C.RESET} "))
         elif role == "MILESTONE":
             m_title, m_body = _parse_milestone_heading_and_body(text)
-            print(f"\n  {C.CYAN}📍 {C.BOLD}{m_title}{C.RESET}")
+            print(f"\n  {C.CYAN}{_milestone_emoji(m_title)} {C.BOLD}{m_title}{C.RESET}")
             if m_body:
                 print(wrap_indent(format_inline_md(m_body), prefix=f"    {C.GRAY}│{C.RESET} "))
         elif role == "AGENT":
