@@ -2,6 +2,10 @@
 set -euo pipefail
 
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+SUDO=""
+if [[ $(id -u) -ne 0 ]] && command -v sudo >/dev/null 2>&1; then
+    SUDO="sudo"
+fi
 echo "=== Installing atools Framework ==="
 
 # 1. Symlink local binaries
@@ -11,7 +15,8 @@ ln -sf "$ROOT_DIR/bin/abash" "$HOME/.local/bin/abash"
 ln -sf "$ROOT_DIR/bin/asessions" "$HOME/.local/bin/asessions"
 ln -sf "$ROOT_DIR/bin/actl" "$HOME/.local/bin/actl"
 ln -sf "$ROOT_DIR/bin/abench" "$HOME/.local/bin/abench"
-chmod +x "$ROOT_DIR/bin/arouter" "$ROOT_DIR/bin/abash" "$ROOT_DIR/bin/abench" "$ROOT_DIR"/engines/*.sh "$ROOT_DIR"/proof/*.sh "$ROOT_DIR"/audit/*.sh "$ROOT_DIR"/tests/bash/*.sh
+ln -sf "$ROOT_DIR/bin/areset" "$HOME/.local/bin/areset"
+chmod +x "$ROOT_DIR/bin/arouter" "$ROOT_DIR/bin/abash" "$ROOT_DIR/bin/abench" "$ROOT_DIR/bin/areset" "$ROOT_DIR"/engines/*.sh "$ROOT_DIR"/proof/*.sh "$ROOT_DIR"/audit/*.sh "$ROOT_DIR"/tests/bash/*.sh
 
 # 1b. Deploy Engine Libexec Helpers, Recipes, and Pod Roots
 echo "Deploying engine helpers, recipes, and sandbox directories..."
@@ -29,19 +34,21 @@ if ! getent passwd atools_worker >/dev/null 2>&1; then
 fi
 
 if [[ -d "$ROOT_DIR/engines/libexec" ]]; then
-    $SUDO cp -pf "$ROOT_DIR/engines/libexec"/* /usr/local/libexec/atools/
-    $SUDO chmod 0755 /usr/local/libexec/atools/*
+    for helper in "$ROOT_DIR/engines/libexec"/*; do
+        [[ -f "$helper" ]] || continue
+        $SUDO cp -pf "$helper" /usr/local/libexec/atools/
+        $SUDO chmod 0755 "/usr/local/libexec/atools/$(basename "$helper")"
+    done
 fi
 if [[ -d "$ROOT_DIR/engines/recipes" ]]; then
-    $SUDO cp -pf "$ROOT_DIR/engines/recipes"/* /root/.config/goose/recipes/
-    $SUDO chmod 0644 /root/.config/goose/recipes/*
+    for recipe in "$ROOT_DIR/engines/recipes"/*; do
+        [[ -f "$recipe" ]] || continue
+        $SUDO cp -pf "$recipe" /root/.config/goose/recipes/
+        $SUDO chmod 0644 "/root/.config/goose/recipes/$(basename "$recipe")"
+    done
 fi
 
 # 2. System Dispatchers in /usr/local/bin
-SUDO=""
-if [[ $(id -u) -ne 0 ]] && command -v sudo >/dev/null 2>&1; then
-    SUDO="sudo"
-fi
 
 echo "Deploying system dispatchers to /usr/local/bin..."
 $SUDO ln -sf "$ROOT_DIR/bin/arouter" /usr/local/bin/arouter
@@ -49,6 +56,7 @@ $SUDO ln -sf "$ROOT_DIR/bin/abash" /usr/local/bin/abash
 $SUDO ln -sf "$ROOT_DIR/bin/asessions" /usr/local/bin/asessions
 $SUDO ln -sf "$ROOT_DIR/bin/actl" /usr/local/bin/actl
 $SUDO ln -sf "$ROOT_DIR/bin/abench" /usr/local/bin/abench
+$SUDO ln -sf "$ROOT_DIR/bin/areset" /usr/local/bin/areset
 mkdir -p "$HOME/.atools/logs" "$HOME/.atools/sessions"
 for tier in acheap abalanced asmart; do
     $SUDO tee "/usr/local/bin/$tier" >/dev/null <<EOF
