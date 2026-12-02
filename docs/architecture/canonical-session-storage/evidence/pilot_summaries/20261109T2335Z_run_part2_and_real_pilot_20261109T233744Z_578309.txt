@@ -1,0 +1,26 @@
+================================================================================
+STEP A & B: PART 2 EXECUTION + CONTROLLED REAL-WORLD PILOT + EVIDENCE BUNDLE
+Started UTC: 2026-11-09T23:37:44Z
+Pilot Root:  /tmp/pacer_rehearsal/real_pilot_20261109T233744Z_578309
+Report File: /home/syncer/Sync/20261109T2335Z_run_part2_and_real_pilot_20261109T233744Z_578309.txt
+================================================================================
+
+--- [STEP A1] VERIFYING PART 1 STATE & SHARED ROLLBACK HANDOFF ---
+PART1_REHEARSAL_ROOT="/tmp/pacer_rehearsal/install_20261109T224811Z_305917"
+PART1_BACKUP_DIR="/tmp/pacer_rehearsal/install_20261109T224811Z_305917/backups"
+PART1_PROMOTION_JOURNAL="/tmp/pacer_rehearsal/install_20261109T224811Z_305917/promotion.journal"
+PART1_PRE_SHA_MANIFEST="/tmp/pacer_rehearsal/install_20261109T224811Z_305917/pre_install.sha256"
+PART1_HAD_CONTRACT_TEST="0"
+40:_SESSION_CANONICAL_MAP: Dict[str, str] = {}
+64:    mapped_id = _SESSION_CANONICAL_MAP.get(clean)
+69:        _SESSION_CANONICAL_MAP.pop(clean, None)
+74:        _SESSION_CANONICAL_MAP[clean] = clean
+80:        _SESSION_CANONICAL_MAP[clean] = cid
+
+--- [STEP A2] LOCATING ARCHIVED PART 2 SCRIPT & PATCHING SHARED_STATE_ENV CLEANUP ---
+  [FOUND PART 2 SCRIPT] /home/syncer/Sync/abash/run/part2_script.sh
+  [VERIFIED] rm -f "$SHARED_STATE_ENV" already present in Part 2 rollback block.
+  [PART 1 & PART 2 SCRIPT SHA-256]
+sha256sum: /home/syncer/Sync/abash/run/part1_clean.sh: No such file or directory
+e07a158bc8f616a9f91b6dde57e2bffd3e9cbe59f98e68d3e7e6742cb2cf2763  /home/syncer/Sync/abash/run/part2_script.sh
+e07a158bc8f616a9f91b6dde57e2bffd3e9cbe59f98e68d3e7e6742cb2cf2763  /tmp/pacer_rehearsal/real_pilot_20261109T233744Z_578309/20261109T2155Z_part2_contracts_and_gates.sh

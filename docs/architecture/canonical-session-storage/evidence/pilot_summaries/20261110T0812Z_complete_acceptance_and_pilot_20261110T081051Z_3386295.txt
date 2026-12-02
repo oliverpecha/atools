@@ -1,0 +1,272 @@
+================================================================================
+FINAL ACCEPTANCE (PART 1 + PART 2) + REAL-WORLD PILOT + EVIDENCE BUNDLE
+Started UTC: 2026-11-10T08:10:51Z
+Pilot Root:  /tmp/pacer_rehearsal/real_pilot_20261110T081051Z_3386295
+Report File: /home/syncer/Sync/20261110T0812Z_complete_acceptance_and_pilot_20261110T081051Z_3386295.txt
+================================================================================
+
+--- [STEP A1] UPDATING PART 1 & PART 2 SCRIPTS ---
+  [PATCHED PART 1] process.py now honours ATOOLS_NOTIFY_DISABLE=1 in spawn & runner cleanup.
+  [INFO] Checking alternative legacy_before find pattern in Part 2...
+  [FINAL PART 1 & PART 2 SCRIPT SHA-256]
+ea08f90d51951b8f4841c38b163ff2d01dc980e1b199fbe078a1141928c77d78  /home/syncer/Sync/abash/run/part1_clean.sh
+42130189ed1efc16836bec67d1cee631fd3a7d00d1f4faae2da37148c2ed123c  /home/syncer/Sync/abash/run/20261109T2155Z_part2_contracts_and_gates.sh
+
+--- [STEP A2] EXECUTING PART 1 (/home/syncer/Sync/abash/run/part1_clean.sh) ---
+▶ 20261109T2148Z_part1_staged_install.sh
+================================================================================
+PART 1: STAGED TRANSACTIONAL INSTALLER & SHARED ROLLBACK HANDOFF
+Started UTC: 2026-11-10T08:10:51Z
+Rehearsal Root:   /tmp/pacer_rehearsal/install_20261110T081051Z_3386306
+Shared State Env: /tmp/pacer_rehearsal/latest_part1.env
+Report File:      /home/syncer/Sync/20261109T2148Z_part1_staged_install_20261110T081051Z_3386306.txt
+================================================================================
+
+--- [STEP 1] GENERATING STAGED MODULES IN /tmp/pacer_rehearsal/install_20261110T081051Z_3386306/stage ---
+
+--- [STEP 2] PREFLIGHT AST PARSE & EMBEDDED HEREDOC VALIDATION ---
+  [AST OK] patch_reader.py
+  [AST OK] patch_cli.py
+  [AST OK] patch_goose.py
+  [AST OK] storage.py
+  [AST OK] process.py
+  [AST OK] reader.py
+  [AST OK] cli.py
+  [GOOSE HEREDOC AST OK] #1 (PY)
+  [GOOSE HEREDOC AST OK] #2 (PY)
+  [GOOSE HEREDOC AST OK] #3 (STALE_RECLAIM)
+  [GOOSE HEREDOC AST OK] #4 (POD_RECLAIM)
+  [GOOSE HEREDOC AST OK] #5 (PY)
+  [GOOSE HEREDOC AST OK] #6 (PY)
+  [GOOSE HEREDOC AST OK] #7 (PY)
+
+--- [STEP 2B] UNIFIED DIFF SUMMARY OF STAGED CHANGES ---
+--- /tmp/pacer_rehearsal/install_20261110T081051Z_3386306/backups/storage.py.bak	2026-11-09 10:47:18.484123346 +0000
++++ /tmp/pacer_rehearsal/install_20261110T081051Z_3386306/stage/repo/storage.py	2026-11-10 08:10:51.301210012 +0000
+@@ -1,15 +1,1005 @@
++"""
++Canonical Session Storage Authority (Phase A–D).
++Single source of truth for canonical session paths, metadata schema validation,
++atomic writes, provenance tracking, discovery, and deterministic lookup.
++"""
++
++from __future__ import annotations
++
++import argparse
+ import datetime
+-import os
+-import re
+ import glob
+ import json
++import os
++import re
+ import shutil
++import sqlite3
++import stat
++import sys
++import tempfile
++import time
++import uuid
+ from pathlib import Path
+-from typing import List, Tuple, Optional, Dict, Any
+-from core.config import TRANSCRIPTS_GLOB
++from typing import Any, Dict, List, Optional, Tuple
++
++import core.config as core_cfg
++
++SCHEMA_VERSION = 1
++DEFAULT_SESSIONS_ROOT = "/var/log/atools/sessions"
++
++VALID_STATUSES = frozenset({
++    "running",
++    "completed",
++    "failed",
+--- /tmp/pacer_rehearsal/install_20261110T081051Z_3386306/backups/process.py.bak	2026-11-09 16:44:09.222423089 +0000
++++ /tmp/pacer_rehearsal/install_20261110T081051Z_3386306/stage/repo/process.py	2026-11-10 08:10:51.303209988 +0000
+@@ -1,6 +1,7 @@
+ """
+ Process and session management module for arouter.
+-Supervises headless tmux persistence, runner execution, metadata, and dual logging.
++Supervises headless tmux persistence, first-byte pipe-pane handshake,
++canonical session storage lifecycle, and deterministic resume.
+ """
+
+ import json
+@@ -15,36 +16,90 @@
+ from pathlib import Path
+ from typing import Any, Dict, List, Optional
+
+-LOG_DIR = Path(os.environ.get("ATOOLS_LOG_DIR", "/root/.atools/logs" if Path("/root/.cursor").exists() else Path.home() / ".cursor" / "logs"))
+-METADATA_DIR = Path(os.environ.get("ATOOLS_SESSION_DIR", Path.home() / ".cursor" / "sessions"))
++from sessions.storage import (
++    AmbiguousSessionError,
++    StorageContractError,
++    atomic_write_json,
++    atomic_write_text,
++    ensure_sessions_root,
++    find_canonical_session,
++    get_or_create_canonical_session_for_spawn,
++    get_sessions_root,
++    is_legacy_flat_test_mode,
++    parse_utc_to_epoch,
++    read_canonical_metadata,
++    record_canonical_exit,
++    resolve_canonical_dir,
++    resolve_for_resume,
++    validate_identifier,
++)
++
++LOG_DIR = Path(os.environ.get("ATOOLS_LOG_DIR", "/var/log/atools/sessions"))
++METADATA_DIR = Path(os.environ.get("ATOOLS_SESSION_DIR", "/var/log/atools/sessions"))
++
++_SESSION_CANONICAL_MAP: Dict[str, str] = {}
+
+--- /tmp/pacer_rehearsal/install_20261110T081051Z_3386306/backups/reader.py.bak	2026-11-09 07:59:18.429574597 +0000
++++ /tmp/pacer_rehearsal/install_20261110T081051Z_3386306/stage/repo/reader.py	2026-11-10 08:10:51.329209685 +0000
+@@ -223,12 +223,17 @@
+ def load_all_session_names() -> List[Dict[str, Any]]:
+     """Loads all metadata files generated by arouter across /var/log/atools/sessions, ~/.atools/arouter/sessions, ~/.atools/sessions, and ~/.cursor/sessions."""
+     env_dir = os.environ.get("ATOOLS_SESSION_DIR")
+-    dirs = [env_dir] if env_dir else [
+-        "/var/log/atools/sessions",
++    sess_root = os.environ.get("ATOOLS_SESSIONS_ROOT", "/var/log/atools/sessions")
++    custom_legacy = (os.environ.get("ATOOLS_LEGACY_META_DIRS") or "").strip()
++    legacy_dirs = [p for p in custom_legacy.split(os.pathsep) if p.strip()] if custom_legacy else [
+         os.path.expanduser("~/.atools/arouter/sessions"),
+         os.path.expanduser("~/.atools/sessions"),
+         os.path.expanduser("~/.cursor/sessions"),
+     ]
++    if env_dir:
++        dirs = [env_dir]
++    else:
++        dirs = [sess_root] + legacy_dirs
+     results: List[Dict[str, Any]] = []
+     seen_files = set()
+     topics_backfill: List[Dict[str, Any]] = []
+@@ -1005,29 +1010,78 @@
+     return out
+
+
+-def match_goose_session_for_arouter(session_name: str) -> Optional[Dict[str, Any]]:
+-    """Resolve an arouter session label or Goose ID to a Goose session dict."""
++def get_goose_sessions_from_db(dbp: Path) -> List[Dict[str, Any]]:
++    if not dbp.is_file():
++        return []
++    old_env = os.environ.get("GOOSE_SESSIONS_DB")
++    try:
++        os.environ["GOOSE_SESSIONS_DB"] = str(dbp)
++        return get_goose_sessions()
++    finally:
++        if old_env is None:
++            os.environ.pop("GOOSE_SESSIONS_DB", None)
++        else:
++            os.environ["GOOSE_SESSIONS_DB"] = old_env
+--- /tmp/pacer_rehearsal/install_20261110T081051Z_3386306/backups/cli.py.bak	2026-11-09 16:49:38.252596022 +0000
++++ /tmp/pacer_rehearsal/install_20261110T081051Z_3386306/stage/repo/cli.py	2026-11-10 08:10:51.356209370 +0000
+@@ -308,7 +308,8 @@
+     agent_turns = 0
+     tool_calls = 0
+     dialogue_chars = 0
+-    dbp = _goose_db_path()
++    dbp = Path((g or {}).get("_db_path")) if (g or {}).get("_db_path") else _goose_db_path()
++    rows = []
+     if dbp.is_file():
+         try:
+             conn = sqlite3.connect(f"file:{dbp}?mode=ro", uri=True, timeout=2.0)
+@@ -400,7 +401,7 @@
+         mdata = load_session_metadata(full_id) or {}
+     raw_text = ""
+     seen_files = set()
+-    for candidate in (p, sdir / "console.log", sdir / "authoritative.log", sdir / "digest.txt"):
++    for candidate in ([p] if p.name != "meta.json" else []) + [sdir / "console.log", sdir / "authoritative.log", sdir / "digest.txt"]:
+         try:
+             rcand = candidate.resolve()
+         except Exception:
+@@ -461,7 +462,7 @@
+ def _load_session_audit(fpath: str, full_id: str) -> Dict[str, Any]:
+     if str(fpath).startswith("goose:"):
+         return _load_goose_session_audit(fpath, full_id)
+-    if str(fpath).endswith((".log", ".txt")):
++    if str(fpath).endswith((".log", ".txt", "meta.json")):
+         return _load_raw_log_session_audit(fpath, full_id)
+     meta = enrich_meta_from_transcript(get_session_meta(full_id), fpath)
+
+@@ -603,7 +604,7 @@
+     print("  " + C.GRAY + "─" * 76 + C.RESET)
+     print(f"  {C.BOLD}Operational Telemetry{C.RESET}")
+     if audit.get("total_db_messages"):
+-        print(f"    {C.BOLD}Goose Memory Assurance:{C.RESET}     {C.GREEN}↻ {audit['total_db_messages']} messages ({audit['user_turns']} user turns) active in context{C.RESET}")
++        print(f"    {C.BOLD}Goose Memory Assurance:{C.RESET}     {C.GREEN}↻ {audit['total_db_messages']} messages ({audit['user_turns']} user turns) stored in Goose history{C.RESET}")
+     print(f"    Turn Accounting:             {audit['user_turns']} user turns | {audit['agent_turns']} agent turns | {audit['tool_calls']} tool calls")
+     print(f"    Logged Transcript Text:      ~{int(audit['dialogue_chars'] / 3.7):,} dialogue tokens ({len(audit['dialogue'])} entries)")
+     print(C.BOLD + "═" * 80 + C.RESET + "\n")
+@@ -878,31 +879,94 @@
+--- /tmp/pacer_rehearsal/install_20261110T081051Z_3386306/backups/goose.sh.bak	2026-11-09 17:41:21.671726636 +0000
++++ /tmp/pacer_rehearsal/install_20261110T081051Z_3386306/stage/repo/goose.sh	2026-11-10 08:10:51.384209044 +0000
+@@ -8,10 +8,11 @@
+ DIGEST_DIR="${ATOOLS_ROOT}/arouter/digests"
+ LOCK_DIR="${ATOOLS_ROOT}/arouter/locks"
+ RECIPE_DIR="${ROOT_HOME}/.config/goose/recipes"
+-PODS_ROOT=/var/lib/atools/pods
+-RETRIEVER_ROOT=/var/lib/atools/retrievers
++PODS_ROOT="${ATOOLS_PODS_ROOT:-/var/lib/atools/pods}"
++RETRIEVER_ROOT="${ATOOLS_RETRIEVER_ROOT:-/var/lib/atools/retrievers}"
+ LIBEXEC=/usr/local/libexec/atools
+-AUTH_LOG_DIR=/var/log/atools/authoritative
++AUTH_LOG_DIR="${ATOOLS_AUTH_LOG_DIR:-/var/log/atools/authoritative}"
++export PYTHONPATH="/root/atools/src:${PYTHONPATH:-}"
+ MODEL_DEFAULT="${ATOOLS_MODEL:-gemini-3.8-flash}"
+ MAX_INPUT_BYTES="${ATOOLS_MAX_PIPED_BYTES:-32768}"
+ [[ "$MAX_INPUT_BYTES" =~ ^[1-9][0-9]{0,5}$ ]] && (( 10#$MAX_INPUT_BYTES <= 262144 )) || { echo "invalid ATOOLS_MAX_PIPED_BYTES (1..262144)" >&2; exit 65; }
+@@ -151,121 +152,70 @@
+
+ # L1: Pacer remains interactive and does not use the L2 sandbox.
+ if [[ "$IS_SUBWORKER" != true ]]; then
++  if [[ "${ATOOLS_TEST_MODE:-0}" == "1" && -n "${ATOOLS_TEST_GOOSE_BIN:-}" ]]; then
++    [[ -x "$ATOOLS_TEST_GOOSE_BIN" && -O "$ATOOLS_TEST_GOOSE_BIN" ]] || { echo "invalid ATOOLS_TEST_GOOSE_BIN: $ATOOLS_TEST_GOOSE_BIN" >&2; exit 78; }
++    GOOSE_BIN="$ATOOLS_TEST_GOOSE_BIN"
++  fi
++  L1_NAME_FLAGS=()
++  POLLER_PID=""
++  SPAWN_EPOCH="$(date -u +%s)"
++  CUR_CWD="$(pwd -P)"
++  DB_PATH="${GOOSE_SESSIONS_DB:-${ROOT_HOME}/.local/share/goose/sessions/sessions.db}"
+   if [[ -n "$SESSION_LABEL" ]]; then
+-    SESSION_UUID="$(python3 - "$SESSION_LABEL" <<'RESOLVE_UUID' 2>/dev/null || uuidgen
+-import glob, json, os, sys, uuid
+-label = sys.argv[1]
+-for p in glob.glob("/var/log/atools/sessions/*/meta.json"):
+-    try:
+-        d = json.load(open(p, encoding="utf-8"))
+-        if d.get("label") == label or d.get("session") == label:
+-            print(d.get("id") or os.path.basename(os.path.dirname(p)))
+-            raise SystemExit(0)
+
+--- [STEP 3] PER-FILE ATOMIC SIBLING PROMOTION ---
+  [PROMOTED ATOMICALLY] /root/atools/src/sessions/storage.py (mode 0644)
+  [PROMOTED ATOMICALLY] /root/atools/src/router/process.py (mode 0644)
+  [PROMOTED ATOMICALLY] /root/atools/src/sessions/reader.py (mode 0644)
+  [PROMOTED ATOMICALLY] /root/atools/src/sessions/cli.py (mode 0644)
+  [PROMOTED ATOMICALLY] /root/atools/engines/goose.sh (mode 0755)
+
+--- [STEP 4] PERSISTING SHARED ROLLBACK BOUNDARY FOR PART 2 ---
+  [SHARED ROLLBACK HANDOFF READY] /tmp/pacer_rehearsal/latest_part1.env
+
+================================================================================
+PART 1 COMPLETED SUCCESSFULLY — AWAITING PART 2 ACCEPTANCE & GATES
+Completed UTC: 2026-11-10T08:10:51Z
+================================================================================
+▶ 20261109T2148Z_part1_staged_install.sh
+
+--- [STEP A3] EXECUTING PART 2 (/home/syncer/Sync/abash/run/20261109T2155Z_part2_contracts_and_gates.sh) ---
+▶ 20261109T2155Z_part2_contracts_and_gates.sh
+/home/syncer/Sync/abash/run/20261109T2155Z_part2_contracts_and_gates.sh: line 713: syntax error near unexpected token `('
+🚨 [WHOLE-PROCESS ROLLBACK] Part 2 failure detected (rc=2); rolling back Part 2 + Part 1...
+  [REMOVED NEW FILE] /root/atools/test/router/test_canonical_contracts.py
+  [RESTORED & VERIFIED] /root/atools/src/sessions/storage.py
+  [RESTORED & VERIFIED] /root/atools/src/router/process.py
+  [RESTORED & VERIFIED] /root/atools/src/sessions/reader.py
+  [RESTORED & VERIFIED] /root/atools/src/sessions/cli.py
+  [RESTORED & VERIFIED] /root/atools/engines/goose.sh
+✅ [WHOLE-PROCESS ROLLBACK VERIFIED] All Part 1 & Part 2 files match pre-install SHA-256 baseline.
+▶ 20261109T2155Z_part2_contracts_and_gates.sh

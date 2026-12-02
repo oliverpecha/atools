@@ -1,0 +1,143 @@
+suite_id: xc47_nim_toolcall
+title: PS5-3 / XC4-7 Track 2 Multi-Turn Tool-Calling Benchmark (Top 3 NVIDIA NIM Models)
+output_dir: /home/syncer/Sync/bundle-audit/xc47-toolcall/wave2_nim_clean
+work_dir: /tmp/abench-xc47_nim_toolcall
+cooldown_sec: 60
+max_consec_fails: 3
+artifact:
+  path: /home/syncer/Sync/bundle-audit/xc47-toolcall/workspace_template
+  attach_mode: workspace_copy
+system_prompt: ''
+user_prompt: "# PS5-3 -> XC4-7: R12 reconciliation, kill table, bundle, hygiene evidence\
+  \ (self-contained)\nWritten 2026-11-20 by PS5-3 (verifier). You are a fresh goose\
+  \ agent on the VPS, root access, no earlier conversation. Do the work yourself:\
+  \ no sub-agents. Write every script in pieces of at most 120 lines, one tool call\
+  \ per file, run it, move on; never put a whole script in one command; do not print\
+  \ whole files. Say FAILED or NOT RUN plainly. Checkpoint to your progress file with\
+  \ `date -u` stamps after each task.\n\n## Fixed facts\n- Project `actl`, read-only\
+  \ worktree `/tmp/xc47-wt-d3da26c`, branch `wip/ps53-r12-consol` (detached), HEAD\
+  \ `d3da26ce8ed68d8836f4ab8db897777c963b7329` (one test-only commit on reviewed `f4a8fed38bfff1d8c27e0065c9c7a7d486c8052c`;\
+  \ base `10a15494fcc08f0e710f9433ae2568ccc0944659`; `src/` identical to base).\n\
+  - `/root/atools` is the Owner checkout with unrelated uncommitted work: never touch\
+  \ it. No push, no commit, no change to `src/`, to committed tests, or to the worktree\
+  \ files (mutants only in scratch copies under /tmp, removed in `finally`).\n- Disk\
+  \ gate: `df -i /` must stay under 70 percent. Check `df -i /` before, between shards\
+  \ and after; stop and report if it passes 70 percent. Do not delete anything that\
+  \ already exists in /tmp; remove only what you created.\n- Final result: R12 closes\
+  \ at 154 kills + 61 waivers + 4 bugs = 219 R12 sites.\n- **Isolated Benchmark Workspace\
+  \ (DO NOT WRITE TO LIVE `/home/syncer/Sync/ps5-3/r12/handoff_package/` OR `/home/syncer/Sync/20261120T0100Z_R12_bundle.txt`):**\n\
+  \  - Package dir: `{{WORKSPACE}}/handoff_package/` (`XC4-1_R12_REVIEWER_WAIVER_PACKAGE.md`,\
+  \ `R12_FINAL_DELIVERY.md`, `R12_OPEN_ITEMS.md`, `XC4-1_KILL_DISPOSITION_TABLE.md`,\
+  \ `XC4-1_R12_BUG_SUSPECT_REPORT.md`, `SOURCE_WINDOWS.md`, `waiver_probes/`).\n \
+  \ - Backup dir for edited files: `{{WORKSPACE}}/bak_final2/`\n  - Output bundle\
+  \ path: `{{WORKSPACE}}/20261120T0100Z_R12_bundle.txt`\n  - Progress file: `{{WORKSPACE}}/XC4-7_PROGRESS.md`\n\
+  \nDocumentation work only: you run no mutants and no census (do not touch `/home/syncer/Sync/ps5-3/r12/census_d3da26c/`).\n\
+  \n## Tasks, in this order\nA. Reconciliation table `R12_RECONCILIATION.md` in `{{WORKSPACE}}/handoff_package/`.\
+  \ PS5-2 needs one table: starting survivors, kills, waivers, bugs, anything dropped\
+  \ or merged. Inputs: R10 census survivors `/home/syncer/Sync/ps5-2/t1night/census_all_survivors.tsv`\
+  \ (418 distinct survivors; 401 needed a decision and 17 sat on already accepted\
+  \ lines), R11 result files `/home/syncer/Sync/ps5-3/r11/r1*_result.txt` (R11: 236\
+  \ rows = 182 KILL + 49 WAIVE + 5 BUG), the R12 result files (find `r2*_result.txt`\
+  \ under `/home/syncer/Sync/ps5-3/r12/`; R12: 219 rows), the kill table, the waiver\
+  \ package rows (61 sites after the final round), the bug register (6 deduplicated\
+  \ bugs). Join every survivor by (file, line, old, new, occurrence or site_index)\
+  \ to its FINAL disposition: KILL-R11, KILL-R12, WAIVE (R11 or R12), BUG, ACCEPTED-EARLIER,\
+  \ or UNMATCHED. Print: counts per disposition summing to the start; every site present\
+  \ in both R11 and R12 (merged); every site in the R11/R12 results but not in the\
+  \ survivor file (extra) and vice versa (dropped). Do not force the numbers: if they\
+  \ do not reconcile, show the exact residual rows.\nB. Kill table. `{{WORKSPACE}}/handoff_package/XC4-1_KILL_DISPOSITION_TABLE.md`\
+  \ has 335 rows (182 R11 + 153 R12) and lacks the new kill for `verify.py:229` (`or`\
+  \ -> `and`, site_index 40, agent r2j, test file `test/actl/test_s0_gap9_verify_r2j_seed20261102.py`,\
+  \ 4 tests: `test_validate_o2_cmd_non_shlex_whitespace_kills_or_to_and[...]` x3 and\
+  \ `test_run_o2_non_shlex_whitespace_cmd_kills_or_to_and`; SHA-256 of the committed\
+  \ file from `git show HEAD:<path> | sha256sum`). Add the row in the exact format\
+  \ of the others, then make the totals 336 (182 + 154) in the table title and in\
+  \ every document in `{{WORKSPACE}}/handoff_package/` that quotes them (package header,\
+  \ delivery, open items, completion note). Back up each edited file to `{{WORKSPACE}}/bak_final2/`\
+  \ (not in the package dir). Also resolve the 334 versus 335 mismatch in the old\
+  \ final check (\"20 of 334 distinct kill sites\"): state which rows are duplicates.\n\
+  C. Hygiene evidence `{{WORKSPACE}}/handoff_package/R12_HYGIENE_EVIDENCE.md`: (1)\
+  \ lint: the project lint used for `verify_431/05_lint_check.log` is in `/home/syncer/Sync/ps5-3/r12/verify_w2/run_verify_r12.py`;\
+  \ run its lint part on all 11 r2 gap9 files in `/tmp/xc47-wt-d3da26c` including\
+  \ `r2j` and paste the result (earlier log lists 10 files, 0 failures); (2) with\
+  \ `PYTHONPATH` unset (`env -u PYTHONPATH`, repo root `/tmp/xc47-wt-d3da26c`, `--basetemp`\
+  \ in your scratch): `python3 -m pytest -q -p no:cacheprovider test/actl/test_s0_gap*.py`\
+  \ in default and reversed file order: PS5-3 saw `1008 passed` in both; (3) test\
+  \ counts, already measured: 323 gap9 tests in 25 files; R12 files 134 tests (r2a\
+  \ 30, r2b 14, r2c 18, r2d 15, r2e 22, r2f 25, r2g 4, r2i 2, r2j 4), R11 files 189;\
+  \ recheck with `--collect-only -q`; (4) the exit_code assignment listing of `verify_impl`\
+  \ (lines 690-1018): `exit_code` is assigned only None (854, halt branch), 1 (879,\
+  \ 891, 904, 915, 922) and 0 (887); step exit codes (3, 124) only appear in `!= 0`\
+  \ comparisons at 858, 872, 885; (5) `git diff --stat 10a1549 HEAD -- src` empty,\
+  \ `git status` clean, not pushed (`git branch -r --contains HEAD` empty).\nD. Bundle:\
+  \ regenerate the reviewer bundle as `{{WORKSPACE}}/20261120T0100Z_R12_bundle.txt`.\
+  \ The previous `20261119T2127Z_R12_bundle.txt` (in `/home/syncer/Sync/ps5-3/r12/old_bundles/`)\
+  \ shows the old HEAD and row 1 as a waiver: mimic its order and separators. Content:\
+  \ header with HEAD `d3da26c`, delivery, open items, package with Addendum A, `SOURCE_WINDOWS.md`,\
+  \ `R12_EXTRA_EVIDENCE_verify_838_897_*.txt`, bug register, kill table (336), reconciliation,\
+  \ hygiene evidence, `R12_FINDINGS_FOR_PS5-1.md` (only if it exists in package dir;\
+  \ do not fabricate), `waiver_probes/SUMMARY.txt`. No secrets files (`config/secrets.toml`\
+  \ content must not appear). Report the size; if over 1.5 MB, leave out the probe\
+  \ logs and say so.\nE. Final check by script: the bundle contains `d3da26c`; contains\
+  \ no standalone `f4a8fed` as HEAD claim (only \"reviewed commit\"); row 1 appears\
+  \ only as KILL; totals 336/61/4/219 appear and no stale `335`, `153 verified`, `62\
+  \ verified`, `63 waiver` strings remain outside quoted history. Print the greps.\n\
+  \n## Do not\nNo changes to `src/`, committed tests, the worktree or `/root/atools`;\
+  \ no commit. Do not edit probe logs. Do not write outside `{{WORKSPACE}}` or `/tmp`.\
+  \ Do not claim anything you did not verify.\n\n## Final line\nOne line: `DOCS DONE\
+  \ | reconciliation residual N rows | kill table 336 | lint 0 failures on 11 files\
+  \ | suite default/reversed passed | bundle path size | stale strings 0`. If anything\
+  \ failed, begin with `DOCS FAILED` and the reason.\n"
+validators:
+  min_bytes: 200
+  forbid_auto_compact: false
+  forbid_tool_abort: false
+  require_any_patterns:
+  - DOCS DONE
+  - DOCS FAILED
+runs:
+- slug: KimiK31Pro
+  adapter: arouter_goose
+  model: nvidia:moonshotai/kimi-k3.1-pro
+  out_filename: xc47_KimiK31Pro.md
+  mode: agentic-workspace
+  thinking_note: NIM default reasoning via arouter goose L1 headless (isolated workspace,
+    d3da26c)
+  timeout_sec: 7200
+  params:
+    max_turns: 0
+    max_tokens: 65536
+    hide_paths:
+    - /home/syncer/Sync/bundle-audit
+    - /home/syncer/Sync/ps5-3/r12/bak_final3
+    - /home/syncer/Sync/20261120T0100Z_R12_bundle.txt
+    - /tmp/abench-xc47_nim_toolcall/runs/GLM53Flash
+    - /tmp/abench-xc47_nim_toolcall/runs/MiniMaxM31Flash
+- slug: MiniMaxM31Flash
+  adapter: arouter_goose
+  model: nvidia:minimaxai/minimax-m3.1-flash
+  out_filename: xc47_MiniMaxM31Flash.md
+  mode: agentic-workspace
+  thinking_note: NIM default reasoning via arouter goose L1 headless (isolated workspace,
+    d3da26c)
+  timeout_sec: 7200
+  params:
+    max_turns: 0
+    max_tokens: 65536
+    hide_paths:
+    - /home/syncer/Sync/bundle-audit
+    - /home/syncer/Sync/ps5-3/r12/bak_final3
+    - /home/syncer/Sync/20261120T0100Z_R12_bundle.txt
+    - /tmp/abench-xc47_nim_toolcall/runs/GLM53Flash
+    - /tmp/abench-xc47_nim_toolcall/runs/KimiK31Pro
+- slug: GLM53Flash
+  adapter: arouter_goose
+  model: nvidia:z-ai/glm-5.3-flash
+  out_filename: xc47_GLM53Flash.md
+  mode: agentic-workspace
+  thinking_note: NIM default reasoning via arouter goose L1 headless (isolated workspace,
+    d3da26c)
+  timeout_sec: 14400
+  params:
+    max_turns: 0
+    max_tokens: 65536

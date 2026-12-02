@@ -1,0 +1,120 @@
+"""Regression tests for GPT audit Blockers 3, 4, 5 and global registry locking."""
+
+from __future__ import annotations
+
+from fleet.transports.telegram import ephemeral, topic_store, topics
+
+
+def test_clear_general_topic_preserves_records_on_partial_delete(tmp_path):
+    meta_fn = lambda: tmp_path
+    topic_store.save_topic_message_records(
+        "arouter-fleet",
+        [{"id": 10, "thread": 0}, {"id": 11, "thread": 0}],
+        meta_dir_fn=meta_fn,
+    )
+    eph_rows = [{"id": 10, "delete_at": 1.0}]
+
+    def fake_delete(ids, cfg=None):
+        return 1  # partial failure: only 1 of 2 deleted
+
+    deleted = topic_store.clear_forum_topic_messages(
+        "arouter-fleet",
+        cfg={},
+        meta_dir_fn=meta_fn,
+        cfg_loader=lambda: {},
+        dedicated_topic_id_fn=lambda _s: None,
+        delete_messages_fn=fake_delete,
+        load_ephemeral_fn=lambda: list(eph_rows),
+        save_ephemeral_fn=lambda rows: eph_rows.__setitem__(slice(None), rows),
+    )
+    assert deleted == 1
+    rem = topic_store.load_topic_message_records("arouter-fleet", meta_dir_fn=meta_fn)
+    assert [r["id"] for r in rem] == [10, 11]
+    assert [r["id"] for r in eph_rows] == [10]
+
+
+def test_finalize_ephemeral_keeps_failed_and_exception_entries(tmp_path):
+    meta_fn = lambda: tmp_path
+    ephemeral.save_ephemeral_messages(
+        [
+            {"id": 101, "delete_at": 10.0, "kind": "panel"},
+            {"id": 102, "delete_at": 10.0, "kind": "panel"},
+            {"id": 103, "delete_at": 10.0, "kind": "react", "emoji": "⚡"},
+        ],
+        meta_dir_fn=meta_fn,
+    )
+
+    def fake_delete(mid):
+        if mid == 101:
+            return False
+        return True
+
+    def fake_react(mid, emoji="⚡"):
+        raise RuntimeError("transient telegram error")
+
+    gone = ephemeral.finalize_ephemeral_messages(
+        now=20.0,
+        meta_dir_fn=meta_fn,
+        react_fn=fake_react,
+        delete_fn=fake_delete,
+    )
+    assert gone == [102]
+    remaining = ephemeral.load_ephemeral_messages(meta_dir_fn=meta_fn)
+    assert [r["id"] for r in remaining] == [101, 103]
+
+
+def test_delete_forum_topic_preserves_state_on_transient_error(tmp_path):
+    tpath = tmp_path / "demo.tg_topic"
+    tpath.write_text("555\n", encoding="utf-8")
+    upserts = []
+
+    def failing_post(*_a, **_kw):
+        raise RuntimeError("502 Bad Gateway")
+
+    ok = topics.delete_forum_topic(
+        "demo",
+        cfg={"telegram": {"bot_token": "T", "chat_id": "-1001"}},
+        dedicated_topic_id_fn=lambda _s: 555,
+        get_record_fn=lambda _s: {"thread_id": 555, "state": "working"},
+        load_unclosed_fn=lambda **_kw: {},
+        cfg_loader=lambda: {},
+        creds_fn=lambda _c: ("T", "-1001"),
+        post_fn=failing_post,
+        append_ledger_fn=lambda *_a, **_kw: None,
+        aliases_for_thread_fn=lambda _tid: ["demo"],
+        topic_path_fn=lambda _s: tpath,
+        upsert_record_fn=lambda *a, **kw: upserts.append((a, kw)) or {},
+    )
+    assert ok is False
+    assert tpath.is_file()
+    assert upserts == []
+
+
+def test_bulk_purge_preserves_state_on_transient_error(tmp_path):
+    from fleet.transports.telegram import topic_ledger
+
+    tpath = tmp_path / "sess-z.tg_topic"
+    tpath.write_text("777\n", encoding="utf-8")
+    upserts = []
+
+    def failing_post(*_a, **_kw):
+        raise RuntimeError("503 Service Unavailable")
+
+    deleted = topic_ledger.delete_all_forum_topics(
+        pace_seconds=0.0,
+        cfg={"telegram": {"bot_token": "T", "chat_id": "-1001"}},
+        cfg_loader=lambda: {},
+        creds_fn=lambda _c: ("T", "-1001"),
+        load_registry_fn=lambda: {"topics": {"sess-z": {"thread_id": 777, "state": "working"}}},
+        meta_dir_fn=lambda: tmp_path,
+        load_unclosed_fn=lambda **_kw: {},
+        post_fn=failing_post,
+        append_ledger_fn=lambda *_a, **_kw: None,
+        aliases_for_thread_fn=lambda _tid: ["sess-z"],
+        topic_path_fn=lambda _s: tpath,
+        upsert_record_fn=lambda *a, **kw: upserts.append((a, kw)) or {},
+        sleep_fn=lambda _s: None,
+    )
+    assert deleted == []
+    assert tpath.is_file()
+    assert upserts == []

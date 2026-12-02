@@ -1,0 +1,34 @@
+================================================================================
+CANONICAL SESSION STORAGE: ACCEPTANCE, PILOT & FINAL EVIDENCE BUNDLE
+Host:             MochiClaw
+Started UTC:      2026-11-09T23:30:15Z
+Report File:      /home/syncer/Sync/20261109T2345Z_consolidated_acceptance_and_pilot_20261109T233015Z_537222.txt
+Rehearsal Root:   /tmp/pacer_rehearsal/pilot_20261109T233015Z_537222
+================================================================================
+
+--- [STAGE 0] VERIFYING / RE-RUNNING PART 1 CLEAN ---
+  [PART 1 ACTIVE] _SESSION_CANONICAL_MAP confirmed in /root/atools/src/router/process.py
+  [SHARED STATE LOADED] Rehearsal root: /tmp/pacer_rehearsal/install_20261109T224811Z_305917
+
+--- [STAGE 1] RUNNING PART 2 CONTRACT SUITE & HARNESS ---
+============================= test session starts ==============================
+platform linux -- Python 3.12.3, pytest-7.4.4, pluggy-1.4.0 -- /usr/bin/python3
+cachedir: .pytest_cache
+rootdir: /root
+plugins: anyio-4.15.1
+collecting ... collected 0 items / 1 error
+
+==================================== ERRORS ====================================
+______________ ERROR collecting atools/test/router/test_resume.py ______________
+ImportError while importing test module '/root/atools/test/router/test_resume.py'.
+Hint: make sure your test modules/packages have valid Python names.
+Traceback:
+/usr/lib/python3.12/importlib/__init__.py:90: in import_module
+    return _bootstrap._gcd_import(name[level:], package, level)
+atools/test/router/test_resume.py:4: in <module>
+    from core.duration import parse_duration
+E   ModuleNotFoundError: No module named 'core'
+=========================== short test summary info ============================
+ERROR atools/test/router/test_resume.py
+!!!!!!!!!!!!!!!!!!!! Interrupted: 1 error during collection !!!!!!!!!!!!!!!!!!!!
+=============================== 1 error in 0.06s ===============================

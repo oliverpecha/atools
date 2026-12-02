@@ -12,17 +12,19 @@ This document specifies the internal architecture, filesystem layout, and mainte
 | Component | Path | Description |
 |---|---|---|
 | Canonical Binary | `/usr/local/bin/abash` -> `atools/bin/abash` | Primary CLI and background daemon entrypoint |
-| Core Implementation | `atools/src/bash/abash.sh` | Execution lock, FIFO logger, process-tree control, queue & history logic |
+| Core Implementation | `atools/src/bash/abash.sh` | Execution lock, FIFO logger, detached tmux runner, process-tree control, queue & history logic |
 | Sync Ingestion | `/home/syncer/Sync` | Ingestion directory (`gemini-code-*.sh` and `[0-9]*T*Z_*.sh`) |
 | Executed Archive | `/home/syncer/Sync/abash/run/` | Archive of executed scripts (collision-safe naming `<stem>.<id>.sh` on duplicate arrival) |
 | Flushed Archive | `/home/syncer/Sync/abash/flushed/` | Archive of scripts bypassed via `abash flush` |
+| Script Output Reports | `/home/syncer/Sync/abash/output/` | User-facing report files; entries older than 30m are auto-archived to `output/archived/` |
 | Base Data Dir | `/var/log/abash/` (root) or `~/.abash/` | Runtime storage and logs directory |
-| Execution Index | `/var/log/abash/history.log` | Tab-delimited record: `ID \t RUN_TS \t STATUS \t ARCHIVED_FILENAME` |
-| Output Logs | `/var/log/abash/outputs/<id>.log` | Combined stdout + stderr per execution (7-character run ID) |
-| Execution Lock | `/var/log/abash/exec.lock` | `flock(1)` mutex serializing daemon, manual `run`/`replay`, and `retry` executions |
-| Live Stream | `/var/log/abash/live.stream` | Real-time log consumed by `abash live` |
-| Active Job Info | `/var/log/abash/active.job` | Descriptor of currently executing script |
-| Active Job PID | `/var/log/abash/active.pid` | Process ID of running child script |
+| Execution Index | `/var/log/abash/history.log` | Tab-delimited record: `ID \t RUN_TS \t STATUS \t ARCHIVED_FILENAME` (`OK`, `FAIL`, `DETACHED`) |
+| Output Logs | `/var/log/abash/outputs/<id>.log` | Combined stdout + stderr per execution (7-character run ID, both FG and detached) |
+| Detached State | `/var/log/abash/detached/` | Metadata (`<id>.meta`), runner wrapper, and exit marker (`<id>.done`) for `# abash: detach` jobs |
+| Execution Lock | `/var/log/abash/exec.lock` | `flock(1)` mutex serializing foreground executions (released immediately on `# abash: detach`) |
+| Live Stream | `/var/log/abash/live.stream` | Real-time log buffer consumed by `abash live` |
+| Active Job Info | `/var/log/abash/active.job` | Descriptor of currently executing foreground script |
+| Active Job PID | `/var/log/abash/active.pid` | Process ID of running foreground child script |
 | Hold Registry | `/var/log/abash/hold.list` | List of pending scripts held across daemon start/restart |
 | State File | `/var/log/abash/state` | Current engine state: `LIVE` or `STOPPED` |
 | Worker PID | `/var/log/abash/daemon.pid` | Process ID of background watcher |
@@ -32,9 +34,17 @@ This document specifies the internal architecture, filesystem layout, and mainte
 ## 2. Command Semantics & Active Execution Behavior
 
 - **Run ID Derivation:** Each execution generates a 7-character lowercase hex identifier from `sha1sum("<filename>-<epoch_ns>")`. It is a unique per-run execution tracking identifier, **not** a content hash.
-- **Read-Only Purity:** `abash status`, `log`/`logs`, `std`, `<id>`, `cat`, `guide`, `readme`, and `--help` never create directories or mutate runtime state files.
-- **Lifecycle Controls on Active Executions:**
-  - `abash stop`: Sets engine state to `STOPPED` and terminates the background polling worker (`daemon.pid`). If a child script is currently executing, `stop` does **not** kill the active child script; use `abash kill` to abort an in-flight script.
-  - `abash kill`: Recursively terminates the active child script (`active.pid`) and all of its descendant processes (`SIGTERM` followed by `SIGKILL`), closes the execution FIFO so `tee` exits cleanly without orphan processes, and records `[FAIL]` in `history.log`.
-  - `abash restart`: Terminates the background polling worker and starts a fresh worker while preserving `hold.list` (`KEEP_HOLD`). It does not re-hold newly arrived scripts or kill an in-flight job.
-  - `abash retry [id]`: Re-executes the archived script from `run/` under the shared `exec.lock`. If another script is currently executing, `retry` refuses to run concurrently (exit code `75`).
+- **Detached Directive (`# abash: detach [id=<label>]`):** Scripts declaring `# abash: detach` in their first 5 lines launch in a detached `tmux` session on socket `abash` (`tmux -L abash`), log directly to `outputs/<id>.log`, release `exec.lock` immediately, and update `history.log` from `DETACHED` to `OK`/`FAIL` on exit.
+- **180s Foreground Guard:** Foreground scripts exceeding 180s emit a `[WARN]` notice to `live.stream` and `outputs/<id>.log`.
+- **Read-Only Purity:** `abash status` (non-TTY), `log`/`logs`, `std`, `<id>`, `cat`, `guide`, `readme`, and `--help` never create directories or mutate runtime state files.
+- **Interactive Status Explorer (`abash status`):** On a TTY, uses an `asessions`-style Python `termios`/`select` loop (CSI + SS3 arrows, 1s refresh) showing **Running** (hidden when idle; includes last 10 lines of live output), **Pending**, and **Recent (Last 10)** with desired filename resolution (`▶ <name>.sh`) and `└─ src:` traceability under the highlighted row with 1-second live refresh and `asessions`-style keyboard actions (`↑`/`↓` navigation, `Enter`/`a` attach/stream from line 1, `o` full log, `r` run/retry, `k` kill, `q` quit).
+- **Lifecycle Controls:**
+  - `abash stop`: Sets engine state to `STOPPED` and terminates the background polling worker (`daemon.pid`). Active foreground or detached jobs continue running.
+  - `abash kill [id]`: Terminates a specific detached `tmux` job `<id>`, or (with no ID) terminates the active foreground script (`active.pid`) and its descendant tree (or the sole active detached job).
+  - `abash live [id]`: Streams a running job's output log from line 1 (`tail -n +1 -f`) so early output is always visible, or dumps the current `live.stream` buffer and tails live.
+  - `abash restart`: Terminates the background polling worker and starts a fresh worker while preserving `hold.list` (`KEEP_HOLD`).
+  - `abash retry [id]`: Re-executes the archived script from `run/` under the shared `exec.lock`.
+
+- **Provider Emoji Registry:** `/root/atools/config/abash_providers.conf` maps `# abash: provider=<name>` (first 5 lines) or `gemini-code*` to a status/log emoji column.
+- **Output Exit Suffixing:** `.txt` reports created in `/home/syncer/Sync/abash/output/` are automatically renamed to `*_OK.txt` or `*_FAIL.txt` on exit.
+- **External Tmux Discovery:** `ABASH_EXTRA_TMUX_SOCKETS` (default `ps52` on live host) surfaces external tmux sessions in `[● RUNNING]` with read-only log tailing via `/proc/<pid>/fd/1`.

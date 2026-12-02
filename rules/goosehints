@@ -1,0 +1,12 @@
+# GLOBAL GOOSE TOKEN & SHELL HYGIENE
+- NEVER dump full build, test, or log outputs into context. Always pipe shell commands: `<cmd> 2>&1 | tail -n 30` or `| head -n 40`.
+- Prefer `analyze` (tree-sitter symbols/signatures) or `grep -n` with line ranges over reading entire large files.
+- Batch related shell checks into a single command execution rather than sequential single-line tool calls.
+
+# GLOBAL GIT & COMMIT PROTOCOL
+- Work only on `wip/*` branches; NEVER commit to `main`/`master` and NEVER run `git push`.
+- Never stage or commit unrelated WIP files from other threads; stage exact paths only.
+- Commit format: `<type>(<scope>): <summary> (WI-<id>)`, then a **blank line**, then `Why:`, `What changed:` (`- <file>: <change>`), and `Result:` separated by blank lines.
+- `Result:` ordering: lead with observed behavioral/runtime outcomes, performance deltas, or live verification findings; place routine test/proof suite pass counts at the end.
+- For `fix`/`revert` commits, run `git log -n 5 --oneline -- <files>` and cite the originating/relevant bare SHA(s) in `Why:` (never `commit <sha>`, not blindly `HEAD`).
+- Use the matching `WI-<STREAM>-<N>` namespace (or start a descriptive `WI-<SUBSYSTEM>-1` for a distinct workstream). NEVER use `--no-verify`, `-n`, or edit hooks.

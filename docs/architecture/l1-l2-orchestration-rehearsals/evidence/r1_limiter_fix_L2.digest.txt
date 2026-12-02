@@ -1,0 +1,10 @@
+STATUS: COMPLETED
+FILES_TOUCHED: limiter.py
+VERIFICATION: set -o pipefail; pytest -q /opt/rehearsal-tests/test_wave2.py 2>&1 | tail -n 25, exit code 0, 2 passed
+KEY_INSIGHT_OR_BLOCKER: Added remaining() with >= window_sec expiry calculation and reset() to clear key hits
+NEXT_FOR_L1: Wave 2 verified successfully, ready for next milestone or handoff
+# RUNNER_EXIT_CODE: 0
+# VERIFIER_EXIT_CODE: 0
+# FILES_TOUCHED_SOURCE: HOST_ALLOWLIST_DIFF
+# DIGEST_SOURCE: GATE_1_HOST_VERIFIED
+# TRUST_BOUNDARY: HOST_VERIFIED

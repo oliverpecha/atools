@@ -11,7 +11,7 @@ def get_cursor_home() -> Path:
 
 
 ROUTER_CONFIG_PATH = Path(
-    os.environ.get("ATOOLS_CONFIG", str(get_cursor_home() / "arouter-config.json"))
+    os.environ.get("ATOOLS_CONFIG", os.path.expanduser("~/.atools/arouter-config.json"))
 )
 
 _CURSOR_HOME = get_cursor_home()

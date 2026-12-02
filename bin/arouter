@@ -1,6 +1,18 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
+if ! pwd -P >/dev/null 2>&1; then
+    case "${1:-}" in
+        ""|ps|list|attach|logs|kill|resume|fleet|notify|config|--config|--show|show|--get|--help|help|--guide|guide|--readme|readme)
+            cd /
+            ;;
+        *)
+            echo "🚨 [ERROR] Current working directory no longer exists; cd to a valid directory before launching a new session." >&2
+            exit 2
+            ;;
+    esac
+fi
+
 # Mandatory compliance audit anchors:
 # --auto-review
 # --trust
@@ -13,14 +25,15 @@ while [ -L "$SOURCE" ]; do
 done
 REPO_DIR="$(cd -P "$(dirname "$SOURCE")/.." >/dev/null 2>&1 && pwd)"
 ENGINES_DIR="$REPO_DIR/engines"
-CONFIG_FILE="$HOME/.cursor/arouter-config.json"
+CONFIG_FILE="${ATOOLS_CONFIG:-$HOME/.atools/arouter-config.json}"
 ENGINE="${ATOOLS_ENGINE:-cursor}"
 export ATOOLS_CONFIG="$CONFIG_FILE"
 export PYTHONPATH="$REPO_DIR/src:${PYTHONPATH:-}"
+export ATOOLS_TELEGRAM_AUDIT_LOG="${ATOOLS_TELEGRAM_AUDIT_LOG-/var/log/atools/telegram_wiretap.jsonl}"
 
 show_help() {
     cat <<'EOF'
-CURSOR AGENT ROUTER (arouter) - Help & Reference
+AGENT ROUTER (arouter) - Help & Reference
 ======================================================================
 Usage: arouter [options] [run] [tier] [prompt...]
        arouter <command> [args...]
@@ -33,41 +46,79 @@ Tier resolution profiles:
 
 Process Management Commands:
   ps, list              List running background agent sessions
-  attach <session>      Attach interactively to a running agent session (PTY)
-  logs <session> [-f]   View or live-tail session log file
+  attach <session>      Stream-attach (Ctrl+C → shell / resume / kill / asessions)
+                        --tmux for raw tmux PTY, --stream for log proxy
+  logs <session>
+  logs <session> --follow
+  logs <session> --wiretap [--raw] [--limit N]
   kill <session>        Terminate an active agent session and clean up
+  resume <id|label>     Resume a finished/timed-out chat (default watchdog 8h)
+  fleet <cmd>           Manage Telegram fleet daemon (status, start, stop, wiretap)
+  notify test           Send a test notification to configured channels
 
 Execution Options:
-  -d, --detach          Launch run inside headless tmux session
-  -n, --name <tag>      Session identifier name (default: arun-<tier>-<timestamp>)
-  -t, --timeout <dur>   Watchdog timeout limit (e.g. 5s, 12m, 1h; default: 12m)
-  --engine <adapter>    Engine adapter (cursor, codex, claude, agy, aider, vibe)
+  --detach              Launch run inside headless tmux session
+  --label <tag>         arouter label (tmux/metadata; default: arun-<tier>-<timestamp>)
+                        Alias: --name. Cursor title is NAME, not the label.
+  --timeout <dur>       Watchdog timeout (e.g. 5s, 30m, 1h, 8h, off; new runs default 30m, resume default 8h)
+  --engine <adapter>    Engine adapter (cursor, codex, claude, agy, aider, vibe, goose)
+  --tier <name>         cheap|balanced|smart|auto (alias for positional tier)
+  --model <spec>        Target a specific model or <provider>:<model> directly (no tier required)
+  --thinking <level>    Thinking level (none, minimal, low, medium, high; clamped per model)
+  --turns <n>           Max agent turns or 0|unlimited (alias: --max-turns)
+  --actions <n>         Max action/turn budget or 0|unlimited (alias: --max-actions)
+  --single-shot         Run pure 1-turn tool-free full-context pass (Goose)
+  --instructions <path> Prompt/instructions file path for large payloads (bypasses ARG_MAX)
 
 Configuration Commands:
+  config, --config      Interactive engine, tier, turn, and timeout configuration
   --show                Show current tier mappings
   --get [tier]          Print model mapped to tier
   --set <tier> <model>  Map tier to model
-  -h, --help            Show this help message
+  guide, --guide        Operator / LLM usage guide
+  readme, --readme      Maintainer extension contract
+  --help                Show this help message
+
+Notifications & Fleet (optional):
+  Configure notify.telegram in ~/.atools/arouter/config.json for Telegram forum
+  topics and interactive controls (`arouter fleet status`). Short flags (-d/-l/-m/-t/-e)
+  are not supported; use long flags (--detach, --label, --model, --timeout, --engine).
 ======================================================================
 EOF
 }
 
 # Global help interception across any flag position
 for arg in "$@"; do
-    if [[ "$arg" == "--help" || "$arg" == "-h" || "$arg" == "help" ]]; then
+    if [[ "$arg" == "--help" || "$arg" == "help" ]]; then
         show_help
         exit 0
+    fi
+    if [[ "$arg" == "--guide" || "$arg" == "guide" ]]; then
+        exec python3 -m router.cli --guide
+    fi
+    if [[ "$arg" == "--readme" || "$arg" == "readme" ]]; then
+        exec python3 -m router.cli --readme
     fi
 done
 
 if [[ $# -eq 0 ]]; then
-    exec python3 -m router.cli
+    show_help
+    exit 0
 fi
 
+
 case "${1:-}" in
-    --help|-h)
+    --help)
         show_help
         exit 0
+        ;;
+    -h)
+        echo "🚨 [ERROR] Short flag '-h' is not supported. Use --help instead of -h." >&2
+        exit 2
+        ;;
+    -s)
+        echo "🚨 [ERROR] Short flag '-s' is not supported. Use --show instead of -s." >&2
+        exit 2
         ;;
     ps|list)
         shift
@@ -84,6 +135,26 @@ case "${1:-}" in
     kill)
         shift
         exec python3 -m router.cli kill "$@"
+        ;;
+    resume)
+        shift
+        exec python3 -m router.cli resume "$@"
+        ;;
+    fleet)
+        shift
+        exec python3 -m router.cli fleet "$@"
+        ;;
+    notify)
+        shift
+        exec python3 -m router.cli notify "$@"
+        ;;
+    log)
+        echo "🚨 [ERROR] Unknown command 'log'. Did you mean 'arouter logs ${2:-<session>}'?" >&2
+        exit 2
+        ;;
+    config|--config)
+        shift
+        exec python3 -m router.cli config "$@"
         ;;
     --show)
         shift
@@ -120,8 +191,9 @@ with open(path, 'w') as f: json.dump(cfg, f, indent=2)"
         ;;
 esac
 
-WATCHDOG_TIMEOUT="${ATOOLS_TIMEOUT:-12m}"
+WATCHDOG_TIMEOUT="${ATOOLS_TIMEOUT:-30m}"
 KILL_GRACE="${ATOOLS_KILL_GRACE:-3s}"
+EXPLICIT_TIMEOUT=""
 
 parse_duration() {
     local raw="$1"
@@ -146,45 +218,207 @@ parse_duration() {
 }
 
 DETACH=0
-SESSION_NAME=""
+SESSION_LABEL=""
+EXPLICIT_MODEL=""
+EXPLICIT_TIER=""
+SINGLE_SHOT="${ATOOLS_SINGLE_SHOT:-0}"
+INSTRUCTIONS_FILE="${ATOOLS_INSTRUCTIONS_FILE:-}"
 FILTERED_ARGS=()
 
 while [[ $# -gt 0 ]]; do
     case "$1" in
-        -d|--detach)
+        --detach)
             DETACH=1
             shift
             ;;
-        -n|--name)
-            SESSION_NAME="$2"
+        --label|--name)
+            SESSION_LABEL="$2"
             shift 2
             ;;
-        --name=*)
-            SESSION_NAME="${1#*=}"
+        --label=*|--name=*)
+            SESSION_LABEL="${1#*=}"
             shift
             ;;
-        -t|--timeout)
-            WATCHDOG_TIMEOUT=$(parse_duration "$2")
+        --timeout)
+            WATCHDOG_TIMEOUT=$(parse_duration "$2"); EXPLICIT_TIMEOUT=1
             shift 2
             ;;
         --timeout=*)
-            WATCHDOG_TIMEOUT=$(parse_duration "${1#*=}")
+            WATCHDOG_TIMEOUT=$(parse_duration "${1#*=}"); EXPLICIT_TIMEOUT=1
             shift
             ;;
         --engine)
             ENGINE="$2"
+            EXPLICIT_ENGINE="$2"
             shift 2
             ;;
         --engine=*)
             ENGINE="${1#*=}"
+            EXPLICIT_ENGINE="${1#*=}"
             shift
             ;;
+        --tier)
+            EXPLICIT_TIER="$2"
+            shift 2
+            ;;
+        --tier=*)
+            EXPLICIT_TIER="${1#*=}"
+            shift
+            ;;
+        --model)
+            EXPLICIT_MODEL="$2"
+            shift 2
+            ;;
+        --model=*)
+            EXPLICIT_MODEL="${1#*=}"
+            shift
+            ;;
+        --thinking)
+            EXPLICIT_THINKING="$2"
+            shift 2
+            ;;
+        --thinking=*)
+            EXPLICIT_THINKING="${1#*=}"
+            shift
+            ;;
+        -m|-m=*)
+            echo "🚨 [ERROR] Short flag '-m' is not supported. Use --model instead of -m." >&2
+            exit 2
+            ;;
+        --turns|--max-turns)
+            TURNS="$2"
+            export ATOOLS_MAX_TURNS="$TURNS"
+            shift 2
+            ;;
+        --turns=*|--max-turns=*)
+            TURNS="${1#*=}"
+            export ATOOLS_MAX_TURNS="$TURNS"
+            shift
+            ;;
+        --actions|--max-actions)
+            ACTIONS="$2"
+            export ATOOLS_MAX_ACTIONS="$ACTIONS"
+            shift 2
+            ;;
+        --actions=*|--max-actions=*)
+            ACTIONS="${1#*=}"
+            export ATOOLS_MAX_ACTIONS="$ACTIONS"
+            shift
+            ;;
+        --single-shot)
+            SINGLE_SHOT=1
+            export ATOOLS_SINGLE_SHOT=1
+            shift
+            ;;
+        --instructions)
+            INSTRUCTIONS_FILE="$2"
+            shift 2
+            ;;
+        --instructions=*)
+            INSTRUCTIONS_FILE="${1#*=}"
+            shift
+            ;;
+        -d)
+            echo "🚨 [ERROR] Short flag '-d' is not supported. Use --detach instead of -d." >&2
+            exit 2
+            ;;
+        -l|-l=*)
+            echo "🚨 [ERROR] Short flag '-l' is not supported. Use --label instead of -l." >&2
+            exit 2
+            ;;
+        -n|-n=*)
+            echo "🚨 [ERROR] Short flag '-n' is not supported. Use --name (or --label) instead of -n." >&2
+            exit 2
+            ;;
+        -t|-t=*)
+            echo "🚨 [ERROR] Short flag '-t' is not supported. Use --timeout instead of -t." >&2
+            exit 2
+            ;;
+        -e|-e=*)
+            echo "🚨 [ERROR] Short flag '-e' is not supported. Use --engine instead of -e." >&2
+            exit 2
+            ;;
+        -a|-a=*)
+            echo "🚨 [ERROR] Short flag '-a' is not supported. Use --actions (or --max-actions) instead of -a." >&2
+            exit 2
+            ;;
+        -h)
+            echo "🚨 [ERROR] Short flag '-h' is not supported. Use --help instead of -h." >&2
+            exit 2
+            ;;
+        -s)
+            echo "🚨 [ERROR] Short flag '-s' is not supported. Use --show instead of -s." >&2
+            exit 2
+            ;;
+        -f)
+            echo "🚨 [ERROR] Short flag '-f' is not supported. Use --follow instead of -f." >&2
+            exit 2
+            ;;
+        -S)
+            echo "🚨 [ERROR] Short flag '-S' is not supported. Use --stream instead of -S." >&2
+            exit 2
+            ;;
         *)
+            if [[ "$1" == -* ]]; then
+                echo "🚨 [ERROR] Unknown flag '$1'." >&2
+                exit 2
+            fi
             FILTERED_ARGS+=("$1")
             shift
             ;;
     esac
 done
+
+[[ -n "${TURNS:-}" ]] && export ATOOLS_MAX_TURNS="$TURNS"
+[[ -n "${ACTIONS:-}" ]] && export ATOOLS_MAX_ACTIONS="$ACTIONS"
+if [[ -n "${SESSION_LABEL:-}" ]]; then
+    export ATOOLS_SESSION_LABEL="$SESSION_LABEL"
+    export ATOOLS_SESSION_NAME="$SESSION_LABEL"
+fi
+if [[ "${SINGLE_SHOT:-0}" == "1" ]]; then
+    export ATOOLS_SINGLE_SHOT=1
+fi
+if [[ -n "${INSTRUCTIONS_FILE:-}" ]]; then
+    if [[ ! -f "$INSTRUCTIONS_FILE" || ! -r "$INSTRUCTIONS_FILE" ]]; then
+        echo "🚨 [ERROR] Instructions file not found or unreadable: $INSTRUCTIONS_FILE" >&2
+        exit 2
+    fi
+    INSTRUCTIONS_FILE="$(python3 -c 'import os, sys; print(os.path.abspath(sys.argv[1]))' "$INSTRUCTIONS_FILE")"
+    export ATOOLS_INSTRUCTIONS_FILE="$INSTRUCTIONS_FILE"
+fi
+
+if [[ ${#FILTERED_ARGS[@]} -gt 0 && "${FILTERED_ARGS[0]}" == "config" ]]; then
+    exec python3 -m router.config config "${EXPLICIT_ENGINE:-${FILTERED_ARGS[1]:-}}"
+fi
+
+if [[ ${#FILTERED_ARGS[@]} -gt 0 && "${FILTERED_ARGS[0]}" == "resume" ]]; then
+    RESUME_CMD_ARGS=()
+    [[ "$DETACH" -eq 1 ]] && RESUME_CMD_ARGS+=(--detach)
+    [[ -n "${EXPLICIT_ENGINE:-}" ]] && RESUME_CMD_ARGS+=(--engine "$EXPLICIT_ENGINE")
+    [[ -n "${WATCHDOG_TIMEOUT:-}" && "${WATCHDOG_TIMEOUT}" != "30m" ]] && RESUME_CMD_ARGS+=(--timeout "$WATCHDOG_TIMEOUT")
+    if [[ -n "$SESSION_LABEL" ]]; then
+        RESUME_CMD_ARGS+=(--label "$SESSION_LABEL")
+    fi
+    RESUME_CMD_ARGS+=("${FILTERED_ARGS[@]:1}")
+    exec python3 -m router.cli resume "${RESUME_CMD_ARGS[@]}"
+fi
+
+IFS='|' read -r CFG_DEF_ENGINE CFG_DEF_TIER CFG_DEF_TURNS CFG_DEF_TIMEOUT < <(python3 -m router.config defaults 2>/dev/null || true)
+if [[ -z "${EXPLICIT_ENGINE:-}" && -z "${ATOOLS_ENGINE:-}" && -n "${CFG_DEF_ENGINE:-}" ]]; then
+    ENGINE="$CFG_DEF_ENGINE"
+fi
+DEFAULT_TIER="${CFG_DEF_TIER:-auto}"
+if [[ -z "${EXPLICIT_TIMEOUT:-}" && -z "${ATOOLS_TIMEOUT:-}" && -n "${CFG_DEF_TIMEOUT:-}" ]]; then
+    WATCHDOG_TIMEOUT="$CFG_DEF_TIMEOUT"
+fi
+if [[ -z "${ATOOLS_MAX_TURNS:-}" && -n "${CFG_DEF_TURNS:-}" ]]; then
+    export ATOOLS_MAX_TURNS="$CFG_DEF_TURNS"
+fi
+
+if [[ -z "$ENGINE" ]]; then
+    echo "🚨 [ERROR] No engine specified. Pass --engine (e.g. arouter --engine goose cheap 'prompt' or arouter --engine cursor cheap 'prompt')." >&2
+    exit 1
+fi
 
 if [[ ${#FILTERED_ARGS[@]} -gt 0 && "${FILTERED_ARGS[0]}" == "run" ]]; then
     FILTERED_ARGS=("${FILTERED_ARGS[@]:1}")
@@ -196,23 +430,125 @@ case "${FILTERED_ARGS[0]:-}" in
         PROMPT_ARGS=("${FILTERED_ARGS[@]:1}")
         ;;
     *)
-        TARGET="auto"
+        TARGET="${DEFAULT_TIER:-auto}"
         PROMPT_ARGS=("${FILTERED_ARGS[@]}")
         ;;
 esac
+if [[ -n "${EXPLICIT_TIER:-}" ]]; then
+    case "${EXPLICIT_TIER}" in
+        cheap|balanced|smart|auto|acheap|abalanced|asmart|aauto)
+            TARGET="${EXPLICIT_TIER}"
+            if [[ "$TARGET" != auto ]]; then TARGET="${TARGET#a}"; fi
+            ;;
+        *)
+            echo "🚨 [ERROR] Invalid --tier '${EXPLICIT_TIER}'. Use cheap|balanced|smart|auto." >&2
+            exit 2
+            ;;
+    esac
+fi
 
-# Resolve tier model via arouter --get
-MODEL=$(arouter --get "$TARGET" 2>/dev/null || python3 -c "import json, os
-path = os.path.expanduser('$CONFIG_FILE')
-try:
-    with open(path) as f: cfg = json.load(f)
-    print(cfg.get('$TARGET', '$TARGET'))
-except Exception:
-    print('$TARGET')")
+# Resolve model: explicit --model via router.model_resolver, else tier via router.config
+if [[ -n "${EXPLICIT_MODEL:-}" ]]; then
+    if ! RESOLVED_LINE=$(python3 -m router.model_resolver resolve "$EXPLICIT_MODEL" "${EXPLICIT_ENGINE:-}" 2>&1); then
+        echo "🚨 [ERROR] $RESOLVED_LINE" >&2
+        exit 2
+    fi
+    IFS='|' read -r ENGINE MODEL RESOLVED_ROUTE <<< "$RESOLVED_LINE"
+    TARGET="direct"
+else
+    if ! MODEL=$(python3 -m router.config resolve "$TARGET" "$ENGINE" 2>&1); then
+        echo "🚨 [ERROR] $MODEL" >&2
+        exit 2
+    fi
+fi
+export ATOOLS_TIER="$TARGET"
+
+# Resolve canonical execution class (L0 vs L1 vs L2) and role-aware Goose compaction threshold
+EXEC_CLASS="L1"
+if [[ "${ATOOLS_SUBWORKER_ACTIVE:-0}" == "1" || "${SESSION_LABEL:-}" =~ -[Ll]([2-9]|[1-9][0-9]+)$ ]]; then
+    EXEC_CLASS="L2"
+elif [[ "${SESSION_LABEL:-}" =~ -[Ll]0$ ]]; then
+    EXEC_CLASS="L0"
+fi
+export ATOOLS_EXECUTION_CLASS="$EXEC_CLASS"
+
+if [[ "$ENGINE" == "goose" ]]; then
+    if [[ "${SINGLE_SHOT:-0}" == "1" || "${ATOOLS_SINGLE_SHOT:-0}" == "1" ]]; then
+        if [[ -z "${GOOSE_AUTO_COMPACT_THRESHOLD:-}" || "${ATOOLS_FORCE_SINGLE_SHOT_COMPACT:-0}" != "1" ]]; then
+            export GOOSE_AUTO_COMPACT_THRESHOLD="0.0"
+        fi
+        export GOOSE_DISABLE_SESSION_NAMING="${GOOSE_DISABLE_SESSION_NAMING:-true}"
+    elif [[ -z "${GOOSE_AUTO_COMPACT_THRESHOLD:-}" ]]; then
+        case "$EXEC_CLASS" in
+            L1) export GOOSE_AUTO_COMPACT_THRESHOLD="0.50" ;;
+            L0|L2|*) export GOOSE_AUTO_COMPACT_THRESHOLD="0.80" ;;
+        esac
+    fi
+fi
+
+# Resolve unified (engine, provider, vendor, model, thinking); fail fast if explicit --thinking cannot reach wire
+THINKING_ROLE=""
+if [[ "$EXEC_CLASS" == "L2" ]]; then
+    THINKING_ROLE="L2"
+elif [[ "$EXEC_CLASS" == "L1" && "${SESSION_LABEL:-}" =~ -[Ll]1$ ]]; then
+    THINKING_ROLE="L1"
+fi
+if THINKING_JSON=$(python3 -m router.model_resolver thinking "$MODEL" "$TARGET" "${EXPLICIT_THINKING:-}" "$THINKING_ROLE" "$ENGINE" 2>/dev/null); then
+    eval "$(python3 -c '
+import json, shlex, sys
+data = json.loads(sys.argv[1])
+if data.get("fail_fast"):
+    msg = str(data.get("error") or "requested --thinking cannot be propagated by this engine/provider")
+    print(f"echo {shlex.quote("🚨 [ERROR] " + msg)} >&2")
+    print("exit 2")
+else:
+    for k, v in (data.get("env") or {}).items():
+        print(f"export {k}={shlex.quote(str(v))}")
+    if data.get("clamped") and data.get("reason"):
+        print(f"echo {shlex.quote("ℹ️ [arouter] " + str(data["reason"]))} >&2")
+' "$THINKING_JSON")"
+elif [[ -n "${EXPLICIT_THINKING:-}" ]]; then
+    echo "🚨 [ERROR] Failed to resolve --thinking '${EXPLICIT_THINKING}' for ${ENGINE}/${MODEL}." >&2
+    exit 2
+fi
 
 PIPED_INPUT=""
 if [[ ! -t 0 ]]; then
-    PIPED_INPUT=$(cat)
+    if [[ "${ATOOLS_SINGLE_SHOT:-0}" == "1" ]]; then
+        if [[ "$DETACH" -eq 1 ]]; then
+            # tmux spawn cannot inherit the pipe; persist stdin as --instructions (up to 4 MB)
+            SS_PIPE_MAX=4194304
+            SS_PIPE_TMP="$(mktemp "${TMPDIR:-/tmp}/atools-ss-pipe-XXXXXX.txt")"
+            head -c "$((SS_PIPE_MAX + 1))" > "$SS_PIPE_TMP" || true
+            SS_PIPE_BYTES="$(wc -c < "$SS_PIPE_TMP" | tr -d ' ')"
+            [[ "$SS_PIPE_BYTES" =~ ^[0-9]+$ ]] || SS_PIPE_BYTES=0
+            if (( SS_PIPE_BYTES > SS_PIPE_MAX )); then
+                rm -f "$SS_PIPE_TMP"
+                echo "🚨 [ERROR] Piped single-shot input exceeds 4 MB." >&2
+                exit 65
+            fi
+            if (( SS_PIPE_BYTES > 0 )); then
+                if [[ -n "${INSTRUCTIONS_FILE:-}" ]]; then
+                    SS_COMBINED="$(mktemp "${TMPDIR:-/tmp}/atools-ss-pipe-XXXXXX.txt")"
+                    cat "$INSTRUCTIONS_FILE" > "$SS_COMBINED"
+                    printf '\n\n' >> "$SS_COMBINED"
+                    cat "$SS_PIPE_TMP" >> "$SS_COMBINED"
+                    rm -f "$SS_PIPE_TMP"
+                    INSTRUCTIONS_FILE="$SS_COMBINED"
+                else
+                    INSTRUCTIONS_FILE="$SS_PIPE_TMP"
+                fi
+                export ATOOLS_INSTRUCTIONS_FILE="$INSTRUCTIONS_FILE"
+            else
+                rm -f "$SS_PIPE_TMP"
+            fi
+        else
+            # Leave stdin attached for goose.sh to stream up to 4 MB without hitting ARG_MAX
+            :
+        fi
+    else
+        PIPED_INPUT=$(cat)
+    fi
 fi
 
 DISPATCH_ARGS=("$MODEL")
@@ -236,19 +572,35 @@ case "$ENGINE" in
     openai-codex|codex)   ENGINE_SCRIPT="$ENGINES_DIR/openai-codex.sh" ;;
     claude-code|claude)   ENGINE_SCRIPT="$ENGINES_DIR/claude-code.sh" ;;
     google-agy|agy)       ENGINE_SCRIPT="$ENGINES_DIR/google-agy.sh" ;;
+    goose)                ENGINE_SCRIPT="$ENGINES_DIR/goose.sh" ;;
     aider)                ENGINE_SCRIPT="$ENGINES_DIR/aider.sh" ;;
     mistral-vibe|vibe)    ENGINE_SCRIPT="$ENGINES_DIR/mistral-vibe.sh" ;;
     *) echo "🚨 [ERROR] Unknown engine adapter: '$ENGINE'" >&2; exit 1 ;;
 esac
 
-if [[ "$DETACH" -eq 1 || ( -t 1 && "$ENGINE" == "cursor" ) ]]; then
-    if [[ -z "$SESSION_NAME" ]]; then
-        SESSION_NAME="arun-${TARGET}-$(date +%s)"
+if [[ "$DETACH" -eq 1 || ( -t 1 && "${ATOOLS_SINGLE_SHOT:-0}" != "1" ) ]]; then
+    if [[ -z "$SESSION_LABEL" ]]; then
+        SESSION_LABEL="arun-${TARGET}-$(date +%s)"
     fi
     AUTO_STREAM=$(( 1 - DETACH ))
+    if [[ "$AUTO_STREAM" -eq 1 ]]; then
+        echo "🚀 [arouter] Starting attached tmux session '$SESSION_LABEL'..."
+        echo -e "💡 [arouter] Running in tmux. Detach to background anytime: Ctrl+B then d\n"
+    fi
     SERIALIZED_ARGS=$(python3 -c "import json, sys; print(json.dumps(sys.argv[1:]))" "${DISPATCH_ARGS[@]}")
     python3 -c "
-import sys, json
+import os, sys, json
+if os.environ.get('ATOOLS_NOTIFY_DISABLE') != '1':
+    try:
+        from fleet.daemon import register_fleet_hooks
+        register_fleet_hooks()
+    except ModuleNotFoundError as exc:
+        if exc.name == 'fleet':
+            pass
+        else:
+            print(f'warning: register_fleet_hooks failed: {exc}', file=sys.stderr)
+    except Exception as exc:
+        print(f'warning: register_fleet_hooks failed: {exc}', file=sys.stderr)
 from router.process import spawn_detached_session
 
 session_name = sys.argv[1]
@@ -272,7 +624,7 @@ sys.exit(spawn_detached_session(
     kill_grace=kill_grace,
     auto_stream=auto_stream,
 ))
-" "$SESSION_NAME" "$TARGET" "$MODEL" "$ENGINE" "$ENGINE_SCRIPT" "$WATCHDOG_TIMEOUT" "$KILL_GRACE" "$SERIALIZED_ARGS" "$AUTO_STREAM"
+" "$SESSION_LABEL" "$TARGET" "$MODEL" "$ENGINE" "$ENGINE_SCRIPT" "$WATCHDOG_TIMEOUT" "$KILL_GRACE" "$SERIALIZED_ARGS" "$AUTO_STREAM"
     exit $?
 fi
 
@@ -287,6 +639,10 @@ run_supervised() {
         echo >&2 "ℹ️  [arouter] Engine: $ENGINE | Model: $MODEL (tier: $TARGET) | Watchdog: off"
     fi
 
+    local sup_label="${SESSION_LABEL:-}"
+    if [[ -n "$sup_label" && "${ATOOLS_NOTIFY_DISABLE:-0}" != "1" && ! "$sup_label" =~ -L([2-9]|[1-9][0-9]+)$ ]]; then
+        python3 -c 'import sys; from fleet.notify import announce_session_started; announce_session_started(sys.argv[1], sys.argv[2] if len(sys.argv) > 2 else "")' "$sup_label" "${PROMPT_ARGS[*]:-}" >/dev/null 2>&1 || true
+    fi
     if [[ "$WATCHDOG_TIMEOUT" != "0" && "$WATCHDOG_TIMEOUT" != "off" && -x /usr/bin/timeout ]]; then
         set +e
         /usr/bin/timeout --foreground -k "$KILL_GRACE" "$WATCHDOG_TIMEOUT" "$script" "$@"
@@ -296,9 +652,19 @@ run_supervised() {
             echo >&2 ""
             echo >&2 "🚨 [TIMEOUT] Execution exceeded watchdog limit of $WATCHDOG_TIMEOUT (kill grace: $KILL_GRACE) and was terminated (exit $ec)."
         fi
+        if [[ -n "$sup_label" && "${ATOOLS_NOTIFY_DISABLE:-0}" != "1" && ! "$sup_label" =~ -L([2-9]|[1-9][0-9]+)$ ]]; then
+            python3 -m fleet.notify "$sup_label" "$ec" >/dev/null 2>&1 || true
+        fi
         exit $ec
     else
-        exec "$script" "$@"
+        set +e
+        "$script" "$@"
+        ec=$?
+        set -e
+        if [[ -n "$sup_label" && "${ATOOLS_NOTIFY_DISABLE:-0}" != "1" && ! "$sup_label" =~ -L([2-9]|[1-9][0-9]+)$ ]]; then
+            python3 -m fleet.notify "$sup_label" "$ec" >/dev/null 2>&1 || true
+        fi
+        exit $ec
     fi
 }
 

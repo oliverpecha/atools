@@ -7,6 +7,7 @@ from router.process import (
     attach_session,
     tail_logs,
     kill_session,
+    resume_tracked_session,
 )
 
 def print_help() -> None:
@@ -26,20 +27,57 @@ AVAILABLE TIERS:
 
 PROCESS MANAGEMENT & PERSISTENCE:
   arouter ps | list       List running background agent sessions
-  arouter attach <sess>   Attach interactively to running session (PTY)
-  arouter logs <sess> [-f] View or follow session log output
-  arouter kill <sess>     Terminate an active session and clean process tree
+  arouter attach <label>  Attach live Cursor Agent (tmux PTY). --stream for
+                          log proxy (Ctrl+C → shell / resume / kill / asessions)
+  arouter logs <session>
+  arouter logs <session> --follow
+  arouter logs <session> --wiretap [--raw] [--md] [--limit N]
+  arouter kill <label>    Terminate an active session and clean process tree
+  arouter resume <id|label> Resume a finished/timed-out chat (default watchdog 8h)
+  arouter fleet [start|stop|status|run|wiretap]
+                          Manage the turn-watcher + Telegram control fleet
+                          (default: status; run = foreground loop)
+  arouter notify test [msg]
+                          Probe Bark / Telegram / ntfy push channels
 
 EXECUTION OPTIONS:
-  -d, --detach            Launch run inside headless tmux session
-  -n, --name <tag>        Custom session name (default: arun-<tier>-<ts>)
-  -t, --timeout <dur>     Watchdog timeout limit (e.g. 5s, 15m, 1h)
+  --detach                Launch detached (new run or resume)
+  --label <tag>           arouter label (tmux/metadata; default: arun-<tier>-<ts>)
+                          Alias: --name. Cursor chat title is NAME, not label.
+  --timeout <dur>         Watchdog (e.g. 5s, 30m, 1h, 8h, off; new runs default 30m, resume 8h)
+  --model <spec>          Target a specific model or <provider>:<model> directly
+  --tier <name>           cheap|balanced|smart|auto (alias for positional tier)
+  --thinking <level>      Thinking level (none, minimal, low, medium, high; clamped per model)
+  --turns <n>             Max agent turns or 0|unlimited (alias: --max-turns)
+  --actions <n>           Max turn/action budget or 0|unlimited (alias: --max-actions)
+  --single-shot           Run pure 1-turn tool-free full-context pass (Goose)
+  --instructions <path>   Prompt/instructions file path for large payloads (bypasses ARG_MAX)
 
 COMMAND USAGE:
   arouter                 Launch interactive TUI to reassign model tiers
   arouter --show          Display all active tier assignments
   arouter --show <tier>   Display single tier (e.g. 'arouter --show cheap')
   arouter --help          Display this help overview
+  arouter guide | --guide   Operator / LLM usage guide
+  arouter readme | --readme Maintainer extension contract
+
+IDENTITY:
+  NAME    Cursor chat title (semantic)
+  LABEL   arouter tag for attach/kill/resume/sweep of ephemeral jobs
+  TIER    cheap|balanced|smart|auto, or agent (live), or none (resumed agent)
+
+DEVICE NOTIFICATIONS:
+  When a run writes ~/.atools/arouter/sessions/<name>.exit, arouter can POST the
+  title plus the final agent excerpt to a phone/desktop topic:
+    export ATOOLS_NOTIFY_URL=https://ntfy.sh/<your-secret-topic>
+    # or set "notify": {"url": "https://ntfy.sh/<topic>"} in arouter-config.json
+  Per-turn Bark + Telegram (fleet watcher / swipe-reply):
+    export ATOOLS_BARK_URL=https://api.day.app/<device_key>
+    export ATOOLS_TG_BOT_TOKEN=<bot-token>
+    export ATOOLS_TG_CHAT_ID=<chat-id>
+    # or notify.bark / notify.telegram in arouter-config.json
+  Probe channels:  arouter notify test [msg]
+  Fleet daemon:    arouter fleet start|stop|status|run|wiretap <id|label>
 
 SHELL WRAPPERS & STDIN PIPING:
   All tier commands accept direct arguments or piped content via stdin:
@@ -74,28 +112,71 @@ def print_active_tiers(tier_filter: str = None, raw: bool = False) -> None:
     print("======================================================================")
     print()
 
+def _reject_short_flag(flag: str, long_flag: str) -> int:
+    print(f"🚨 [ERROR] Short flag '{flag}' is not supported. Use {long_flag} instead of {flag}.", file=sys.stderr)
+    return 2
+
+
 def main() -> None:
     if len(sys.argv) > 1:
-        arg = sys.argv[1].lower()
-        if arg in ('--help', '-h', 'help'):
+        raw_arg = sys.argv[1]
+        arg = raw_arg.lower()
+        if raw_arg == '-h':
+            sys.exit(_reject_short_flag('-h', '--help'))
+        if raw_arg == '-s':
+            sys.exit(_reject_short_flag('-s', '--show'))
+        if arg in ('--help', 'help'):
             print_help()
             sys.exit(0)
+        elif arg in ('--guide', 'guide'):
+            from core.docs import print_tool_doc
+            sys.exit(print_tool_doc("arouter", "guide"))
+        elif arg in ('--readme', 'readme'):
+            from core.docs import print_tool_doc
+            sys.exit(print_tool_doc("arouter", "readme"))
         elif arg in ('ps', 'list'):
             sys.exit(print_sessions())
         elif arg == 'attach':
-            force_tmux = '-t' in sys.argv or '--tmux' in sys.argv
+            # Default: real Cursor Agent tmux pane. --stream = log proxy.
+            force_tmux = None
+            for a in sys.argv[2:]:
+                if a == "-S":
+                    sys.exit(_reject_short_flag("-S", "--stream"))
+                if a == "-t":
+                    sys.exit(_reject_short_flag("-t", "--tmux"))
+            if "--stream" in sys.argv[2:]:
+                force_tmux = False
+            if "--tmux" in sys.argv[2:]:
+                force_tmux = True
             targets = [a for a in sys.argv[2:] if not a.startswith('-')]
             session = targets[0] if targets else ""
             if not session:
-                print("Usage: arouter attach <session> [-t|--tmux]", file=sys.stderr)
+                print("Usage: arouter attach <session> [--stream] [--tmux]", file=sys.stderr)
                 sys.exit(1)
-            sys.exit(attach_session(session, force_tmux=force_tmux))
+            _wire_optional_fleet_hooks()
+            sys.exit(
+                attach_session(
+                    session,
+                    force_tmux=force_tmux,
+                    start_at_end=force_tmux is False,
+                    wait_followup=False,
+                )
+            )
         elif arg == 'logs':
-            if len(sys.argv) < 3:
-                print("Usage: arouter logs <session> [-f]", file=sys.stderr)
+            log_args = sys.argv[2:]
+            if '-f' in log_args:
+                sys.exit(_reject_short_flag('-f', '--follow'))
+            if '--wiretap' in log_args:
+                wt_args = [a for a in log_args if a != '--wiretap']
+                if not wt_args or all(a.startswith('-') for a in wt_args):
+                    print("Usage: arouter logs <session> --wiretap [--raw] [--limit N]", file=sys.stderr)
+                    sys.exit(1)
+                sys.exit(_cmd_fleet_wiretap(wt_args))
+            if not log_args:
+                print("Usage: arouter logs <session> [--follow] | arouter logs <session> --wiretap [--raw] [--limit N]", file=sys.stderr)
                 sys.exit(1)
-            session = sys.argv[2]
-            follow = '-f' in sys.argv[3:] or '--follow' in sys.argv[3:]
+            session = log_args[0]
+            follow = '--follow' in log_args[1:]
             sys.exit(tail_logs(session, follow=follow))
         elif arg == 'kill':
             session = sys.argv[2] if len(sys.argv) > 2 else ""
@@ -103,7 +184,28 @@ def main() -> None:
                 print("Usage: arouter kill <session>", file=sys.stderr)
                 sys.exit(1)
             sys.exit(kill_session(session))
-        elif arg in ('--show', '-s', 'show'):
+        elif arg == 'resume':
+            sys.exit(_cmd_resume(sys.argv[2:]))
+        elif arg == 'notify':
+            sys.exit(_cmd_notify(sys.argv[2:]))
+        elif arg == 'fleet':
+            sys.exit(_cmd_fleet(sys.argv[2:]))
+        elif arg in ('config', '--config'):
+            from router.config import configure_interactive
+            eng = None
+            rest = sys.argv[2:]
+            for idx_a, tok in enumerate(rest):
+                if tok == '-e' or tok.startswith('-e='):
+                    sys.exit(_reject_short_flag('-e', '--engine'))
+                if tok == '--engine' and idx_a + 1 < len(rest):
+                    eng = rest[idx_a + 1]
+                elif tok.startswith('--engine='):
+                    eng = tok.split('=', 1)[1]
+                elif not tok.startswith('-') and eng is None:
+                    eng = tok
+            configure_interactive(eng)
+            sys.exit(0)
+        elif arg in ('--show', 'show'):
             tier_target = None
             is_raw = '--raw' in sys.argv
             for token in sys.argv[2:]:
@@ -116,7 +218,522 @@ def main() -> None:
             print_active_tiers(sys.argv[2].lower(), raw=True)
             sys.exit(0)
 
+    _wire_optional_fleet_hooks()
     display_interactive_menu()
+
+
+def _wire_optional_fleet_hooks() -> None:
+    """Register fleet notification hooks in the CLI process when notifications are enabled."""
+    if os.environ.get("ATOOLS_NOTIFY_DISABLE") == "1":
+        return
+    try:
+        from fleet.daemon import register_fleet_hooks
+        register_fleet_hooks()
+    except ModuleNotFoundError as exc:
+        if exc.name == "fleet":
+            pass
+        else:
+            print(f"warning: register_fleet_hooks failed: {exc}", file=sys.stderr)
+    except Exception as exc:
+        print(f"warning: register_fleet_hooks failed: {exc}", file=sys.stderr)
+
+
+def _cmd_resume(args: list) -> int:
+    """arouter resume <id|label> [--detach] [--timeout dur] [--engine engine]"""
+    _wire_optional_fleet_hooks()
+    from core.duration import parse_duration
+    from router.process import RESUME_WATCHDOG_DEFAULT
+
+    detach = False
+    watchdog = RESUME_WATCHDOG_DEFAULT
+    name_only = False
+    engine = None
+    positionals = []
+    i = 0
+    while i < len(args):
+        a = args[i]
+        if a == "-d":
+            return _reject_short_flag("-d", "--detach")
+        if a == "-e" or a.startswith("-e="):
+            return _reject_short_flag("-e", "--engine")
+        if a == "-t" or a.startswith("-t="):
+            return _reject_short_flag("-t", "--timeout")
+        if a == "-l" or a.startswith("-l="):
+            return _reject_short_flag("-l", "--label")
+        if a == "-n" or a.startswith("-n="):
+            return _reject_short_flag("-n", "--name (or --label)")
+        if a == "--detach":
+            detach = True
+            i += 1
+            continue
+        if a == "--engine":
+            if i + 1 >= len(args):
+                print("Usage: arouter resume <id|label> [--detach] [--timeout dur] [--engine engine]", file=sys.stderr)
+                return 1
+            engine = args[i + 1]
+            i += 2
+            continue
+        if a.startswith("--engine="):
+            engine = a.split("=", 1)[1]
+            i += 1
+            continue
+        if a == "--timeout":
+            if i + 1 >= len(args):
+                print("Usage: arouter resume <id|label> [--detach] [--timeout dur]", file=sys.stderr)
+                return 1
+            watchdog = parse_duration(args[i + 1])
+            i += 2
+            continue
+        if a.startswith("--timeout="):
+            watchdog = parse_duration(a.split("=", 1)[1])
+            i += 1
+            continue
+        if a in ("--label", "--name"):
+            if i + 1 >= len(args):
+                print("Usage: arouter resume --label <label> [--detach] [--timeout dur]", file=sys.stderr)
+                return 1
+            name_only = True
+            positionals.append(args[i + 1])
+            i += 2
+            continue
+        if a.startswith("--label=") or a.startswith("--name="):
+            name_only = True
+            positionals.append(a.split("=", 1)[1])
+            i += 1
+            continue
+        if a.startswith("-"):
+            print("Usage: arouter resume <id|label> [--detach] [--timeout dur]", file=sys.stderr)
+            return 1
+        positionals.append(a)
+        i += 1
+    if not positionals:
+        print("Usage: arouter resume <id|label> [--detach] [--timeout dur]", file=sys.stderr)
+        return 1
+    return resume_tracked_session(
+        positionals[0],
+        followup=" ".join(positionals[1:]),
+        watchdog=watchdog,
+        detach=detach,
+        name_only=name_only,
+        engine=engine,
+    )
+
+
+def _cmd_notify(args: list) -> int:
+    """arouter notify test [msg] — probe configured push channels."""
+    if not args or args[0].lower() != 'test':
+        print("Usage: arouter notify test [msg]", file=sys.stderr)
+        return 1
+
+    from fleet.notify import (
+        _configured,
+        send_bark,
+        send_push,
+        send_telegram,
+    )
+
+    msg = " ".join(args[1:]).strip() if len(args) > 1 else "notify test"
+    title = "arouter notify test"
+
+    bark_ok = send_bark(title, msg)
+    tg_ok = send_telegram("notify-test", "-", msg)
+    push_ok = send_push(title, msg)
+
+    print(f"bark: {'ok' if bark_ok else 'fail'}")
+    print(f"telegram: {'ok' if tg_ok else 'fail'}")
+    print(f"push: {'ok' if push_ok else 'fail'}")
+
+    if bark_ok or tg_ok or push_ok:
+        return 0
+    if not _configured():
+        print("unconfigured")
+        return 0
+    return 1
+
+
+def _cmd_fleet(args: list) -> int:
+    """arouter fleet [start|stop|status|run] — manage arouter fleet daemon."""
+    from fleet import (
+        fleet_status,
+        run_fleet,
+        start_fleet,
+        stop_fleet,
+    )
+
+    action = (args[0].lower() if args else "status")
+    if action == "start":
+        ok = start_fleet()
+        print("started" if ok else "start failed")
+        return 0 if ok else 1
+    if action == "stop":
+        ok = stop_fleet()
+        print("stopped" if ok else "stop failed")
+        return 0 if ok else 1
+    if action == "status":
+        running = fleet_status()
+        print("running" if running else "stopped")
+        return 0 if running else 1
+    if action == "run":
+        run_fleet()
+        return 0
+    if action in ("delete-all-topics", "delete_all_topics", "cleartopics", "nuke-topics"):
+        from fleet.notify import delete_all_forum_topics
+        deleted = delete_all_forum_topics(include_kept=True)
+        print(f"Deleted {len(deleted)} forum topic(s): {deleted}")
+        return 0
+    if action in ("clear", "clear-general"):
+        from fleet.notify import clear_forum_topic_messages
+        count = clear_forum_topic_messages("arouter-fleet")
+        print(f"Cleared {count} message(s) in General.")
+        return 0
+    if action in ("ledger", "topics-ledger"):
+        from fleet.notify import cross_check_ledger_sessions
+        rows = cross_check_ledger_sessions()
+        print(f"Unclosed ledger topics: {len(rows)}")
+        for r in rows:
+            print(
+                f"  tid={r['thread_id']:<6} session={r['session']:<24} "
+                f"cid={r['canonical_id']:<32} engine={r.get('engine','-'):<7} "
+                f"tier={r.get('tier','-'):<8} model={r.get('model','-'):<18} "
+                f"status={r['status']} created={r['created']}"
+            )
+        return 0
+    if action == "wiretap":
+        return _cmd_fleet_wiretap(args[1:])
+
+    print("Usage: arouter fleet [start|stop|status|run|ledger|clear|delete-all-topics|wiretap]", file=sys.stderr)
+    return 1
+
+
+def _resolve_session_identity(target: str) -> tuple[str, str]:
+    """Return (label, canonical_id) for <id|sha|label> via sessions.storage / meta.json."""
+    import json
+    from pathlib import Path
+
+    raw = (target or "").strip()
+    if not raw:
+        return ("", "")
+    label = raw
+    canonical_id = ""
+
+    def _matches(rec: dict, fallback_id: str = "") -> tuple[bool, str, str]:
+        cid = str(rec.get("canonical_id") or rec.get("id") or fallback_id or "").strip()
+        esid = str(rec.get("engine_session_id") or rec.get("chat_id") or rec.get("session_id") or "").strip()
+        lbl = str(rec.get("label") or rec.get("session_name") or rec.get("session") or rec.get("name") or "").strip()
+        cands = [x for x in (lbl, cid, esid, fallback_id) if x]
+        hit = raw in cands or any(x.startswith(raw) for x in (cid, esid, fallback_id) if x)
+        return hit, lbl, cid
+
+    try:
+        from sessions.storage import find_canonical_session
+        found = find_canonical_session(raw)
+        if isinstance(found, dict):
+            _, lbl, cid = _matches(found)
+            if lbl:
+                label = lbl
+            if cid:
+                canonical_id = cid
+    except Exception:
+        pass
+
+    try:
+        from sessions.storage import list_canonical_sessions
+        for rec in (list_canonical_sessions() or []):
+            if not isinstance(rec, dict):
+                continue
+            hit, lbl, cid = _matches(rec)
+            if hit:
+                label = lbl or label or raw
+                canonical_id = cid or canonical_id
+                break
+    except Exception:
+        pass
+
+    meta_dirs: list[Path] = []
+    try:
+        from fleet.notify import _session_meta_dir
+        meta_dirs.append(_session_meta_dir())
+    except Exception:
+        pass
+    default_meta = Path("/var/log/atools/sessions")
+    if default_meta not in meta_dirs:
+        meta_dirs.append(default_meta)
+
+    for meta_dir in meta_dirs:
+        if not meta_dir.is_dir():
+            continue
+        for meta_file in meta_dir.glob("*/meta.json"):
+            try:
+                m_data = json.loads(meta_file.read_text(encoding="utf-8"))
+            except Exception:
+                continue
+            if not isinstance(m_data, dict):
+                continue
+            hit, lbl, cid = _matches(m_data, fallback_id=meta_file.parent.name)
+            if hit or (lbl and label == lbl):
+                if lbl and (raw == lbl or not label):
+                    label = lbl
+                if cid and not canonical_id:
+                    canonical_id = cid
+                if hit:
+                    label = lbl or label
+                    canonical_id = cid or canonical_id
+                    break
+    return (label or raw, canonical_id)
+
+
+def _resolve_session_topic_ids(label: str, canonical_id: str) -> tuple[set[int], set[int]]:
+    """Resolve Telegram (topic_ids, msg_ids) from topics.json and <label>.tg_msgs."""
+    import json
+    from pathlib import Path
+
+    topic_ids: set[int] = set()
+    msg_ids: set[int] = set()
+    meta_dirs: list[Path] = []
+    try:
+        from fleet.notify import _session_meta_dir
+        meta_dirs.append(_session_meta_dir())
+    except Exception:
+        pass
+    default_meta = Path("/var/log/atools/sessions")
+    if default_meta not in meta_dirs:
+        meta_dirs.append(default_meta)
+
+    keys = {k for k in (label, canonical_id) if k}
+    for meta_dir in meta_dirs:
+        topics_file = meta_dir / "arouter-fleet.topics.json"
+        if topics_file.exists():
+            try:
+                tdata = json.loads(topics_file.read_text(encoding="utf-8"))
+                topics_map = tdata.get("topics") if isinstance(tdata, dict) else {}
+                if isinstance(topics_map, dict):
+                    for k, val in topics_map.items():
+                        k_str = str(k)
+                        rec_cid = str(val.get("canonical_id") or "") if isinstance(val, dict) else ""
+                        if k_str in keys or (canonical_id and rec_cid == canonical_id):
+                            tid = None
+                            if isinstance(val, dict):
+                                tid = val.get("thread_id") or val.get("topic_id") or val.get("message_thread_id")
+                            elif isinstance(val, int):
+                                tid = val
+                            try:
+                                if tid is not None and int(tid) > 0:
+                                    topic_ids.add(int(tid))
+                            except (TypeError, ValueError):
+                                pass
+            except Exception:
+                pass
+
+        if label:
+            msgs_file = meta_dir / f"{label}.tg_msgs"
+            if msgs_file.exists():
+                try:
+                    from fleet.transports.telegram.topic_store import load_topic_message_records
+                    for row in load_topic_message_records(label, meta_dir_fn=lambda d=meta_dir: d):
+                        th = row.get("thread")
+                        mid = row.get("id")
+                        if isinstance(th, int) and th > 0:
+                            topic_ids.add(th)
+                        if isinstance(mid, int) and mid > 0:
+                            msg_ids.add(mid)
+                except Exception:
+                    try:
+                        raw_m = json.loads(msgs_file.read_text(encoding="utf-8"))
+                        rows = raw_m.get("messages") if isinstance(raw_m, dict) else (raw_m if isinstance(raw_m, list) else [])
+                        for r in rows:
+                            if isinstance(r, dict):
+                                th = r.get("thread") or r.get("message_thread_id")
+                                mid = r.get("id") or r.get("message_id")
+                                if th is not None and int(th) > 0:
+                                    topic_ids.add(int(th))
+                                if mid is not None and int(mid) > 0:
+                                    msg_ids.add(int(mid))
+                    except Exception:
+                        pass
+    return topic_ids, msg_ids
+
+
+def _cmd_fleet_wiretap(args: list) -> int:
+    """arouter logs <session> --wiretap [--raw] [--md] [--limit N]"""
+    import json
+    from datetime import datetime, timezone
+    from pathlib import Path
+
+    raw_mode = False
+    md_mode = False
+    limit: int | None = None
+    positionals: list[str] = []
+    i = 0
+    while i < len(args):
+        tok = args[i]
+        if tok == "--raw":
+            raw_mode = True
+            i += 1
+        elif tok in ("--md", "--markdown"):
+            md_mode = True
+            i += 1
+        elif tok == "--limit":
+            if i + 1 >= len(args):
+                print("Usage: arouter logs <session> --wiretap [--raw] [--md] [--limit N]", file=sys.stderr)
+                return 1
+            try:
+                limit = max(0, int(args[i + 1]))
+            except ValueError:
+                print(f"Invalid --limit value: {args[i + 1]}", file=sys.stderr)
+                return 1
+            i += 2
+        elif tok.startswith("--limit="):
+            try:
+                limit = max(0, int(tok.split("=", 1)[1]))
+            except ValueError:
+                print(f"Invalid --limit value: {tok}", file=sys.stderr)
+                return 1
+            i += 1
+        elif tok.startswith("-"):
+            print(f"Unknown option for wiretap: {tok}", file=sys.stderr)
+            return 1
+        else:
+            positionals.append(tok)
+            i += 1
+
+    if not positionals:
+        print("Usage: arouter logs <session> --wiretap [--raw] [--md] [--limit N]", file=sys.stderr)
+        return 1
+
+    target = positionals[0]
+    label, canonical_id = _resolve_session_identity(target)
+    topic_ids, msg_ids = _resolve_session_topic_ids(label, canonical_id)
+    needles = {s for s in (label, canonical_id[:8] if canonical_id else "") if s}
+
+    sessions_root = Path((os.environ.get("ATOOLS_SESSIONS_ROOT") or "/var/log/atools/sessions").strip()).expanduser()
+    canonical_wire = (sessions_root / canonical_id / "tg_wire.jsonl") if canonical_id else None
+    global_wire = Path((os.environ.get("ATOOLS_TELEGRAM_AUDIT_LOG") or "/var/log/atools/telegram_wiretap.jsonl").strip()).expanduser()
+
+    matched_lines: list[tuple[str, dict]] = []
+    source_used: Path | None = None
+
+    # 1. Prefer canonical per-session <ATOOLS_SESSIONS_ROOT>/<canonical_id>/tg_wire.jsonl
+    if canonical_wire is not None and canonical_wire.is_file():
+        source_used = canonical_wire
+        try:
+            for line in canonical_wire.read_text(encoding="utf-8", errors="replace").splitlines():
+                s = line.strip()
+                if not s:
+                    continue
+                try:
+                    rec = json.loads(s)
+                except Exception:
+                    continue
+                if isinstance(rec, dict):
+                    matched_lines.append((s, rec))
+        except Exception as exc:
+            print(f"Unable to read wiretap log {canonical_wire}: {exc}")
+            return 0
+    elif global_wire.is_file():
+        # 2. Fallback to global wiretap log for fleet-level or pre-cutover sessions
+        source_used = global_wire
+        try:
+            for line in global_wire.read_text(encoding="utf-8", errors="replace").splitlines():
+                s = line.strip()
+                if not s:
+                    continue
+                try:
+                    rec = json.loads(s)
+                except Exception:
+                    continue
+                if not isinstance(rec, dict):
+                    continue
+                req = rec.get("request")
+                req_dict = req if isinstance(req, dict) else {}
+                thread_id = req_dict.get("message_thread_id")
+                thread_match = False
+                if thread_id is not None and topic_ids:
+                    try:
+                        if int(thread_id) in topic_ids:
+                            thread_match = True
+                    except (TypeError, ValueError):
+                        pass
+                msg_match = False
+                mid_val = req_dict.get("message_id")
+                if mid_val is not None and msg_ids:
+                    try:
+                        if int(mid_val) in msg_ids:
+                            msg_match = True
+                    except (TypeError, ValueError):
+                        pass
+                needle_match = False
+                if needles:
+                    req_blob = json.dumps(req_dict, ensure_ascii=False)
+                    if any(n in req_blob for n in needles):
+                        needle_match = True
+                if thread_match or msg_match or needle_match:
+                    matched_lines.append((s, rec))
+        except Exception as exc:
+            print(f"Unable to read wiretap log {global_wire}: {exc}")
+            return 0
+    else:
+        print(f"No wiretap log found at {canonical_wire or global_wire}")
+        return 0
+
+    if not matched_lines:
+        print(f"No wiretap entries found for session '{target}' in {source_used}")
+        return 0
+
+    if limit is not None:
+        matched_lines = matched_lines[-limit:] if limit > 0 else []
+
+    if raw_mode:
+        for raw_line, _ in matched_lines:
+            print(raw_line)
+        return 0
+
+    if md_mode:
+        hdr_id = f"{label} (`{canonical_id}`)" if canonical_id and canonical_id != label else (canonical_id or label)
+        print(f"# Telegram Wiretap — {hdr_id}")
+        print(f"- **Source:** `{source_used}`")
+        print(f"- **Events:** {len(matched_lines)}\n")
+        for idx, (_, rec) in enumerate(matched_lines, 1):
+            ts_val = rec.get("ts")
+            try:
+                utc_str = datetime.fromtimestamp(float(ts_val), tz=timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+            except Exception:
+                utc_str = str(ts_val or "")
+            method = str(rec.get("method") or "")
+            status = rec.get("status")
+            req = rec.get("request") if isinstance(rec.get("request"), dict) else {}
+            tid = req.get("message_thread_id")
+            body = str(req.get("text") or req.get("name") or req.get("caption") or "").strip()
+            print(f"## {idx}. `{method}` (HTTP {status}) · `{utc_str}`" + (f" · thread `{tid}`" if tid else ""))
+            if body:
+                print(f"```text\n{body}\n```")
+            rm = req.get("reply_markup")
+            if isinstance(rm, dict) and rm.get("inline_keyboard"):
+                rows_fmt = [
+                    " ".join(f"[{btn.get('text', '')} -> {btn.get('callback_data', '')}]" for btn in row if isinstance(btn, dict))
+                    for row in rm["inline_keyboard"]
+                    if isinstance(row, list)
+                ]
+                if rows_fmt:
+                    print("- **Buttons:** " + " | ".join(rows_fmt))
+            print()
+        return 0
+
+    for _, rec in matched_lines:
+        ts_val = rec.get("ts")
+        try:
+            dt = datetime.fromtimestamp(float(ts_val), tz=timezone.utc)
+            utc_str = dt.strftime("%Y-%m-%dT%H:%M:%SZ")
+        except Exception:
+            utc_str = str(ts_val or "")
+        method = str(rec.get("method") or "")
+        status = rec.get("status")
+        req = rec.get("request") if isinstance(rec.get("request"), dict) else {}
+        snippet_raw = req.get("text") or req.get("name") or req.get("caption") or ""
+        snippet = " ".join(str(snippet_raw).split())
+        if len(snippet) > 90:
+            snippet = snippet[:87] + "..."
+        print(f"[{utc_str}] {method} {status} | {snippet}")
+    return 0
 
 if __name__ == "__main__":
     main()

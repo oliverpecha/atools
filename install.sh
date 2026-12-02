@@ -8,7 +8,34 @@ echo "=== Installing atools Framework ==="
 mkdir -p "$HOME/.local/bin"
 ln -sf "$ROOT_DIR/bin/arouter" "$HOME/.local/bin/arouter"
 ln -sf "$ROOT_DIR/bin/abash" "$HOME/.local/bin/abash"
-chmod +x "$ROOT_DIR/bin/arouter" "$ROOT_DIR/bin/abash" "$ROOT_DIR"/engines/*.sh "$ROOT_DIR"/proof/*.sh "$ROOT_DIR"/audit/*.sh "$ROOT_DIR"/tests/bash/*.sh
+ln -sf "$ROOT_DIR/bin/asessions" "$HOME/.local/bin/asessions"
+ln -sf "$ROOT_DIR/bin/actl" "$HOME/.local/bin/actl"
+ln -sf "$ROOT_DIR/bin/abench" "$HOME/.local/bin/abench"
+chmod +x "$ROOT_DIR/bin/arouter" "$ROOT_DIR/bin/abash" "$ROOT_DIR/bin/abench" "$ROOT_DIR"/engines/*.sh "$ROOT_DIR"/proof/*.sh "$ROOT_DIR"/audit/*.sh "$ROOT_DIR"/tests/bash/*.sh
+
+# 1b. Deploy Engine Libexec Helpers, Recipes, and Pod Roots
+echo "Deploying engine helpers, recipes, and sandbox directories..."
+$SUDO mkdir -p /usr/local/libexec/atools /root/.config/goose/recipes
+$SUDO mkdir -p /var/lib/atools/pods /var/lib/atools/retrievers /var/log/atools/authoritative
+$SUDO chown root:root /var/lib/atools /var/lib/atools/pods /var/lib/atools/retrievers /var/log/atools/authoritative
+$SUDO chmod 0755 /var/lib/atools /var/lib/atools/pods /var/lib/atools/retrievers
+$SUDO chmod 0700 /var/log/atools/authoritative
+
+if ! getent group atools_worker >/dev/null 2>&1; then
+    $SUDO groupadd -r atools_worker
+fi
+if ! getent passwd atools_worker >/dev/null 2>&1; then
+    $SUDO useradd -r -g atools_worker -s /usr/sbin/nologin -d /nonexistent -c "Pacer Worker" atools_worker
+fi
+
+if [[ -d "$ROOT_DIR/engines/libexec" ]]; then
+    $SUDO cp -pf "$ROOT_DIR/engines/libexec"/* /usr/local/libexec/atools/
+    $SUDO chmod 0755 /usr/local/libexec/atools/*
+fi
+if [[ -d "$ROOT_DIR/engines/recipes" ]]; then
+    $SUDO cp -pf "$ROOT_DIR/engines/recipes"/* /root/.config/goose/recipes/
+    $SUDO chmod 0644 /root/.config/goose/recipes/*
+fi
 
 # 2. System Dispatchers in /usr/local/bin
 SUDO=""
@@ -19,6 +46,10 @@ fi
 echo "Deploying system dispatchers to /usr/local/bin..."
 $SUDO ln -sf "$ROOT_DIR/bin/arouter" /usr/local/bin/arouter
 $SUDO ln -sf "$ROOT_DIR/bin/abash" /usr/local/bin/abash
+$SUDO ln -sf "$ROOT_DIR/bin/asessions" /usr/local/bin/asessions
+$SUDO ln -sf "$ROOT_DIR/bin/actl" /usr/local/bin/actl
+$SUDO ln -sf "$ROOT_DIR/bin/abench" /usr/local/bin/abench
+mkdir -p "$HOME/.atools/logs" "$HOME/.atools/sessions"
 for tier in acheap abalanced asmart; do
     $SUDO tee "/usr/local/bin/$tier" >/dev/null <<EOF
 #!/usr/bin/env bash
@@ -51,6 +82,8 @@ chmod +x "$HOME/.config/git/hooks/pre-commit"
 cp "$ROOT_DIR/hooks/commit-msg" "$HOME/.config/git/hooks/commit-msg"
 chmod +x "$HOME/.config/git/hooks/commit-msg"
 git config --global core.hooksPath "$HOME/.config/git/hooks"
+mkdir -p "$HOME/.config/goose"
+cp "$ROOT_DIR/rules/goosehints" "$HOME/.config/goose/.goosehints"
 
 # 4. Synchronize In-Repo Worker Skill to global Cursor store
 mkdir -p "$HOME/.cursor/skills/atools-repair"

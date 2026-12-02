@@ -155,6 +155,7 @@ EOF
   sleep 0.4
 
   ABASH_RUNTIME_DIR="$rt" ABASH_SYNC_DIR="$sy" ABASH_NONINTERACTIVE=1 "$ABASH_BIN" kill || return 1
+  sleep 0.5
   wait "$runner_pid" 2>/dev/null || true
 
   local st
@@ -224,7 +225,398 @@ check T6_shared_execution_lock t_shared_execution_lock
 check T7_kill_descendants_and_no_orphan_tee t_kill_descendants_and_no_orphan_tee
 check T8_reject_symlinks t_reject_symlinks
 check T9_stale_pid_protection t_stale_pid_protection
+# T11: # abash: detach runs in tmux without blocking queue and tracks in status/kill
+t_detach_directive_and_kill() {
+  command -v tmux >/dev/null 2>&1 || return 0
+  local rt="$T/t11_rt"
+  local sy="$T/t11_sync"
+  local sock="abash_test_$$"
+  mkdir -p "$sy"
+  cat << 'EOF' > "$sy/20261031T2130Z_long_detached.sh"
+#!/usr/bin/env bash
+# abash: detach id=bgjob1
+echo "DETACH_STARTED"
+sleep 15
+echo "DETACH_FINISHED"
+EOF
+  printf '#!/usr/bin/env bash
+echo "FAST_FOLLOWUP"
+' > "$sy/20261031T2131Z_fast.sh"
+
+  # Run detached script: returns immediately without blocking
+  ABASH_RUNTIME_DIR="$rt" ABASH_SYNC_DIR="$sy" ABASH_TMUX_SOCKET="$sock" ABASH_NONINTERACTIVE=1 "$ABASH_BIN" run 1 || return 1
+
+  # Queue is immediately unlocked so fast script runs right away
+  ABASH_RUNTIME_DIR="$rt" ABASH_SYNC_DIR="$sy" ABASH_TMUX_SOCKET="$sock" ABASH_NONINTERACTIVE=1 "$ABASH_BIN" run 1 || return 1
+
+  sleep 0.3
+  local det_sha
+  det_sha=$(grep "20261031T2130Z_long_detached.sh" "$rt/history.log" | cut -f1)
+  [[ "$det_sha" =~ ^[0-9a-f]{7}$ ]] || return 1
+
+  local st_out
+  st_out=$(ABASH_RUNTIME_DIR="$rt" ABASH_SYNC_DIR="$sy" ABASH_TMUX_SOCKET="$sock" ABASH_NONINTERACTIVE=1 "$ABASH_BIN" status)
+  [[ "$st_out" == *"[● RUNNING]"* && "$st_out" == *"bgjob1"* ]] || return 1
+
+  # Kill detached job by ID
+  ABASH_RUNTIME_DIR="$rt" ABASH_SYNC_DIR="$sy" ABASH_TMUX_SOCKET="$sock" ABASH_NONINTERACTIVE=1 "$ABASH_BIN" kill "$det_sha" || return 1
+  tmux -L "$sock" kill-server 2>/dev/null || true
+
+  local final_st
+  final_st=$(grep "^$det_sha" "$rt/history.log" | cut -f3)
+  [[ "$final_st" == "FAIL" ]]
+}
+
+# T12: Stale script outputs (>30m) are archived to output/archived/
+t_archive_stale_outputs() {
+  local rt="$T/t12_rt"
+  local sy="$T/t12_sync"
+  mkdir -p "$sy/abash/output"
+  echo "OLD" > "$sy/abash/output/old_report.txt"
+  echo "NEW" > "$sy/abash/output/new_report.txt"
+  touch -d "45 minutes ago" "$sy/abash/output/old_report.txt"
+
+  ABASH_RUNTIME_DIR="$rt" ABASH_SYNC_DIR="$sy" ABASH_NONINTERACTIVE=1 "$ABASH_BIN" start || return 1
+  sleep 0.4
+  ABASH_RUNTIME_DIR="$rt" ABASH_SYNC_DIR="$sy" ABASH_NONINTERACTIVE=1 "$ABASH_BIN" stop || return 1
+
+  [[ -f "$sy/abash/output/archived/old_report.txt" && -f "$sy/abash/output/new_report.txt" ]]
+}
+
 check T10_selectors_cat_and_flush t_selectors_cat_and_flush
+check T11_detach_directive_and_kill t_detach_directive_and_kill
+# T13: # abash: detach is ignored after line 5
+t_detach_only_first_5_lines() {
+  local rt="$T/t13_rt"
+  local sy="$T/t13_sync"
+  local sock="abash_t13_$$"
+  mkdir -p "$sy"
+  cat << 'EOF' > "$sy/20261031T2140Z_line6.sh"
+#!/usr/bin/env bash
+# line 2
+# line 3
+# line 4
+# line 5
+# abash: detach id=should_not_detach
+echo "RAN_IN_FOREGROUND"
+EOF
+  ABASH_RUNTIME_DIR="$rt" ABASH_SYNC_DIR="$sy" ABASH_TMUX_SOCKET="$sock" ABASH_NONINTERACTIVE=1 "$ABASH_BIN" run 1 || return 1
+  local st
+  st=$(tail -n 1 "$rt/history.log" | cut -f3)
+  [[ "$st" == "OK" ]] || return 1
+  ! tmux -L "$sock" ls >/dev/null 2>&1
+}
+
+# T14: Real PTY test of interactive `abash status` (CSI+SS3 arrows, 10-line output, hide RUNNING when 0, Enter/Ctrl+C/k/q)
+t_interactive_status_pty() {
+  command -v tmux >/dev/null 2>&1 || return 0
+  command -v python3 >/dev/null 2>&1 || return 0
+  local rt="$T/t14_rt"
+  local sy="$T/t14_sync"
+  local sock="abash_t14_$$"
+  mkdir -p "$sy"
+
+  cat << 'EOF' > "$sy/20261031T2150Z_pty_det.sh"
+#!/usr/bin/env bash
+# abash: detach id=ptyjob
+for n in $(seq -w 1 12); do
+  echo "OUT_LINE_${n}"
+done
+sleep 20
+EOF
+  printf '#!/usr/bin/env bash\necho "PTY_FAST_OK"\n' > "$sy/20261031T2151Z_pty_fast.sh"
+  printf '#!/usr/bin/env bash\necho "PTY_PENDING"\n' > "$sy/20261031T2152Z_pty_pend.sh"
+
+  ABASH_RUNTIME_DIR="$rt" ABASH_SYNC_DIR="$sy" ABASH_TMUX_SOCKET="$sock" ABASH_NONINTERACTIVE=1 "$ABASH_BIN" run 1 || return 1
+  ABASH_RUNTIME_DIR="$rt" ABASH_SYNC_DIR="$sy" ABASH_TMUX_SOCKET="$sock" ABASH_NONINTERACTIVE=1 "$ABASH_BIN" run 1 || return 1
+  sleep 0.5
+
+  python3 - "$ABASH_BIN" "$rt" "$sy" "$sock" << 'PYTEST'
+import fcntl, os, pty, re, select, signal, struct, subprocess, sys, termios, time
+
+abash_bin, rt, sy, sock = sys.argv[1:5]
+master, slave = pty.openpty()
+fcntl.ioctl(slave, termios.TIOCSWINSZ, struct.pack("HHHH", 45, 115, 0, 0))
+
+env = os.environ.copy()
+env.pop("ABASH_NONINTERACTIVE", None)
+env["ABASH_RUNTIME_DIR"] = rt
+env["ABASH_SYNC_DIR"] = sy
+env["ABASH_TMUX_SOCKET"] = sock
+env["NO_COLOR"] = "1"
+env["TERM"] = "xterm-256color"
+
+def _attach_ctty():
+    os.setsid()
+    fcntl.ioctl(0, termios.TIOCSCTTY, 0)
+    signal.signal(signal.SIGINT, signal.SIG_DFL)
+    signal.signal(signal.SIGQUIT, signal.SIG_DFL)
+
+proc = subprocess.Popen(
+    [abash_bin, "status"],
+    stdin=slave, stdout=slave, stderr=slave,
+    env=env, close_fds=True, preexec_fn=_attach_ctty,
+)
+os.close(slave)
+os.set_blocking(master, False)
+
+ANSI_RE = re.compile(r"\x1b\[[0-9;]*[A-Za-z]")
+
+def read_until_pred(pred, desc, timeout=5.0):
+    buf = ""
+    end = time.monotonic() + timeout
+    while time.monotonic() < end:
+        r, _, _ = select.select([master], [], [], 0.1)
+        if r:
+            try:
+                chunk = os.read(master, 16384)
+                if not chunk:
+                    break
+                buf += chunk.decode("utf-8", errors="replace")
+            except OSError:
+                break
+        clean = ANSI_RE.sub("", buf)
+        if pred(clean):
+            return clean
+    raise AssertionError("Timed out waiting for %s. Got:\n%s" % (desc, ANSI_RE.sub("", buf)[-1500:]))
+
+def read_until(needles, timeout=5.0):
+    return read_until_pred(lambda c: all(n in c for n in needles), repr(needles), timeout=timeout)
+
+def read_until_selected(substr, timeout=5.0):
+    return read_until_pred(
+        lambda c: any("❯" in ln and substr in ln for ln in c.splitlines()),
+        f"cursor on {substr!r}",
+        timeout=timeout,
+    )
+
+try:
+    # 1. Initial frame: unnumbered headers + 10-line running preview + cursor on ptyjob
+    out1 = read_until(["[● RUNNING]", "[⏳ PENDING]", "[○ RECENT", "ptyjob", "OUT_LINE_03", "OUT_LINE_12", "Keys:"])
+    assert "1. RUNNING" not in out1 and "2. PENDING" not in out1 and "3. RECENT" not in out1, out1
+    assert "OUT_LINE_01" not in out1, "Preview should show only last 10 lines, not line 01:\n" + out1
+    assert any("❯" in ln and "ptyjob" in ln for ln in out1.splitlines()), "Cursor not on ptyjob:\n" + out1
+
+    # 2. Down arrow (CSI \x1b[B) -> cursor moves to pending #1
+    os.write(master, b"\x1b[B")
+    read_until_selected("20261031T2152Z_pty_pend.sh")
+
+    # 3. Down arrow (SS3 \x1bOB) -> cursor moves to first RECENT row; Enter prints log & returns immediately
+    os.write(master, b"\x1bOB")
+    read_until_selected("20261031T2151Z_pty_fast.sh")
+    os.write(master, b"\r")
+    out_rec = read_until(["PTY_FAST_OK", "[● RUNNING]", "Keys:"])
+    assert "Return to status" not in out_rec, "Unexpected wait prompt:\n" + out_rec
+
+    # 4. Up arrow (CSI \x1b[A + SS3 \x1bOA) -> cursor returns to ptyjob
+    os.write(master, b"\x1b[A")
+    read_until_selected("20261031T2152Z_pty_pend.sh")
+    os.write(master, b"\x1bOA")
+    read_until_selected("ptyjob")
+
+    # 5. Enter on running job -> streams from line 1 (including OUT_LINE_01)
+    os.write(master, b"\r")
+    read_until(["Streaming", "OUT_LINE_01", "OUT_LINE_12"])
+
+    # 6. Ctrl+C -> detaches back to explorer
+    os.write(master, b"\x03")
+    read_until(["Detached from stream", "[● RUNNING]", "ptyjob"])
+
+    # 7. 'k' kills running job -> [● RUNNING] section disappears completely
+    os.write(master, b"k")
+    out_after_kill = read_until(["Running Jobs:    0", "[⏳ PENDING]", "Keys:"], timeout=6.0)
+    last_frame = out_after_kill.split("= 🛠️  ABASH STATUS")[-1]
+    assert "[● RUNNING]" not in last_frame, "RUNNING header should be hidden when 0 jobs running:\n" + last_frame
+    assert "No active foreground" not in last_frame, last_frame
+
+    # 8. 'q' exits cleanly with code 0
+    os.write(master, b"q")
+    rc = proc.wait(timeout=4.0)
+    assert rc == 0, f"Expected exit code 0, got {rc}"
+finally:
+    if proc.poll() is None:
+        proc.kill()
+        proc.wait()
+    os.close(master)
+PYTEST
+  local py_rc=$?
+  tmux -L "$sock" kill-server 2>/dev/null || true
+  return "$py_rc"
+}
+# T15: `abash live` prints early output produced before attach AND streams new output
+t_live_prints_from_start() {
+  local rt="$T/t15_rt"
+  local sy="$T/t15_sync"
+  mkdir -p "$sy"
+  cat << 'EOF' > "$sy/20261031T2155Z_live_test.sh"
+#!/usr/bin/env bash
+echo "LIVE_EARLY_LINE"
+sleep 1.2
+echo "LIVE_LATE_LINE"
+EOF
+
+  ABASH_RUNTIME_DIR="$rt" ABASH_SYNC_DIR="$sy" ABASH_NONINTERACTIVE=1 "$ABASH_BIN" run 1 >/dev/null 2>&1 &
+  local run_pid=$!
+  sleep 0.4
+
+  local live_out=""
+  live_out=$(timeout 1.6 env ABASH_RUNTIME_DIR="$rt" ABASH_SYNC_DIR="$sy" "$ABASH_BIN" live 2>&1 || true)
+  wait "$run_pid" || return 1
+
+  [[ "$live_out" == *"LIVE_EARLY_LINE"* && "$live_out" == *"LIVE_LATE_LINE"* ]]
+}
+
+check T12_archive_stale_outputs t_archive_stale_outputs
+check T13_detach_only_first_5_lines t_detach_only_first_5_lines
+check T14_interactive_status_pty t_interactive_status_pty
+# T16: Desired filename resolution, src traceability on selected row & log header, and 10 recent items
+t_desired_filename_and_10_recent() {
+  local rt="$T/t16_rt"
+  local sy="$T/t16_sync"
+  mkdir -p "$sy"
+
+  # Create 11 runs so we verify RECENT caps at 10
+  local i
+  for i in $(seq -w 1 11); do
+    printf '#!/usr/bin/env bash\necho "▶ 20261130T0900Z_desired_step_%s.sh"\necho "STEP_%s"\n' "$i" "$i" > "$sy/gemini-code-17960000000${i}.sh"
+    ABASH_RUNTIME_DIR="$rt" ABASH_SYNC_DIR="$sy" ABASH_NONINTERACTIVE=1 "$ABASH_BIN" run 1 >/dev/null || return 1
+  done
+
+  local st_out
+  st_out=$(ABASH_RUNTIME_DIR="$rt" ABASH_SYNC_DIR="$sy" ABASH_NONINTERACTIVE=1 "$ABASH_BIN" status)
+  [[ "$st_out" == *"[○ RECENT (Last 10 Processed)]"* ]] || return 1
+  [[ "$st_out" == *"20261130T0900Z_desired_step_11.sh"* ]] || return 1
+  [[ "$st_out" == *"20261130T0900Z_desired_step_02.sh"* ]] || return 1
+  [[ "$st_out" != *"20261130T0900Z_desired_step_01.sh"* ]] || return 1
+
+  # Verify `abash <id>` header shows desired filename + src + landed
+  local latest_sha id_out
+  latest_sha=$(tail -n 1 "$rt/history.log" | cut -f1)
+  id_out=$(ABASH_RUNTIME_DIR="$rt" ABASH_SYNC_DIR="$sy" ABASH_NONINTERACTIVE=1 "$ABASH_BIN" "$latest_sha")
+  [[ "$id_out" == *"20261130T0900Z_desired_step_11.sh (src: gemini-code-1796000000011.sh | landed:"* ]] || return 1
+
+  # Verify interactive PTY status renders `└─ src:` under selected row
+  python3 - "$ABASH_BIN" "$rt" "$sy" << 'PYTEST'
+import fcntl, os, pty, re, select, signal, struct, subprocess, sys, termios, time
+
+abash_bin, rt, sy = sys.argv[1:4]
+master, slave = pty.openpty()
+fcntl.ioctl(slave, termios.TIOCSWINSZ, struct.pack("HHHH", 35, 115, 0, 0))
+
+env = os.environ.copy()
+env.pop("ABASH_NONINTERACTIVE", None)
+env["ABASH_RUNTIME_DIR"] = rt
+env["ABASH_SYNC_DIR"] = sy
+env["NO_COLOR"] = "1"
+env["TERM"] = "xterm-256color"
+
+def _ctty():
+    os.setsid()
+    fcntl.ioctl(0, termios.TIOCSCTTY, 0)
+    signal.signal(signal.SIGINT, signal.SIG_DFL)
+
+proc = subprocess.Popen(
+    [abash_bin, "status"],
+    stdin=slave, stdout=slave, stderr=slave,
+    env=env, close_fds=True, preexec_fn=_ctty,
+)
+os.close(slave)
+os.set_blocking(master, False)
+ANSI_RE = re.compile(r"\x1b\[[0-9;]*[A-Za-z]")
+
+try:
+    buf = ""
+    end = time.monotonic() + 4.0
+    while time.monotonic() < end:
+        r, _, _ = select.select([master], [], [], 0.1)
+        if r:
+            chunk = os.read(master, 16384)
+            if chunk:
+                buf += chunk.decode("utf-8", errors="replace")
+        clean = ANSI_RE.sub("", buf)
+        if "└─ src: gemini-code-1796000000011.sh | landed:" in clean and "Keys:" in clean:
+            break
+    else:
+        raise AssertionError("Missing src trace line in PTY status:\n" + ANSI_RE.sub("", buf)[-1200:])
+    os.write(master, b"q")
+    assert proc.wait(timeout=3.0) == 0
+finally:
+    if proc.poll() is None:
+        proc.kill()
+        proc.wait()
+    os.close(master)
+PYTEST
+}
+
+check T15_live_prints_from_start t_live_prints_from_start
+# T17: Provider emoji self-identification, gemini-code* fallback, and custom config addition
+t_provider_emojis() {
+  local rt="$T/t17_rt"
+  local sy="$T/t17_sync"
+  local conf="$T/t17_providers.conf"
+  mkdir -p "$sy"
+  cp /root/atools/config/abash_providers.conf "$conf"
+  echo "acme=🧪" >> "$conf"
+
+  printf '#!/usr/bin/env bash\necho "▶ 20261130T1001Z_gem.sh"\n' > "$sy/gemini-code-1796000001001.sh"
+  printf '#!/usr/bin/env bash\n# abash: provider=anthropic\necho "▶ 20261130T1002Z_ant.sh"\n' > "$sy/20261130T1002Z_ant.sh"
+  printf '#!/usr/bin/env bash\n# abash: provider=mistral\necho "▶ 20261130T1003Z_mis.sh"\n' > "$sy/20261130T1003Z_mis.sh"
+  printf '#!/usr/bin/env bash\n# abash: provider=zhipu\necho "▶ 20261130T1004Z_z.sh"\n' > "$sy/20261130T1004Z_z.sh"
+  printf '#!/usr/bin/env bash\n# abash: provider=acme\necho "▶ 20261130T1005Z_custom.sh"\n' > "$sy/20261130T1005Z_custom.sh"
+
+  ABASH_RUNTIME_DIR="$rt" ABASH_SYNC_DIR="$sy" ABASH_PROVIDERS_CONF="$conf" ABASH_NONINTERACTIVE=1 "$ABASH_BIN" run >/dev/null || return 1
+  local out
+  out=$(ABASH_RUNTIME_DIR="$rt" ABASH_SYNC_DIR="$sy" ABASH_PROVIDERS_CONF="$conf" ABASH_NONINTERACTIVE=1 "$ABASH_BIN" status)
+  [[ "$out" == *"✨ 20261130T1001Z_gem.sh"* ]] || return 1
+  [[ "$out" == *"✳️ 20261130T1002Z_ant.sh"* ]] || return 1
+  [[ "$out" == *"🇫🇷 20261130T1003Z_mis.sh"* ]] || return 1
+  [[ "$out" == *"🟣 20261130T1004Z_z.sh"* ]] || return 1
+  [[ "$out" == *"🧪 20261130T1005Z_custom.sh"* ]]
+}
+
+# T18: Output files auto-suffixed *_OK.txt / *_FAIL.txt + external tmux socket discovery
+t_output_exit_suffix_and_ext_tmux() {
+  local rt="$T/t18_rt"
+  local sy="$T/t18_sync"
+  local ex_sock="abash_ext_$$"
+  mkdir -p "$sy/abash/output"
+
+  cat << EOF > "$sy/20261130T1010Z_ok_out.sh"
+#!/usr/bin/env bash
+echo "▶ 20261130T1010Z_ok_out.sh"
+echo "ALL_GOOD" > "$sy/abash/output/20261130T1010Z_ok_out.txt"
+EOF
+  cat << EOF > "$sy/20261130T1011Z_fail_out.sh"
+#!/usr/bin/env bash
+echo "▶ 20261130T1011Z_fail_out.sh"
+echo "BOOM" > "$sy/abash/output/20261130T1011Z_fail_out.txt"
+exit 9
+EOF
+
+  ABASH_RUNTIME_DIR="$rt" ABASH_SYNC_DIR="$sy" ABASH_NONINTERACTIVE=1 "$ABASH_BIN" run 1 >/dev/null || return 1
+  ABASH_RUNTIME_DIR="$rt" ABASH_SYNC_DIR="$sy" ABASH_NONINTERACTIVE=1 "$ABASH_BIN" run 1 >/dev/null && return 1 || true
+
+  [[ -f "$sy/abash/output/20261130T1010Z_ok_out_OK.txt" ]] || return 1
+  [[ -f "$sy/abash/output/20261130T1011Z_fail_out_FAIL.txt" ]] || return 1
+  [[ ! -f "$sy/abash/output/20261130T1010Z_ok_out.txt" ]] || return 1
+  [[ ! -f "$sy/abash/output/20261130T1011Z_fail_out.txt" ]] || return 1
+
+  # Verify external tmux session with redirected log appears in [● RUNNING]
+  if command -v tmux >/dev/null 2>&1; then
+    local ex_log="$T/ext_worker.log"
+    tmux -L "$ex_sock" new-session -d -s ext_census "bash -c '{ echo EXT_PROGRESS_LINE_42; sleep 20; } > \"$ex_log\" 2>&1'"
+    sleep 0.4
+    local st
+    st=$(ABASH_RUNTIME_DIR="$rt" ABASH_SYNC_DIR="$sy" ABASH_EXTRA_TMUX_SOCKETS="$ex_sock" ABASH_NONINTERACTIVE=1 "$ABASH_BIN" status)
+    tmux -L "$ex_sock" kill-server 2>/dev/null || true
+    [[ "$st" == *"[● RUNNING]"* && "$st" == *"ext_census"* && "$st" == *"EXT_PROGRESS_LINE_42"* ]] || return 1
+  fi
+  return 0
+}
+
+check T16_desired_filename_and_10_recent t_desired_filename_and_10_recent
+check T17_provider_emojis t_provider_emojis
+check T18_output_exit_suffix_and_ext_tmux t_output_exit_suffix_and_ext_tmux
 
 echo "=========================================="
 echo "Abash Suite Summary: $PASS Passed, $FAIL Failed"

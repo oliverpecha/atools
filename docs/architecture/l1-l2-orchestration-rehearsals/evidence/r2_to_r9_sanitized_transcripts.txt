@@ -1,0 +1,31 @@
+=== REHEARSAL 2 (r1-parser-L2): Warm Pod Workspace Continuation ===
+Wave 1: ATOOLS_MAX_TURNS=1 -> STATUS: HIT_MAX_TURNS (GATE_2_RETRIEVER, host parser.py untouched).
+Wave 2: arouter -e goose resume -l r1-parser-L2 --detach (ATOOLS_MAX_TURNS=15) -> preserved warm workspace without SQLite history bloat, edited validator.py, published parser.py,validator.py via GATE_1_HOST_VERIFIED.
+
+=== REHEARSAL 3 (r2-lock-L2 & r2-false-complete-L2): Flock Contention & Verifier Fallback ===
+Active flock on /root/.atools/arouter/locks/r2-lock-L2.lock rejected duplicate dispatch with exit code 73.
+False completion on divider.py caught by host verifier (VERIFIER_EXIT_CODE != 0) and downgraded to GATE_2_RETRIEVER.
+
+=== REHEARSAL 4 (rehearsal-auto-pacer-L1 -> r3-calc-L2): Blocking Wait Loop & parent_id Provenance ===
+Detached L1 Pacer dispatched r3-calc-L2 (FILES: calc.py) in a single blocking shell loop (1 turn, 4,970 tokens, $0.0046 USD, 30.16s).
+Child L2 session recorded parent_id of rehearsal-auto-pacer-L1 and minted a distinct canonical UUID.
+
+=== REHEARSAL 5 (r2-details-L2): 16k Head+Tail Log Windowing & Multi-line DETAILS ===
+Runner ran pytest -v test_math_ops.py, observed test_negative_pct_raises and test_over_100_pct_raises, and hit max turns.
+Verified 16,000-token (25% head + 75% tail) slicing in digest_tool.py redact and optional multi-line DETAILS bullets (- TRIED:, - FAILING_TESTS:).
+
+=== REHEARSAL 6 (s1-auth-L2, s1-rate-L2, s1-serial-L2, s1-router-L2): 3-Pod Fan-Out & Exit 75 ===
+3-pod parallel fan-out across pod_slot_{1..3}.lock; 4th pod rejected with exit code 75 and recycled after slot release.
+Fixed EXIT_CODE:0STATUS: COMPLETED word-boundary split in digest_tool.py validate.
+
+=== REHEARSAL 7 (s2-lexer-L2, s2-ast-L2, s2-eval-L2): Asymmetric Wave & Env Forwarding ===
+2 GATE_1_HOST_VERIFIED passes + 1 GATE_2_RETRIEVER turn exhaustion on s2-eval-L2 -> selective warm resume of s2-eval-L2.
+Hardened src/router/process.py to forward ATOOLS_MAX_TURNS, ATOOLS_MAX_ACTIONS, ATOOLS_MAX_CONCURRENT_PODS, and ATOOLS_MODEL.
+
+=== REHEARSAL 8 (s3-drift-L2): Mid-Flight Host Drift TOCTOU Guard ===
+While s3-drift-L2 was mid-flight after pod_fs.py prepare wrote snapshot.json, host shared_config.py was modified to TIMEOUT_SEC = 999.
+pod_fs.py publish detected SHA-256 baseline mismatch, exited non-zero, and blocked Gate 1 overwrite.
+
+=== REHEARSAL 9 (s4-flood-L2): 250KB Log Flood, Python3 Tee Shim, Secret Scrubbing & Cgroup Reap ===
+250 KB (~62,500 tokens) log flood with canary credentials, ROOT_CAUSE_MARKER_ALPHA (head), ROOT_CAUSE_MARKER_OMEGA (tail), and orphaned setsid sleep 300.
+Verified POD_RUNTIME_BIN/python3 tee shim, exact credential scrubbing in digest_tool.py and storage.py, and systemd cgroup teardown.

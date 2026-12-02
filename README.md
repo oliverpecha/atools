@@ -10,6 +10,7 @@ atools/
 ├── VERSION                     # Release version indicator
 ├── bin/
 │   ├── abash                   # Canonical queue execution daemon and CLI
+│   ├── abench                  # Multi-engine LLM & agent benchmarking CLI
 │   └── arouter                 # Universal tier router & compliance dispatcher
 ├── engines/
 │   ├── cursor-agent.sh         # Hardened headless Cursor Agent runtime

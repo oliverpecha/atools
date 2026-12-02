@@ -77,6 +77,12 @@ else
   fi
 fi
 
+# Enforce blank line between subject and body (prevents git --oneline collapse like 49b46b4)
+SECOND_LINE=$(sed -n '2p' "$STRIPPED")
+if [[ -n "${SECOND_LINE//[[:space:]]/}" ]]; then
+  errs+=("E_BLANK_LINE: Line 2 must be blank (separate the subject line from 'Why:' so git --oneline does not collapse the message)")
+fi
+
 # --- Body sections on comment-stripped text ---
 has_why=0
 has_what=0
@@ -128,14 +134,14 @@ if [[ $has_result -eq 0 || -z "$result_compact" ]]; then
 fi
 
 if grep -qiE '(\bcommit[[:space:]]+[0-9a-f]{7,40}\b|\(commit[[:space:]]+[0-9a-f]{7,40}\))' "$STRIPPED"; then
-  errs+=("E_BARE_SHA: Reference prior commits as bare SHAs (e.g. 85523a0), never 'commit <sha>'")
+  errs+=("E_BARE_SHA: Reference relevant commits as bare SHAs (e.g. 85523a0), never 'commit <sha>'")
 fi
 
-# Selective SHA requirement: fix and revert must cite a prior commit in Why:
+# Selective SHA requirement: fix and revert must cite the originating/relevant commit(s) in Why:
 if [[ "${TYPE:-}" == "fix" || "${TYPE:-}" == "revert" ]]; then
   WHY_BLOCK=$(sed -n '/^Why:/,/^What changed:/p' "$STRIPPED" | grep -v '^What changed:')
-  if ! echo "$WHY_BLOCK" | grep -qE '[0-9a-f]{7,40}'; then
-    errs+=("E_FIX_NO_SHA: '${TYPE}' commits must reference the prior commit SHA (7-40 hex chars) in 'Why:'")
+  if ! printf '%s\n' "$WHY_BLOCK" | grep -qE '(^|[^0-9a-fA-F])[0-9a-f]{7,40}([^0-9a-fA-F]|$)'; then
+    errs+=("E_FIX_NO_SHA: '${TYPE}' commits must cite the originating/relevant bare commit SHA(s) (7-40 hex chars) in 'Why:' — reference the commit that introduced the defect or last touched the affected code (via git log/blame), not blindly HEAD")
   fi
 fi
 
@@ -146,15 +152,128 @@ if [[ ${#errs[@]} -gt 0 ]]; then
   for e in "${errs[@]}"; do
     printf '  - %s\n' "$e" >&2
   done
-  printf 'TEMPLATE: <type>(<scope>): <summary> (WI-<id>) | Body: Why: (bare SHAs) / What changed: (- file: diff) / Result: (metrics)\n' >&2
+  printf 'TEMPLATE: <type>(<scope>): <summary> (WI-<id>) | Blank line | Why: (originating/relevant bare SHA(s) for fix/revert) | Blank line | What changed: (- file: diff) | Blank line | Result: (observed impact/metrics first; suite pass counts last)\n' >&2
   printf 'EXAMPLE:\n' >&2
-  printf '  feat(router): isolate prompt tiers from flag parsing (WI-TOOLS-2)\n' >&2
-  printf '  Why: Fixes argument truncation on 2acaf3c.\n' >&2
+  printf '  fix(router): isolate prompt tiers from flag parsing (WI-TOOLS-2)\n' >&2
+  printf '\n' >&2
+  printf '  Why: Fixes argument truncation introduced in 2acaf3c.\n' >&2
+  printf '\n' >&2
   printf '  What changed:\n' >&2
   printf '  - src/router/cli.py: Guard positional arguments.\n' >&2
-  printf '  Result: 11 passed, 0 failed in proof suite.\n' >&2
+  printf '\n' >&2
+  printf '  Result: Positional prompt arguments survive tier stripping without truncation; 11 passed, 0 failed in proof suite.\n' >&2
+  if git rev-parse --is-inside-work-tree >/dev/null 2>&1; then
+    printf '\n--- CONTEXT FOR ONE-SHOT RETRY ---\n' >&2
+    _staged_arr=()
+    while IFS= read -r _f; do
+      [[ -n "$_f" ]] && _staged_arr+=("$_f")
+    done < <(git diff --cached --name-only 2>/dev/null || true)
+
+    _staged_n=${#_staged_arr[@]}
+    if (( _staged_n > 0 )); then
+      printf 'STAGED_FILES (%d):\n' "$_staged_n" >&2
+      _i=0
+      for _f in "${_staged_arr[@]}"; do
+        printf '  - %s\n' "$_f" >&2
+        _i=$((_i + 1))
+        if (( _i >= 25 && _staged_n > 25 )); then
+          printf '  ... (+%d more)\n' "$((_staged_n - 25))" >&2
+          break
+        fi
+      done
+    else
+      printf 'STAGED_FILES: (none staged)\n' >&2
+    fi
+
+    if git rev-parse --verify HEAD >/dev/null 2>&1; then
+      if (( _staged_n > 0 )); then
+        _rel_log=$(git log -n 10 --format='  %h (%ad) %s' --date=short -- "${_staged_arr[@]}" 2>/dev/null \
+          | awk '{ if (length($0) > 130) print substr($0, 1, 127) "..."; else print }' || true)
+        if [[ -n "$_rel_log" ]]; then
+          printf 'RELEVANT_HISTORY (commits touching staged files — cite bare SHAs for fix/revert):\n%s\n' "$_rel_log" >&2
+        else
+          _dirs=()
+          while IFS= read -r _d; do
+            [[ -n "$_d" && "$_d" != "." ]] && _dirs+=("$_d")
+          done < <(printf '%s\n' "${_staged_arr[@]}" | xargs -r -n1 dirname | sort -u)
+          if (( ${#_dirs[@]} > 0 )); then
+            _dir_log=$(git log -n 8 --format='  %h (%ad) %s' --date=short -- "${_dirs[@]}" 2>/dev/null \
+              | awk '{ if (length($0) > 130) print substr($0, 1, 127) "..."; else print }' || true)
+            if [[ -n "$_dir_log" ]]; then
+              printf 'RELEVANT_HISTORY (parent dirs of newly added files):\n%s\n' "$_dir_log" >&2
+            fi
+          fi
+        fi
+      fi
+
+      _recent_log=$(git log -n 12 --format='  %h (%ad) %s' --date=short 2>/dev/null \
+        | awk '{ if (length($0) > 130) print substr($0, 1, 127) "..."; else print }' || true)
+      if [[ -n "$_recent_log" ]]; then
+        printf 'RECENT_HISTORY (branch oneliners):\n%s\n' "$_recent_log" >&2
+      fi
+
+      _wi_list=$(git log -n 150 --format='%s' 2>/dev/null | awk '
+        {
+          if (match($0, /\(WI-[A-Za-z0-9_-]+\)$/)) {
+            tag = substr($0, RSTART + 1, RLENGTH - 2)
+            prefix = tag
+            sub(/-[0-9]+$/, "", prefix)
+            if (!(prefix in seen)) {
+              seen[prefix] = 1
+              order[++n] = tag
+              if (n >= 8) exit
+            }
+          }
+        }
+        END {
+          for (i = 1; i <= n; i++) {
+            printf "%s%s", (i > 1 ? ", " : ""), order[i]
+          }
+        }
+      ' || true)
+      if [[ -n "$_wi_list" ]]; then
+        printf 'ACTIVE_WI_NAMESPACES (latest per stream): %s\n' "$_wi_list" >&2
+        printf '  (Pick the matching stream or open a descriptive WI-<SUBSYSTEM>-1 for a distinct workstream.)\n' >&2
+      fi
+
+      _style_ref=$(git log -n 1 --no-merges --format='%B' 2>/dev/null | sed 's/^/  /' | head -n 22 || true)
+      if [[ -n "$_style_ref" ]]; then
+        printf 'STYLE_REFERENCE (latest commit):\n%s\n' "$_style_ref" >&2
+      fi
+    fi
+    printf -- '--- END CONTEXT ---\n' >&2
+  fi
   printf 'DIRECTIVE: Re-run git commit with a corrected message. NEVER use --no-verify, -n, edit hooks, or change core.hooksPath.\n' >&2
   exit 1
+fi
+
+# Non-blocking advisory: warn if a fix/revert cites only HEAD and HEAD touched none of the staged files
+if [[ "${TYPE:-}" == "fix" || "${TYPE:-}" == "revert" ]] && git rev-parse --is-inside-work-tree >/dev/null 2>&1; then
+  head_full=$(git rev-parse --verify HEAD 2>/dev/null || true)
+  if [[ -n "$head_full" ]]; then
+    cited_shas=$(printf '%s\n' "${WHY_BLOCK:-}" | grep -oE '\b[0-9a-f]{7,40}\b' | sort -u || true)
+    sha_count=$(printf '%s\n' "$cited_shas" | grep -c . || true)
+    if [[ "$sha_count" -eq 1 ]]; then
+      only_sha=$(printf '%s' "$cited_shas" | tr -d '[:space:]')
+      resolved=$(git rev-parse --verify "${only_sha}^{commit}" 2>/dev/null || true)
+      if [[ -n "$resolved" && "$resolved" == "$head_full" ]]; then
+        staged_files=$(git diff --cached --name-only 2>/dev/null || true)
+        head_files=$(git diff-tree --no-commit-id --name-only -r HEAD 2>/dev/null || true)
+        if [[ -n "$staged_files" && -n "$head_files" ]]; then
+          overlap=$(comm -12 <(printf '%s\n' "$staged_files" | sort -u) <(printf '%s\n' "$head_files" | sort -u) || true)
+          if [[ -z "$overlap" ]]; then
+            printf 'COMMIT_WARN: Why: cites only HEAD (%s), which did not touch the staged files. Prefer citing the originating/relevant commit (git log -n 5 --oneline -- <file>).\n' "$only_sha" >&2
+          fi
+        fi
+      fi
+    fi
+  fi
+fi
+
+# Non-blocking advisory: encourage leading Result: with observed runtime/behavioral impact before routine suite counts
+result_lead=$(printf '%s' "${result_text:-}" | tr '\n' ' ' | sed -E 's/^[[:space:]]+//')
+if [[ "$result_lead" =~ ^[0-9]+([[:space:]]*/[[:space:]]*[0-9]+)?[[:space:]]+(passed|tests?[[:space:]]+passed|pytest) && "$result_lead" == *';'* ]]; then
+  printf 'COMMIT_WARN: Result: leads with routine test counts before runtime impact. Prefer stating observed behavioral/performance outcomes first, with suite pass counts trailing.\n' >&2
 fi
 
 exit 0

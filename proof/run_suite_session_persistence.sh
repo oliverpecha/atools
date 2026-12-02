@@ -34,6 +34,7 @@ report "P1_cli_subcommands_and_flags" $?
 report "P2_logs_directory_presence" $?
 
 # P3: Detached run, ps tracking, and automatic cleanup
+export ATOOLS_NOTIFY_DISABLE=1
 TEST_SESS="test-proof-$$"
 "$REPO_DIR/bin/arouter" cheap -d -n "$TEST_SESS" -t 5s "sleep 1" > "$OUT_DIR/p3.log" 2>&1 || true
 sleep 1
