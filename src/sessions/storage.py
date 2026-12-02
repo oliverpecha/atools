@@ -24,6 +24,9 @@ from typing import Any, Dict, List, Optional, Tuple
 
 import core.config as core_cfg
 
+_INITIAL_TRANSCRIPTS_GLOB = core_cfg.TRANSCRIPTS_GLOB
+TRANSCRIPTS_GLOB = _INITIAL_TRANSCRIPTS_GLOB
+
 SCHEMA_VERSION = 1
 DEFAULT_SESSIONS_ROOT = "/var/log/atools/sessions"
 
@@ -1068,7 +1071,8 @@ def get_unique_session_files() -> List[str]:
         transcripts_glob = str(home / "projects" / "*" / "agent-transcripts" / "*" / "*.jsonl")
         all_files = sorted(glob.glob(transcripts_glob), key=os.path.getmtime, reverse=True)
         if not all_files:
-            all_files = sorted(glob.glob(core_cfg.TRANSCRIPTS_GLOB), key=os.path.getmtime, reverse=True)
+            fallback_glob = TRANSCRIPTS_GLOB if TRANSCRIPTS_GLOB != _INITIAL_TRANSCRIPTS_GLOB else core_cfg.TRANSCRIPTS_GLOB
+            all_files = sorted(glob.glob(fallback_glob), key=os.path.getmtime, reverse=True)
     seen = {}
     for f in all_files:
         uid = Path(f).parent.name
