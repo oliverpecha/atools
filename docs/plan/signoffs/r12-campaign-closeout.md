@@ -26,7 +26,7 @@
 - **Durable Archive Checksums:** `sha256sum -c SHA256SUMS` passed 100% at the off-`Sync/` durable destination.
   - `SHA256(SHA256SUMS)`: `639ed52fdd5f017539db73748958c6823d864250790e6d569e400de6518062a8`
   - `SHA256(CLEANUP_FINAL_REPORT.md)`: `f54dd9081676051494605ad8cf4c05b0ab050016c2f770191e04612f626e502f`
-- **Retention Policy:** Milestone-gated (`retention.json` stored with archive). Tier 1 heavy scratch/worktree dumps expire once closeout is pushed and `wip/arouter_v2` + `wip/areset-establish` are integrated or retired; Tier 2 full archive expires once the next campaign/stage closes on `origin/main` and all Owner-retained post-R12 branches are resolved.
+- **Retention Policy:** Milestone-gated (`RETENTION.txt` stored with archive; see `docs/plan/signoffs/README.md`). Tier 1 heavy scratch/worktree dumps expire once closeout is pushed and `wip/arouter_v2` + `wip/areset-establish` are integrated or retired; Tier 2 full archive expires once the next campaign/stage closes on `origin/main` and all Owner-retained post-R12 branches are resolved.
 
 ## 3. Owner-Retained Post-Campaign Branches
 
