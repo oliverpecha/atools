@@ -1,0 +1,637 @@
+{
+  "parse_duration": [
+    {
+      "input": "0",
+      "ok": "off",
+      "err": false
+    },
+    {
+      "input": "off",
+      "ok": "off",
+      "err": false
+    },
+    {
+      "input": "OFF",
+      "ok": "off",
+      "err": false
+    },
+    {
+      "input": " 0 ",
+      "ok": "off",
+      "err": false
+    },
+    {
+      "input": "15",
+      "ok": "15m",
+      "err": false
+    },
+    {
+      "input": "90",
+      "ok": "90m",
+      "err": false
+    },
+    {
+      "input": "30s",
+      "ok": "30s",
+      "err": false
+    },
+    {
+      "input": "2.5m",
+      "ok": "2.5m",
+      "err": false
+    },
+    {
+      "input": "1.5h",
+      "ok": "1.5h",
+      "err": false
+    },
+    {
+      "input": "2d",
+      "ok": "2d",
+      "err": false
+    },
+    {
+      "input": "1h30m",
+      "ok": "5400s",
+      "err": false
+    },
+    {
+      "input": "2d3h4m5s",
+      "ok": "183845s",
+      "err": false
+    },
+    {
+      "input": "1h 15m",
+      "ok": "4500s",
+      "err": false
+    },
+    {
+      "input": "invalid",
+      "ok": "invalid",
+      "err": false
+    },
+    {
+      "input": "  ",
+      "ok": null,
+      "err": true
+    },
+    {
+      "input": "",
+      "ok": null,
+      "err": true
+    }
+  ],
+  "duration_format": [
+    {
+      "seconds": 0.0,
+      "unit_pair": [
+        "0s",
+        ""
+      ],
+      "shows_seconds": true,
+      "two_col": " 0s    ",
+      "compact": "0s",
+      "pretty": "0s",
+      "live": " 0s    "
+    },
+    {
+      "seconds": 5.0,
+      "unit_pair": [
+        "5s",
+        ""
+      ],
+      "shows_seconds": true,
+      "two_col": " 5s    ",
+      "compact": "5s",
+      "pretty": "5s",
+      "live": " 5s    "
+    },
+    {
+      "seconds": 59.9,
+      "unit_pair": [
+        "59s",
+        ""
+      ],
+      "shows_seconds": true,
+      "two_col": "59s    ",
+      "compact": "59s",
+      "pretty": "59s",
+      "live": "59s    "
+    },
+    {
+      "seconds": 60.0,
+      "unit_pair": [
+        "1m",
+        "00s"
+      ],
+      "shows_seconds": true,
+      "two_col": " 1m 00s",
+      "compact": "1m 00s",
+      "pretty": "1m",
+      "live": " 1m 00s"
+    },
+    {
+      "seconds": 65.0,
+      "unit_pair": [
+        "1m",
+        "05s"
+      ],
+      "shows_seconds": true,
+      "two_col": " 1m 05s",
+      "compact": "1m 05s",
+      "pretty": "1m 5s",
+      "live": " 1m 05s"
+    },
+    {
+      "seconds": 3599.0,
+      "unit_pair": [
+        "59m",
+        "59s"
+      ],
+      "shows_seconds": true,
+      "two_col": "59m 59s",
+      "compact": "59m 59s",
+      "pretty": "59m 59s",
+      "live": "59m 59s"
+    },
+    {
+      "seconds": 3600.0,
+      "unit_pair": [
+        "1h",
+        "00m"
+      ],
+      "shows_seconds": false,
+      "two_col": " 1h 00m",
+      "compact": "1h 00m",
+      "pretty": "1h",
+      "live": " 1h 00m"
+    },
+    {
+      "seconds": 3661.0,
+      "unit_pair": [
+        "1h",
+        "01m"
+      ],
+      "shows_seconds": false,
+      "two_col": " 1h 01m",
+      "compact": "1h 01m",
+      "pretty": "1h 1m",
+      "live": " 1h 01m"
+    },
+    {
+      "seconds": 86400.0,
+      "unit_pair": [
+        "1d",
+        "0h"
+      ],
+      "shows_seconds": false,
+      "two_col": " 1d 0h ",
+      "compact": "1d 0h",
+      "pretty": "1d",
+      "live": " 1d 0h "
+    },
+    {
+      "seconds": 90061.0,
+      "unit_pair": [
+        "1d",
+        "1h"
+      ],
+      "shows_seconds": false,
+      "two_col": " 1d 1h ",
+      "compact": "1d 1h",
+      "pretty": "1d 1h",
+      "live": " 1d 1h "
+    },
+    {
+      "seconds": -10.0,
+      "unit_pair": [
+        "0s",
+        ""
+      ],
+      "shows_seconds": true,
+      "two_col": " 0s    ",
+      "compact": "0s",
+      "pretty": "0s",
+      "live": " 0s    "
+    }
+  ],
+  "format_duration_cell": [
+    {
+      "raw": "",
+      "out": "  —    "
+    },
+    {
+      "raw": "-",
+      "out": "  —    "
+    },
+    {
+      "raw": "—",
+      "out": "  —    "
+    },
+    {
+      "raw": "N/A",
+      "out": "  —    "
+    },
+    {
+      "raw": "now",
+      "out": "now    "
+    },
+    {
+      "raw": "NOW",
+      "out": "now    "
+    },
+    {
+      "raw": "5m 12s",
+      "out": " 5m 12s"
+    },
+    {
+      "raw": "45s",
+      "out": "45s    "
+    },
+    {
+      "raw": "2h 00m",
+      "out": " 2h 00m"
+    }
+  ],
+  "duration_to_seconds": [
+    {
+      "raw": "0",
+      "out": null
+    },
+    {
+      "raw": "off",
+      "out": null
+    },
+    {
+      "raw": "",
+      "out": null
+    },
+    {
+      "raw": "15",
+      "out": 900
+    },
+    {
+      "raw": "30s",
+      "out": 30
+    },
+    {
+      "raw": "2.5m",
+      "out": 150
+    },
+    {
+      "raw": "1h30m",
+      "out": 5400
+    },
+    {
+      "raw": "2d",
+      "out": 172800
+    },
+    {
+      "raw": "bogus",
+      "out": null
+    }
+  ],
+  "format_until_clock": [
+    {
+      "start_ts": 1000.0,
+      "watchdog": "off",
+      "now": 1050.0,
+      "out": ""
+    },
+    {
+      "start_ts": 1000.0,
+      "watchdog": "10m",
+      "now": 1050.0,
+      "out": "9m 10s"
+    },
+    {
+      "start_ts": 1000.0,
+      "watchdog": "10m",
+      "now": 1600.0,
+      "out": "now"
+    },
+    {
+      "start_ts": 1000.0,
+      "watchdog": "2h",
+      "now": 1060.0,
+      "out": "1h 59m"
+    },
+    {
+      "start_ts": 1000.0,
+      "watchdog": "bad",
+      "now": 1050.0,
+      "out": ""
+    }
+  ],
+  "label_depth_level": [
+    {
+      "name": "",
+      "out": null
+    },
+    {
+      "name": "demo",
+      "out": null
+    },
+    {
+      "name": "demo-L1",
+      "out": 1
+    },
+    {
+      "name": "demo-l2",
+      "out": 2
+    },
+    {
+      "name": "demo-L12",
+      "out": 12
+    },
+    {
+      "name": "demo-L2-extra",
+      "out": null
+    },
+    {
+      "name": "  task-L3  ",
+      "out": 3
+    }
+  ],
+  "visible_width": [
+    {
+      "text": "",
+      "width": 0
+    },
+    {
+      "text": "hello",
+      "width": 5
+    },
+    {
+      "text": "\u001b[31mred\u001b[0m",
+      "width": 3
+    },
+    {
+      "text": "\u001b]0;title\u0007abc",
+      "width": 3
+    },
+    {
+      "text": "á",
+      "width": 1
+    },
+    {
+      "text": "🚀",
+      "width": 2
+    },
+    {
+      "text": "🧪️",
+      "width": 2
+    },
+    {
+      "text": "中文",
+      "width": 4
+    },
+    {
+      "text": "a​b",
+      "width": 2
+    },
+    {
+      "text": "🔥\u001b[1mhi\u001b[0m",
+      "width": 4
+    }
+  ],
+  "clip_visible": [
+    {
+      "text": "hello world",
+      "max_width": 5,
+      "reset": false,
+      "out": "hello"
+    },
+    {
+      "text": "hello world",
+      "max_width": 0,
+      "reset": true,
+      "out": ""
+    },
+    {
+      "text": "\u001b[31mhello world\u001b[0m",
+      "max_width": 5,
+      "reset": false,
+      "out": "\u001b[31mhello"
+    },
+    {
+      "text": "🚀abc",
+      "max_width": 3,
+      "reset": false,
+      "out": "🚀a"
+    },
+    {
+      "text": "🚀abc",
+      "max_width": 1,
+      "reset": false,
+      "out": ""
+    },
+    {
+      "text": "中文test",
+      "max_width": 4,
+      "reset": false,
+      "out": "中文"
+    }
+  ],
+  "pad_visible": [
+    {
+      "text": "hi",
+      "width": 5,
+      "out": "hi   "
+    },
+    {
+      "text": "\u001b[32mhi\u001b[0m",
+      "width": 5,
+      "out": "\u001b[32mhi\u001b[0m   "
+    },
+    {
+      "text": "hello world",
+      "width": 5,
+      "out": "hello"
+    },
+    {
+      "text": "🚀",
+      "width": 4,
+      "out": "🚀  "
+    }
+  ],
+  "physical_rows": [
+    {
+      "lines": [
+        ""
+      ],
+      "cols": 80,
+      "out": 1
+    },
+    {
+      "lines": [
+        "abc",
+        "",
+        "1234567890"
+      ],
+      "cols": 6,
+      "out": 4
+    },
+    {
+      "lines": [
+        "\u001b[31m1234567890\u001b[0m"
+      ],
+      "cols": 6,
+      "out": 2
+    }
+  ],
+  "split_incomplete_ansi": [
+    {
+      "buf": "plain",
+      "out": [
+        "plain",
+        ""
+      ]
+    },
+    {
+      "buf": "abc\u001b",
+      "out": [
+        "abc",
+        "\u001b"
+      ]
+    },
+    {
+      "buf": "abc\u001b[31",
+      "out": [
+        "abc",
+        "\u001b[31"
+      ]
+    },
+    {
+      "buf": "abc\u001b[31m",
+      "out": [
+        "abc\u001b[31m",
+        ""
+      ]
+    },
+    {
+      "buf": "abc\u001b]0;title",
+      "out": [
+        "abc",
+        "\u001b]0;title"
+      ]
+    },
+    {
+      "buf": "abc\u001b]0;title\u0007",
+      "out": [
+        "abc\u001b]0;title\u0007",
+        ""
+      ]
+    },
+    {
+      "buf": "abc\u001b]0;title\u001b\\",
+      "out": [
+        "abc\u001b]0;title\u001b\\",
+        ""
+      ]
+    },
+    {
+      "buf": "abc\u001bM",
+      "out": [
+        "abc\u001bM",
+        ""
+      ]
+    }
+  ],
+  "is_chrome_line": [
+    {
+      "line": "",
+      "out": false
+    },
+    {
+      "line": "   ",
+      "out": false
+    },
+    {
+      "line": "Working 12s",
+      "out": true
+    },
+    {
+      "line": "Thinking 3s",
+      "out": true
+    },
+    {
+      "line": "  Tip: press q",
+      "out": true
+    },
+    {
+      "line": "───────",
+      "out": true
+    },
+    {
+      "line": "Auto-review enabled",
+      "out": true
+    },
+    {
+      "line": "ctrl+c to stop",
+      "out": true
+    },
+    {
+      "line": "  ~/work",
+      "out": true
+    },
+    {
+      "line": "Normal output line",
+      "out": false
+    }
+  ],
+  "simple_stream_filter": [
+    {
+      "recent": 80,
+      "chunks": [
+        "\u001b[32mHello\u001b[0m\r\n",
+        "Working 5s\n",
+        "Hello\n",
+        "\n\n\n",
+        "Line 2\u001b[31",
+        "m end\npartial"
+      ],
+      "outs": [
+        "Hello\n",
+        "",
+        "",
+        "\n",
+        "",
+        "Line 2 end\n",
+        "partial"
+      ]
+    },
+    {
+      "recent": 8,
+      "chunks": [
+        "ab"
+      ],
+      "outs": [
+        "",
+        ""
+      ]
+    }
+  ],
+  "guide_path": [
+    {
+      "tool": "arouter",
+      "kind": "guide",
+      "rel": "docs/guide/arouter_guide.md"
+    },
+    {
+      "tool": "arouter",
+      "kind": "--readme",
+      "rel": "docs/guide/arouter_readme.md"
+    },
+    {
+      "tool": "asessions",
+      "kind": "--h-guide",
+      "rel": "docs/guide/asessions_guide.md"
+    },
+    {
+      "tool": "abench",
+      "kind": "unknown",
+      "rel": "docs/guide/abench_guide.md"
+    }
+  ]
+}

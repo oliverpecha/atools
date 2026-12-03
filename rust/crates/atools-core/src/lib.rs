@@ -1,5 +1,11 @@
 //! Wave 0 core utilities mirroring `src/core/{config,docs,duration,labels,terminal}.py`.
 
+pub mod config;
+pub mod docs;
+pub mod duration;
+pub mod labels;
+pub mod terminal;
+
 use regex::Regex;
 use textwrap::{Options, WrapAlgorithm};
 use unicode_width::UnicodeWidthStr;
