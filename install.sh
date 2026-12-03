@@ -85,6 +85,7 @@ done
 # 3. Synchronize Global Rules & Hooks
 mkdir -p "$HOME/.cursor/rules" "$HOME/.config/git/hooks"
 cp "$ROOT_DIR/rules/git-safety.md" "$HOME/.cursor/rules/git-safety.md"
+cp "$ROOT_DIR/rules/modular-hygiene.md" "$HOME/.cursor/rules/modular-hygiene.md"
 cp "$ROOT_DIR/hooks/pre-commit" "$HOME/.config/git/hooks/pre-commit"
 chmod +x "$HOME/.config/git/hooks/pre-commit"
 cp "$ROOT_DIR/hooks/commit-msg" "$HOME/.config/git/hooks/commit-msg"
