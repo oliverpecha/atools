@@ -64,15 +64,17 @@ else
   RESET="\033[0m"
 fi
 
-ABASH_LIB_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/lib"
-# shellcheck source=lib/helpers.sh
-source "$ABASH_LIB_DIR/helpers.sh"
-# shellcheck source=lib/executor.sh
-source "$ABASH_LIB_DIR/executor.sh"
-# shellcheck source=lib/status.sh
-source "$ABASH_LIB_DIR/status.sh"
-# shellcheck source=lib/commands.sh
-source "$ABASH_LIB_DIR/commands.sh"
+ABASH_SELF="$(readlink -f "${BASH_SOURCE[0]}" 2>/dev/null || printf '%s' "${BASH_SOURCE[0]}")"
+ABASH_LIB_DIR="$(cd "$(dirname "$ABASH_SELF")" && pwd)/lib"
+for _abash_lib in helpers.sh executor.sh status.sh commands.sh; do
+  if [[ ! -r "${ABASH_LIB_DIR}/${_abash_lib}" ]]; then
+    echo "FATAL: missing or unreadable ${ABASH_LIB_DIR}/${_abash_lib}" >&2
+    exit 1
+  fi
+  # shellcheck disable=SC1090
+  source "${ABASH_LIB_DIR}/${_abash_lib}"
+done
+unset _abash_lib
 
 abash_main() {
   local subcmd="${1:-}"

@@ -10,18 +10,22 @@ LOCK_DIR="${ATOOLS_ROOT}/arouter/locks"
 RECIPE_DIR="${ROOT_HOME}/.config/goose/recipes"
 PODS_ROOT="${ATOOLS_PODS_ROOT:-/var/lib/atools/pods}"
 RETRIEVER_ROOT="${ATOOLS_RETRIEVER_ROOT:-/var/lib/atools/retrievers}"
-GOOSE_WRAPPER_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+GOOSE_SELF="$(readlink -f "${BASH_SOURCE[0]}" 2>/dev/null || printf '%s' "${BASH_SOURCE[0]}")"
+GOOSE_WRAPPER_DIR="$(cd "$(dirname "$GOOSE_SELF")" && pwd)"
 if [[ -d "${GOOSE_WRAPPER_DIR}/libexec" ]]; then
   LIBEXEC="${GOOSE_WRAPPER_DIR}/libexec"
 else
   LIBEXEC=/usr/local/libexec/atools
 fi
-# shellcheck source=libexec/goose_pod_cleanup.sh
-source "${LIBEXEC}/goose_pod_cleanup.sh"
-# shellcheck source=libexec/goose_systemd.sh
-source "${LIBEXEC}/goose_systemd.sh"
-# shellcheck source=libexec/goose_digest.sh
-source "${LIBEXEC}/goose_digest.sh"
+for _goose_lib in goose_pod_cleanup.sh goose_systemd.sh goose_digest.sh; do
+  if [[ ! -r "${LIBEXEC}/${_goose_lib}" ]]; then
+    echo "FATAL: missing or unreadable ${LIBEXEC}/${_goose_lib}" >&2
+    exit 70
+  fi
+  # shellcheck disable=SC1090
+  source "${LIBEXEC}/${_goose_lib}"
+done
+unset _goose_lib
 AUTH_LOG_DIR="${ATOOLS_AUTH_LOG_DIR:-/var/log/atools/authoritative}"
 export PYTHONPATH="/root/atools/src:${PYTHONPATH:-}"
 
