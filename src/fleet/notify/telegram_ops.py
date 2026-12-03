@@ -93,7 +93,7 @@ def _append_topic_ledger(
         is_pytest_fn=_notify_facade()._is_pytest_running,
         meta_dir_fn=_notify_facade()._session_meta_dir,
         topic_ledger_path=_notify_facade().TOPIC_LEDGER_PATH,
-        router_config_path=ROUTER_CONFIG_PATH,
+        router_config_path=_notify_facade().ROUTER_CONFIG_PATH,
     )
 
 def cross_check_ledger_sessions(chat_id: Optional[str] = None) -> List[Dict[str, Any]]:

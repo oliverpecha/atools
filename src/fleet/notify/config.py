@@ -221,8 +221,9 @@ def initial_vps_prompt_to_mirror(
 def _load_notify_cfg() -> Dict[str, Any]:
     cfg: Dict[str, Any] = {}
     try:
-        if ROUTER_CONFIG_PATH.exists():
-            data = json.loads(ROUTER_CONFIG_PATH.read_text(encoding="utf-8"))
+        cfg_path = _notify_facade().ROUTER_CONFIG_PATH
+        if cfg_path.exists():
+            data = json.loads(cfg_path.read_text(encoding="utf-8"))
             if isinstance(data, dict):
                 nested = data.get("notify")
                 if isinstance(nested, dict):
