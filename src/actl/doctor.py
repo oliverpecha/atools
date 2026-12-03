@@ -133,9 +133,16 @@ def run_doctor(layout: Layout, refresh: bool = False) -> dict[str, Any]:
             linger_state = "unknown"
 
         process_py = REPO_ROOT / "src" / "router" / "process.py"
-        router_has_read_exit_code = bool(
-            process_py.is_file() and "def read_exit_code" in process_py.read_text(encoding="utf-8")
-        )
+        process_pkg = REPO_ROOT / "src" / "router" / "process"
+        if process_py.is_file():
+            router_has_read_exit_code = "def read_exit_code" in process_py.read_text(encoding="utf-8")
+        elif process_pkg.is_dir():
+            router_has_read_exit_code = any(
+                "def read_exit_code" in p.read_text(encoding="utf-8")
+                for p in sorted(process_pkg.glob("*.py"))
+            )
+        else:
+            router_has_read_exit_code = False
         if not router_has_read_exit_code:
             warnings.append("router.process.read_exit_code is not present")
 

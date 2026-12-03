@@ -1,0 +1,323 @@
+import json
+import os
+import re
+import select
+import shlex
+import shutil
+import subprocess
+import sys
+import time
+from pathlib import Path
+from typing import Any, Dict, List, Optional
+from sessions.storage import (
+    AmbiguousSessionError,
+    StorageContractError,
+    atomic_write_json,
+    atomic_write_text,
+    ensure_sessions_root,
+    find_canonical_session,
+    get_or_create_canonical_session_for_spawn,
+    get_sessions_root,
+    is_legacy_flat_test_mode,
+    parse_utc_to_epoch,
+    read_canonical_metadata,
+    record_canonical_exit,
+    resolve_canonical_dir,
+    resolve_for_resume,
+    validate_identifier,
+)
+
+def _process_facade():
+    mod = sys.modules.get("router.process")
+    if mod is None:
+        import router.process as mod
+    return mod
+
+
+LOG_DIR = Path(os.environ.get("ATOOLS_LOG_DIR", "/var/log/atools/sessions"))
+
+METADATA_DIR = Path(os.environ.get("ATOOLS_SESSION_DIR", "/var/log/atools/sessions"))
+
+_SESSION_CANONICAL_MAP: Dict[str, str] = {}
+
+def _resolve_metadata_dir() -> Path:
+    if _process_facade().is_legacy_flat_test_mode():
+        return Path(_process_facade().os.environ["ATOOLS_SESSION_DIR"])
+    return _process_facade().get_sessions_root()
+
+def _resolve_log_dir() -> Path:
+    if _process_facade().is_legacy_flat_test_mode():
+        env_log = _process_facade().os.environ.get("ATOOLS_LOG_DIR")
+        if env_log:
+            return Path(env_log)
+        return Path(_process_facade().os.environ["ATOOLS_SESSION_DIR"])
+    return _process_facade().get_sessions_root()
+
+def _canonical_dir_for(session_name: str, create: bool = False) -> Optional[Path]:
+    if _process_facade().is_legacy_flat_test_mode():
+        return None
+    clean = (session_name or "").strip()
+    if not clean:
+        return None
+    mapped_id = _process_facade()._SESSION_CANONICAL_MAP.get(clean)
+    if mapped_id:
+        cand_dir = _process_facade().get_sessions_root() / mapped_id
+        if cand_dir.is_dir() or create:
+            return _process_facade().resolve_canonical_dir(mapped_id, create=create)
+        _process_facade()._SESSION_CANONICAL_MAP.pop(clean, None)
+
+    root = _process_facade().get_sessions_root()
+    direct = root / clean
+    if direct.is_dir() and not direct.is_symlink() and (direct / "meta.json").is_file():
+        _process_facade()._SESSION_CANONICAL_MAP[clean] = clean
+        return direct.resolve()
+
+    found = _process_facade().find_canonical_session(clean, allow_latest_for_label=False)
+    if found:
+        cid = str(found["id"])
+        _process_facade()._SESSION_CANONICAL_MAP[clean] = cid
+        return Path(found["_canonical_dir"])
+
+    if create:
+        cid = _process_facade().validate_identifier(clean, "session_id") if _process_facade().re.fullmatch(r"[0-9a-f]{32}", clean) else None
+        if not cid:
+            from sessions.storage import generate_canonical_id
+            cid = generate_canonical_id()
+        _process_facade()._SESSION_CANONICAL_MAP[clean] = cid
+        return _process_facade().resolve_canonical_dir(cid, create=True)
+    return None
+
+def ensure_environment() -> None:
+    if _process_facade().is_legacy_flat_test_mode():
+        _process_facade()._resolve_log_dir().mkdir(parents=True, exist_ok=True)
+        _process_facade()._resolve_metadata_dir().mkdir(parents=True, exist_ok=True)
+    else:
+        _process_facade().ensure_sessions_root()
+    _process_facade().enable_linger()
+
+def enable_linger() -> None:
+    user = _process_facade().os.environ.get("USER", "root")
+    try:
+        _process_facade().subprocess.run(
+            ["loginctl", "enable-linger", user],
+            check=False,
+            stdout=_process_facade().subprocess.DEVNULL,
+            stderr=_process_facade().subprocess.DEVNULL,
+        )
+    except Exception:
+        pass
+
+def get_metadata_path(session_name: str) -> Path:
+    if _process_facade().is_legacy_flat_test_mode():
+        return _process_facade()._resolve_metadata_dir() / f"{session_name}.json"
+    cdir = _process_facade()._canonical_dir_for(session_name, create=False)
+    if cdir is not None:
+        return cdir / "meta.json"
+    return _process_facade().get_sessions_root() / session_name / "meta.json"
+
+def get_log_path(session_name: str) -> Path:
+    if _process_facade().is_legacy_flat_test_mode():
+        return _process_facade()._resolve_log_dir() / f"{session_name}.log"
+    cdir = _process_facade()._canonical_dir_for(session_name, create=False)
+    if cdir is not None:
+        return cdir / "console.log"
+    for cand in (
+        _process_facade().get_sessions_root() / session_name / "console.log",
+        Path.home() / ".atools" / "logs" / f"{session_name}.log",
+        Path.home() / ".cursor" / "logs" / f"{session_name}.log",
+    ):
+        if cand.is_file():
+            return cand
+    return _process_facade().get_sessions_root() / session_name / "console.log"
+
+def get_exit_path(session_name: str) -> Path:
+    if _process_facade().is_legacy_flat_test_mode():
+        return _process_facade()._resolve_metadata_dir() / f"{session_name}.exit"
+    cdir = _process_facade()._canonical_dir_for(session_name, create=False)
+    if cdir is not None:
+        return cdir / "exit.code"
+    for cand in (
+        _process_facade().get_sessions_root() / session_name / "exit.code",
+        _process_facade().get_sessions_root() / f"{session_name}.exit",
+    ):
+        if cand.is_file():
+            return cand
+    return _process_facade().get_sessions_root() / session_name / "exit.code"
+
+def read_exit_code(session_name: str) -> Optional[int]:
+    path = _process_facade().get_exit_path(session_name)
+    try:
+        text = path.read_text(encoding="utf-8").strip()
+    except Exception:
+        return None
+    if _process_facade().re.fullmatch(r"[0-9]+\Z", text):
+        return int(text)
+    return None
+
+def _record_exit(session_name: str, code: int, overwrite: bool = False) -> None:
+    if not overwrite and _process_facade().read_exit_code(session_name) is not None:
+        return
+    if _process_facade().is_legacy_flat_test_mode():
+        path = _process_facade().get_exit_path(session_name)
+        path.parent.mkdir(parents=True, exist_ok=True)
+        tmp = path.with_suffix(".exit.tmp")
+        tmp.write_text(f"{code}\n", encoding="utf-8")
+        _process_facade().os.replace(tmp, path)
+        return
+
+    cdir = _process_facade()._canonical_dir_for(session_name, create=True)
+    if cdir is None:
+        raise _process_facade().StorageContractError(f"Cannot resolve canonical directory to record exit for '{session_name}'")
+    _process_facade().record_canonical_exit(cdir.name, code, overwrite=overwrite)
+
+def _wait_pids_gone(pids: List[str], timeout: float = 2.0) -> bool:
+    deadline = _process_facade().time.time() + timeout
+    while _process_facade().time.time() < deadline:
+        alive = False
+        for p in pids:
+            try:
+                _process_facade().os.kill(int(p), 0)
+                alive = True
+            except (ProcessLookupError, ValueError):
+                pass
+            except PermissionError:
+                alive = True
+        if not alive:
+            return True
+        _process_facade().time.sleep(0.05)
+    return False
+
+def save_session_metadata(
+    session_name: str,
+    tier: str,
+    model: str,
+    engine: str = "cursor",
+    extra: Optional[Dict[str, Any]] = None,
+) -> Path:
+    _process_facade().ensure_environment()
+    if _process_facade().is_legacy_flat_test_mode():
+        data: Dict[str, Any] = {
+            "session": session_name,
+            "label": session_name,
+            "tier": tier,
+            "model": model,
+            "engine": engine,
+            "start_time": _process_facade().time.time(),
+            "log_file": str(_process_facade().get_log_path(session_name)),
+        }
+        if extra:
+            clean_extra = {k: v for k, v in extra.items() if k != "_keep_log"}
+            data.update(clean_extra)
+            if not str(data.get("label") or "").strip():
+                data["label"] = session_name
+        mpath = _process_facade().get_metadata_path(session_name)
+        _process_facade().atomic_write_json(mpath, data, mode=0o600)
+        return mpath
+
+    extra_dict = dict(extra or {})
+    cwd = str(extra_dict.get("cwd") or _process_facade().os.getcwd())
+    keep_log = bool(extra_dict.pop("_keep_log", False))
+    cid, sdir, _meta = _process_facade().get_or_create_canonical_session_for_spawn(
+        session_name=session_name,
+        tier=tier,
+        model=model,
+        engine=engine,
+        cwd=cwd,
+        keep_log=keep_log,
+        extra=extra_dict,
+    )
+    _process_facade()._SESSION_CANONICAL_MAP[session_name] = cid
+    _process_facade()._SESSION_CANONICAL_MAP[cid] = cid
+    return sdir / "meta.json"
+
+def load_session_metadata(session_name: str) -> Optional[Dict[str, Any]]:
+    if not session_name:
+        return None
+    if _process_facade().is_legacy_flat_test_mode():
+        meta_path = _process_facade().get_metadata_path(session_name)
+        if meta_path.is_file():
+            try:
+                return _process_facade().json.loads(meta_path.read_text(encoding="utf-8"))
+            except Exception:
+                return None
+        return None
+
+    cdir = _process_facade()._canonical_dir_for(session_name, create=False)
+    if cdir is not None and (cdir / "meta.json").is_file():
+        try:
+            return _process_facade().read_canonical_metadata(cdir, strict=False)
+        except Exception:
+            return None
+
+    for cand in (
+        _process_facade().get_sessions_root() / f"{session_name}.json",
+    ):
+        if cand.is_file():
+            try:
+                return _process_facade().json.loads(cand.read_text(encoding="utf-8"))
+            except Exception:
+                pass
+    return None
+
+def cleanup_session_metadata(session_name: str) -> None:
+    if _process_facade().is_legacy_flat_test_mode():
+        meta_dir = _process_facade()._resolve_metadata_dir()
+        for suffix in (".run.sh", ".boot.sh", ".exit.tmp", ".pipe_ready", ".preview"):
+            path = meta_dir / f"{session_name}{suffix}"
+            try:
+                if path.exists():
+                    path.unlink()
+            except Exception:
+                pass
+        return
+
+    cdir = _process_facade()._canonical_dir_for(session_name, create=False)
+    if cdir is not None and cdir.is_dir():
+        for fname in (
+            "runner.sh",
+            "boot.sh",
+            f"{session_name}.run.sh",
+            f"{session_name}.boot.sh",
+            "exit.code.tmp",
+            ".pipe_ready",
+            "preview.txt",
+            "preview.txt.printing",
+        ):
+            p = cdir / fname
+            try:
+                if p.exists():
+                    p.unlink()
+            except Exception:
+                pass
+
+def list_active_tmux_sessions() -> Dict[str, float]:
+    if not _process_facade().shutil.which("tmux"):
+        return {}
+    try:
+        res = _process_facade().subprocess.run(
+            ["tmux", "list-sessions", "-F", "#{session_name}|#{session_created}"],
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        if res.returncode != 0:
+            return {}
+        sessions: Dict[str, float] = {}
+        for line in res.stdout.strip().splitlines():
+            line = line.strip()
+            if not line:
+                continue
+            parts = line.split("|", 1)
+            name = parts[0]
+            try:
+                created = float(parts[1]) if len(parts) > 1 else _process_facade().time.time()
+            except (TypeError, ValueError):
+                created = _process_facade().time.time()
+            sessions[name] = created
+        return sessions
+    except Exception:
+        return {}
+
+def format_duration(seconds: float) -> str:
+    from core.duration import format_two_col_duration
+    return format_two_col_duration(seconds)

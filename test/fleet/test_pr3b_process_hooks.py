@@ -12,14 +12,18 @@ ROOT = pathlib.Path(__file__).resolve().parents[2]
 
 
 def test_process_py_has_zero_notify_imports():
-    src = (ROOT / "src" / "router" / "process.py").read_text(encoding="utf-8")
-    tree = ast.parse(src)
-    for node in ast.walk(tree):
-        if isinstance(node, ast.ImportFrom) and node.module:
-            assert "notify" not in node.module, f"Forbidden import: {node.module}"
-        elif isinstance(node, ast.Import):
-            for alias in node.names:
-                assert "notify" not in alias.name, f"Forbidden import: {alias.name}"
+    proc_dir = ROOT / "src" / "router" / "process"
+    proc_files = sorted(proc_dir.glob("*.py")) if proc_dir.is_dir() else [ROOT / "src" / "router" / "process.py"]
+    assert proc_files, "Expected router.process source files"
+    for p in proc_files:
+        src = p.read_text(encoding="utf-8")
+        tree = ast.parse(src, filename=str(p))
+        for node in ast.walk(tree):
+            if isinstance(node, ast.ImportFrom) and node.module:
+                assert "notify" not in node.module, f"Forbidden import in {p.name}: {node.module}"
+            elif isinstance(node, ast.Import):
+                for alias in node.names:
+                    assert "notify" not in alias.name, f"Forbidden import in {p.name}: {alias.name}"
 
 
 def test_hooks_dispatch_to_registered_listeners(monkeypatch):
