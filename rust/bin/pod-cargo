@@ -1,0 +1,20 @@
+#!/usr/bin/env bash
+set -euo pipefail
+[[ -n "${TMPDIR:-}" && "${TMPDIR}" != "${PWD}"* ]] || { echo "pod-cargo: TMPDIR must be set outside workspace" >&2; exit 2; }
+export RUSTUP_HOME="/usr/local/rustup"
+export RUSTUP_TOOLCHAIN="stable-x86_64-unknown-linux-gnu"
+export PATH="/usr/local/rustup/toolchains/stable-x86_64-unknown-linux-gnu/bin:${PATH}"
+export CARGO_HOME="${TMPDIR}/cargo-home"
+export CARGO_TARGET_DIR="${TMPDIR}/target"
+export CARGO_NET_OFFLINE=true
+export CARGO_INCREMENTAL=0
+export CARGO_BUILD_JOBS=1
+mkdir -p "${CARGO_HOME}" "${CARGO_TARGET_DIR}"
+RUST_DIR="$(cd "$(dirname "$0")/.." && pwd)"
+cd "${RUST_DIR}"
+cmd="${1:?missing cargo subcommand}"
+shift
+if [[ "${cmd}" == -* ]]; then
+  exec "/usr/local/rustup/toolchains/stable-x86_64-unknown-linux-gnu/bin/cargo" "${cmd}" "$@"
+fi
+exec "/usr/local/rustup/toolchains/stable-x86_64-unknown-linux-gnu/bin/cargo" "${cmd}" --frozen "$@"

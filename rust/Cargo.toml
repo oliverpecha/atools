@@ -1,0 +1,38 @@
+[workspace]
+resolver = "2"
+members = [
+    "crates/atools-core",
+    "crates/w1-probe",
+]
+
+[workspace.package]
+edition = "2021"
+version = "0.1.0"
+license = "MIT"
+
+[workspace.lints.rust]
+unsafe_code = "forbid"
+
+[workspace.dependencies]
+regex = "1"
+unicode-width = "0.2"
+textwrap = "0.16"
+clap = { version = "4", features = ["derive"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = { version = "1", features = ["preserve_order"] }
+rusqlite = "0.32"
+tempfile = "3"
+trycmd = "0.15"
+
+[profile.dev]
+debug = 0
+codegen-units = 2
+
+[profile.test]
+debug = 0
+codegen-units = 2
+
+[profile.release]
+lto = false
+panic = "abort"
+codegen-units = 2
