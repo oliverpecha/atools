@@ -13,6 +13,7 @@ from __future__ import annotations
 import argparse
 import hashlib
 import json
+import re
 import subprocess
 import sys
 from collections import defaultdict
@@ -331,6 +332,75 @@ def check_zero_secret_leakage(artifact_dir: Path, canaries: Sequence[str]) -> Tu
     return (len(leaks) == 0), (leaks or [f"Zero secret leakage across {len(active_canaries)} canary token(s)"])
 
 
+
+BUILTIN_SECRET_PATTERNS = (
+    ("nvapi-", re.compile(r"nvapi-[A-Za-z0-9_-]{12,}")),
+    ("AIzaSy", re.compile(r"AIzaSy[A-Za-z0-9_-]{20,}")),
+    ("sk-ant-", re.compile(r"sk-ant-[A-Za-z0-9_-]{12,}")),
+    ("sk-proj-", re.compile(r"sk-proj-[A-Za-z0-9_-]{12,}")),
+    ("telegram_bot_token", re.compile(r"\bbot[0-9]{6,}:[A-Za-z0-9_-]{30,}\b")),
+)
+
+
+def check_wire_http_parity(wire_events: List[Dict[str, Any]], *, require_non_empty: bool = False) -> Tuple[bool, List[str]]:
+    """Verify every captured Telegram wire event returned HTTP 200 and ok=true."""
+    if not wire_events:
+        if require_non_empty:
+            return False, ["Zero Telegram wire events captured during strict live rehearsal"]
+        return True, ["No wire events to validate"]
+    errors: List[str] = []
+    method_counts: Dict[str, int] = defaultdict(int)
+    for idx, ev in enumerate(wire_events, 1):
+        method = str(ev.get("method") or "unknown")
+        method_counts[method] += 1
+        status = ev.get("status")
+        err = ev.get("error")
+        resp = ev.get("response") if isinstance(ev.get("response"), dict) else {}
+        ok = resp.get("ok")
+        if status != 200 or ok is not True or err:
+            errors.append(
+                f"Wire event #{idx} ({method}) failed: status={status} ok={ok} error={err}"
+            )
+    summary = ", ".join(f"{k}={v}" for k, v in sorted(method_counts.items()))
+    if errors:
+        return False, errors
+    return True, [f"All {len(wire_events)} wire calls returned HTTP 200 ok=true ({summary})"]
+
+
+def check_daemon_tracebacks(artifact_dir: Path) -> Tuple[bool, List[str]]:
+    """Verify sliced arouter-fleet.log contains zero Python tracebacks."""
+    log_path = artifact_dir / "arouter-fleet.log"
+    if not log_path.is_file():
+        return True, ["No arouter-fleet.log slice present (skipped)"]
+    text = log_path.read_text(encoding="utf-8", errors="replace")
+    hits = [
+        f"line {i}: {ln.strip()}"
+        for i, ln in enumerate(text.splitlines(), 1)
+        if "Traceback (most recent call last):" in ln
+    ]
+    if hits:
+        return False, [f"Daemon traceback detected in arouter-fleet.log: {h}" for h in hits[:10]]
+    return True, [f"Zero Python tracebacks in arouter-fleet.log ({len(text.splitlines())} lines)"]
+
+
+def check_builtin_secret_patterns(artifact_dir: Path) -> Tuple[bool, List[str]]:
+    """Scan artifact files for raw API key or Telegram bot token leaks."""
+    leaks: List[str] = []
+    for f in sorted(artifact_dir.rglob("*")):
+        if not f.is_file() or f.name in ("SHA256SUMS.txt", "reconciliation_report.json"):
+            continue
+        try:
+            text = f.read_text(encoding="utf-8", errors="replace")
+        except Exception:
+            continue
+        for label, pat in BUILTIN_SECRET_PATTERNS:
+            if pat.search(text):
+                leaks.append(f"Potential secret ({label}) leaked in {f.relative_to(artifact_dir)}")
+    if leaks:
+        return False, leaks
+    return True, ["Zero built-in API key/token prefixes detected across artifacts"]
+
+
 def write_sha256sums(artifact_dir: Path) -> Path:
     out = artifact_dir / "SHA256SUMS.txt"
     lines: List[str] = []
@@ -364,6 +434,9 @@ def append_ledger(
     profile: str,
     passed: bool,
     artifact_dir: Path,
+    candidate_ref: Optional[str] = None,
+    attest_owner: Optional[str] = None,
+    sha256sums_sha256: Optional[str] = None,
 ) -> Dict[str, Any]:
     ledger_path.parent.mkdir(parents=True, exist_ok=True)
     record: Dict[str, Any] = {
@@ -373,6 +446,12 @@ def append_ledger(
         "pass": bool(passed),
         "artifact_dir": str(artifact_dir),
     }
+    if candidate_ref:
+        record["candidate_ref"] = candidate_ref
+    if attest_owner:
+        record["attest_owner"] = attest_owner
+    if sha256sums_sha256:
+        record["sha256sums_sha256"] = sha256sums_sha256
     with ledger_path.open("a", encoding="utf-8") as fh:
         fh.write(json.dumps(record, sort_keys=False) + "\n")
     return record
@@ -387,6 +466,9 @@ def reconcile(
     ledger_path: Optional[Path] = None,
     profile: str = "smoke",
     commit_sha: Optional[str] = None,
+    strict_live: bool = False,
+    candidate_ref: Optional[str] = None,
+    attest_owner: Optional[str] = None,
 ) -> Dict[str, Any]:
     wire_events = _read_jsonl(artifact_dir / "tg_wire.jsonl")
     router_events = _read_jsonl(artifact_dir / "router_events.jsonl")
@@ -404,30 +486,53 @@ def reconcile(
     inv3_ok, inv3_notes = check_topic_and_message_parity(wire_events, tg_msgs_state, ephemeral_state)
     inv4_ok, inv4_notes = check_zero_secret_leakage(artifact_dir, canaries)
 
-    overall_ok = all([inv1_ok, inv2_ok, inv3_ok, inv4_ok])
-    report = {
+    checks = [inv1_ok, inv2_ok, inv3_ok, inv4_ok]
+    invariants: Dict[str, Any] = {
+        "lineage_integrity": {"pass": inv1_ok, "notes": inv1_notes},
+        "event_to_wire_parity": {"pass": inv2_ok, "notes": inv2_notes},
+        "topic_and_message_parity": {"pass": inv3_ok, "notes": inv3_notes},
+        "zero_secret_leakage": {"pass": inv4_ok, "notes": inv4_notes},
+    }
+    if strict_live:
+        http_ok, http_notes = check_wire_http_parity(wire_events, require_non_empty=(not notify_disabled))
+        tb_ok, tb_notes = check_daemon_tracebacks(artifact_dir)
+        pat_ok, pat_notes = check_builtin_secret_patterns(artifact_dir)
+        invariants["wire_http_200_parity"] = {"pass": http_ok, "notes": http_notes}
+        invariants["zero_daemon_tracebacks"] = {"pass": tb_ok, "notes": tb_notes}
+        invariants["zero_builtin_secret_leaks"] = {"pass": pat_ok, "notes": pat_notes}
+        checks.extend([http_ok, tb_ok, pat_ok])
+
+    overall_ok = all(checks)
+    resolved_sha = commit_sha or _detect_commit_sha(Path(__file__).resolve().parent)
+    report: Dict[str, Any] = {
+        "date_utc": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
         "artifact_dir": str(artifact_dir),
+        "commit_sha": resolved_sha,
+        "profile": profile,
         "pass": overall_ok,
         "wire_event_count": len(wire_events),
-        "invariants": {
-            "lineage_integrity": {"pass": inv1_ok, "notes": inv1_notes},
-            "event_to_wire_parity": {"pass": inv2_ok, "notes": inv2_notes},
-            "topic_and_message_parity": {"pass": inv3_ok, "notes": inv3_notes},
-            "zero_secret_leakage": {"pass": inv4_ok, "notes": inv4_notes},
-        },
+        "invariants": invariants,
     }
+    if candidate_ref:
+        report["candidate_ref"] = candidate_ref
+    if attest_owner:
+        report["attest_owner"] = attest_owner
+
     (artifact_dir / "reconciliation_report.json").write_text(
         json.dumps(report, indent=2) + "\n", encoding="utf-8"
     )
-    write_sha256sums(artifact_dir)
+    sums_path = write_sha256sums(artifact_dir)
+    sums_digest = hashlib.sha256(sums_path.read_bytes()).hexdigest()
     if ledger_path is not None:
-        sha = commit_sha or _detect_commit_sha(Path(__file__).resolve().parent)
         append_ledger(
             ledger_path,
-            commit_sha=sha,
+            commit_sha=resolved_sha,
             profile=profile,
             passed=overall_ok,
             artifact_dir=artifact_dir,
+            candidate_ref=candidate_ref,
+            attest_owner=attest_owner,
+            sha256sums_sha256=sums_digest,
         )
     return report
 
@@ -446,6 +551,9 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     ap.add_argument("--ledger", type=Path, default=None, help="Optional rehearsals_ledger.jsonl path to append")
     ap.add_argument("--profile", default="smoke", help="Rehearsal profile name recorded in ledger")
     ap.add_argument("--commit-sha", default=None, help="Override commit SHA recorded in ledger")
+    ap.add_argument("--strict-live", action="store_true", help="Enforce HTTP 200 wire parity, 0 daemon tracebacks, and built-in secret scan")
+    ap.add_argument("--candidate-ref", default=None, help="Candidate branch/ref attested by this run")
+    ap.add_argument("--attest-owner", default=None, help="Owner/operator identity recorded in attestation")
     args = ap.parse_args(argv)
     report = reconcile(
         args.artifact_dir,
@@ -455,6 +563,9 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         ledger_path=args.ledger,
         profile=args.profile,
         commit_sha=args.commit_sha,
+        strict_live=args.strict_live,
+        candidate_ref=args.candidate_ref,
+        attest_owner=args.attest_owner,
     )
     print(json.dumps(report, indent=2))
     return 0 if report["pass"] else 1

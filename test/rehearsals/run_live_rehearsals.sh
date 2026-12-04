@@ -11,9 +11,15 @@ OUT_DIR=""
 LEDGER=""
 TOPICS_REGISTRY=""
 ALLOW_MANUAL_GATE="${ATOOLS_ALLOW_MANUAL_GATE:-0}"
+BRANCH_REF=""
+WORKTREE_DIR=""
+LIVE_TELEGRAM=0
+WINDOW_SEC=""
+STOP_FILE=""
+ATTEST_OWNER="${USER:-root}"
 
 usage() {
-    echo "Usage: ATOOLS_LIVE_REHEARSAL=1 $0 [--repo-root <dir>] [--profile smoke|full] [--out-dir <dir>] [--ledger <path>] [--topics-registry <path>] [--scenario 1..9|r46|all]"
+    echo "Usage: ATOOLS_LIVE_REHEARSAL=1 $0 [--repo-root <dir> | --worktree <dir> | --branch <ref>] [--live-telegram] [--window-sec <N>] [--stop-file <path>] [--attest-owner <name>] [--profile smoke|full] [--out-dir <dir>] [--ledger <path>] [--topics-registry <path>] [--scenario 1..9|r46|all]"
 }
 
 while [[ $# -gt 0 ]]; do
@@ -66,6 +72,52 @@ while [[ $# -gt 0 ]]; do
             SCENARIO="${1#*=}"
             shift
             ;;
+        --branch)
+            BRANCH_REF="$2"
+            shift 2
+            ;;
+        --branch=*)
+            BRANCH_REF="${1#*=}"
+            shift
+            ;;
+        --worktree)
+            WORKTREE_DIR="$(readlink -f "$2")"
+            REPO_ROOT="$WORKTREE_DIR"
+            shift 2
+            ;;
+        --worktree=*)
+            WORKTREE_DIR="$(readlink -f "${1#*=}")"
+            REPO_ROOT="$WORKTREE_DIR"
+            shift
+            ;;
+        --live-telegram)
+            LIVE_TELEGRAM=1
+            shift
+            ;;
+        --window-sec)
+            WINDOW_SEC="$2"
+            shift 2
+            ;;
+        --window-sec=*)
+            WINDOW_SEC="${1#*=}"
+            shift
+            ;;
+        --stop-file)
+            STOP_FILE="$2"
+            shift 2
+            ;;
+        --stop-file=*)
+            STOP_FILE="${1#*=}"
+            shift
+            ;;
+        --attest-owner)
+            ATTEST_OWNER="$2"
+            shift 2
+            ;;
+        --attest-owner=*)
+            ATTEST_OWNER="${1#*=}"
+            shift
+            ;;
         -h|--help)
             usage
             exit 0
@@ -82,10 +134,38 @@ if [[ -z "$SCENARIO" && -z "$PROFILE" ]]; then
     SCENARIO="all"
 fi
 
+if [[ -n "$BRANCH_REF" && -n "$WORKTREE_DIR" ]]; then
+    echo "ERROR: Specify either --branch or --worktree, not both." >&2
+    exit 2
+fi
+
 if [[ "${ATOOLS_LIVE_REHEARSAL:-0}" != "1" ]]; then
     echo "SKIPPED: Live rehearsals are gated behind ATOOLS_LIVE_REHEARSAL=1."
     usage
     exit 0
+fi
+
+if [[ "$LIVE_TELEGRAM" == "1" ]]; then
+    TG_RUNNER="$(dirname "$SCRIPT_PATH")/run_live_telegram_rehearsal.sh"
+    TG_ARGS=(--attest-owner "$ATTEST_OWNER")
+    [[ -n "$BRANCH_REF" ]] && TG_ARGS+=(--branch "$BRANCH_REF")
+    [[ -n "$WORKTREE_DIR" ]] && TG_ARGS+=(--worktree "$WORKTREE_DIR")
+    [[ -z "$BRANCH_REF" && -z "$WORKTREE_DIR" ]] && TG_ARGS+=(--worktree "$REPO_ROOT")
+    [[ -n "$OUT_DIR" ]] && TG_ARGS+=(--out-dir "$OUT_DIR")
+    [[ -n "$LEDGER" ]] && TG_ARGS+=(--ledger "$LEDGER")
+    [[ -n "$TOPICS_REGISTRY" ]] && TG_ARGS+=(--topics-registry "$TOPICS_REGISTRY")
+    [[ -n "$PROFILE" ]] && TG_ARGS+=(--profile "$PROFILE")
+    [[ -n "$WINDOW_SEC" ]] && TG_ARGS+=(--window-sec "$WINDOW_SEC")
+    [[ -n "$STOP_FILE" ]] && TG_ARGS+=(--stop-file "$STOP_FILE")
+    exec bash "$TG_RUNNER" "${TG_ARGS[@]}"
+fi
+
+EPHEMERAL_BRANCH_WT=""
+if [[ -n "$BRANCH_REF" ]]; then
+    EPHEMERAL_BRANCH_WT="$(mktemp -d /tmp/atools-branch-wt.XXXXXX)"
+    rmdir "$EPHEMERAL_BRANCH_WT"
+    git -C "$REPO_ROOT" worktree add --detach "$EPHEMERAL_BRANCH_WT" "$BRANCH_REF"
+    REPO_ROOT="$(readlink -f "$EPHEMERAL_BRANCH_WT")"
 fi
 
 # Isolate PATH and PYTHONPATH to the target repo/sandbox
@@ -120,6 +200,9 @@ _restore_host_state() {
     if [[ -n "$AROUTER_CFG_SNAP" && -f "$AROUTER_CFG_SNAP" ]]; then
         cp -p "$AROUTER_CFG_SNAP" "$AROUTER_CFG"
         rm -f "$AROUTER_CFG_SNAP"
+    fi
+    if [[ -n "${EPHEMERAL_BRANCH_WT:-}" && -d "$EPHEMERAL_BRANCH_WT" ]]; then
+        git -C "$(cd "$(dirname "$SCRIPT_PATH")/../.." && pwd)" worktree remove --force "$EPHEMERAL_BRANCH_WT" 2>/dev/null || rm -rf "$EPHEMERAL_BRANCH_WT"
     fi
 }
 trap _restore_host_state EXIT
