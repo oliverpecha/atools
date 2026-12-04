@@ -13,10 +13,14 @@ from __future__ import annotations
 import argparse
 import hashlib
 import json
+import subprocess
 import sys
 from collections import defaultdict
+from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Sequence, Tuple
+
+DEFAULT_TOPICS_REGISTRY = Path("/var/log/atools/sessions/arouter-fleet.topics.json")
 
 
 def _read_jsonl(path: Path) -> List[Dict[str, Any]]:
@@ -46,7 +50,7 @@ def _read_json(path: Path) -> Any:
 
 
 
-def _render_topics_status_md(registry_path: Path = Path("/var/log/atools/sessions/arouter-fleet.topics.json")) -> str:
+def _render_topics_status_md(registry_path: Path = DEFAULT_TOPICS_REGISTRY) -> str:
     """Render current topic registry + live tmux status as a Markdown table."""
     import subprocess
     import time as _time
@@ -339,11 +343,50 @@ def write_sha256sums(artifact_dir: Path) -> Path:
     return out
 
 
+def _detect_commit_sha(cwd: Optional[Path] = None) -> str:
+    try:
+        res = subprocess.run(
+            ["git", "rev-parse", "--short", "HEAD"],
+            cwd=str(cwd) if cwd else None,
+            capture_output=True,
+            text=True,
+            check=True,
+        )
+        return res.stdout.strip() or "unknown"
+    except Exception:
+        return "unknown"
+
+
+def append_ledger(
+    ledger_path: Path,
+    *,
+    commit_sha: str,
+    profile: str,
+    passed: bool,
+    artifact_dir: Path,
+) -> Dict[str, Any]:
+    ledger_path.parent.mkdir(parents=True, exist_ok=True)
+    record: Dict[str, Any] = {
+        "date_utc": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
+        "commit_sha": commit_sha,
+        "profile": profile,
+        "pass": bool(passed),
+        "artifact_dir": str(artifact_dir),
+    }
+    with ledger_path.open("a", encoding="utf-8") as fh:
+        fh.write(json.dumps(record, sort_keys=False) + "\n")
+    return record
+
+
 def reconcile(
     artifact_dir: Path,
     *,
     canaries: Sequence[str] = (),
     notify_disabled: bool = False,
+    topics_registry: Path = DEFAULT_TOPICS_REGISTRY,
+    ledger_path: Optional[Path] = None,
+    profile: str = "smoke",
+    commit_sha: Optional[str] = None,
 ) -> Dict[str, Any]:
     wire_events = _read_jsonl(artifact_dir / "tg_wire.jsonl")
     router_events = _read_jsonl(artifact_dir / "router_events.jsonl")
@@ -353,7 +396,7 @@ def reconcile(
     ephemeral_state = _read_json(artifact_dir / "ephemeral.json")
 
     transcript_md = render_telegram_transcript(wire_events, topics_data=topics_data)
-    topics_md = _render_topics_status_md()
+    topics_md = _render_topics_status_md(topics_registry)
     (artifact_dir / "telegram_transcript.md").write_text(topics_md + "\n" + transcript_md, encoding="utf-8")
 
     inv1_ok, inv1_notes = check_lineage(sessions_meta)
@@ -377,6 +420,15 @@ def reconcile(
         json.dumps(report, indent=2) + "\n", encoding="utf-8"
     )
     write_sha256sums(artifact_dir)
+    if ledger_path is not None:
+        sha = commit_sha or _detect_commit_sha(Path(__file__).resolve().parent)
+        append_ledger(
+            ledger_path,
+            commit_sha=sha,
+            profile=profile,
+            passed=overall_ok,
+            artifact_dir=artifact_dir,
+        )
     return report
 
 
@@ -385,8 +437,25 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     ap.add_argument("artifact_dir", type=Path)
     ap.add_argument("--canary", action="append", default=[], help="Canary secret that must not appear in artifacts")
     ap.add_argument("--notify-disabled", action="store_true", help="Expect 0 outbound Telegram wire calls")
+    ap.add_argument(
+        "--topics-registry",
+        type=Path,
+        default=DEFAULT_TOPICS_REGISTRY,
+        help="Path to arouter-fleet.topics.json registry",
+    )
+    ap.add_argument("--ledger", type=Path, default=None, help="Optional rehearsals_ledger.jsonl path to append")
+    ap.add_argument("--profile", default="smoke", help="Rehearsal profile name recorded in ledger")
+    ap.add_argument("--commit-sha", default=None, help="Override commit SHA recorded in ledger")
     args = ap.parse_args(argv)
-    report = reconcile(args.artifact_dir, canaries=args.canary, notify_disabled=args.notify_disabled)
+    report = reconcile(
+        args.artifact_dir,
+        canaries=args.canary,
+        notify_disabled=args.notify_disabled,
+        topics_registry=args.topics_registry,
+        ledger_path=args.ledger,
+        profile=args.profile,
+        commit_sha=args.commit_sha,
+    )
     print(json.dumps(report, indent=2))
     return 0 if report["pass"] else 1
 
