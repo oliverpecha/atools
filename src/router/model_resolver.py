@@ -179,13 +179,34 @@ def _discover_google_models(api_key: str) -> List[str]:
     return sorted(models)
 
 
-def _discover_openrouter_models(api_key: str) -> List[str]:
+def _discover_openrouter_catalog(api_key: str) -> Tuple[List[str], Dict[str, Dict[str, Any]]]:
     data = _http_get_json(
         "https://openrouter.ai/api/v1/models",
         headers={"Authorization": f"Bearer {api_key}", "Accept": "application/json"},
     )
     items = data.get("data", []) if isinstance(data, dict) else []
-    return sorted({str(m["id"]).strip() for m in items if isinstance(m, dict) and m.get("id")})
+    ids = set()
+    meta: Dict[str, Dict[str, Any]] = {}
+    for m in items:
+        if not isinstance(m, dict) or not m.get("id"):
+            continue
+        mid = str(m["id"]).strip()
+        ids.add(mid)
+        entry: Dict[str, Any] = {}
+        if m.get("context_length") is not None:
+            entry["context_length"] = m.get("context_length")
+        sp = m.get("supported_parameters")
+        if isinstance(sp, list):
+            entry["supported_parameters"] = [str(p) for p in sp]
+        if "reasoning" in m:
+            entry["reasoning"] = m.get("reasoning")
+        meta[mid] = entry
+    return sorted(ids), meta
+
+
+def _discover_openrouter_models(api_key: str) -> List[str]:
+    models, _ = _discover_openrouter_catalog(api_key)
+    return models
 
 
 def _discover_anthropic_models(api_key: str) -> List[str]:
@@ -314,7 +335,18 @@ def load_or_refresh_catalog(
 
     env_map = load_env_keys(env_file=env_file)
     discovered: Dict[str, List[str]] = {}
+    metadata: Dict[str, Dict[str, Dict[str, Any]]] = {}
     for route in route_list:
+        if route == "goose/openrouter" and _find_cli_binary("goose"):
+            api_key = _has_provider_key("openrouter", env_map)
+            if api_key:
+                try:
+                    models, meta = _discover_openrouter_catalog(api_key)
+                    discovered[route] = models
+                    metadata[route] = meta
+                except Exception:
+                    discovered[route] = []
+                continue
         models = discover_route_models(route, env_map)
         if models is not None:
             discovered[route] = models
@@ -323,6 +355,7 @@ def load_or_refresh_catalog(
         "fetched_at": now,
         "ttl_seconds": ttl_seconds,
         "routes": discovered,
+        "metadata": metadata,
     }
     try:
         cpath.parent.mkdir(parents=True, exist_ok=True)
@@ -627,12 +660,96 @@ def _infer_provider(provider: str, model: str, engine: str, vendor: str) -> str:
     return "native"
 
 
-def get_model_thinking_spec(provider: str, model: str) -> Dict[str, Any]:
+def _lookup_cached_model_meta(
+    provider: str, model: str, catalog_path: Optional[Path] = None
+) -> Optional[Dict[str, Any]]:
+    if provider != "openrouter":
+        return None
+    cpath = catalog_path or get_catalog_path()
+    if not cpath.is_file():
+        return None
+    try:
+        cached = json.loads(cpath.read_text(encoding="utf-8"))
+    except Exception:
+        return None
+    meta_map = (cached.get("metadata") or {}).get("goose/openrouter")
+    if not isinstance(meta_map, dict):
+        return None
+    entry = meta_map.get(model)
+    if isinstance(entry, dict):
+        return entry
+    ml = model.lower()
+    for k, v in meta_map.items():
+        if str(k).lower() == ml and isinstance(v, dict):
+            return v
+    return None
+
+
+def _thinking_spec_from_openrouter_meta(model: str, meta: Dict[str, Any]) -> Dict[str, Any]:
+    vendor = model.split("/", 1)[0].strip().lower() if "/" in model else "openrouter"
+    params = {str(p).lower() for p in (meta.get("supported_parameters") or [])}
+    reasoning = meta.get("reasoning")
+    has_reasoning = (
+        "reasoning" in params
+        or "reasoning_effort" in params
+        or isinstance(reasoning, dict)
+    )
+    if not has_reasoning:
+        return {
+            "vendor": vendor,
+            "supported": False,
+            "mode": "none",
+            "levels": (),
+            "floor": None,
+            "can_disable": True,
+            "source": "openrouter_catalog",
+        }
+
+    rdict = reasoning if isinstance(reasoning, dict) else {}
+    mandatory = bool(rdict.get("mandatory", False))
+    raw_efforts = rdict.get("supported_efforts")
+    if isinstance(raw_efforts, list) and raw_efforts:
+        norm_levels = []
+        for eff in raw_efforts:
+            e = _THINKING_ALIASES.get(str(eff).strip().lower(), str(eff).strip().lower())
+            if e and e not in norm_levels:
+                norm_levels.append(e)
+        levels = tuple(norm_levels) if norm_levels else ("low", "medium", "high")
+    else:
+        levels = ("low", "medium", "high") if mandatory else ("none", "low", "medium", "high")
+
+    can_disable = (not mandatory) and ("none" in levels)
+    if not can_disable and "none" in levels:
+        levels = tuple(l for l in levels if l != "none") or ("low", "medium", "high")
+    floor = "none" if can_disable else levels[0]
+    return {
+        "vendor": vendor,
+        "supported": True,
+        "mode": "configurable",
+        "levels": levels,
+        "floor": floor,
+        "can_disable": can_disable,
+        "source": "openrouter_catalog",
+    }
+
+
+def get_model_thinking_spec(
+    provider: str, model: str, catalog_path: Optional[Path] = None
+) -> Dict[str, Any]:
     """Layer 1: Return engine-agnostic thinking capability spec for (provider, model)."""
     prov = (provider or "").strip().lower()
-    mod = (model or "").strip().lower()
+    raw_mod = (model or "").strip()
+    mod = raw_mod.lower()
     if ":" in mod and not prov:
-        prov, mod = mod.split(":", 1)
+        prov, raw_mod = raw_mod.split(":", 1)
+        prov = prov.strip().lower()
+        mod = raw_mod.strip().lower()
+
+    if prov == "openrouter":
+        cached_meta = _lookup_cached_model_meta(prov, raw_mod, catalog_path=catalog_path)
+        if cached_meta is not None:
+            return _thinking_spec_from_openrouter_meta(raw_mod, cached_meta)
+
     for rule_prov, rule_sub, spec in _MODEL_THINKING_SPECS:
         if rule_prov != "*" and rule_prov != prov:
             continue
@@ -641,6 +758,29 @@ def get_model_thinking_spec(provider: str, model: str) -> Dict[str, Any]:
             out.setdefault("supported", out.get("mode", "none") != "none")
             return out
     return dict(_DEFAULT_THINKING_SPEC)
+
+
+def _is_llm_proxy_active(provider: str) -> bool:
+    explicit = os.environ.get("ATOOLS_LLM_PROXY_ACTIVE", "").strip()
+    if explicit:
+        return explicit == "1"
+    if (
+        os.environ.get("ATOOLS_LLM_PROXY", "").strip() == "0"
+        or os.environ.get("ATOOLS_NIM_PROXY", "").strip() == "0"
+        or os.environ.get("ATOOLS_TEST_MODE", "").strip() == "1"
+        or os.environ.get("PYTEST_CURRENT_TEST")
+    ):
+        return False
+    cfg = Path(f"/root/.config/goose/custom_providers/{provider}_proxy.json")
+    if not cfg.is_file():
+        return False
+    port = int(os.environ.get("LLM_PROXY_PORT") or os.environ.get("NIM_PROXY_PORT") or "18432")
+    import socket
+    try:
+        with socket.create_connection(("127.0.0.1", port), timeout=0.05):
+            return True
+    except OSError:
+        return False
 
 
 def check_engine_thinking_wire(
@@ -693,28 +833,34 @@ def check_engine_thinking_wire(
     if prov == "openai" and vendor == "openai":
         return True, ""
 
+    proxy_active = _is_llm_proxy_active(prov)
+
     if prov == "openrouter":
+        if proxy_active:
+            return True, ""
         if "gemini-4-" in ml:
             return (
                 False,
                 (
-                    f"upstream Goose 1.60.1 omits reasoning on the wire for openrouter:{model}; "
-                    f"refusing --thinking to avoid silent default budget"
+                    f"upstream Goose omits reasoning on the wire for openrouter:{model}; "
+                    f"enable atools-llm-proxy (ATOOLS_LLM_PROXY_ACTIVE=1) or omit --thinking"
                 ),
             )
         if vendor in ("anthropic", "openai") or "gemini-3" in ml:
             return True, ""
         return (
             False,
-            f"upstream Goose 1.60.1 openrouter provider has no verified reasoning wire mapping for {model}",
+            f"upstream Goose openrouter provider has no native reasoning wire mapping for {model}; enable atools-llm-proxy",
         )
 
     if prov == "nvidia":
+        if proxy_active:
+            return True, ""
         return (
             False,
             (
-                f"upstream Goose 1.60.1 OpenAiCompatibleProvider omits reasoning_effort on "
-                f"/v1/chat/completions for nvidia:{model}; refusing --thinking to avoid silent default budget"
+                f"upstream Goose OpenAiCompatibleProvider omits reasoning_effort on "
+                f"/v1/chat/completions for nvidia:{model}; enable atools-llm-proxy (ATOOLS_LLM_PROXY_ACTIVE=1)"
             ),
         )
 
