@@ -173,13 +173,34 @@ def _discover_google_models(api_key: str) -> List[str]:
             models.add(name)
     return sorted(models)
 
-def _discover_openrouter_models(api_key: str) -> List[str]:
+def _discover_openrouter_catalog(api_key: str) -> Tuple[List[str], Dict[str, Dict[str, Any]]]:
     data = _mr_facade()._http_get_json(
         "https://openrouter.ai/api/v1/models",
         headers={"Authorization": f"Bearer {api_key}", "Accept": "application/json"},
     )
     items = data.get("data", []) if isinstance(data, dict) else []
-    return sorted({str(m["id"]).strip() for m in items if isinstance(m, dict) and m.get("id")})
+    ids = set()
+    meta: Dict[str, Dict[str, Any]] = {}
+    for m in items:
+        if not isinstance(m, dict) or not m.get("id"):
+            continue
+        mid = str(m["id"]).strip()
+        ids.add(mid)
+        entry: Dict[str, Any] = {}
+        if m.get("context_length") is not None:
+            entry["context_length"] = m.get("context_length")
+        sp = m.get("supported_parameters")
+        if isinstance(sp, list):
+            entry["supported_parameters"] = [str(p) for p in sp]
+        if "reasoning" in m:
+            entry["reasoning"] = m.get("reasoning")
+        meta[mid] = entry
+    return sorted(ids), meta
+
+
+def _discover_openrouter_models(api_key: str) -> List[str]:
+    models, _ = _mr_facade()._discover_openrouter_catalog(api_key)
+    return models
 
 def _discover_anthropic_models(api_key: str) -> List[str]:
     data = _mr_facade()._http_get_json(
@@ -303,7 +324,18 @@ def load_or_refresh_catalog(
 
     env_map = _mr_facade().load_env_keys(env_file=env_file)
     discovered: Dict[str, List[str]] = {}
+    metadata: Dict[str, Dict[str, Dict[str, Any]]] = {}
     for route in route_list:
+        if route == "goose/openrouter" and _mr_facade()._find_cli_binary("goose"):
+            api_key = _mr_facade()._has_provider_key("openrouter", env_map)
+            if api_key:
+                try:
+                    models, meta = _mr_facade()._discover_openrouter_catalog(api_key)
+                    discovered[route] = models
+                    metadata[route] = meta
+                except Exception:
+                    discovered[route] = []
+                continue
         models = _mr_facade().discover_route_models(route, env_map)
         if models is not None:
             discovered[route] = models
@@ -312,6 +344,7 @@ def load_or_refresh_catalog(
         "fetched_at": now,
         "ttl_seconds": ttl_seconds,
         "routes": discovered,
+        "metadata": metadata,
     }
     try:
         cpath.parent.mkdir(parents=True, exist_ok=True)

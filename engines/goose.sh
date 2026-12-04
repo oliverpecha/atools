@@ -268,10 +268,37 @@ export GOOSE_CLI_SHOW_THINKING="${GOOSE_CLI_SHOW_THINKING:-1}"
 [[ -n "${GOOSE_THINKING_EFFORT:-}" ]] && export GOOSE_THINKING_EFFORT
 export GOOSE_MAX_TOKENS="${GOOSE_MAX_TOKENS:-65536}"
 GOOSE_WIRE_PROVIDER="$PROVIDER"
-if [[ "$PROVIDER" == "nvidia" && "${ATOOLS_TEST_MODE:-0}" != "1" && "${ATOOLS_NIM_PROXY:-1}" != "0" ]]; then
-  if [[ -f /root/.config/goose/custom_providers/nvidia_proxy.json ]] && (exec 3<>/dev/tcp/127.0.0.1/18432) 2>/dev/null; then
-    GOOSE_WIRE_PROVIDER="nvidia_proxy"
-    export GOOSE_PROVIDER="nvidia_proxy"
+_LLM_PROXY_ENABLED="${ATOOLS_LLM_PROXY:-${ATOOLS_NIM_PROXY:-1}}"
+_LLM_PROXY_PORT="${LLM_PROXY_PORT:-${NIM_PROXY_PORT:-18432}}"
+if [[ "${ATOOLS_TEST_MODE:-0}" != "1" && "${_LLM_PROXY_ENABLED}" != "0" ]]; then
+  _PROXY_CFG="/root/.config/goose/custom_providers/${PROVIDER}_proxy.json"
+  if [[ -f "${_PROXY_CFG}" ]] && (exec 3<>/dev/tcp/127.0.0.1/"${_LLM_PROXY_PORT}") 2>/dev/null; then
+    _EFF_RAW="${ATOOLS_THINKING:-${GOOSE_THINKING_EFFORT:-}}"
+    _EFF_NORM="${_EFF_RAW,,}"
+    [[ "${_EFF_NORM}" == "off" ]] && _EFF_NORM="none"
+    if [[ -n "${_EFF_NORM}" && "${_EFF_NORM}" =~ ^(none|minimal|low|medium|high|xhigh|max)$ ]]; then
+      _EFF_NAME="${PROVIDER}_proxy_${_EFF_NORM}"
+      _EFF_CFG="/root/.config/goose/custom_providers/${_EFF_NAME}.json"
+      python3 - "${_PROXY_CFG}" "${_EFF_CFG}" "${_EFF_NAME}" "http://127.0.0.1:${_LLM_PROXY_PORT}/${PROVIDER}/effort/${_EFF_NORM}/v1" <<'PYEOF'
+import json, os, sys
+src_p, dst_p, name, base_url = sys.argv[1:5]
+data = json.loads(open(src_p, encoding="utf-8").read())
+data["name"] = name
+data["base_url"] = base_url
+data["display_name"] = f"{data.get('display_name', name)} [{name.rsplit('_', 1)[-1]}]"
+tmp = f"{dst_p}.tmp.{os.getpid()}"
+with open(tmp, "w", encoding="utf-8") as fp:
+    json.dump(data, fp, indent=2)
+    fp.write("
+")
+os.replace(tmp, dst_p)
+PYEOF
+      GOOSE_WIRE_PROVIDER="${_EFF_NAME}"
+      export GOOSE_PROVIDER="${_EFF_NAME}"
+    else
+      GOOSE_WIRE_PROVIDER="${PROVIDER}_proxy"
+      export GOOSE_PROVIDER="${PROVIDER}_proxy"
+    fi
   fi
 fi
 

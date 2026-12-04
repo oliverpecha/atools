@@ -150,12 +150,96 @@ def _infer_provider(provider: str, model: str, engine: str, vendor: str) -> str:
         return "google"
     return "native"
 
-def get_model_thinking_spec(provider: str, model: str) -> Dict[str, Any]:
+def _lookup_cached_model_meta(
+    provider: str, model: str, catalog_path: Optional[Path] = None
+) -> Optional[Dict[str, Any]]:
+    if provider != "openrouter":
+        return None
+    cpath = catalog_path or _mr_facade().get_catalog_path()
+    if not cpath.is_file():
+        return None
+    try:
+        cached = _mr_facade().json.loads(cpath.read_text(encoding="utf-8"))
+    except Exception:
+        return None
+    meta_map = (cached.get("metadata") or {}).get("goose/openrouter")
+    if not isinstance(meta_map, dict):
+        return None
+    entry = meta_map.get(model)
+    if isinstance(entry, dict):
+        return entry
+    ml = model.lower()
+    for k, v in meta_map.items():
+        if str(k).lower() == ml and isinstance(v, dict):
+            return v
+    return None
+
+
+def _thinking_spec_from_openrouter_meta(model: str, meta: Dict[str, Any]) -> Dict[str, Any]:
+    vendor = model.split("/", 1)[0].strip().lower() if "/" in model else "openrouter"
+    params = {str(p).lower() for p in (meta.get("supported_parameters") or [])}
+    reasoning = meta.get("reasoning")
+    has_reasoning = (
+        "reasoning" in params
+        or "reasoning_effort" in params
+        or isinstance(reasoning, dict)
+    )
+    if not has_reasoning:
+        return {
+            "vendor": vendor,
+            "supported": False,
+            "mode": "none",
+            "levels": (),
+            "floor": None,
+            "can_disable": True,
+            "source": "openrouter_catalog",
+        }
+
+    rdict = reasoning if isinstance(reasoning, dict) else {}
+    mandatory = bool(rdict.get("mandatory", False))
+    raw_efforts = rdict.get("supported_efforts")
+    if isinstance(raw_efforts, list) and raw_efforts:
+        norm_levels = []
+        aliases = _mr_facade()._THINKING_ALIASES
+        for eff in raw_efforts:
+            e = aliases.get(str(eff).strip().lower(), str(eff).strip().lower())
+            if e and e not in norm_levels:
+                norm_levels.append(e)
+        levels = tuple(norm_levels) if norm_levels else ("low", "medium", "high")
+    else:
+        levels = ("low", "medium", "high") if mandatory else ("none", "low", "medium", "high")
+
+    can_disable = (not mandatory) and ("none" in levels)
+    if not can_disable and "none" in levels:
+        levels = tuple(l for l in levels if l != "none") or ("low", "medium", "high")
+    floor = "none" if can_disable else levels[0]
+    return {
+        "vendor": vendor,
+        "supported": True,
+        "mode": "configurable",
+        "levels": levels,
+        "floor": floor,
+        "can_disable": can_disable,
+        "source": "openrouter_catalog",
+    }
+
+
+def get_model_thinking_spec(
+    provider: str, model: str, catalog_path: Optional[Path] = None
+) -> Dict[str, Any]:
     """Layer 1: Return engine-agnostic thinking capability spec for (provider, model)."""
     prov = (provider or "").strip().lower()
-    mod = (model or "").strip().lower()
+    raw_mod = (model or "").strip()
+    mod = raw_mod.lower()
     if ":" in mod and not prov:
-        prov, mod = mod.split(":", 1)
+        prov, raw_mod = raw_mod.split(":", 1)
+        prov = prov.strip().lower()
+        mod = raw_mod.strip().lower()
+
+    if prov == "openrouter":
+        cached_meta = _mr_facade()._lookup_cached_model_meta(prov, raw_mod, catalog_path=catalog_path)
+        if cached_meta is not None:
+            return _mr_facade()._thinking_spec_from_openrouter_meta(raw_mod, cached_meta)
     for rule_prov, rule_sub, spec in _mr_facade()._MODEL_THINKING_SPECS:
         if rule_prov != "*" and rule_prov != prov:
             continue
@@ -164,6 +248,30 @@ def get_model_thinking_spec(provider: str, model: str) -> Dict[str, Any]:
             out.setdefault("supported", out.get("mode", "none") != "none")
             return out
     return dict(_mr_facade()._DEFAULT_THINKING_SPEC)
+
+def _is_llm_proxy_active(provider: str) -> bool:
+    env = _mr_facade().os.environ
+    explicit = env.get("ATOOLS_LLM_PROXY_ACTIVE", "").strip()
+    if explicit:
+        return explicit == "1"
+    if (
+        env.get("ATOOLS_LLM_PROXY", "").strip() == "0"
+        or env.get("ATOOLS_NIM_PROXY", "").strip() == "0"
+        or env.get("ATOOLS_TEST_MODE", "").strip() == "1"
+        or env.get("PYTEST_CURRENT_TEST")
+    ):
+        return False
+    cfg = _mr_facade().Path(f"/root/.config/goose/custom_providers/{provider}_proxy.json")
+    if not cfg.is_file():
+        return False
+    port = int(env.get("LLM_PROXY_PORT") or env.get("NIM_PROXY_PORT") or "18432")
+    import socket
+    try:
+        with socket.create_connection(("127.0.0.1", port), timeout=0.05):
+            return True
+    except OSError:
+        return False
+
 
 def check_engine_thinking_wire(
     engine: str,
@@ -215,28 +323,34 @@ def check_engine_thinking_wire(
     if prov == "openai" and vendor == "openai":
         return True, ""
 
+    proxy_active = _mr_facade()._is_llm_proxy_active(prov)
+
     if prov == "openrouter":
+        if proxy_active:
+            return True, ""
         if "gemini-4-" in ml:
             return (
                 False,
                 (
-                    f"upstream Goose 1.60.1 omits reasoning on the wire for openrouter:{model}; "
-                    f"refusing --thinking to avoid silent default budget"
+                    f"upstream Goose omits reasoning on the wire for openrouter:{model}; "
+                    f"enable atools-llm-proxy (ATOOLS_LLM_PROXY_ACTIVE=1) or omit --thinking"
                 ),
             )
         if vendor in ("anthropic", "openai") or "gemini-3" in ml:
             return True, ""
         return (
             False,
-            f"upstream Goose 1.60.1 openrouter provider has no verified reasoning wire mapping for {model}",
+            f"upstream Goose openrouter provider has no native reasoning wire mapping for {model}; enable atools-llm-proxy",
         )
 
     if prov == "nvidia":
+        if proxy_active:
+            return True, ""
         return (
             False,
             (
-                f"upstream Goose 1.60.1 OpenAiCompatibleProvider omits reasoning_effort on "
-                f"/v1/chat/completions for nvidia:{model}; refusing --thinking to avoid silent default budget"
+                f"upstream Goose OpenAiCompatibleProvider omits reasoning_effort on "
+                f"/v1/chat/completions for nvidia:{model}; enable atools-llm-proxy (ATOOLS_LLM_PROXY_ACTIVE=1)"
             ),
         )
 
