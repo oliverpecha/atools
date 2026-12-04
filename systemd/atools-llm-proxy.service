@@ -1,0 +1,19 @@
+[Unit]
+Description=atools Generalized Localhost LLM Proxy (Multi-Upstream Retries, SSE Idle Timeout & Thinking Wire Injection)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+ExecStart=/usr/bin/python3 -u /root/atools/src/router/llm_proxy.py
+Restart=always
+RestartSec=2
+Environment=LLM_PROXY_HOST=127.0.0.1
+Environment=LLM_PROXY_PORT=18432
+Environment=LLM_PROXY_NVIDIA_MAX_CONCURRENCY=2
+Environment=LLM_PROXY_OPENROUTER_MAX_CONCURRENCY=8
+Environment=LLM_PROXY_STREAM_IDLE_TIMEOUT=180
+Environment=LLM_PROXY_LOG=/var/log/atools/llm_proxy.jsonl
+
+[Install]
+WantedBy=multi-user.target
