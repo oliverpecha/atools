@@ -99,6 +99,22 @@ dependencies = [
 ]
 
 [[package]]
+name = "asessions"
+version = "0.1.0"
+dependencies = [
+ "atools-core",
+ "clap",
+ "regex",
+ "rusqlite",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "textwrap",
+ "trycmd",
+ "unicode-width",
+]
+
+[[package]]
 name = "atools-core"
 version = "0.1.0"
 dependencies = [

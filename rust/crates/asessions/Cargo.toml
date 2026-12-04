@@ -1,0 +1,22 @@
+[package]
+name = "asessions"
+edition.workspace = true
+version.workspace = true
+license.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+atools-core = { path = "../atools-core" }
+clap.workspace = true
+regex.workspace = true
+rusqlite.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+tempfile.workspace = true
+textwrap.workspace = true
+unicode-width.workspace = true
+
+[dev-dependencies]
+trycmd.workspace = true
