@@ -235,6 +235,7 @@ case "$PROVIDER" in
   google)     CRED_ENV_KEY="GOOGLE_API_KEY";     CRED_ENV_FALLBACKS="GOOGLE_API_KEY,GEMINI_API_KEY" ;;
   nvidia)     CRED_ENV_KEY="NVIDIA_API_KEY";     CRED_ENV_FALLBACKS="NVIDIA_API_KEY,NGC_API_KEY" ;;
   openrouter) CRED_ENV_KEY="OPENROUTER_API_KEY"; CRED_ENV_FALLBACKS="OPENROUTER_API_KEY" ;;
+  gemini_flex) CRED_ENV_KEY="LITELLM_MASTER_KEY"; CRED_ENV_FALLBACKS="LITELLM_MASTER_KEY" ;;
   anthropic)  CRED_ENV_KEY="ANTHROPIC_API_KEY";  CRED_ENV_FALLBACKS="ANTHROPIC_API_KEY" ;;
   openai)     CRED_ENV_KEY="OPENAI_API_KEY";     CRED_ENV_FALLBACKS="OPENAI_API_KEY" ;;
   *)          CRED_ENV_KEY="${PROVIDER^^}_API_KEY"; CRED_ENV_FALLBACKS="$CRED_ENV_KEY" ;;
@@ -358,6 +359,7 @@ if [[ "$SINGLE_SHOT_MODE" == true ]]; then
   fi
   SS_ISOLATED_HOME="$(mktemp -d "${TMPDIR:-/tmp}/atools-ss-home-XXXXXX")"
   mkdir -p "$SS_ISOLATED_HOME/.config/goose" "$SS_ISOLATED_HOME/.local/share"
+  [[ -d /root/.config/goose/custom_providers ]] && cp -a /root/.config/goose/custom_providers "$SS_ISOLATED_HOME/.config/goose/"
   SS_CMD=("$GOOSE_BIN" run --no-session --no-profile --max-turns "${ATOOLS_SINGLE_SHOT_MAX_TURNS:-1}" --provider "$PROVIDER" --model "$MODEL" "${SYS_FLAGS[@]}" --instructions "$EFFECTIVE_INSTR_FILE" -q)
   SS_ENV=(env "HOME=$SS_ISOLATED_HOME" "XDG_CONFIG_HOME=$SS_ISOLATED_HOME/.config" "XDG_DATA_HOME=$SS_ISOLATED_HOME/.local/share")
   set +e
@@ -740,6 +742,7 @@ trap cleanup_wrapper_resources EXIT
 chown root:root "$POD_HOME" "$POD_CONFIG_HOME" "$POD_CONFIG_DIR" "${POD_HOME}/.local" "${POD_HOME}/.local/share" \
   "${POD_HOME}/.cache" "${POD_HOME}/.local/state" "$POD_RUNTIME" "$POD_RUNTIME_BIN" "$POD_META" "$POD_VERIFY_WORKSPACE"
 chmod 0711 "$POD_HOME" "${POD_HOME}/.local" "${POD_HOME}/.local/share" "${POD_HOME}/.cache" "${POD_HOME}/.local/state" "$POD_RUNTIME"
+if [[ -d /root/.config/goose/custom_providers ]]; then cp -a /root/.config/goose/custom_providers "$POD_CONFIG_DIR/"; chmod 0755 "$POD_CONFIG_DIR/custom_providers"; chmod 0644 "$POD_CONFIG_DIR/custom_providers"/*.json 2>/dev/null || true; fi
 chmod 0555 "$POD_CONFIG_HOME" "$POD_CONFIG_DIR" "$POD_RUNTIME_BIN"
 chmod 0700 "$POD_META" "$POD_VERIFY_WORKSPACE"
 
