@@ -864,6 +864,17 @@ def check_engine_thinking_wire(
             ),
         )
 
+    if prov == "gemini_flex":
+        if proxy_active:
+            return True, ""
+        return (
+            False,
+            (
+                f"gemini_flex:{model} requires atools-llm-proxy (ATOOLS_LLM_PROXY_ACTIVE=1) with "
+                f"gemini_flex_proxy.json to route thinkingLevel alongside serviceTier=flex"
+            ),
+        )
+
     return (
         False,
         f"upstream Goose 1.60.1 provider '{prov}' has no verified thinking wire forwarding for {model}",

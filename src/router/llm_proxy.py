@@ -55,9 +55,13 @@ def _default_upstreams() -> Dict[str, UpstreamConfig]:
     or_url = os.environ.get("LLM_PROXY_OPENROUTER_UPSTREAM", "https://openrouter.ai/api")
     or_conc = int(os.environ.get("LLM_PROXY_OPENROUTER_MAX_CONCURRENCY", "8"))
 
+    gflex_url = os.environ.get("LLM_PROXY_GEMINI_FLEX_UPSTREAM", "http://127.0.0.1:4000")
+    gflex_conc = int(os.environ.get("LLM_PROXY_GEMINI_FLEX_MAX_CONCURRENCY", "8"))
+
     upstreams: Dict[str, UpstreamConfig] = {
         "nvidia": UpstreamConfig("nvidia", nim_url, nim_conc, "openai"),
         "openrouter": UpstreamConfig("openrouter", or_url, or_conc, "openrouter"),
+        "gemini_flex": UpstreamConfig("gemini_flex", gflex_url, gflex_conc, "gemini_flex"),
     }
     raw_override = os.environ.get("LLM_PROXY_UPSTREAMS", "").strip()
     if raw_override:
@@ -172,15 +176,35 @@ def maybe_inject_thinking(
     model = str(obj.get("model") or "")
     injected = ""
     eff = effort.strip().lower()
-    if eff and eff in VALID_EFFORTS and upstream_path.rstrip("/").endswith("/chat/completions"):
-        if thinking_style == "openrouter":
-            if "reasoning" not in obj:
-                obj["reasoning"] = {"effort": eff}
-                injected = eff
-        elif thinking_style == "openai":
-            if "reasoning_effort" not in obj:
-                obj["reasoning_effort"] = eff
-                injected = eff
+    if upstream_path.rstrip("/").endswith("/chat/completions"):
+        if thinking_style == "gemini_flex":
+            body_eff = str(obj.pop("reasoning_effort", "") or "").strip().lower()
+            raw_eff = eff or body_eff
+            tier_map = {
+                "none": "low",
+                "minimal": "low",
+                "low": "low",
+                "medium": "medium",
+                "high": "high",
+                "xhigh": "high",
+                "max": "high",
+            }
+            norm = tier_map.get(raw_eff, "")
+            if norm and model.endswith("-flex"):
+                model = f"{model}-{norm}"
+                obj["model"] = model
+                injected = norm
+            if norm or body_eff:
+                return json.dumps(obj, ensure_ascii=False).encode("utf-8"), model, (injected or "stripped")
+        elif eff and eff in VALID_EFFORTS:
+            if thinking_style == "openrouter":
+                if "reasoning" not in obj:
+                    obj["reasoning"] = {"effort": eff}
+                    injected = eff
+            elif thinking_style == "openai":
+                if "reasoning_effort" not in obj:
+                    obj["reasoning_effort"] = eff
+                    injected = eff
 
     if injected:
         return json.dumps(obj, ensure_ascii=False).encode("utf-8"), model, injected
