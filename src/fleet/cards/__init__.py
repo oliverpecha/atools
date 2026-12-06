@@ -56,6 +56,7 @@ from fleet.cards.lifecycle_cards import (
     format_let_go_topic_closed_card,
     format_inactive_topic_purged_card,
     _format_removed_inactive_entry_block,
+    format_removed_all_summary_chunks,
     format_removed_inactive_summary_chunks,
     format_removed_inactive_summary_card,
     format_autoclose_bar,

@@ -152,11 +152,15 @@ def format_removed_inactive_summary_chunks(
     *,
     display_label_fn: Callable[[str], str],
     max_chars: int = 3200,
+    header: Optional[str] = None,
 ) -> List[str]:
     """Build topic-boundary-safe General recap chunks for /remove_inactive_topics."""
     if not entries:
         return ["No inactive topics to remove."]
-    header = f"🧹 Removed {len(entries)} inactive forum topic(s)."
+    n = len(entries)
+    word = "topic" if n == 1 else "topics"
+    if header is None:
+        header = f"🧹 Removed {n} inactive forum {word}."
     sep = "\n\n──────\n\n"
     chunks: List[str] = []
     current = header
@@ -203,3 +207,22 @@ def format_ephemeral_card_with_bar(
     """Append a compact auto-close progress bar footer to a transient card."""
     bar = _cards_facade().format_autoclose_bar(remaining_s, total_s, width=width)
     return f"{(body_text or '').rstrip()}\n\n──────\n⏱ Auto-close · {bar}"
+
+
+def format_removed_all_summary_chunks(
+    entries: List[Dict[str, Any]],
+    *,
+    display_label_fn: Callable[[str], str],
+    max_chars: int = 3200,
+) -> List[str]:
+    """Build topic-boundary-safe General recap chunks for /remove_all_topics."""
+    if not entries:
+        return ["No forum topics to remove."]
+    n = len(entries)
+    header = f"🗑️ All {n} {'topic has' if n == 1 else 'topics have'} been removed."
+    return format_removed_inactive_summary_chunks(
+        entries,
+        display_label_fn=display_label_fn,
+        max_chars=max_chars,
+        header=header,
+    )
