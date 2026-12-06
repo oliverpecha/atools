@@ -481,7 +481,11 @@ def reconcile(
     ephemeral_state = _read_json(artifact_dir / "ephemeral.json")
 
     transcript_md = render_telegram_transcript(wire_events, topics_data=topics_data)
-    topics_md = _render_topics_status_md(topics_registry)
+    topics_md = (
+        _render_topics_status_md()
+        if topics_registry == DEFAULT_TOPICS_REGISTRY
+        else _render_topics_status_md(topics_registry)
+    )
     (artifact_dir / "telegram_transcript.md").write_text(topics_md + "\n" + transcript_md, encoding="utf-8")
 
     inv1_ok, inv1_notes = check_lineage(sessions_meta)
