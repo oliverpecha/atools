@@ -55,3 +55,13 @@ def test_goose_catalog_flex_half_price_and_dynamic_cache_miss_table(tmp_path: Pa
     tbl = scr.render_turn_table(rep)
     assert "CACHE_MISS" in tbl
     assert "FLEX 0.5x" in tbl
+    assert "SAVED" in tbl
+    con2 = sqlite3.connect(db)
+    con2.execute("INSERT INTO sessions VALUES ('s2', 'google', 930000, 500, 10000, 1.3845, ?, '/tmp', '2026-12-06 00:05:00')", (json.dumps({"model_name": "gemini-4-hydrogen"}),))
+    for inp, cac, out in [(10000, 0, 100), (20000, 10000, 100), (300000, 0, 100), (300000, 0, 100), (300000, 0, 100)]:
+        con2.execute("INSERT INTO messages (session_id, role, content_json, metadata_json) VALUES (?, 'assistant', '[]', ?)", ('s2', json.dumps({"usage": {"inputTokens": inp, "cacheReadTokens": cac, "outputTokens": out}})))
+    con2.commit()
+    con2.close()
+    rep2 = scr.analyze_goose_session('s2', 'google_flex:gemini-4-hydrogen', db_path=db, catalog_path=cat)
+    tbl2 = scr.render_turn_table(rep2)
+    assert "LOSS" in tbl2

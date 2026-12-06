@@ -273,7 +273,8 @@ def render_turn_table(report: Dict[str, Any]) -> str:
     if report["is_flex"] and report.get("sticky_std_counterfactual_usd"):
         cf = report["sticky_std_counterfactual_usd"]
         realized = ((cf - (eff or 0.0)) / cf * 100.0) if cf > 0 else 0.0
-        foot += f" vs Sticky-Std ${cf:.4f} ({realized:+.1f}% net; {drops} cache drops / {report['missed_prefix_tokens']:,} missed tok)"
+        verdict = f"{realized:+.1f}% SAVED" if realized >= 0 else f"🚨 {realized:+.1f}% LOSS"
+        foot += f" vs Sticky-Std ${cf:.4f} ({verdict}; {drops} cache drops / {report['missed_prefix_tokens']:,} missed tok)"
     lines.append(foot)
     return "\n".join(lines)
 
