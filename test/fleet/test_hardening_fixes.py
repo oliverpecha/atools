@@ -287,8 +287,8 @@ def test_remove_all_topics_uses_remove_wording(monkeypatch):
 
     res = commands.handle_slash("remove_all_topics", "")
     assert res == "remove_all_topics: 2"
-    assert len(sent) == 1
-    assert sent[0][2] == "🧹 Removed 2 forum topic(s)."
+    assert len(sent) >= 1
+    assert sent[0][2].startswith("🗑️ All 2 topics have been removed.")
 
 
 def test_removed_inactive_summary_chunks_split_cleanly_on_topic_boundaries():

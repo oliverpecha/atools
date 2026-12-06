@@ -118,3 +118,40 @@ def test_bulk_purge_preserves_state_on_transient_error(tmp_path):
     assert deleted == []
     assert tpath.is_file()
     assert upserts == []
+
+
+def test_delete_all_forum_topics_skips_purged_entries(tmp_path: Path) -> None:
+    """Already-purged topics in topics.json must not trigger redundant deleteForumTopic calls."""
+    from fleet.transports.telegram import topic_ledger
+
+    posted_tids = []
+
+    def fake_post(url, payload, headers, timeout=8.0):
+        import json as _json
+        posted_tids.append(_json.loads(payload.decode("utf-8"))["message_thread_id"])
+        return b'{"ok": true, "result": true}'
+
+    reg = {
+        "topics": {
+            "old-purged": {"session": "old-purged", "thread_id": 111, "state": "purged"},
+            "live-finished": {"session": "live-finished", "thread_id": 222, "state": "finished"},
+        }
+    }
+    deleted = topic_ledger.delete_all_forum_topics(
+        include_kept=True,
+        pace_seconds=0.0,
+        cfg={},
+        cfg_loader=lambda: {},
+        creds_fn=lambda _c: ("tok", "-1001"),
+        load_registry_fn=lambda: reg,
+        meta_dir_fn=lambda: tmp_path,
+        load_unclosed_fn=lambda chat_id=None: {111: {"session": "old-purged"}},
+        post_fn=fake_post,
+        append_ledger_fn=lambda *a, **k: None,
+        aliases_for_thread_fn=lambda _tid: [],
+        topic_path_fn=lambda name: tmp_path / f"{name}.tg_topic",
+        upsert_record_fn=lambda *a, **k: {},
+        sleep_fn=lambda _s: None,
+    )
+    assert deleted == [222]
+    assert posted_tids == [222]

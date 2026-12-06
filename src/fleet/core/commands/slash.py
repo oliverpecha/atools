@@ -213,19 +213,99 @@ def handle_slash(
         return "readme"
 
     if cmd in ("remove_all_topics", "remove-all-topics", "nuke_topics", "cleartopics"):
-        from fleet.notify import delete_all_forum_topics, delete_telegram_message
+        import fleet.cards as _cards_mod
+        from fleet.notify import (
+            delete_all_forum_topics,
+            delete_telegram_message,
+            load_topics_registry,
+            session_user_and_ready_excerpts,
+        )
         if isinstance(message_id, int) and message_id > 0:
             try:
                 delete_telegram_message(int(message_id))
             except Exception:
                 pass
+        pre_topics = (load_topics_registry().get("topics") or {}) if callable(load_topics_registry) else {}
+        tid_meta: Dict[int, Dict[str, Any]] = {}
+        for name, rec in list(pre_topics.items()):
+            if not isinstance(rec, dict):
+                continue
+            try:
+                tid = int(rec.get("thread_id") or 0)
+            except (TypeError, ValueError):
+                tid = 0
+            if tid > 1:
+                tid_meta[tid] = {
+                    "session": str(rec.get("session") or name),
+                    "sha": str(rec.get("sha") or "-")[:8],
+                }
         removed_tids = delete_all_forum_topics(include_kept=True)
-        _commands_facade()._tg_hook("_send_telegram", _commands_facade()._send_telegram)(
-            _commands_facade().FLEET_SESSION_NAME,
-            "-",
-            f"🧹 Removed {len(removed_tids)} forum topic(s).",
-            extra={"mode": "system"},
-        )
+        if not removed_tids:
+            _commands_facade()._tg_hook("_send_telegram", _commands_facade()._send_telegram)(
+                _commands_facade().FLEET_SESSION_NAME,
+                "-",
+                "No forum topics to remove.",
+                extra={
+                    "mode": "system",
+                    "category": "lifecycle_controls",
+                    "ttl_s": _commands_facade()._live_timer(
+                        "empty_sweep_ttl_s",
+                        _commands_facade()._EMPTY_SWEEP_TTL_S,
+                        _commands_facade()._FLEET_TIMEOUTS.empty_sweep_ttl_s,
+                    ),
+                },
+            )
+            return "remove_all_topics: 0"
+        removed_entries: List[Dict[str, Any]] = []
+        for tid in removed_tids:
+            info = tid_meta.get(int(tid)) or {"session": f"topic-{tid}", "sha": "-"}
+            sess = info["session"]
+            try:
+                user_ex, ready_ex = session_user_and_ready_excerpts(sess)
+            except Exception:
+                user_ex, ready_ex = "", ""
+            removed_entries.append(
+                {
+                    "session": sess,
+                    "sha": info["sha"],
+                    "user": user_ex,
+                    "ready": ready_ex,
+                }
+            )
+        batch_id = _commands_facade()._store_removed_batch(removed_entries)
+        n_rem = len(removed_entries)
+        all_header = f"🗑️ All {n_rem} {'topic has' if n_rem == 1 else 'topics have'} been removed."
+        fmt_all = getattr(_cards_mod, "format_removed_all_summary_chunks", None)
+        if callable(fmt_all):
+            summary_chunks = fmt_all(
+                removed_entries,
+                display_label_fn=_commands_facade()._display_session,
+            )
+        else:
+            raw_chunks = _cards_mod.format_removed_inactive_summary_chunks(
+                removed_entries,
+                display_label_fn=_commands_facade()._display_session,
+            )
+            summary_chunks = []
+            nl = chr(10)
+            for idx, chunk in enumerate(raw_chunks):
+                if idx == 0 and nl in chunk:
+                    summary_chunks.append(all_header + nl + chunk.split(nl, 1)[1])
+                elif idx == 0:
+                    summary_chunks.append(all_header)
+                else:
+                    summary_chunks.append(chunk)
+        for idx, chunk in enumerate(summary_chunks):
+            extra_rem: Dict[str, Any] = {"mode": "system", "category": "lifecycle_controls"}
+            if idx == len(summary_chunks) - 1:
+                extra_rem["keyboard"] = [[{"text": "options", "callback_data": f"remopts:{batch_id}"[:64]}]]
+            _commands_facade()._tg_hook("_send_telegram", _commands_facade()._send_telegram)(
+                _commands_facade().FLEET_SESSION_NAME,
+                "-",
+                chunk,
+                extra=extra_rem,
+            )
+        _commands_facade().bump_general_guide()
         return f"remove_all_topics: {len(removed_tids)}"
 
     if cmd in ("remove_inactive_topics", "remove-inactive-topics"):
