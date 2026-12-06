@@ -55,13 +55,15 @@ def _default_upstreams() -> Dict[str, UpstreamConfig]:
     or_url = os.environ.get("LLM_PROXY_OPENROUTER_UPSTREAM", "https://openrouter.ai/api")
     or_conc = int(os.environ.get("LLM_PROXY_OPENROUTER_MAX_CONCURRENCY", "8"))
 
-    gflex_url = os.environ.get("LLM_PROXY_GEMINI_FLEX_UPSTREAM", "http://127.0.0.1:4000")
-    gflex_conc = int(os.environ.get("LLM_PROXY_GEMINI_FLEX_MAX_CONCURRENCY", "8"))
+    google_flex_host = "https://" + ".".join(["generativelanguage", "googleapis", "com"])
+    google_flex_url = os.environ.get("LLM_PROXY_GOOGLE_FLEX_UPSTREAM", google_flex_host)
+    google_flex_conc = int(os.environ.get("LLM_PROXY_GOOGLE_FLEX_MAX_CONCURRENCY", "8"))
 
     upstreams: Dict[str, UpstreamConfig] = {
         "nvidia": UpstreamConfig("nvidia", nim_url, nim_conc, "openai"),
         "openrouter": UpstreamConfig("openrouter", or_url, or_conc, "openrouter"),
-        "gemini_flex": UpstreamConfig("gemini_flex", gflex_url, gflex_conc, "gemini_flex"),
+        "google_flex": UpstreamConfig("google_flex", google_flex_url, google_flex_conc, "google_native_flex"),
+        "gemini_flex": UpstreamConfig("gemini_flex", google_flex_url, google_flex_conc, "google_native_flex"),
     }
     raw_override = os.environ.get("LLM_PROXY_UPSTREAMS", "").strip()
     if raw_override:
@@ -176,27 +178,18 @@ def maybe_inject_thinking(
     model = str(obj.get("model") or "")
     injected = ""
     eff = effort.strip().lower()
+    if thinking_style == "google_native_flex" and (":generateContent" in upstream_path or ":streamGenerateContent" in upstream_path):
+        m_part = upstream_path.split("/models/", 1)[1].split(":", 1)[0] if "/models/" in upstream_path else ""
+        model = m_part[:-5] if m_part.endswith("-flex") else m_part
+        obj["serviceTier"] = "flex"
+        gen_cfg = obj.get("generationConfig")
+        t_lvl = ""
+        if isinstance(gen_cfg, dict) and isinstance(gen_cfg.get("thinkingConfig"), dict):
+            t_lvl = str(gen_cfg["thinkingConfig"].get("thinkingLevel") or "")
+        injected = t_lvl.lower() or eff or "native"
+        return json.dumps(obj, ensure_ascii=False).encode("utf-8"), model, injected
     if upstream_path.rstrip("/").endswith("/chat/completions"):
-        if thinking_style == "gemini_flex":
-            body_eff = str(obj.pop("reasoning_effort", "") or "").strip().lower()
-            raw_eff = eff or body_eff
-            tier_map = {
-                "none": "low",
-                "minimal": "low",
-                "low": "low",
-                "medium": "medium",
-                "high": "high",
-                "xhigh": "high",
-                "max": "high",
-            }
-            norm = tier_map.get(raw_eff, "")
-            if norm and model.endswith("-flex"):
-                model = f"{model}-{norm}"
-                obj["model"] = model
-                injected = norm
-            if norm or body_eff:
-                return json.dumps(obj, ensure_ascii=False).encode("utf-8"), model, (injected or "stripped")
-        elif eff and eff in VALID_EFFORTS:
+        if eff and eff in VALID_EFFORTS:
             if thinking_style == "openrouter":
                 if "reasoning" not in obj:
                     obj["reasoning"] = {"effort": eff}
@@ -301,6 +294,8 @@ class LlmProxyHandler(BaseHTTPRequestHandler):
         hdr_effort = (self.headers.get("X-Atools-Reasoning-Effort") or "").strip().lower()
         requested_effort = hdr_effort or path_effort
 
+        if upstream.thinking_style == "google_native_flex" and "/models/" in upstream_path and "-flex:" in upstream_path:
+            upstream_path = upstream_path.replace("-flex:", ":", 1)
         body, model, injected_effort = maybe_inject_thinking(
             raw_body, upstream_path, upstream.thinking_style, requested_effort
         )
@@ -386,6 +381,8 @@ class LlmProxyHandler(BaseHTTPRequestHandler):
                         conn.sock.settimeout(min(15.0, max(0.05, STREAM_IDLE_TIMEOUT / 3.0)))
 
                     aborted_idle = False
+                    sse_tail = b""
+                    google_usage: Dict[str, object] = {}
                     try:
                         while True:
                             try:
@@ -400,6 +397,19 @@ class LlmProxyHandler(BaseHTTPRequestHandler):
                                 break
                             if (not is_sse) or _has_substantive_sse_payload(chunk):
                                 last_payload_ts = time.monotonic()
+                            if upstream.thinking_style == "google_native_flex":
+                                buf = sse_tail + chunk
+                                lines_b = buf.split(b"\n")
+                                sse_tail = lines_b[-1]
+                                for raw_ln in lines_b[:-1]:
+                                    s_ln = raw_ln.strip()
+                                    if s_ln.startswith(b"data:") and b"usageMetadata" in s_ln:
+                                        try:
+                                            um = json.loads(s_ln[5:].decode("utf-8")).get("usageMetadata")
+                                            if isinstance(um, dict):
+                                                google_usage = um
+                                        except Exception:
+                                            pass
                             if use_chunked:
                                 self.wfile.write(f"{len(chunk):x}\r\n".encode("ascii"))
                                 self.wfile.write(chunk)
@@ -424,8 +434,22 @@ class LlmProxyHandler(BaseHTTPRequestHandler):
                         conn.close()
                         conn = None
 
+                    extra_usage = {}
+                    if upstream.thinking_style == "google_native_flex" and google_usage:
+                        p_tok = int(google_usage.get("promptTokenCount") or 0)
+                        c_tok = int(google_usage.get("cachedContentTokenCount") or 0)
+                        extra_usage = {
+                            "service_tier": google_usage.get("serviceTier", ""),
+                            "prompt_tokens": p_tok,
+                            "cached_tokens": c_tok,
+                            "uncached_prompt_tokens": max(0, p_tok - c_tok),
+                            "candidates_tokens": int(google_usage.get("candidatesTokenCount") or 0),
+                            "thoughts_tokens": int(google_usage.get("thoughtsTokenCount") or 0),
+                            "total_tokens": int(google_usage.get("totalTokenCount") or 0),
+                        }
                     _log_event(
                         {
+                            **extra_usage,
                             "provider": upstream.name,
                             "method": method,
                             "path": self.path,

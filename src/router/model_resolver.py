@@ -37,6 +37,8 @@ ENGINE_ALIASES: Dict[str, str] = {
 PROVIDER_ENV_KEYS: Dict[str, Tuple[str, ...]] = {
     "nvidia": ("NVIDIA_API_KEY",),
     "google": ("GOOGLE_API_KEY", "GEMINI_API_KEY"),
+    "google_flex": ("GOOGLE_API_KEY", "GEMINI_API_KEY"),
+    "gemini_flex": ("GOOGLE_API_KEY", "GEMINI_API_KEY"),
     "openrouter": ("OPENROUTER_API_KEY",),
     "anthropic": ("ANTHROPIC_API_KEY",),
     "openai": ("OPENAI_API_KEY",),
@@ -257,6 +259,33 @@ def _discover_cursor_cli_models(binary: str) -> List[str]:
     return sorted(models)
 
 
+def _custom_goose_provider_path(provider: str) -> Path:
+    cand = Path.home() / ".config" / "goose" / "custom_providers" / f"{provider}.json"
+    if cand.is_file():
+        return cand
+    return Path("/root/.config/goose/custom_providers") / f"{provider}.json"
+
+
+def _discover_custom_goose_models(provider: str, env_map: Dict[str, str]) -> Optional[List[str]]:
+    cfg = _custom_goose_provider_path(provider)
+    if not cfg.is_file():
+        return None
+    try:
+        data = json.loads(cfg.read_text(encoding="utf-8"))
+    except Exception:
+        return None
+    key_env = str(data.get("api_key_env") or "").strip()
+    if key_env and not env_map.get(key_env):
+        return None
+    models = []
+    for item in data.get("models") or []:
+        if isinstance(item, dict) and item.get("name"):
+            models.append(str(item["name"]))
+        elif isinstance(item, str) and item:
+            models.append(item)
+    return models
+
+
 def discover_route_models(route: str, env_map: Dict[str, str]) -> Optional[List[str]]:
     """Return list of models for an eligible route, or None if route is ineligible."""
     if "/" not in route:
@@ -267,6 +296,19 @@ def discover_route_models(route: str, env_map: Dict[str, str]) -> Optional[List[
     if engine == "goose":
         if not _find_cli_binary("goose"):
             return None
+        if provider in ("google_flex", "gemini_flex"):
+            g_key = _has_provider_key("google", env_map)
+            if g_key:
+                try:
+                    base_models = _discover_google_models(g_key)
+                except Exception:
+                    base_models = []
+                custom_models = _discover_custom_goose_models(provider, env_map) or []
+                merged = set(base_models) | {f"{m}-flex" for m in base_models if m.startswith("gemini-")} | set(custom_models)
+                return sorted(merged)
+        custom_models = _discover_custom_goose_models(provider, env_map)
+        if custom_models is not None:
+            return custom_models
         api_key = _has_provider_key(provider, env_map)
         if not api_key:
             return None
@@ -370,7 +412,7 @@ def _parse_model_spec(model_spec: str) -> Tuple[Optional[str], str]:
     if ":" in raw:
         prefix, rest = raw.split(":", 1)
         pref_low = prefix.strip().lower()
-        if pref_low in ("nvidia", "google", "openrouter", "anthropic", "openai", "native"):
+        if pref_low in ("nvidia", "google", "google_flex", "gemini_flex", "openrouter", "anthropic", "openai", "native") or _custom_goose_provider_path(pref_low).is_file():
             return pref_low, rest.strip()
     return None, raw
 
@@ -409,7 +451,15 @@ def resolve_model(
     route_models: Dict[str, List[str]] = catalog.get("routes", {})
 
     eligible_routes: List[str] = []
-    for route in route_priority:
+    effective_priority = list(route_priority)
+    if explicit_provider in ("google_flex", "gemini_flex") and f"goose/{explicit_provider}" not in effective_priority:
+        effective_priority.append(f"goose/{explicit_provider}")
+        if f"goose/{explicit_provider}" not in route_models:
+            env_map = load_env_keys(env_file=env_file)
+            dm = discover_route_models(f"goose/{explicit_provider}", env_map)
+            if dm is not None:
+                route_models[f"goose/{explicit_provider}"] = dm
+    for route in effective_priority:
         if route not in route_models:
             continue
         r_eng, r_prov = route.split("/", 1)
@@ -771,9 +821,10 @@ def _is_llm_proxy_active(provider: str) -> bool:
         or os.environ.get("PYTEST_CURRENT_TEST")
     ):
         return False
-    cfg = Path(f"/root/.config/goose/custom_providers/{provider}_proxy.json")
-    if not cfg.is_file():
-        return False
+    if provider not in ("google_flex", "gemini_flex"):
+        cfg = Path(f"/root/.config/goose/custom_providers/{provider}_proxy.json")
+        if not cfg.is_file():
+            return False
     port = int(os.environ.get("LLM_PROXY_PORT") or os.environ.get("NIM_PROXY_PORT") or "18432")
     import socket
     try:
@@ -864,14 +915,13 @@ def check_engine_thinking_wire(
             ),
         )
 
-    if prov == "gemini_flex":
+    if prov in ("gemini_flex", "google_flex"):
         if proxy_active:
             return True, ""
         return (
             False,
             (
-                f"gemini_flex:{model} requires atools-llm-proxy (ATOOLS_LLM_PROXY_ACTIVE=1) with "
-                f"gemini_flex_proxy.json to route thinkingLevel alongside serviceTier=flex"
+                f"{prov}:{model} requires active atools-llm-proxy (ATOOLS_LLM_PROXY_ACTIVE=1) on :18432 to inject serviceTier=flex natively"
             ),
         )
 

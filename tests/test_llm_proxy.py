@@ -217,19 +217,27 @@ def test_pre_first_byte_retry_and_sse_keepalive_idle_timeout(proxy_env):
     assert "stream_idle_timeout" in logs[1]["midstream_error"]
 
 
-def test_gemini_flex_rewrites_level_deployment_and_strips_reasoning_effort():
+def test_google_native_flex_injects_service_tier_and_preserves_thinking_config():
     from src.router import llm_proxy
 
     raw = json.dumps({
-        "model": "gemini-4-hydrogen-flex",
-        "reasoning_effort": "low",
-        "messages": [{"role": "user", "content": "hi"}],
+        "contents": [{"role": "user", "parts": [{"text": "hi"}]}],
+        "generationConfig": {
+            "maxOutputTokens": 65536,
+            "thinkingConfig": {"thinkingLevel": "medium", "includeThoughts": True},
+        },
     }).encode("utf-8")
     out_bytes, model, injected = llm_proxy.maybe_inject_thinking(
-        raw, "/v1/chat/completions", "gemini_flex", "medium"
+        raw,
+        "/v1beta/models/gemini-4-hydrogen-flex:streamGenerateContent?alt=sse",
+        "google_native_flex",
+        "medium",
     )
     payload = json.loads(out_bytes.decode("utf-8"))
-    assert model == "gemini-4-hydrogen-flex-medium"
-    assert payload["model"] == "gemini-4-hydrogen-flex-medium"
+    assert model == "gemini-4-hydrogen"
     assert injected == "medium"
-    assert "reasoning_effort" not in payload
+    assert payload["serviceTier"] == "flex"
+    assert payload["generationConfig"]["thinkingConfig"] == {
+        "thinkingLevel": "medium",
+        "includeThoughts": True,
+    }
