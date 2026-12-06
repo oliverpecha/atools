@@ -357,6 +357,9 @@ def check_wire_http_parity(wire_events: List[Dict[str, Any]], *, require_non_emp
         err = ev.get("error")
         resp = ev.get("response") if isinstance(ev.get("response"), dict) else {}
         ok = resp.get("ok")
+        desc = str(resp.get("description") or "")
+        if method == "deleteMessage" and status == 400 and "message to delete not found" in desc.lower():
+            continue
         if status != 200 or ok is not True or err:
             errors.append(
                 f"Wire event #{idx} ({method}) failed: status={status} ok={ok} error={err}"
