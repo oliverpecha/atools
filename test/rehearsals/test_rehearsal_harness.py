@@ -126,10 +126,43 @@ def test_all_playbook_items_have_rich_operator_instructions(capsys, monkeypatch)
     for idx, item in enumerate(mod.PLAYBOOK_ITEMS, 1):
         assert item["id"] == f"R{idx}"
         assert len(str(item.get("title") or "").strip()) >= 10, f"{item['id']} missing title"
-        for field in ("action", "expected", "check"):
+        for field in ("why", "action", "expected", "check"):
             val = str(item.get(field) or "").strip()
             assert len(val) >= 20, f"{item['id']} missing detailed {field}"
     pb_md = ap_path.parents[2] / "docs/architecture/rehearsals/E2E_REHEARSAL_PLAYBOOK.md"
     pb_txt = pb_md.read_text(encoding="utf-8")
     for idx in range(1, 34):
         assert f"#### R{idx} —" in pb_txt
+
+
+def test_observed_status_and_multiline_notes_render_in_report() -> None:
+    import importlib.util
+
+    ap_path = Path(__file__).resolve().parent / "attest_playbook.py"
+    spec = importlib.util.spec_from_file_location("attest_playbook_obs", str(ap_path))
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+
+    state = {
+        "candidate_ref": "10-branch-candidate",
+        "candidate_sha": "abc1234",
+        "owner": "root",
+        "results": {
+            "R20": {
+                "status": "OBSERVED",
+                "comment": "Topic opened cleanly.\nLatency was 4.2s on first turn.",
+                "observation": "Topic opened cleanly.\nLatency was 4.2s on first turn.",
+            },
+            "R25": {
+                "status": "PASS",
+                "comment": "Clean.",
+                "observation": "Clean.",
+            },
+        },
+    }
+    report = mod._render_report(state)
+    assert "**1 PASS**" in report
+    assert "**1 OBSERVED**" in report
+    assert "## Detailed Written Observations & Notes" in report
+    assert "### R20 —" in report
+    assert "> Latency was 4.2s on first turn." in report

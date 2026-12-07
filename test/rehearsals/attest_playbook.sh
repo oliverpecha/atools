@@ -69,7 +69,7 @@ if [[ "$CANDIDATE_MERGE" == "1" ]]; then
     CAND_WT="/tmp/atools-candidate-attest"
     [[ -d "$CAND_WT" ]] && (git -C "$MAIN_REPO" worktree remove --force "$CAND_WT" 2>/dev/null || rm -rf "$CAND_WT")
     git -C "$MAIN_REPO" worktree add --detach "$CAND_WT" main
-    for b in wip/decompose-w1-sessions wip/decompose-w2-fleet wip/decompose-w3-router wip/decompose-w4-shell wip/decompose-w5-yellow wip/decompose-w6-orange wip/decompose-loc-hook wip/rehearsal-v2; do
+    for b in wip/decompose-w1-sessions wip/decompose-w2-fleet wip/decompose-w3-router wip/decompose-w4-shell wip/decompose-w5-yellow wip/decompose-w6-orange wip/decompose-loc-hook wip/rehearsal-v2 wip/arouter-universal-instructions wip/flex-thinking-fix; do
         if ! MERGE_OUT="$(git -C "$CAND_WT" merge --no-ff --no-edit "$b" 2>&1)"; then
             echo "ERROR: Merge failed on branch $b against $(git -C "$CAND_WT" rev-parse --short HEAD):" >&2
             echo "$MERGE_OUT" >&2
@@ -77,7 +77,7 @@ if [[ "$CANDIDATE_MERGE" == "1" ]]; then
         fi
     done
     TARGET_WT="$CAND_WT"
-    TARGET_REF="8-branch-candidate"
+    TARGET_REF="10-branch-candidate"
 elif [[ -n "$WORKTREE_DIR" ]]; then
     TARGET_WT="$WORKTREE_DIR"
     TARGET_REF="$(git -C "$TARGET_WT" rev-parse --abbrev-ref HEAD 2>/dev/null || echo detached)"
