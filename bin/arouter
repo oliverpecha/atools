@@ -658,13 +658,23 @@ run_supervised() {
     shift
     local ec=0
 
+    local _run_start_epoch
+    _run_start_epoch="$(date +%s)"
+    local _price_tag=""
+    if [[ "${ATOOLS_TEST_MODE:-0}" != "1" && "$ENGINE" == "goose" ]]; then
+        _price_tag="$(PYTHONPATH="${REPO_DIR}/src${PYTHONPATH:+:$PYTHONPATH}" python3 -m router.session_cost_report header --model "$MODEL" 2>/dev/null || true)"
+        [[ -n "$_price_tag" ]] && _price_tag=" | Pricing: $_price_tag"
+    fi
     if [[ "$WATCHDOG_TIMEOUT" != "0" && "$WATCHDOG_TIMEOUT" != "off" ]]; then
-        echo >&2 "ℹ️  [arouter] Engine: $ENGINE | Model: $MODEL (tier: $TARGET) | Watchdog: $WATCHDOG_TIMEOUT (kill grace: $KILL_GRACE)"
+        echo >&2 "ℹ️  [arouter] Engine: $ENGINE | Model: $MODEL (tier: $TARGET)${_price_tag} | Watchdog: $WATCHDOG_TIMEOUT (kill grace: $KILL_GRACE)"
     else
-        echo >&2 "ℹ️  [arouter] Engine: $ENGINE | Model: $MODEL (tier: $TARGET) | Watchdog: off"
+        echo >&2 "ℹ️  [arouter] Engine: $ENGINE | Model: $MODEL (tier: $TARGET)${_price_tag} | Watchdog: off"
     fi
 
     local sup_label="${SESSION_LABEL:-}"
+    if [[ "${ATOOLS_TEST_MODE:-0}" != "1" && "$ENGINE" == "goose" && "${ATOOLS_COST_TABLE:-1}" != "0" ]]; then
+        PYTHONPATH="${REPO_DIR}/src${PYTHONPATH:+:$PYTHONPATH}" python3 -m router.session_cost_report report --since-epoch "${_run_start_epoch:-0}" --cwd "$PWD" --model "$MODEL" >&2 2>/dev/null || true
+    fi
     if [[ -n "$sup_label" && "${ATOOLS_NOTIFY_DISABLE:-0}" != "1" && ! "$sup_label" =~ -L([2-9]|[1-9][0-9]+)$ ]]; then
         python3 -c 'import sys; from fleet.notify import announce_session_started; announce_session_started(sys.argv[1], sys.argv[2] if len(sys.argv) > 2 else "")' "$sup_label" "${PROMPT_ARGS[*]:-}" >/dev/null 2>&1 || true
     fi
@@ -677,6 +687,9 @@ run_supervised() {
             echo >&2 ""
             echo >&2 "🚨 [TIMEOUT] Execution exceeded watchdog limit of $WATCHDOG_TIMEOUT (kill grace: $KILL_GRACE) and was terminated (exit $ec)."
         fi
+        if [[ "${ATOOLS_TEST_MODE:-0}" != "1" && "$ENGINE" == "goose" && "${ATOOLS_COST_TABLE:-1}" != "0" ]]; then
+            PYTHONPATH="${REPO_DIR}/src${PYTHONPATH:+:$PYTHONPATH}" python3 -m router.session_cost_report report --since-epoch "${_run_start_epoch:-0}" --cwd "$PWD" --model "$MODEL" >&2 2>/dev/null || true
+        fi
         if [[ -n "$sup_label" && "${ATOOLS_NOTIFY_DISABLE:-0}" != "1" && ! "$sup_label" =~ -L([2-9]|[1-9][0-9]+)$ ]]; then
             python3 -m fleet.notify "$sup_label" "$ec" >/dev/null 2>&1 || true
         fi
@@ -686,6 +699,9 @@ run_supervised() {
         "$script" "$@"
         ec=$?
         set -e
+        if [[ "${ATOOLS_TEST_MODE:-0}" != "1" && "$ENGINE" == "goose" && "${ATOOLS_COST_TABLE:-1}" != "0" ]]; then
+            PYTHONPATH="${REPO_DIR}/src${PYTHONPATH:+:$PYTHONPATH}" python3 -m router.session_cost_report report --since-epoch "${_run_start_epoch:-0}" --cwd "$PWD" --model "$MODEL" >&2 2>/dev/null || true
+        fi
         if [[ -n "$sup_label" && "${ATOOLS_NOTIFY_DISABLE:-0}" != "1" && ! "$sup_label" =~ -L([2-9]|[1-9][0-9]+)$ ]]; then
             python3 -m fleet.notify "$sup_label" "$ec" >/dev/null 2>&1 || true
         fi

@@ -261,9 +261,10 @@ def _is_llm_proxy_active(provider: str) -> bool:
         or env.get("PYTEST_CURRENT_TEST")
     ):
         return False
-    cfg = _mr_facade().Path(f"/root/.config/goose/custom_providers/{provider}_proxy.json")
-    if not cfg.is_file():
-        return False
+    if provider not in ("google_flex", "gemini_flex"):
+        cfg = _mr_facade().Path(f"/root/.config/goose/custom_providers/{provider}_proxy.json")
+        if not cfg.is_file():
+            return False
     port = int(env.get("LLM_PROXY_PORT") or env.get("NIM_PROXY_PORT") or "18432")
     import socket
     try:
@@ -351,6 +352,16 @@ def check_engine_thinking_wire(
             (
                 f"upstream Goose OpenAiCompatibleProvider omits reasoning_effort on "
                 f"/v1/chat/completions for nvidia:{model}; enable atools-llm-proxy (ATOOLS_LLM_PROXY_ACTIVE=1)"
+            ),
+        )
+
+    if prov in ("gemini_flex", "google_flex"):
+        if proxy_active:
+            return True, ""
+        return (
+            False,
+            (
+                f"{prov}:{model} requires active atools-llm-proxy (ATOOLS_LLM_PROXY_ACTIVE=1) on :18432 to inject serviceTier=flex natively"
             ),
         )
 
