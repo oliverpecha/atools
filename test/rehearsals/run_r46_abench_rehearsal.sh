@@ -3,19 +3,105 @@
 # Gated behind ATOOLS_LIVE_REHEARSAL=1 so offline test discovery never triggers live LLM calls.
 set -euo pipefail
 
+SCRIPT_PATH="$(readlink -f "${BASH_SOURCE[0]}")"
+REPO_ROOT="$(cd "$(dirname "$SCRIPT_PATH")/../.." && pwd)"
+OUT_DIR=""
+LEDGER=""
+PROFILE="r46"
+
+usage() {
+    echo "Usage: ATOOLS_LIVE_REHEARSAL=1 $0 [--repo-root <dir>] [--out-dir <dir>] [--ledger <path>] [--profile <name>]"
+}
+
+while [[ $# -gt 0 ]]; do
+    case "$1" in
+        --repo-root)
+            REPO_ROOT="$(readlink -f "$2")"
+            shift 2
+            ;;
+        --repo-root=*)
+            REPO_ROOT="$(readlink -f "${1#*=}")"
+            shift
+            ;;
+        --out-dir)
+            OUT_DIR="$2"
+            shift 2
+            ;;
+        --out-dir=*)
+            OUT_DIR="${1#*=}"
+            shift
+            ;;
+        --ledger)
+            LEDGER="$2"
+            shift 2
+            ;;
+        --ledger=*)
+            LEDGER="${1#*=}"
+            shift
+            ;;
+        --profile)
+            PROFILE="$2"
+            shift 2
+            ;;
+        --profile=*)
+            PROFILE="${1#*=}"
+            shift
+            ;;
+        -h|--help)
+            usage
+            exit 0
+            ;;
+        *)
+            echo "Unknown argument: $1" >&2
+            usage >&2
+            exit 2
+            ;;
+    esac
+done
+
 if [[ "${ATOOLS_LIVE_REHEARSAL:-0}" != "1" ]]; then
     echo "SKIPPED: Live rehearsal R46 is gated behind ATOOLS_LIVE_REHEARSAL=1."
-    echo "Usage: ATOOLS_LIVE_REHEARSAL=1 $0"
+    usage
     exit 0
 fi
 
-REPO_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
+export PATH="$REPO_ROOT/bin:$PATH"
+export PYTHONPATH="$REPO_ROOT/src${PYTHONPATH:+:$PYTHONPATH}"
+export ATOOLS_NOTIFY_DISABLE="${ATOOLS_NOTIFY_DISABLE:-1}"
+
+CUR_REF="$(git -C "$REPO_ROOT" rev-parse --abbrev-ref HEAD 2>/dev/null || echo "HEAD")"
+if [[ -z "$OUT_DIR" ]]; then
+    if [[ "$CUR_REF" != "main" || "$REPO_ROOT" != "/root/atools" ]]; then
+        OUT_DIR="/tmp/atools-rehearsal-runs"
+    else
+        OUT_DIR="$REPO_ROOT/docs/architecture/rehearsals/runs"
+    fi
+fi
+
+# Host-state safety: snapshot & restore /root/.atools/arouter/config.json on EXIT
+AROUTER_CFG="/root/.atools/arouter/config.json"
+AROUTER_CFG_SNAP=""
+if [[ -f "$AROUTER_CFG" ]]; then
+    AROUTER_CFG_SNAP="$(mktemp /tmp/atools-r46-arouter-config.XXXXXX)"
+    cp -p "$AROUTER_CFG" "$AROUTER_CFG_SNAP"
+fi
+_restore_r46_host_state() {
+    if [[ -n "$AROUTER_CFG_SNAP" && -f "$AROUTER_CFG_SNAP" ]]; then
+        cp -p "$AROUTER_CFG_SNAP" "$AROUTER_CFG"
+        rm -f "$AROUTER_CFG_SNAP"
+    fi
+}
+trap _restore_r46_host_state EXIT
+
+REPO_DIR="$REPO_ROOT"
 SUITE="$REPO_DIR/suites/rehearsal_r46_smoke.yaml"
 STAGE_ROOT="/tmp/abench-rehearsal_r46_abench"
 STAMP="$(date -u +%Y%m%dT%H%MZ)"
-RUN_DIR="$REPO_DIR/docs/architecture/rehearsals/runs/${STAMP}_r46_abench_live"
-
-export ATOOLS_NOTIFY_DISABLE="${ATOOLS_NOTIFY_DISABLE:-1}"
+RUN_DIR="$OUT_DIR/${STAMP}_r46_abench_live"
+if [[ -z "$LEDGER" ]]; then
+    LEDGER="$OUT_DIR/rehearsals_ledger.jsonl"
+fi
+echo "=== [R46] REPO_ROOT=$REPO_ROOT abench=$(command -v abench) OUT_DIR=$OUT_DIR ATOOLS_NOTIFY_DISABLE=$ATOOLS_NOTIFY_DISABLE ==="
 
 echo "=== [R46] Starting abench Multi-Engine Live Rehearsal (UTC: $(date -u +%Y-%m-%dT%H:%M:%SZ)) ==="
 tmux kill-session -t abench-rehearsal_r46_abench 2>/dev/null || true
@@ -121,6 +207,7 @@ for p in run_dir.rglob("*"):
 report = {
     "rehearsal": "R46",
     "passed": len(failures) == 0,
+    "pass": len(failures) == 0,
     "pass_count": sum(1 for s in expected_pass if by_slug.get(s, {}).get("status") == "PASS"),
     "auto_404_verified": bool(r404 and r404.get("status") == "404"),
     "resume_elapsed_sec": resume_elapsed,
@@ -141,4 +228,19 @@ if failures:
 VERIFYEOF
 
 (cd "$RUN_DIR" && find . -maxdepth 3 -type f ! -name SHA256SUMS.txt | sort | sed 's|^\./||' | xargs sha256sum > SHA256SUMS.txt)
+COMMIT_SHA="$(git -C "$REPO_ROOT" rev-parse --short HEAD 2>/dev/null || echo "unknown")"
+python3 - "$REPO_ROOT/test/rehearsals" "$LEDGER" "$COMMIT_SHA" "$PROFILE" "$RUN_DIR" <<'LEDGEREOF'
+import sys
+from pathlib import Path
+sys.path.insert(0, sys.argv[1])
+from reconcile_rehearsal import append_ledger
+rec = append_ledger(
+    Path(sys.argv[2]),
+    commit_sha=sys.argv[3],
+    profile=sys.argv[4],
+    passed=True,
+    artifact_dir=Path(sys.argv[5]),
+)
+print(f"Ledger appended: {rec}")
+LEDGEREOF
 echo "=== [R46] PASS — Archived & attested at: $RUN_DIR ==="
