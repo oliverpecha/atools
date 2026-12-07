@@ -218,7 +218,7 @@ def test_pre_first_byte_retry_and_sse_keepalive_idle_timeout(proxy_env):
 
 
 def test_google_native_flex_injects_service_tier_and_preserves_thinking_config():
-    from src.router import llm_proxy
+    from router import llm_proxy
 
     raw = json.dumps({
         "contents": [{"role": "user", "parts": [{"text": "hi"}]}],

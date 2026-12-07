@@ -231,7 +231,7 @@ def test_cli_arouter_fails_fast_for_nvidia_thinking_medium(tmp_path):
 
 
 def test_gemini_flex_requires_proxy_for_thinking_wire(monkeypatch):
-    from src.router.model_resolver import check_engine_thinking_wire, resolve_thinking
+    from router.model_resolver import check_engine_thinking_wire, resolve_thinking
 
     spec = resolve_thinking("gemini_flex", "gemini-4-hydrogen-flex", requested="medium")
     monkeypatch.setenv("ATOOLS_LLM_PROXY_ACTIVE", "0")

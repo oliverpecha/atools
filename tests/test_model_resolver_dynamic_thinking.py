@@ -104,7 +104,7 @@ def test_proxy_unlocks_wire_forwarding_and_clamps_mandatory(tmp_path, monkeypatc
 
 
 def test_google_flex_native_thinking_resolution(monkeypatch):
-    from src.router import model_resolver
+    from router import model_resolver
     monkeypatch.setenv("ATOOLS_LLM_PROXY_ACTIVE", "1")
     res = model_resolver.resolve_thinking("google_flex", "gemini-4-hydrogen", requested="medium")
     assert res["supported"] is True
