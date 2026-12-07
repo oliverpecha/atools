@@ -155,3 +155,100 @@ def test_delete_all_forum_topics_skips_purged_entries(tmp_path: Path) -> None:
     )
     assert deleted == [222]
     assert posted_tids == [222]
+
+
+def test_post_rewinds_http_error_body_for_callers(monkeypatch) -> None:
+    """api.post() must rewind HTTPError.fp after wiretapping so callers still read TOPIC_ID_INVALID."""
+    import io
+    import urllib.error
+    import urllib.request
+    from fleet.transports.telegram import api
+
+    body = b'{"ok": false, "error_code": 400, "description": "Bad Request: TOPIC_ID_INVALID"}'
+
+    def fake_urlopen(req, timeout=8.0):
+        raise urllib.error.HTTPError(req.full_url, 400, "Bad Request", {}, io.BytesIO(body))
+
+    monkeypatch.setattr(urllib.request, "urlopen", fake_urlopen)
+    monkeypatch.setattr(api, "_audit_telegram_wire", lambda *a, **k: None)
+
+    try:
+        api.post("https://example.invalid/deleteForumTopic", b"{}", {}, is_pytest_fn=lambda: False)
+        assert False, "expected HTTPError"
+    except urllib.error.HTTPError as exc:
+        assert b"TOPIC_ID_INVALID" in exc.read()
+
+
+def test_edit_telegram_message_no_plain_fallback_when_message_gone() -> None:
+    """edit_telegram_message must not fire a second plain-text request on 'message to edit not found'."""
+    import io
+    import urllib.error
+    from fleet.transports.telegram import api
+
+    calls = []
+
+    def fake_post(url, payload, headers, timeout=5.0):
+        calls.append(payload)
+        raise urllib.error.HTTPError(
+            url, 400, "Bad Request", {},
+            io.BytesIO(b'{"ok": false, "description": "Bad Request: message to edit not found"}'),
+        )
+
+    ok = api.edit_telegram_message(
+        10298,
+        "**Options**",
+        cfg={},
+        cfg_loader=lambda: {},
+        creds_fn=lambda _c: ("tok", "-1001"),
+        md_to_html_fn=lambda s: "<b>Options</b>",
+        post_fn=fake_post,
+    )
+    assert ok is False
+    assert len(calls) == 1
+
+
+def test_delete_telegram_message_unregisters_ephemeral_bar(tmp_path: Path, monkeypatch) -> None:
+    """Deleting an ephemeral countdown card must unregister it so it stops ticking."""
+    from fleet import notify
+
+    monkeypatch.setattr(notify, "_session_meta_dir", lambda: tmp_path)
+    monkeypatch.setattr(notify, "_load_notify_cfg", lambda: {"telegram": {"bot_token": "tok", "chat_id": "-1001"}})
+    monkeypatch.setattr(notify, "_post", lambda *a, **k: b'{"ok": true, "result": true}')
+
+    notify.register_ephemeral_bar(10298, base_text="Options", total_s=30.0, kind="countdown")
+    assert any(r["id"] == 10298 for r in notify._load_ephemeral_messages())
+
+    assert notify.delete_telegram_message(10298) is True
+    assert not any(r["id"] == 10298 for r in notify._load_ephemeral_messages())
+
+
+def test_delete_forum_topic_does_not_mark_purged_on_generic_400(tmp_path: Path) -> None:
+    """A generic HTTP 400 (not TOPIC_ID_INVALID/TOPIC_DELETED) must NOT falsely mark an open topic purged."""
+    import io
+    import urllib.error
+    from fleet.transports.telegram import topics
+
+    upserts = []
+
+    def fake_post(url, body, headers, timeout=8.0):
+        raise urllib.error.HTTPError(
+            url, 400, "Bad Request", {},
+            io.BytesIO(b'{"ok": false, "error_code": 400, "description": "Bad Request: CHAT_ADMIN_REQUIRED"}'),
+        )
+
+    gone = topics.delete_forum_topic(
+        "open-sess",
+        cfg={},
+        dedicated_topic_id_fn=lambda _s, cfg=None: 555,
+        cfg_loader=lambda: {},
+        creds_fn=lambda _c: ("tok", "-1001"),
+        topic_path_fn=lambda s: tmp_path / f"{s}.tg_topic",
+        get_record_fn=lambda _s: {"thread_id": 555, "state": "closed"},
+        load_unclosed_fn=lambda: {},
+        post_fn=fake_post,
+        append_ledger_fn=lambda *a, **k: upserts.append(("ledger", a)),
+        aliases_for_thread_fn=lambda _t: ["open-sess"],
+        upsert_record_fn=lambda *a, **k: upserts.append(("upsert", a, k)),
+    )
+    assert gone is False
+    assert upserts == []

@@ -186,13 +186,22 @@ def edit_telegram_message(
     )
 
 def delete_telegram_message(message_id: int, cfg: Optional[Dict[str, Any]] = None) -> bool:
-    return _tg_api.delete_telegram_message(
+    ok = _tg_api.delete_telegram_message(
         message_id,
         cfg=cfg,
         cfg_loader=_notify_facade()._load_notify_cfg,
         creds_fn=_notify_facade()._telegram_creds,
         post_fn=_notify_facade()._post,
     )
+    if ok:
+        try:
+            _tg_ephem.unregister_ephemeral_message(
+                message_id,
+                meta_dir_fn=_notify_facade()._session_meta_dir,
+            )
+        except Exception:
+            pass
+    return ok
 
 _MAX_TOPIC_MSG_IDS = 4000
 

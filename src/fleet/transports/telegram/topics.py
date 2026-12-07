@@ -412,7 +412,7 @@ def delete_forum_topic(
             except Exception:
                 pass
             err_s = f"{exc} {body}"
-            if getattr(exc, "code", None) == 400 or "TOPIC_ID_INVALID" in err_s or "TOPIC_DELETED" in err_s:
+            if "TOPIC_ID_INVALID" in err_s or "TOPIC_DELETED" in err_s:
                 append_ledger_fn("invalid", str(chat_id), int(thread_id), session_name)
                 confirmed_gone = True
             ok = False
