@@ -621,4 +621,10 @@ check T18_output_exit_suffix_and_ext_tmux t_output_exit_suffix_and_ext_tmux
 echo "=========================================="
 echo "Abash Suite Summary: $PASS Passed, $FAIL Failed"
 echo "=========================================="
+
+# Informational non-blocking length audit banner
+if [[ "${ATOOLS_NO_LENGTH_AUDIT:-0}" != "1" ]] && command -v python3 >/dev/null 2>&1; then
+  _AUDIT_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
+  PYTHONPATH="$_AUDIT_ROOT/src:${PYTHONPATH:-}" python3 -m actl.length_audit "$_AUDIT_ROOT" || true
+fi
 [[ "$FAIL" -eq 0 ]]
