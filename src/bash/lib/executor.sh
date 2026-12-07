@@ -141,6 +141,32 @@ WRAP_EOF
   fi
   local out_mark="$ABASH_DIR/.outmark.$sha.$$"
   touch "$out_mark" 2>/dev/null || true
+  local _hdr _prov _sess _sym _reg_out _reg_sym="" _reg_glyph="" _reg_sess=""
+  _hdr=$(head -n 5 "$destpath" 2>/dev/null | grep -E '^[[:space:]]*#[[:space:]]*abash:' | head -n 1 || true)
+  _prov=$(printf '%s' "$_hdr" | grep -oE 'provider=[A-Za-z0-9_.-]+' | head -n 1 | cut -d= -f2 || true)
+  [ -z "$_prov" ] && [[ "$archived_fname" == gemini-code* ]] && _prov="gemini"
+  _sess=$(printf '%s' "$_hdr" | grep -oE 'session=[A-Za-z0-9_.-]+' | head -n 1 | cut -d= -f2 || true)
+  _sym=$(printf '%s' "$_hdr" | grep -oE 'symbol=[A-Za-z0-9_.-]+' | head -n 1 | cut -d= -f2 || true)
+  if [ -n "$_sess" ] || [ -n "$_sym" ]; then
+    _reg_out=$(/root/atools/bin/abash-registry assign --provider "$_prov" --session "$_sess" --symbol "${_sym:-tbd}" 2>/dev/null || true)
+    if [ -n "$_reg_out" ]; then
+      _reg_sym=$(printf '%s' "$_reg_out" | cut -f1)
+      _reg_glyph=$(printf '%s' "$_reg_out" | cut -f2)
+      _reg_sess=$(printf '%s' "$_reg_out" | cut -f3)
+      local _tbd_banner=""
+      if [ -z "$_sym" ] || [ "$_sym" = "tbd" ]; then
+        local _clean_sess="${_reg_sess//_/ }"
+        _tbd_banner="[ABASH SYMBOL ASSIGNED] session=${_reg_sess} -> symbol=${_reg_sym} (${_reg_glyph}).
+1) STOP using symbol=tbd; put 'symbol=${_reg_sym}' in the # abash: header of all subsequent scripts in this thread.
+2) Identity Tag: Your assigned symbol ${_reg_glyph} (callsign: agent ${_reg_sym}) is your unique tag for this thread; user and inter-agent messages will use it to address you.
+3) In your very next reply, explicitly ask the user to rename this chat topic title to: \"${_reg_glyph} ${_clean_sess}\""
+        printf "%s\n\n" "$_tbd_banner" >> "$OUTPUT_DIR/$sha.log"
+        printf "%s\n" "$_tbd_banner" >> "$LIVE_STREAM"
+      else
+        printf "[abash] session=%s -> symbol=%s (%s)\n" "$_reg_sess" "$_reg_sym" "$_reg_glyph" >> "$OUTPUT_DIR/$sha.log"
+      fi
+    fi
+  fi
   echo "$archived_fname (ID: $sha | Started: $ts_utc UTC)" > "$ACTIVE_FILE"
   printf "\n${BOLD}${CYAN}==== RUNTIME LOG START: %s | %s UTC ====${RESET}\n" "$archived_fname" "$ts_utc" >> "$LIVE_STREAM"
 
@@ -199,8 +225,19 @@ WRAP_EOF
   fi
 
   suffix_run_outputs "$status" "$archived_fname" "$sha" "$out_mark"
+  if [ -n "${_tbd_banner:-}" ] && [ -d "$SCRIPT_OUTPUT_DIR" ]; then
+    local _out_f _tmp_f
+    while IFS= read -r -d '' _out_f; do
+      _tmp_f="${_out_f}.tbd_tmp.$$"
+      { printf "%s\n\n" "$_tbd_banner"; cat "$_out_f"; } > "$_tmp_f" && mv "$_tmp_f" "$_out_f"
+    done < <(find "$SCRIPT_OUTPUT_DIR" -mindepth 1 -maxdepth 1 -type f -name '*.txt' -newer "$out_mark" -print0 2>/dev/null)
+  fi
   rm -f "$out_mark" 2>/dev/null || true
   printf "%s\t%s\t%s\t%s\n" "$sha" "$ts_utc" "$status" "$archived_fname" >> "$LOG_INDEX"
+  local _disp_fn
+  _disp_fn=$(resolve_desired_filename "$archived_fname" "$sha" 2>/dev/null || echo "$archived_fname")
+  mkdir -p /home/syncer/Sync/abash/session_registry
+  printf "%s\t%s\t%s\t%s\t%s\t%s\n" "$sha" "$status" "${_prov:-unknown}" "${_reg_sym:-}" "${_reg_glyph:-}" "$_disp_fn" > /home/syncer/Sync/abash/session_registry/latest.tsv
     printf "${BOLD}${CYAN}==== RUNTIME LOG END: %s | %b ${BOLD}${CYAN}(%ds) | %s UTC ====${RESET}\n" "$archived_fname" "$status_badge" "$dur" "$(date -u '+%Y-%m-%d %H:%M:%S')" >> "$LIVE_STREAM"
 
   flock -u "$lock_fd" 2>/dev/null || true
