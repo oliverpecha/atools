@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import io
 import json
 import os
 import re
@@ -54,6 +55,15 @@ def post(
         err_raw = b""
         try:
             err_raw = exc.read()
+        except Exception:
+            pass
+        # Rewind HTTPError stream (CPython HTTPError caches self.read = fp.read on init)
+        try:
+            _buf = io.BytesIO(err_raw)
+            exc.fp = _buf
+            exc.read = _buf.read  # type: ignore[method-assign]
+            exc.readline = _buf.readline  # type: ignore[method-assign]
+            exc.readlines = _buf.readlines  # type: ignore[method-assign]
         except Exception:
             pass
         _audit_telegram_wire(
@@ -621,7 +631,18 @@ def edit_telegram_message(
             timeout=5.0,
         )
         return True
-    except Exception:
+    except Exception as exc:
+        err_body = ""
+        if isinstance(exc, urllib.error.HTTPError):
+            try:
+                err_body = exc.read().decode("utf-8", errors="replace")
+            except Exception:
+                pass
+        err_l = f"{exc} {err_body}".lower()
+        if "message is not modified" in err_l:
+            return True
+        if "message to edit not found" in err_l or "message_id_invalid" in err_l:
+            return False
         if payload.get("parse_mode") == "HTML":
             plain_payload: Dict[str, Any] = {
                 "chat_id": chat_id,
@@ -640,6 +661,12 @@ def edit_telegram_message(
                 )
                 return True
             except Exception as exc2:
-                if "message is not modified" in str(exc2).lower():
+                err2_body = ""
+                if isinstance(exc2, urllib.error.HTTPError):
+                    try:
+                        err2_body = exc2.read().decode("utf-8", errors="replace")
+                    except Exception:
+                        pass
+                if "message is not modified" in f"{exc2} {err2_body}".lower():
                     return True
         return False

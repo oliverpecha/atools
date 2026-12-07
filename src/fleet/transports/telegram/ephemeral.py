@@ -201,6 +201,28 @@ def retire_sessions_panels(
 
 
 
+def unregister_ephemeral_message(
+    message_id: int,
+    *,
+    meta_dir_fn: Callable[[], Path],
+) -> bool:
+    """Remove a deleted message_id from tg_ephemeral.json so countdown bars stop ticking."""
+    try:
+        mid = int(message_id)
+    except (TypeError, ValueError):
+        return False
+    if mid <= 0:
+        return False
+    rows = load_ephemeral_messages(meta_dir_fn=meta_dir_fn)
+    if not rows:
+        return False
+    kept = [r for r in rows if int(r.get("id") or 0) != mid]
+    if len(kept) == len(rows):
+        return False
+    save_ephemeral_messages(kept, meta_dir_fn=meta_dir_fn)
+    return True
+
+
 def register_ephemeral_bar(
     message_id: int,
     *,
