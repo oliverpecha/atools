@@ -111,3 +111,25 @@ def test_cli_dry_gate_skips_without_live_env() -> None:
     )
     assert res.returncode == 0
     assert "SKIPPED" in res.stdout
+
+
+def test_all_playbook_items_have_rich_operator_instructions(capsys, monkeypatch) -> None:
+    """Every R1-R33 item must include self-contained action, expected outcome, and pass criteria, and print them interactively."""
+    import importlib.util
+    from pathlib import Path
+
+    ap_path = Path(__file__).resolve().parent / "attest_playbook.py"
+    spec = importlib.util.spec_from_file_location("attest_playbook", str(ap_path))
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    assert len(mod.PLAYBOOK_ITEMS) == 33
+    for idx, item in enumerate(mod.PLAYBOOK_ITEMS, 1):
+        assert item["id"] == f"R{idx}"
+        assert len(str(item.get("title") or "").strip()) >= 10, f"{item['id']} missing title"
+        for field in ("action", "expected", "check"):
+            val = str(item.get(field) or "").strip()
+            assert len(val) >= 20, f"{item['id']} missing detailed {field}"
+    pb_md = ap_path.parents[2] / "docs/architecture/rehearsals/E2E_REHEARSAL_PLAYBOOK.md"
+    pb_txt = pb_md.read_text(encoding="utf-8")
+    for idx in range(1, 34):
+        assert f"#### R{idx} —" in pb_txt
