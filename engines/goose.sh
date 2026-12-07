@@ -10,7 +10,22 @@ LOCK_DIR="${ATOOLS_ROOT}/arouter/locks"
 RECIPE_DIR="${ROOT_HOME}/.config/goose/recipes"
 PODS_ROOT="${ATOOLS_PODS_ROOT:-/var/lib/atools/pods}"
 RETRIEVER_ROOT="${ATOOLS_RETRIEVER_ROOT:-/var/lib/atools/retrievers}"
-LIBEXEC=/usr/local/libexec/atools
+GOOSE_SELF="$(readlink -f "${BASH_SOURCE[0]}" 2>/dev/null || printf '%s' "${BASH_SOURCE[0]}")"
+GOOSE_WRAPPER_DIR="$(cd "$(dirname "$GOOSE_SELF")" && pwd)"
+if [[ -d "${GOOSE_WRAPPER_DIR}/libexec" ]]; then
+  LIBEXEC="${GOOSE_WRAPPER_DIR}/libexec"
+else
+  LIBEXEC=/usr/local/libexec/atools
+fi
+for _goose_lib in goose_pod_cleanup.sh goose_systemd.sh goose_digest.sh; do
+  if [[ ! -r "${LIBEXEC}/${_goose_lib}" ]]; then
+    echo "FATAL: missing or unreadable ${LIBEXEC}/${_goose_lib}" >&2
+    exit 70
+  fi
+  # shellcheck disable=SC1090
+  source "${LIBEXEC}/${_goose_lib}"
+done
+unset _goose_lib
 AUTH_LOG_DIR="${ATOOLS_AUTH_LOG_DIR:-/var/log/atools/authoritative}"
 export PYTHONPATH="/root/atools/src:${PYTHONPATH:-}"
 
@@ -694,50 +709,8 @@ printf '%s\n' "$POD_USER" > "${WORKER_MARKER}.tmp.$$"
 chown root:root "${WORKER_MARKER}.tmp.$$"; chmod 0600 "${WORKER_MARKER}.tmp.$$"
 mv -f "${WORKER_MARKER}.tmp.$$" "$WORKER_MARKER"
 POD_CLEANED=0
-cleanup_pod_identity() {
-  (( POD_CLEANED == 0 )) || return 0
-  POD_CLEANED=1
-  if ! python3 - "$POD_WORKSPACE" "$POD_VERIFY_WORKSPACE" "$POD_STATE" "$POD_CACHE" "$POD_XDG_STATE" "$POD_TMP" <<'POD_RECLAIM'
-import os,pathlib,stat,sys
-for raw in sys.argv[1:]:
-    root=pathlib.Path(raw)
-    if not root.exists(): continue
-    for base,dirs,files in os.walk(root,topdown=True,followlinks=False):
-        bp=pathlib.Path(base)
-        for n in list(dirs):
-            q=bp/n
-            if q.is_symlink(): q.unlink(); dirs.remove(n); continue
-            if not stat.S_ISDIR(os.lstat(q).st_mode): raise SystemExit(f"unsafe pod directory: {q}")
-            os.chown(q,0,0,follow_symlinks=False); os.chmod(q,0o700)
-        for n in files:
-            q=bp/n
-            if q.is_symlink(): q.unlink(); continue
-            st=os.lstat(q)
-            if not stat.S_ISREG(st.st_mode): raise SystemExit(f"unsafe pod file: {q}")
-            os.chown(q,0,0,follow_symlinks=False); os.chmod(q,0o700 if st.st_mode & 0o111 else 0o600)
-        os.chown(bp,0,0,follow_symlinks=False); os.chmod(bp,0o700)
-POD_RECLAIM
-  then
-    echo "WARNING: pod data could not be reclaimed; retaining ephemeral account to prevent UID reuse." >&2
-    return 1
-  fi
-  if [[ "${POD_USER_CREATED:-0}" == 1 ]]; then userdel "$POD_USER" >/dev/null 2>&1 || true; fi
-}
-cleanup_wrapper_resources() {
-  local rc=$?
-  trap - EXIT
-  local unit
-  for unit in "${RUNNER_UNIT:-}" "${VERIFY_UNIT:-}" "${RETRIEVER_UNIT:-}"; do
-    [[ -n "$unit" ]] || continue
-    if systemctl is-active --quiet "${unit}.service" 2>/dev/null; then
-      timeout 5s systemctl stop "${unit}.service" >/dev/null 2>&1 || true
-      systemctl kill --signal=SIGKILL "${unit}.service" >/dev/null 2>&1 || true
-    fi
-  done
-  cleanup_pod_identity || true
-  rm -f "${CRED_FILE:-}" || true
-  exit "$rc"
-}
+# Pod cleanup helpers sourced from ${LIBEXEC}/goose_pod_cleanup.sh
+
 trap cleanup_wrapper_resources EXIT
 chown root:root "$POD_HOME" "$POD_CONFIG_HOME" "$POD_CONFIG_DIR" "${POD_HOME}/.local" "${POD_HOME}/.local/share" \
   "${POD_HOME}/.cache" "${POD_HOME}/.local/state" "$POD_RUNTIME" "$POD_RUNTIME_BIN" "$POD_META" "$POD_VERIFY_WORKSPACE"
@@ -916,288 +889,9 @@ VERIFY_UNIT="atools-verify-${SESSION_LABEL}-$$"
 RETRIEVER_UNIT="atools-retriever-${SESSION_LABEL}-$$"
 ACTIVE_UNIT=""; CONTROL_PID=""; SIGNALLED=0
 
-service_base_props() {
-  local uid="$1" gid="$2" workdir="$3" rw_paths="$4" extra_inaccessible="${5:-}"
-  local -a inaccessible_paths=()
-  local candidate
-  for candidate in /etc/shadow /etc/gshadow /run/dbus/system_bus_socket /run/systemd/private /run/docker.sock /var/run/docker.sock; do
-    [[ -e "$candidate" || -L "$candidate" ]] && inaccessible_paths+=("$candidate")
-  done
-  [[ -n "$AROUTER_BIN" && "$AROUTER_BIN" != /root/* && "$AROUTER_BIN" != /home/* && ( -e "$AROUTER_BIN" || -L "$AROUTER_BIN" ) ]] && inaccessible_paths+=("$AROUTER_BIN")
-  [[ -n "$AROUTER_REAL" && "$AROUTER_REAL" != "$AROUTER_BIN" && "$AROUTER_REAL" != /root/* && "$AROUTER_REAL" != /home/* && ( -e "$AROUTER_REAL" || -L "$AROUTER_REAL" ) ]] && inaccessible_paths+=("$AROUTER_REAL")
-  if [[ -n "$extra_inaccessible" ]]; then
-    local -a extras=(); read -r -a extras <<< "$extra_inaccessible"
-    for candidate in "${extras[@]}"; do [[ -e "$candidate" || -L "$candidate" ]] && inaccessible_paths+=("$candidate"); done
-  fi
-  local inaccessible="${inaccessible_paths[*]}"
-  SERVICE_PROPS=(
-    -p "User=${uid}" -p "Group=${gid}" -p "SupplementaryGroups=" -p "WorkingDirectory=${workdir}"
-    -p ProtectSystem=strict -p ProtectHome=yes -p PrivateTmp=yes -p PrivateDevices=yes -p PrivateIPC=yes
-    -p NoNewPrivileges=yes -p CapabilityBoundingSet= -p AmbientCapabilities=
-    -p ProtectKernelTunables=yes -p ProtectKernelModules=yes -p ProtectControlGroups=yes
-    -p ProtectKernelLogs=yes -p ProtectClock=yes -p ProtectHostname=yes
-    -p LockPersonality=yes -p RestrictSUIDSGID=yes -p RestrictNamespaces=yes
-    -p RestrictRealtime=yes -p SystemCallArchitectures=native
-    -p "RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6"
-    # Hide other users' process details without removing /proc system metadata
-    # some CLI/runtime libraries expect to read.
-    -p ProtectProc=invisible
-    -p KillMode=control-group -p TimeoutStopSec=3s -p SendSIGKILL=yes -p RuntimeMaxSec=900
-    -p TasksMax=128 -p MemoryMax=2G -p UMask=0077
-    -p "ReadWritePaths=${rw_paths}" -p "InaccessiblePaths=${inaccessible}"
-  )
-}
+# Systemd sandbox runners sourced from ${LIBEXEC}/goose_systemd.sh
+# Digest writer (replace_touched_field / write_digest) and signal trap sourced from ${LIBEXEC}/goose_digest.sh
 
-run_sandbox_preflight() {
-  service_base_props "$POD_USER" atools_worker "$POD_WORKSPACE" \
-    "$POD_WORKSPACE $POD_STATE $POD_CACHE $POD_XDG_STATE $POD_TMP"
-  SERVICE_PROPS+=( -p "LoadCredential=google_api_key:${CRED_FILE}" )
-  local unit="atools-preflight-${SESSION_LABEL}-$$" rc=0
-  if env -u GOOGLE_API_KEY -u GEMINI_API_KEY -u NVIDIA_API_KEY -u "$CRED_ENV_KEY" systemd-run --unit="$unit" --wait --pipe --collect \
-    "${SERVICE_PROPS[@]}" --setenv="HOME=${POD_HOME}" --setenv="TMPDIR=${POD_TMP}" -- \
-    /bin/bash -c 'test -x "$1" && test -r "$CREDENTIALS_DIRECTORY/google_api_key" && test "$(id -u)" = "$2" && test "$(awk "/^CapEff:/{print \$2}" /proc/self/status)" = 0000000000000000' _ "$GOOSE_BIN" "$POD_UID" >/dev/null; then
-    return 0
-  else
-    rc=$?
-    echo "SANDBOX_PREFLIGHT_FAILED unit=${unit} rc=${rc} goose=${GOOSE_BIN} uid=${POD_UID}" >&2
-    if command -v journalctl >/dev/null 2>&1; then
-      journalctl -u "${unit}.service" --no-pager -n 30 >&2 || true
-    fi
-    return "$rc"
-  fi
-}
-
-run_runner_service() {
-  service_base_props "$POD_USER" atools_worker "$POD_WORKSPACE" \
-    "$POD_WORKSPACE $POD_STATE $POD_CACHE $POD_XDG_STATE $POD_TMP"
-  SERVICE_PROPS+=(
-    -p "LoadCredential=google_api_key:${CRED_FILE}"
-    -p "BindReadOnlyPaths=${GOOSE_BIN}:/usr/local/libexec/atools/goose.real"
-    -p "BindReadOnlyPaths=${POD_RUNTIME_BIN}/goose:${GOOSE_BIN}"
-  )
-  local pod_path="${POD_RUNTIME_BIN}:/usr/local/bin:/usr/bin:/bin"
-  env -u GOOGLE_API_KEY -u GEMINI_API_KEY -u NVIDIA_API_KEY -u "$CRED_ENV_KEY" systemd-run --unit="$RUNNER_UNIT" --wait --pipe --collect --quiet \
-    "${SERVICE_PROPS[@]}" \
-    --setenv="HOME=${POD_HOME}" --setenv="XDG_CONFIG_HOME=${POD_CONFIG_HOME}" \
-    --setenv="XDG_DATA_HOME=${POD_HOME}/.local/share" --setenv="XDG_CACHE_HOME=${POD_HOME}/.cache" \
-    --setenv="XDG_STATE_HOME=${POD_HOME}/.local/state" --setenv="TMPDIR=${POD_TMP}" \
-    --setenv="PATH=${pod_path}" --setenv="GOOSE_PROVIDER=${PROVIDER}" --setenv="ATOOLS_CRED_ENV_KEY=${CRED_ENV_KEY}" --setenv="GOOSE_MODEL=${MODEL}" \
-    --setenv="GOOSE_DISABLE_KEYRING=1" --setenv="GOOSE_TELEMETRY=false" --setenv="GOOSE_TELEMETRY_ENABLED=false" \
-    --setenv="GOOSE_AUTO_COMPACT_THRESHOLD=${EFFECTIVE_COMPACT_THRESHOLD}" \
-    --setenv="GOOSE_CONTEXT_STRATEGY=${GOOSE_CONTEXT_STRATEGY:-summarize}" \
-    --setenv="GOOSE_MAX_TOKENS=${GOOSE_MAX_TOKENS:-65536}" --setenv="ATOOLS_SUBWORKER_ACTIVE=1" \
-    --setenv="ATOOLS_PROGRESS_MODE=silent" \
-    ${ATOOLS_THINKING:+--setenv="ATOOLS_THINKING=${ATOOLS_THINKING}"} ${GOOSE_THINKING_EFFORT:+--setenv="GOOSE_THINKING_EFFORT=${GOOSE_THINKING_EFFORT}"} \
-    --setenv="ATOOLS_NOTIFY_DISABLE=1" --setenv="ATOOLS_SESSION_LABEL=${SESSION_LABEL}" --setenv="ATOOLS_SESSION_NAME=${SESSION_LABEL}" \
-    --setenv="ATOOLS_SLOT_ID=${SLOT}" --setenv="ATOOLS_POD_CONFIG=${POD_CONFIG_DIR}/config.yaml" -- \
-    "${LIBEXEC}/credential_exec.sh" -- "$GOOSE_BIN" run "${SESS_ARGS[@]}" "${SYS_FLAGS[@]}" \
-    --provider "$PROVIDER" --model "$MODEL" "${MAX_TURNS_FLAGS[@]}" --max-tool-repetitions 3 --text "$PROMPT"
-}
-
-run_verify_service() {
-  service_base_props "$POD_USER" atools_worker "$POD_VERIFY_WORKSPACE" "$POD_VERIFY_WORKSPACE $POD_TMP"
-  SERVICE_PROPS+=( -p PrivateNetwork=yes -p "RestrictAddressFamilies=AF_UNIX" )
-  env -u GOOGLE_API_KEY -u GEMINI_API_KEY -u NVIDIA_API_KEY -u "$CRED_ENV_KEY" systemd-run --unit="$VERIFY_UNIT" --wait --pipe --collect --quiet \
-    "${SERVICE_PROPS[@]}" --setenv="HOME=${POD_HOME}" --setenv="TMPDIR=${POD_TMP}" \
-    --setenv="PATH=/usr/local/bin:/usr/bin:/bin" --setenv="ATOOLS_SUBWORKER_ACTIVE=1" -- \
-    /bin/bash --noprofile --norc -euo pipefail -c "$VERIFY_CMD"
-}
-
-run_retriever_service() {
-  local system_prompt="$1" input="$2" ret_user ret_uid gid ret_dir ret_home ret_cfg ret_state ret_cache ret_tmp ret_out="" ret_rc=0
-  if [[ -z "${system_prompt//[[:space:]]/}" ]]; then
-    echo "trusted Retriever recipe is missing or empty; refusing an unprompted Retriever invocation" >&2
-    return 78
-  fi
-  ret_user="atools_ret_$(printf '%s:%s' "$SESSION_LABEL" "$$" | sha256sum | cut -c1-12)"
-  if getent passwd "$ret_user" >/dev/null 2>&1; then
-    echo "transient Retriever identity collision" >&2; return 78
-  fi
-  useradd --system --no-create-home --home-dir /nonexistent --shell /usr/sbin/nologin --gid atools_worker     --comment "Ephemeral Pacer Retriever ${SESSION_LABEL}" "$ret_user"
-  ret_uid="$(id -u "$ret_user")"; gid="$POD_GID"
-  ret_dir="${RETRIEVER_ROOT}/${SESSION_LABEL}_$$"
-  ret_home="${ret_dir}/home"; ret_cfg="${ret_home}/.config/goose"; ret_state="${ret_home}/.local/share/goose"
-  ret_cache="${ret_home}/.cache"; ret_tmp="${ret_dir}/tmp"
-  if ! mkdir -p "$ret_cfg" "$ret_state" "$ret_cache" "$ret_tmp"; then
-    userdel "$ret_user" >/dev/null 2>&1 || true; return 78
-  fi
-  chown root:root "$ret_dir" "$ret_home" "${ret_home}/.config" "$ret_cfg" "${ret_home}/.local" "${ret_home}/.local/share"
-  chmod 0711 "$ret_dir" "$ret_home" "${ret_home}/.local" "${ret_home}/.local/share"
-  chmod 0555 "${ret_home}/.config" "$ret_cfg"
-  chown "$ret_uid:$gid" "$ret_state" "$ret_cache" "$ret_tmp"; chmod 0700 "$ret_state" "$ret_cache" "$ret_tmp"
-  cat > "${ret_cfg}/config.yaml" <<CFG
-active_provider: ${PROVIDER}
-providers:
-  ${PROVIDER}:
-    enabled: true
-    model: ${MODEL}
-    configured: true
-extensions: {}
-telemetry: false
-GOOSE_TELEMETRY_ENABLED: false
-CFG
-  chown root:root "${ret_cfg}/config.yaml"; chmod 0444 "${ret_cfg}/config.yaml"
-  service_base_props "$ret_user" atools_worker "$ret_dir" "$ret_state $ret_cache $ret_tmp" "$POD_DIR $AUTH_LOG_DIR $DIGEST_DIR $LOCK_DIR"
-  SERVICE_PROPS+=( -p "LoadCredential=google_api_key:${CRED_FILE}" )
-  local -a ret_sys_flags=()
-  [[ -n "$system_prompt" ]] && ret_sys_flags+=(--system "$system_prompt")
-  if [[ "${ATOOLS_FORCE_RETRIEVER_FAIL:-0}" != 1 ]]; then
-    if ret_out="$(timeout 42s env -u GOOGLE_API_KEY -u GEMINI_API_KEY -u NVIDIA_API_KEY -u "$CRED_ENV_KEY" systemd-run --unit="$RETRIEVER_UNIT" --wait --pipe --collect --quiet \
-      "${SERVICE_PROPS[@]}" -p RuntimeMaxSec=35s --setenv="HOME=${ret_home}" --setenv="XDG_CONFIG_HOME=${ret_home}/.config" \
-      --setenv="XDG_DATA_HOME=${ret_home}/.local/share" --setenv="XDG_CACHE_HOME=${ret_cache}" \
-      --setenv="TMPDIR=${ret_tmp}" --setenv="PATH=/usr/local/bin:/usr/bin:/bin" \
-      --setenv="GOOSE_PROVIDER=${PROVIDER}" --setenv="GOOSE_MODEL=${MODEL}" --setenv="ATOOLS_CRED_ENV_KEY=${CRED_ENV_KEY}" \
-      --setenv="GOOSE_DISABLE_KEYRING=1" --setenv="GOOSE_TELEMETRY=false" -- \
-      "${LIBEXEC}/credential_exec.sh" -- "$GOOSE_BIN" run --no-session "${ret_sys_flags[@]}" --provider "$PROVIDER" --model "$MODEL" --max-turns 1 --text "$input" 2>/dev/null)"; then
-      ret_rc=0
-    else ret_rc=$?; fi
-  else ret_rc=1; fi
-  # A timed-out systemd-run client can leave its transient service behind.
-  # Stop the cgroup before removing the Retriever's HOME or UID. Use the same
-  # canonical unit variable used at creation (RETRIEVER_UNIT).
-  if systemctl is-active --quiet "${RETRIEVER_UNIT}.service" 2>/dev/null; then
-    timeout 5s systemctl stop "${RETRIEVER_UNIT}.service" >/dev/null 2>&1 || true
-    systemctl kill --signal=SIGKILL "${RETRIEVER_UNIT}.service" >/dev/null 2>&1 || true
-  fi
-  rm -rf "$ret_dir"
-  userdel "$ret_user" >/dev/null 2>&1 || true
-  printf '%s' "$ret_out"
-  return "$ret_rc"
-}
-
-replace_touched_field() {
-  local block="$1" touched="$2"
-  printf '%s\n' "$block" | python3 -c 'import sys; lines=sys.stdin.read().splitlines(); touched=sys.argv[1];
-if len(lines)>=5 and lines[1].startswith("FILES_TOUCHED:"): lines[1]="FILES_TOUCHED: "+touched
-print("\n".join(lines))' "$touched"
-}
-
-write_digest() {
-  local tmp="${DIGEST_FILE}.${BASHPID}.tmp" clean_runner="" clean_verify="" block="" retr_prompt="" retr_input="" retr_raw="" allowed=""
-  if (( SIGNALLED == 1 )); then
-    cat > "$tmp" <<EOF
-STATUS: CRASHED
-FILES_TOUCHED: none
-VERIFICATION: interrupted (runner_exit=${SET_EXIT})
-KEY_INSIGHT_OR_BLOCKER: Runner service was interrupted; systemd cgroup stop was requested.
-NEXT_FOR_L1: Inspect private pod workspace and resume after confirming service termination.
-# RUNNER_EXIT_CODE: ${SET_EXIT}
-# VERIFIER_EXIT_CODE: ${VERIFIER_EXIT}
-# DIGEST_SOURCE: GATE_SIGNAL_RECOVERY
-# TRUST_BOUNDARY: HOST_SUPERVISOR_ONLY
-EOF
-  elif [[ ! -s "$RUNNER_LOG" ]]; then
-    cat > "$tmp" <<EOF
-STATUS: DIGEST_ERROR
-FILES_TOUCHED: none
-VERIFICATION: authoritative_runner_log_missing (runner_exit=${SET_EXIT})
-KEY_INSIGHT_OR_BLOCKER: Host supervisor did not receive Runner stdout/stderr.
-NEXT_FOR_L1: Inspect transient service startup and parent log capture.
-# RUNNER_EXIT_CODE: ${SET_EXIT}
-# VERIFIER_EXIT_CODE: ${VERIFIER_EXIT}
-# DIGEST_SOURCE: GATE_ERROR_NO_LOG
-# TRUST_BOUNDARY: HOST_SUPERVISOR_ONLY
-EOF
-  elif (( SET_EXIT == 78 )); then
-    cat > "$tmp" <<EOF
-STATUS: BLOCKED
-FILES_TOUCHED: none
-VERIFICATION: sandbox_or_credential_initialization_failed (exit_code=78)
-KEY_INSIGHT_OR_BLOCKER: Runner was not executed outside the required systemd service.
-NEXT_FOR_L1: Inspect systemd sandbox and credential setup before retrying.
-# RUNNER_EXIT_CODE: 78
-# VERIFIER_EXIT_CODE: ${VERIFIER_EXIT}
-# DIGEST_SOURCE: GATE_ERROR_SANDBOX
-# TRUST_BOUNDARY: HOST_SUPERVISOR_ONLY
-EOF
-  else
-    clean_runner="$(python3 "$LIBEXEC/digest_tool.py" redact 16000 < "$RUNNER_LOG" || true)"
-    clean_verify="$(python3 "$LIBEXEC/digest_tool.py" redact 4000 < "$VERIFY_LOG" || true)"
-    if (( SET_EXIT == 0 && VERIFIER_EXIT == 0 )) && ! grep -qiE 'max.*turns|turn limit|maximum number of actions' <<<"$clean_runner"; then
-      block="$(printf '%s\n' "$clean_runner" | python3 "$LIBEXEC/digest_tool.py" validate 'COMPLETED|BLOCKED' 2>/dev/null || true)"
-    fi
-    if [[ -n "$block" && "$block" == STATUS:\ COMPLETED* && "$PUBLISH_OK" == 1 ]]; then
-      block="$(replace_touched_field "$block" "$PUBLISHED_FILES")"
-      cat > "$tmp" <<EOF
-${block}
-# RUNNER_EXIT_CODE: ${SET_EXIT}
-# VERIFIER_EXIT_CODE: ${VERIFIER_EXIT}
-# FILES_TOUCHED_SOURCE: HOST_ALLOWLIST_DIFF
-# DIGEST_SOURCE: GATE_1_HOST_VERIFIED
-# TRUST_BOUNDARY: HOST_VERIFIED
-EOF
-    else
-      retr_prompt="$(load_recipe "$RECIPE_DIR/retriever.yaml" "$SESSION_LABEL" "$MAX_TURNS_VAL" "$SET_EXIT" || true)"
-      retr_input="Session: ${SESSION_LABEL}; actual Runner exit code: ${SET_EXIT}; verifier exit code: ${VERIFIER_EXIT}."$'\n\n--- BEGIN UNTRUSTED RUNNER LOG DATA ---\n'"${clean_runner}"$'\n\n--- BEGIN HOST VERIFICATION LOG DATA ---\n'"${clean_verify}"
-      if (( SET_EXIT == 0 && VERIFIER_RAN == 1 && VERIFIER_EXIT == 0 && PUBLISH_OK == 1 )); then
-        allowed='HIT_MAX_TURNS|FAILED_TESTS|CRASHED|BLOCKED|COMPLETED'
-      else
-        allowed='HIT_MAX_TURNS|FAILED_TESTS|CRASHED|BLOCKED'
-      fi
-      ACTIVE_UNIT="$RETRIEVER_UNIT"
-      retr_rc=0
-      if retr_raw="$(run_retriever_service "$retr_prompt" "$retr_input" 2>>"$VERIFY_LOG")"; then retr_rc=0; else retr_rc=$?; fi
-      ACTIVE_UNIT=""
-      if (( retr_rc != 0 )); then retr_raw=""; fi
-      block="$(printf '%s\n' "$retr_raw" | python3 "$LIBEXEC/digest_tool.py" validate "$allowed" 2>/dev/null || true)"
-      if [[ -n "$block" ]]; then
-        block="$(replace_touched_field "$block" "$PUBLISHED_FILES")"
-        cat > "$tmp" <<EOF
-${block}
-# RUNNER_EXIT_CODE: ${SET_EXIT}
-# VERIFIER_EXIT_CODE: ${VERIFIER_EXIT}
-# FILES_TOUCHED_SOURCE: HOST_ALLOWLIST_DIFF
-# DIGEST_SOURCE: GATE_2_RETRIEVER
-# TRUST_BOUNDARY: HOST_SUPERVISED_UNVERIFIED
-EOF
-      else
-        last_error="$(tail -n 8 "$RUNNER_LOG" | sed -E 's/(AIza[0-9A-Za-z_-]{20,}|sk-[A-Za-z0-9_-]{20,})/[REDACTED_SECRET]/g' | tail -n 1 | cut -c1-200)"
-        cat > "$tmp" <<EOF
-STATUS: RETRIEVER_FALLBACK
-FILES_TOUCHED: ${PUBLISHED_FILES}
-VERIFICATION: unavailable (runner_exit=${SET_EXIT}, verifier_exit=${VERIFIER_EXIT})
-KEY_INSIGHT_OR_BLOCKER: Retriever failed or returned invalid schema. Last Runner log line: ${last_error:-unknown}
-NEXT_FOR_L1: Inspect provider and sandbox diagnostics; do not assume completion.
-# RUNNER_EXIT_CODE: ${SET_EXIT}
-# VERIFIER_EXIT_CODE: ${VERIFIER_EXIT}
-# DIGEST_SOURCE: GATE_2_FALLBACK
-# TRUST_BOUNDARY: HOST_SUPERVISED_UNVERIFIED
-EOF
-      fi
-    fi
-  fi
-  chmod 0600 "$tmp"
-  python3 - "$tmp" <<'PY'
-import os,sys
-fd=os.open(sys.argv[1],os.O_RDONLY); os.fsync(fd); os.close(fd)
-PY
-  mv -f "$tmp" "$DIGEST_FILE"
-  local -a pub_extra=()
-  if [[ "${ATOOLS_TEST_MODE:-0}" == "1" && "${ATOOLS_REQUIRE_L2_NATIVE_ID:-0}" != "1" ]]; then
-    pub_extra+=(--allow-mock-unmapped)
-  fi
-  python3 -m sessions.storage publish-l2 \
-    --canonical-id "$L2_CANONICAL_ID" \
-    --label "$SESSION_LABEL" \
-    --runner-exit "$SET_EXIT" \
-    --verifier-exit "$VERIFIER_EXIT" \
-    --final-exit "${FINAL_EXIT:-$SET_EXIT}" \
-    --digest-file "$DIGEST_FILE" \
-    --runner-log "$RUNNER_LOG" \
-    --verify-log "$VERIFY_LOG" \
-    --pod-db "${POD_STATE}/sessions/sessions.db" \
-    "${pub_extra[@]}"
-}
-
-on_signal() {
-  trap - TERM INT HUP
-  SIGNALLED=1; SET_EXIT=143
-  if [[ -n "$ACTIVE_UNIT" ]]; then timeout 5s systemctl stop "${ACTIVE_UNIT}.service" >/dev/null 2>&1 || true; fi
-  if [[ -n "$CONTROL_PID" ]]; then wait "$CONTROL_PID" 2>/dev/null || true; fi
-  rm -f "$CRED_FILE"
-  write_digest
-  exit 143
-}
 trap 'on_signal' TERM INT HUP
 
 # Verify systemd can actually create the exact restricted service and deliver

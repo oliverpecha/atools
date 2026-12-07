@@ -545,7 +545,13 @@ def test_runner_script_propagates_role_and_override_compact_threshold(tmp_path):
 
 
 def test_goose_sh_pod_config_uses_role_or_caller_compact_threshold():
-    script_text = (REPO_ROOT / "engines" / "goose.sh").read_text(encoding="utf-8")
+    script_text = "\n".join(
+        p.read_text(encoding="utf-8")
+        for p in [
+            REPO_ROOT / "engines" / "goose.sh",
+            *sorted((REPO_ROOT / "engines" / "libexec").glob("goose_*.sh")),
+        ]
+    )
     assert "GOOSE_AUTO_COMPACT_THRESHOLD: ${EFFECTIVE_COMPACT_THRESHOLD}" in script_text
     assert '--setenv="GOOSE_AUTO_COMPACT_THRESHOLD=${EFFECTIVE_COMPACT_THRESHOLD}"' in script_text
     assert "GOOSE_AUTO_COMPACT_THRESHOLD: 0.50" not in script_text
