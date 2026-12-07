@@ -1,0 +1,171 @@
+#!/usr/bin/env python3
+import argparse
+import datetime
+import fcntl
+import pathlib
+import random
+import re
+import sys
+
+REG_DIR = pathlib.Path("/home/syncer/Sync/abash/session_registry")
+REG_FILE = REG_DIR / "registry.tsv"
+LOCK_FILE = REG_DIR / ".registry.lock"
+VS15 = "\ufe0e"
+
+REVOLVER = [
+    ("knight", "♞"), ("rook", "♜"), ("bishop", "♝"), ("queen", "♛"),
+    ("king", "♚"), ("pawn", "♟" + VS15), ("gear", "⚙" + VS15), ("scissors", "✂" + VS15),
+    ("scales", "⚖" + VS15), ("pencil", "✎"), ("flag", "⚑"), ("mail", "✉" + VS15),
+    ("phone", "☎" + VS15), ("cmd", "⌘"), ("anchor", "⚓" + VS15), ("plane", "✈" + VS15),
+    ("helm", "⎈"), ("compass", "⌖"), ("sun", "☀" + VS15), ("cloud", "☁" + VS15),
+    ("umbrella", "☂" + VS15), ("snow", "❄" + VS15), ("flower", "✿"), ("clover", "☘" + VS15),
+    ("star", "★"), ("comet", "☄" + VS15), ("spade", "♠" + VS15), ("club", "♣" + VS15),
+    ("heart", "♥" + VS15), ("diamond", "♦" + VS15), ("note", "♫"), ("clef", "𝄞"),
+    ("hash", "⌗"), ("delta", "△"), ("box", "■"), ("ring", "◎"),
+]
+SYM_MAP = dict(REVOLVER)
+HEADER = ["symbol", "glyph", "session", "provider", "status", "last_used_utc"]
+
+
+def now_utc():
+    return datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+def load_rows():
+    if not REG_FILE.exists():
+        return []
+    rows = []
+    for line in REG_FILE.read_text(encoding="utf-8").splitlines():
+        if not line.strip() or line.startswith("symbol\t"):
+            continue
+        parts = line.split("\t")
+        while len(parts) < 6:
+            parts.append("")
+        rows.append(dict(zip(HEADER, parts[:6])))
+    return rows
+
+
+def save_rows(rows):
+    REG_DIR.mkdir(parents=True, exist_ok=True)
+    lines = ["\t".join(HEADER)]
+    for r in rows:
+        lines.append("\t".join(r.get(k, "") for k in HEADER))
+    REG_FILE.write_text("\n".join(lines) + "\n", encoding="utf-8")
+
+
+def ensure_session_dir(session):
+    if not session:
+        return
+    safe = re.sub(r"[^A-Za-z0-9_.-]+", "_", session).strip("_")
+    if not safe:
+        return
+    existing = list(REG_DIR.glob(f"*_{safe}"))
+    if not existing:
+        ts = datetime.datetime.now(datetime.timezone.utc).strftime("%Y%m%dT%H%MZ")
+        (REG_DIR / f"{ts}_{safe}").mkdir(parents=True, exist_ok=True)
+
+
+def cmd_assign(args):
+    REG_DIR.mkdir(parents=True, exist_ok=True)
+    with open(LOCK_FILE, "w") as lf:
+        fcntl.flock(lf, fcntl.LOCK_EX)
+        rows = load_rows()
+        ts = now_utc()
+        prov = (args.provider or "unknown").lower()
+        sess = (args.session or "").strip()
+        req_sym = (args.symbol or "tbd").lower().strip()
+
+        chosen = None
+        if sess:
+            for r in rows:
+                if r["session"] == sess and r["status"] == "ACTIVE":
+                    if req_sym not in ("", "tbd") and req_sym in SYM_MAP and r["symbol"] != req_sym:
+                        r["symbol"] = req_sym
+                        r["glyph"] = SYM_MAP[req_sym]
+                    r["provider"] = prov or r["provider"]
+                    r["last_used_utc"] = ts
+                    chosen = r
+                    break
+
+        if chosen is None:
+            if req_sym not in ("", "tbd") and req_sym in SYM_MAP:
+                sym = req_sym
+            else:
+                active_syms = {r["symbol"] for r in rows if r["status"] == "ACTIVE"}
+                free = [s for s, _ in REVOLVER if s not in active_syms]
+                if free:
+                    sym = random.choice(free)
+                else:
+                    active_rows = [r for r in rows if r["status"] == "ACTIVE"]
+                    active_rows.sort(key=lambda r: r.get("last_used_utc", ""))
+                    oldest = active_rows[0]
+                    oldest["status"] = "CLOSED"
+                    sym = oldest["symbol"]
+
+            for r in rows:
+                if r["symbol"] == sym and r["status"] == "ACTIVE":
+                    r["status"] = "CLOSED"
+
+            chosen = {
+                "symbol": sym,
+                "glyph": SYM_MAP[sym],
+                "session": sess or f"adhoc_{sym}",
+                "provider": prov,
+                "status": "ACTIVE",
+                "last_used_utc": ts,
+            }
+            rows.append(chosen)
+
+        save_rows(rows)
+        ensure_session_dir(chosen["session"])
+        print(f"{chosen['symbol']}\t{chosen['glyph']}\t{chosen['session']}")
+
+
+def cmd_close(args):
+    target = args.target.strip()
+    REG_DIR.mkdir(parents=True, exist_ok=True)
+    with open(LOCK_FILE, "w") as lf:
+        fcntl.flock(lf, fcntl.LOCK_EX)
+        rows = load_rows()
+        closed = 0
+        for r in rows:
+            if r["status"] == "ACTIVE" and (r["symbol"] == target.lower() or r["session"] == target):
+                r["status"] = "CLOSED"
+                closed += 1
+        save_rows(rows)
+        print(f"Closed {closed} active session(s) matching '{target}'.")
+
+
+def cmd_list(_args):
+    rows = load_rows()
+    active = [r for r in rows if r["status"] == "ACTIVE"]
+    if not active:
+        print("No active sessions in registry.")
+        return
+    print(f"{'SYM':<10} {'G':<2} {'PROVIDER':<12} {'SESSION':<32} {'LAST_USED_UTC'}")
+    for r in active:
+        print(f"{r['symbol']:<10} {r['glyph']:<2} {r['provider']:<12} {r['session']:<32} {r['last_used_utc']}")
+
+
+def main():
+    p = argparse.ArgumentParser()
+    sub = p.add_subparsers(dest="cmd", required=True)
+    pa = sub.add_parser("assign")
+    pa.add_argument("--provider", default="")
+    pa.add_argument("--session", default="")
+    pa.add_argument("--symbol", default="tbd")
+    pa.set_defaults(func=cmd_assign)
+
+    pc = sub.add_parser("close")
+    pc.add_argument("target")
+    pc.set_defaults(func=cmd_close)
+
+    pl = sub.add_parser("list")
+    pl.set_defaults(func=cmd_list)
+
+    args = p.parse_args()
+    args.func(args)
+
+
+if __name__ == "__main__":
+    main()

@@ -1,14 +1,18 @@
 # ABASH Bridge Specification & Agent Prompting Guide
-_Guide Version: 2026-11-30 | Runtime copy: `/var/log/abash/guide.md`_
+_Guide Version: 2026-12-06 | Runtime copy: `/var/log/abash/guide.md`_
 
 ## 1. Architecture & Lifecycle
 - **Transfer:** User drops `[YYYYMMDD]T[HHMM]Z_<purpose>.sh` (valid UTC `0000Z`–`2359Z`) or `gemini-code-<epoch_ms>.sh` into `~/Sync` (Syncthing -> `/home/syncer/Sync/` on `MochiClaw`).
+- **Attempt Numbering (Retries):** Name each script `<YYYYMMDDTHHMMZ>_<n>_<filename>.<ext>` (incrementing `n`: 1, 2, 3... on each new run attempt for the same script that failed and is seeking a clean run).
 - **Execution:** `abash` moves incoming scripts to `/home/syncer/Sync/abash/run/` (collision-safe `<stem>.<run-id>.sh`), logs combined stdout/stderr to `/var/log/abash/outputs/<id>.log` (7-char ID), and appends summaries to `/var/log/abash/history.log`.
 - **Auto-Suffix & Auto-Archive:** `.txt` reports in `/home/syncer/Sync/abash/output/` are automatically renamed to `*_OK.txt` or `*_FAIL.txt` on exit (do NOT append `_OK`/`_FAIL` yourself) and moved to `output/archived/` after 30 minutes.
 - **Persistent Artifacts:** Store multi-hour logs, JSON results, checkpoints, bundles needed >30m, and helper workers under `/home/syncer/Sync/abash/<job_name>/`, `abash/bundles/`, or `abash/jobs/`—never in `output/` (30m archive) and never as `.sh` files in root `/home/syncer/Sync/` (auto-executed).
 
 ## 2. Script Header Directives (First 5 Lines)
-- **Provider Self-ID:** Include `# abash: provider=<name>` (keys in `/root/atools/config/abash_providers.conf`: `gemini`/`google`, `anthropic`/`claude`, `openai`/`gpt`, `mistral`, `nvidia`, `perplexity`, `zhipu`/`glm`, `poolside`/`laguna`, `minimax`, `stepfun`, `moonshot`/`kimi`). `gemini-code*` defaults to `✨`.
+- **Provider & Session Self-ID (Mandatory):** Every script must include `# abash: provider=<name> session=<short_slug> symbol=<callsign|tbd>` in its first 5 lines.
+  - `provider`: `gemini`/`google`, `anthropic`/`claude`, `openai`/`gpt`, `mistral`, `nvidia`, `perplexity`, `zhipu`/`glm`, `poolside`/`laguna`, `minimax`, `stepfun`, `moonshot`/`kimi`.
+  - `session`: On your **first script** in a thread, invent a short `snake_case` label from the user's prompt (e.g., `audit_network_performance`) and reuse it for every script in that thread.
+  - `symbol`: If the user assigned you a callsign (e.g., "agent flag"), write `symbol=flag`. Otherwise, write `symbol=tbd` on your first script; `abash` will auto-assign the next free symbol from the revolver and print `[abash] session=<slug> -> symbol=<callsign>`—use that assigned `symbol=<callsign>` on all subsequent scripts in the thread.
 - **Long Jobs (> 180s):** Foreground jobs serialize on `exec.lock`. Any script expected to run **> 180s** MUST put `# abash: detach id=<label>` (or `# abash: detach id=<label> provider=<name>`) in its first 5 lines.
 - **Parallel Fan-Out:** Never spawn ad-hoc background `tmux -L <custom>` launchers that exit immediately (they hide running work from `abash status`). Either drop separate `# abash: detach id=<worker>` scripts (they run concurrently without blocking `exec.lock`) or use one `# abash: detach` coordinator that spawns sub-workers and `wait`s on them.
 - **Foreground Warnings:** Foreground runs > 180s emit a `[WARN]` reminder.
@@ -18,6 +22,7 @@ _Guide Version: 2026-11-30 | Runtime copy: `/var/log/abash/guide.md`_
 - **Crash-Safe, Flushed Streaming:** Prefer `{ ...; } 2>&1 | tee "$OUT"` with `set -euo pipefail` (not `{ ...; } > "$OUT"` which hides output on failure, and not `exec > >(tee "$OUT")` which can drop trailing lines before `tee` flushes). Match `$OUT` stem to the declared `.sh` stem.
 - **Unbuffered Progress:** Run long Python workers with `python3 -u` / `flush=True` and emit clean single-line UTC milestones (avoid `\r` spinner spam).
 - **Safety & Hygiene:** Runs non-interactively (`stdin < /dev/null`, `DEBIAN_FRONTEND=noninteractive`). Return `0` on success, non-zero on failure. Reject symlinks in `Sync/`. For heavy/multi-hour jobs, use `nice -n 10`, pre-flight disk/inode/duplicate-worker checks, explicit SHA/HEAD guards, and `GIT_SSH_COMMAND=/bin/false` when offline. Keep read-only status probes fast (<10s, foreground).
+- **Pre-Commit Protocol (`abash guide --commit`):** Whenever you plan to make git commits in the next step, run `abash guide --commit` inside your read-only repository probe script so the full commit topology, message style, and staging rules are printed into your output before generating the commit script.
 - **Patching:** Prefer anchored multi-pass Python/regex inline patches with assertions over full-file rewrites or raw unified diffs (`git apply`/`patch`).
 
 ## 4. Follow-Up Commands
@@ -38,3 +43,13 @@ _Apply whenever the user requests a single attachment or compact bundle for uplo
 - **Lexical Anchor Headers:** Prefix each bundled doc with 4 lines (`ROLE`, `DATE`, `ENTITIES`, `SUMMARY`) to boost hybrid keyword + vector recall.
 - **JSONL & Deduplication:** Convert dense row lists, logs, or census arrays to `.jsonl` (`{"doc":"...","section":"...","content":"..."}`) to prevent mid-record chunk splits, and strip duplicate artifacts/boilerplate so identical chunks do not consume top-k slots.
 - **Storage Location:** Write one-off upload bundles to `/home/syncer/Sync/abash/output/` (if uploaded within 30m) or `/home/syncer/Sync/abash/bundles/` (if needed longer).
+
+## 7. Thread Handoff & Task Forking (`"handoff"`)
+- **Trigger:** When the user asks for a `handoff` (e.g., `handoff`, `handoff: <focus>`, or `handoff <branch B> and continue <A, C>`):
+  - **Full Handoff (`handoff` / `handoff: <focus>`):** Package the active task state for a fresh agent and pause further execution on this thread.
+  - **Selective Fork (`handoff <branch>`):** Package **only** the context, files, and constraints relevant to `<branch>` so a parallel agent can take it over, while you remain active in this thread to continue the remaining tasks on the next turn.
+- **Execution & Output Path:** Run an `abash` script that creates `/home/syncer/Sync/abash/handoffs/<YYYYMMDDTHHMMZ>_<session>_<new_or_fork>/` containing:
+  1. `00_NEXT_AGENT_PROMPT.md`: Copy-pasteable opening prompt for the incoming agent. Preserve `session=<same_slug>`, set `symbol=tbd` (so the incoming agent gets a fresh symbol), embed `/var/log/abash/guide.md`, and state the exact first action. (On a full handoff, also run `abash close <your_symbol>`.)
+  2. `tier1_handoff_core.md` (<40 KB): Complete File/Artifact Index (path, size KB, SHA/HEAD, 1-line role), Goal, Verified `DONE` State, Active Constraints (prune resolved troubleshooting and failed detours into 1-line *"Do NOT..."* rules), and Next Step—compliant with Section 6 (`# DOC-NN`, 4-line `ROLE`/`DATE`/`ENTITIES`/`SUMMARY` headers, and `[DOC-NN | file | section]` breadcrumbs).
+  3. `tier2_handoff_bulk.jsonl` (only if >50 KB of raw configs/records are required; omit dead-end logs).
+- **Reply:** Print the handoff folder path and file sizes (KB) clearly so the user can drag-and-drop from `~/Sync/abash/handoffs/` into a new chat.
