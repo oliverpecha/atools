@@ -250,6 +250,7 @@ case "$PROVIDER" in
   google)     CRED_ENV_KEY="GOOGLE_API_KEY";     CRED_ENV_FALLBACKS="GOOGLE_API_KEY,GEMINI_API_KEY" ;;
   nvidia)     CRED_ENV_KEY="NVIDIA_API_KEY";     CRED_ENV_FALLBACKS="NVIDIA_API_KEY,NGC_API_KEY" ;;
   openrouter) CRED_ENV_KEY="OPENROUTER_API_KEY"; CRED_ENV_FALLBACKS="OPENROUTER_API_KEY" ;;
+  gemini_flex) CRED_ENV_KEY="LITELLM_MASTER_KEY"; CRED_ENV_FALLBACKS="LITELLM_MASTER_KEY" ;;
   anthropic)  CRED_ENV_KEY="ANTHROPIC_API_KEY";  CRED_ENV_FALLBACKS="ANTHROPIC_API_KEY" ;;
   openai)     CRED_ENV_KEY="OPENAI_API_KEY";     CRED_ENV_FALLBACKS="OPENAI_API_KEY" ;;
   *)          CRED_ENV_KEY="${PROVIDER^^}_API_KEY"; CRED_ENV_FALLBACKS="$CRED_ENV_KEY" ;;
@@ -283,10 +284,37 @@ export GOOSE_CLI_SHOW_THINKING="${GOOSE_CLI_SHOW_THINKING:-1}"
 [[ -n "${GOOSE_THINKING_EFFORT:-}" ]] && export GOOSE_THINKING_EFFORT
 export GOOSE_MAX_TOKENS="${GOOSE_MAX_TOKENS:-65536}"
 GOOSE_WIRE_PROVIDER="$PROVIDER"
-if [[ "$PROVIDER" == "nvidia" && "${ATOOLS_TEST_MODE:-0}" != "1" && "${ATOOLS_NIM_PROXY:-1}" != "0" ]]; then
-  if [[ -f /root/.config/goose/custom_providers/nvidia_proxy.json ]] && (exec 3<>/dev/tcp/127.0.0.1/18432) 2>/dev/null; then
-    GOOSE_WIRE_PROVIDER="nvidia_proxy"
-    export GOOSE_PROVIDER="nvidia_proxy"
+_LLM_PROXY_ENABLED="${ATOOLS_LLM_PROXY:-${ATOOLS_NIM_PROXY:-1}}"
+_LLM_PROXY_PORT="${LLM_PROXY_PORT:-${NIM_PROXY_PORT:-18432}}"
+if [[ "${ATOOLS_TEST_MODE:-0}" != "1" && "${_LLM_PROXY_ENABLED}" != "0" ]]; then
+  _PROXY_CFG="/root/.config/goose/custom_providers/${PROVIDER}_proxy.json"
+  if [[ -f "${_PROXY_CFG}" ]] && (exec 3<>/dev/tcp/127.0.0.1/"${_LLM_PROXY_PORT}") 2>/dev/null; then
+    _EFF_RAW="${ATOOLS_THINKING:-${GOOSE_THINKING_EFFORT:-}}"
+    _EFF_NORM="${_EFF_RAW,,}"
+    [[ "${_EFF_NORM}" == "off" ]] && _EFF_NORM="none"
+    if [[ -n "${_EFF_NORM}" && "${_EFF_NORM}" =~ ^(none|minimal|low|medium|high|xhigh|max)$ ]]; then
+      _EFF_NAME="${PROVIDER}_proxy_${_EFF_NORM}"
+      _EFF_CFG="/root/.config/goose/custom_providers/${_EFF_NAME}.json"
+      python3 - "${_PROXY_CFG}" "${_EFF_CFG}" "${_EFF_NAME}" "http://127.0.0.1:${_LLM_PROXY_PORT}/${PROVIDER}/effort/${_EFF_NORM}/v1" <<'PYEOF'
+import json, os, sys
+src_p, dst_p, name, base_url = sys.argv[1:5]
+data = json.loads(open(src_p, encoding="utf-8").read())
+data["name"] = name
+data["base_url"] = base_url
+data["display_name"] = f"{data.get('display_name', name)} [{name.rsplit('_', 1)[-1]}]"
+tmp = f"{dst_p}.tmp.{os.getpid()}"
+with open(tmp, "w", encoding="utf-8") as fp:
+    json.dump(data, fp, indent=2)
+    fp.write("
+")
+os.replace(tmp, dst_p)
+PYEOF
+      GOOSE_WIRE_PROVIDER="${_EFF_NAME}"
+      export GOOSE_PROVIDER="${_EFF_NAME}"
+    else
+      GOOSE_WIRE_PROVIDER="${PROVIDER}_proxy"
+      export GOOSE_PROVIDER="${PROVIDER}_proxy"
+    fi
   fi
 fi
 
@@ -346,6 +374,7 @@ if [[ "$SINGLE_SHOT_MODE" == true ]]; then
   fi
   SS_ISOLATED_HOME="$(mktemp -d "${TMPDIR:-/tmp}/atools-ss-home-XXXXXX")"
   mkdir -p "$SS_ISOLATED_HOME/.config/goose" "$SS_ISOLATED_HOME/.local/share"
+  [[ -d /root/.config/goose/custom_providers ]] && cp -a /root/.config/goose/custom_providers "$SS_ISOLATED_HOME/.config/goose/"
   SS_CMD=("$GOOSE_BIN" run --no-session --no-profile --max-turns "${ATOOLS_SINGLE_SHOT_MAX_TURNS:-1}" --provider "$PROVIDER" --model "$MODEL" "${SYS_FLAGS[@]}" --instructions "$EFFECTIVE_INSTR_FILE" -q)
   SS_ENV=(env "HOME=$SS_ISOLATED_HOME" "XDG_CONFIG_HOME=$SS_ISOLATED_HOME/.config" "XDG_DATA_HOME=$SS_ISOLATED_HOME/.local/share")
   set +e
@@ -686,6 +715,7 @@ trap cleanup_wrapper_resources EXIT
 chown root:root "$POD_HOME" "$POD_CONFIG_HOME" "$POD_CONFIG_DIR" "${POD_HOME}/.local" "${POD_HOME}/.local/share" \
   "${POD_HOME}/.cache" "${POD_HOME}/.local/state" "$POD_RUNTIME" "$POD_RUNTIME_BIN" "$POD_META" "$POD_VERIFY_WORKSPACE"
 chmod 0711 "$POD_HOME" "${POD_HOME}/.local" "${POD_HOME}/.local/share" "${POD_HOME}/.cache" "${POD_HOME}/.local/state" "$POD_RUNTIME"
+if [[ -d /root/.config/goose/custom_providers ]]; then cp -a /root/.config/goose/custom_providers "$POD_CONFIG_DIR/"; chmod 0755 "$POD_CONFIG_DIR/custom_providers"; chmod 0644 "$POD_CONFIG_DIR/custom_providers"/*.json 2>/dev/null || true; fi
 chmod 0555 "$POD_CONFIG_HOME" "$POD_CONFIG_DIR" "$POD_RUNTIME_BIN"
 chmod 0700 "$POD_META" "$POD_VERIFY_WORKSPACE"
 
