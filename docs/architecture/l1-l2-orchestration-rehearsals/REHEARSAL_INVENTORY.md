@@ -1,3 +1,7 @@
+> **[ARCHIVED — SUPERSEDED BY UAT PROTOCOL v1]**  
+> Legacy `R1`–`R9` pod mechanics are now automated in CI (`test/router/test_rehearsal_contracts.py`).  
+> For active release qualification, see `docs/architecture/rehearsals/E2E_REHEARSAL_PLAYBOOK.md` (`uat-v1.0-int12`).
+
 # L1/L2 Orchestration Rehearsals Inventory (Rehearsals 1–9)
 
 ## 1. Overview & Architectural Purpose
