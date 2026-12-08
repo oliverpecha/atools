@@ -271,6 +271,15 @@ def check_topic_and_message_parity(
                     confirmed_deleted.add(mid)
                 else:
                     failed_deleted.add(mid)
+        elif method == "deleteMessages":
+            mids = req.get("message_ids")
+            if isinstance(mids, list):
+                for mid in mids:
+                    if isinstance(mid, int):
+                        if ok:
+                            confirmed_deleted.add(mid)
+                        else:
+                            failed_deleted.add(mid)
 
     errors: List[str] = []
     tracked_ids: set[int] = set()
@@ -358,7 +367,12 @@ def check_wire_http_parity(wire_events: List[Dict[str, Any]], *, require_non_emp
         resp = ev.get("response") if isinstance(ev.get("response"), dict) else {}
         ok = resp.get("ok")
         desc = str(resp.get("description") or "")
-        if method == "deleteMessage" and status == 400 and "message to delete not found" in desc.lower():
+        desc_low = desc.lower()
+        if method in ("deleteMessage", "deleteMessages") and status == 400 and "message to delete not found" in desc_low:
+            continue
+        if method == "deleteForumTopic" and status == 400 and (
+            "topic_id_invalid" in desc_low or "topic_deleted" in desc_low or "topic not found" in desc_low
+        ):
             continue
         if status != 200 or ok is not True or err:
             errors.append(
@@ -402,6 +416,67 @@ def check_builtin_secret_patterns(artifact_dir: Path) -> Tuple[bool, List[str]]:
     if leaks:
         return False, leaks
     return True, ["Zero built-in API key/token prefixes detected across artifacts"]
+
+
+def check_attestation_completeness(
+    artifact_dir: Path,
+    *,
+    require_full_suite: bool = False,
+    expected_sha: Optional[str] = None,
+) -> Tuple[bool, List[str]]:
+    """Verify interactive attestation_state.json has zero FAIL/PENDING and no partial --only filter on full release gates."""
+    state_path = artifact_dir / "attestation_state.json"
+    if not state_path.is_file():
+        return True, ["No attestation_state.json present (non-interactive run)"]
+    state = _read_json(state_path)
+    if not isinstance(state, dict):
+        return False, ["attestation_state.json is corrupt or not a JSON object"]
+
+    errors: List[str] = []
+    rec_sha = str(state.get("candidate_sha") or "")
+    if expected_sha and rec_sha and expected_sha != "unknown" and rec_sha != expected_sha:
+        errors.append(f"Attestation SHA mismatch: state has {rec_sha}, expected {expected_sha}")
+
+    only_raw = str(state.get("only_raw") or "").strip()
+    if require_full_suite and only_raw:
+        errors.append(f"Partial --only filter ({only_raw!r}) cannot satisfy full release qualification")
+
+    catalogue_ids = [str(x) for x in (state.get("catalogue_ids") or [])]
+    skippable_ids = {str(x) for x in (state.get("skippable_ids") or [])}
+    results = state.get("results") if isinstance(state.get("results"), dict) else {}
+
+    for cid in catalogue_ids:
+        rec = results.get(cid) if isinstance(results.get(cid), dict) else {}
+        st = str(rec.get("status") or "PENDING")
+        if st == "FAIL":
+            errors.append(f"UAT item {cid} recorded FAIL")
+        elif require_full_suite and st == "PENDING":
+            errors.append(f"UAT item {cid} is still PENDING")
+        elif require_full_suite and st == "SKIP" and cid not in skippable_ids:
+            errors.append(f"UAT item {cid} was SKIPped but is not marked skippable for release qualification")
+
+    for cid, rec in sorted(results.items()):
+        if cid not in catalogue_ids and isinstance(rec, dict) and rec.get("status") == "FAIL":
+            errors.append(f"UAT item {cid} recorded FAIL")
+
+    if errors:
+        return False, errors
+    return True, [f"Attestation state verified ({len(results)} recorded, full_suite={require_full_suite})"]
+
+
+def check_preflight_smoke(artifact_dir: Path, *, require_smoke: bool = False) -> Tuple[bool, List[str]]:
+    """Verify Layer 2 abench smoke summary if present or required."""
+    smoke_path = artifact_dir / "preflight_smoke.json"
+    if not smoke_path.is_file():
+        if require_smoke:
+            return False, ["Missing preflight_smoke.json required for release qualification"]
+        return True, ["No preflight_smoke.json present (smoke opt-in not requested)"]
+    data = _read_json(smoke_path)
+    if not isinstance(data, dict):
+        return False, ["preflight_smoke.json is unreadable"]
+    if not data.get("pass"):
+        return False, [f"Layer 2 pre-flight smoke failed (rc={data.get('returncode')})"]
+    return True, [f"Layer 2 pre-flight smoke PASS (run_dir={data.get('smoke_run_dir', '-')})"]
 
 
 def write_sha256sums(artifact_dir: Path) -> Path:
@@ -470,6 +545,8 @@ def reconcile(
     profile: str = "smoke",
     commit_sha: Optional[str] = None,
     strict_live: bool = False,
+    require_full_suite: bool = False,
+    require_smoke: bool = False,
     candidate_ref: Optional[str] = None,
     attest_owner: Optional[str] = None,
 ) -> Dict[str, Any]:
@@ -504,10 +581,18 @@ def reconcile(
         http_ok, http_notes = check_wire_http_parity(wire_events, require_non_empty=(not notify_disabled))
         tb_ok, tb_notes = check_daemon_tracebacks(artifact_dir)
         pat_ok, pat_notes = check_builtin_secret_patterns(artifact_dir)
+        att_ok, att_notes = check_attestation_completeness(
+            artifact_dir,
+            require_full_suite=require_full_suite,
+            expected_sha=commit_sha,
+        )
+        smk_ok, smk_notes = check_preflight_smoke(artifact_dir, require_smoke=require_smoke)
         invariants["wire_http_200_parity"] = {"pass": http_ok, "notes": http_notes}
         invariants["zero_daemon_tracebacks"] = {"pass": tb_ok, "notes": tb_notes}
         invariants["zero_builtin_secret_leaks"] = {"pass": pat_ok, "notes": pat_notes}
-        checks.extend([http_ok, tb_ok, pat_ok])
+        invariants["attestation_completeness"] = {"pass": att_ok, "notes": att_notes}
+        invariants["preflight_smoke"] = {"pass": smk_ok, "notes": smk_notes}
+        checks.extend([http_ok, tb_ok, pat_ok, att_ok, smk_ok])
 
     overall_ok = all(checks)
     resolved_sha = commit_sha or _detect_commit_sha(Path(__file__).resolve().parent)
@@ -559,6 +644,8 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     ap.add_argument("--profile", default="smoke", help="Rehearsal profile name recorded in ledger")
     ap.add_argument("--commit-sha", default=None, help="Override commit SHA recorded in ledger")
     ap.add_argument("--strict-live", action="store_true", help="Enforce HTTP 200 wire parity, 0 daemon tracebacks, and built-in secret scan")
+    ap.add_argument("--require-full-suite", action="store_true", help="Reject partial --only runs, PENDING items, or unapproved SKIPs")
+    ap.add_argument("--require-smoke", action="store_true", help="Require passing preflight_smoke.json in artifact_dir")
     ap.add_argument("--candidate-ref", default=None, help="Candidate branch/ref attested by this run")
     ap.add_argument("--attest-owner", default=None, help="Owner/operator identity recorded in attestation")
     args = ap.parse_args(argv)
@@ -571,6 +658,8 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         profile=args.profile,
         commit_sha=args.commit_sha,
         strict_live=args.strict_live,
+        require_full_suite=args.require_full_suite,
+        require_smoke=args.require_smoke,
         candidate_ref=args.candidate_ref,
         attest_owner=args.attest_owner,
     )
