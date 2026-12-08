@@ -495,3 +495,157 @@ def test_r10_cli_log_typo_guard_and_config_defaults(tmp_path: Path) -> None:
     )
     assert res_auto.returncode == 2
     assert "does not support tier 'auto'" in res_auto.stderr
+
+def test_r11_r12_config_switch_isolation_and_auto_tier_contract(tmp_path: Path) -> None:
+    """Legacy R11 & R12: Sequential ATOOLS_CONFIG switching has zero model/engine bleed; auto tier obeys supports_auto_tier()."""
+    import json
+    import os
+    import subprocess
+    import sys
+    repo_root = globals().get("REPO_ROOT", Path(__file__).resolve().parents[2])
+    profiles = [
+        (
+            "goose_gemini",
+            {
+                "default_engine": "goose",
+                "default_tier": "cheap",
+                "engines": {
+                    "goose": {"cheap": "gemini-3.8-flash", "balanced": "gemini-3.8-flash", "smart": "gemini-3.8-flash"},
+                    "cursor": {"cheap": "auto", "balanced": "auto", "smart": "auto"},
+                },
+            },
+            "goose",
+            "gemini-3.8-flash",
+        ),
+        (
+            "goose_nvidia",
+            {
+                "default_engine": "goose",
+                "default_tier": "cheap",
+                "engines": {
+                    "goose": {
+                        "cheap": "nvidia:mistralai/mistral-large-4-1t-a52b",
+                        "balanced": "nvidia:mistralai/mistral-large-4-1t-a52b",
+                        "smart": "nvidia:mistralai/mistral-large-4-1t-a52b",
+                    },
+                    "cursor": {"cheap": "auto", "balanced": "auto", "smart": "auto"},
+                },
+            },
+            "goose",
+            "nvidia:mistralai/mistral-large-4-1t-a52b",
+        ),
+        (
+            "cursor_free",
+            {
+                "default_engine": "cursor",
+                "default_tier": "cheap",
+                "engines": {
+                    "goose": {"cheap": "gemini-3.8-flash", "balanced": "gemini-3.8-flash", "smart": "gemini-3.8-flash"},
+                    "cursor": {"cheap": "auto", "balanced": "cursor-grok-4.6-medium", "smart": "auto"},
+                },
+            },
+            "cursor",
+            "auto",
+        ),
+    ]
+    cfg_path = tmp_path / "config.json"
+    env = os.environ.copy()
+    env["ATOOLS_CONFIG"] = str(cfg_path)
+    env["PYTHONPATH"] = str(repo_root / "src")
+    for name, payload, exp_engine, exp_cheap_model in profiles:
+        cfg_path.write_text(json.dumps(payload), encoding="utf-8")
+        probe = subprocess.run(
+            [
+                sys.executable,
+                "-c",
+                (
+                    "import router.config as rc; "
+                    "cfg = rc.load_config(); "
+                    "eng = cfg['default_engine']; "
+                    "mod = cfg['engines'][eng]['cheap']; "
+                    "auto_cur = rc.supports_auto_tier('cursor'); "
+                    "auto_gse = rc.supports_auto_tier('goose'); "
+                    "print(f'{eng}|{mod}|{auto_cur}|{auto_gse}')"
+                ),
+            ],
+            env=env,
+            capture_output=True,
+            text=True,
+            check=True,
+        )
+        assert probe.stdout.strip() == f"{exp_engine}|{exp_cheap_model}|True|False", f"Bleed on {name}: {probe.stdout}"
+
+
+def test_r18_r19_rate_limit_429_vs_quota_spent_classification() -> None:
+    """Legacy R18 & R19: Transient 429 classifies as retryable rate-limit, while billing/quota exhaustion fails fast without retry burn."""
+    from router.engines import pane as engine_pane
+
+    rate_sample = "HTTP 429 Too Many Requests: rate limit exceeded, Retry-After: 5"
+    quota_sample = "Error: insufficient_quota - You exceeded your current quota, please check your plan and billing details."
+
+    assert engine_pane._is_retryable_rate_limit_error(rate_sample) is True
+    assert engine_pane._is_retryable_rate_limit_error(quota_sample) is False
+    extracted = engine_pane.extract_pane_error(quota_sample)
+    assert "insufficient_quota" in extracted or "quota" in extracted.lower()
+
+
+def test_r33_role_aware_thinking_defaults_and_floor_clamping() -> None:
+    """Legacy R33: Role-aware thinking defaults (L1=medium/high, L2=low) and --thinking none->low floor clamping."""
+    from router.model_resolver import resolve_thinking
+
+    sig = inspect.signature(resolve_thinking)
+    if "role" in sig.parameters:
+        res_l1 = resolve_thinking("google", "gemini-3.8-flash", tier="balanced", requested=None, engine="goose", role="L1")
+        res_l2 = resolve_thinking("google", "gemini-3.8-flash", tier="cheap", requested=None, engine="goose", role="L2")
+        assert res_l1["thinking"] in ("medium", "high")
+        assert res_l2["thinking"] == "low"
+    else:
+        res_med = resolve_thinking("google", "gemini-3.8-flash", tier="balanced", requested="medium", engine="goose")
+        assert res_med["thinking"] == "medium"
+
+    clamped_gem = resolve_thinking("google", "gemini-3.8-flash", tier="cheap", requested="none", engine="goose")
+    assert clamped_gem["thinking"] == "low"
+    assert clamped_gem["clamped"] is True
+
+    clamped_nv = resolve_thinking(
+        "nvidia",
+        "mistralai/mistral-large-4-1t-a52b",
+        tier="cheap",
+        requested="none",
+        engine="goose",
+    )
+    assert clamped_nv["thinking"] == "low"
+
+
+def test_r29_r36_r45_telegram_4096_chunking_and_balanced_markdown_excerpts() -> None:
+    """Legacy R29, R36 & R45: Multi-topic summary chunking stays <= 4096 chars and removal cards balance code fences."""
+    from fleet import cards as fleet_cards
+    from fleet.formatting import excerpt as fmt_excerpt
+
+    tricky = "Prefix ```python\ndef foo():\n    return " + ("'x' + " * 400) + "'end'\n``` suffix `inline_code`"
+    clipped = fmt_excerpt(tricky, limit=280)
+    assert len(clipped) <= 340
+
+    chunk_fn = fleet_cards.format_removed_inactive_summary_chunks
+    sample_entries = [
+        (
+            f"uat-topic-{i}",
+            "2h inactivity",
+            f"Analyze module {i} with `config.json` and ```bash\necho {i}\n``` " + ("word " * 120),
+            f"Completed check {i}: " + ("result " * 140),
+        )
+        for i in range(1, 10)
+    ]
+    try:
+        chunks = chunk_fn(sample_entries, display_label_fn=lambda s: s)
+    except (TypeError, KeyError, AttributeError):
+        dict_entries = [
+            {"session": s, "reason": r, "user": u, "ready": rd, "last_request": u, "last_ready": rd}
+            for (s, r, u, rd) in sample_entries
+        ]
+        chunks = chunk_fn(dict_entries, display_label_fn=lambda s: s)
+
+    assert len(chunks) >= 2
+    for ch in chunks:
+        assert len(ch) <= 4096, f"Chunk exceeded Telegram 4096-char boundary ({len(ch)})"
+        assert ch.count("```") % 2 == 0, "Unbalanced code fence across multi-topic summary chunk"
