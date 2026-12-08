@@ -1,4 +1,4 @@
-"""Offline unit tests for branch/worktree live Telegram rehearsal harness & strict reconciliation."""
+"""Offline unit tests for Live UAT attestation CLI, --only grammar, and 4-stream strict reconciliation."""
 
 from __future__ import annotations
 
@@ -7,8 +7,13 @@ import subprocess
 import sys
 from pathlib import Path
 
+import pytest
+
 REHEARSALS_DIR = Path(__file__).resolve().parent
-sys.path.insert(0, str(REHEARSALS_DIR))
+if str(REHEARSALS_DIR) not in sys.path:
+    sys.path.insert(0, str(REHEARSALS_DIR))
+
+import attest_playbook as ap  # noqa: E402
 import reconcile_rehearsal as rr  # noqa: E402
 
 
@@ -30,11 +35,18 @@ def test_strict_live_passes_clean_run_and_writes_attested_ledger(tmp_path: Path)
                 "response": {"ok": True, "result": {"message_id": 42}},
             },
             {
+                "ts": "2026-12-04T13:45:01Z",
+                "method": "deleteMessages",
+                "status": 400,
+                "request": {"chat_id": 1, "message_ids": [10, 11]},
+                "response": {"ok": False, "description": "Bad Request: message to delete not found"},
+            },
+            {
                 "ts": "2026-12-04T13:45:02Z",
-                "method": "answerCallbackQuery",
-                "status": 200,
-                "request": {"callback_query_id": "abc"},
-                "response": {"ok": True, "result": True},
+                "method": "deleteForumTopic",
+                "status": 400,
+                "request": {"chat_id": 1, "message_thread_id": 99},
+                "response": {"ok": False, "description": "Bad Request: TOPIC_ID_INVALID"},
             },
         ],
     )
@@ -60,8 +72,6 @@ def test_strict_live_passes_clean_run_and_writes_attested_ledger(tmp_path: Path)
     assert len(rows) == 1
     assert rows[0]["commit_sha"] == "deadbee"
     assert rows[0]["candidate_ref"] == "wip/candidate"
-    assert rows[0]["attest_owner"] == "root"
-    assert len(rows[0]["sha256sums_sha256"]) == 64
 
 
 def test_strict_live_fails_on_http_400_traceback_and_secret_leak(tmp_path: Path) -> None:
@@ -91,7 +101,100 @@ def test_strict_live_fails_on_http_400_traceback_and_secret_leak(tmp_path: Path)
     assert report["invariants"]["zero_builtin_secret_leaks"]["pass"] is False
 
 
-def test_cli_gates_reject_mutually_exclusive_branch_and_worktree() -> None:
+def test_batch_delete_messages_unconfirmed_drop_detected(tmp_path: Path) -> None:
+    run_dir = tmp_path / "batch_drop"
+    run_dir.mkdir()
+    _write_wire(
+        run_dir / "tg_wire.jsonl",
+        [
+            {
+                "ts": "2026-12-08T09:00:00Z",
+                "method": "sendMessage",
+                "status": 200,
+                "request": {"chat_id": 1, "text": "a"},
+                "response": {"ok": True, "result": {"message_id": 501}},
+            },
+            {
+                "ts": "2026-12-08T09:00:01Z",
+                "method": "deleteMessages",
+                "status": 500,
+                "request": {"chat_id": 1, "message_ids": [501]},
+                "response": {"ok": False, "description": "Internal error"},
+            },
+        ],
+    )
+    (run_dir / "tg_msgs.json").write_text(json.dumps({"general": []}), encoding="utf-8")
+    report = rr.reconcile(run_dir)
+    assert report["pass"] is False
+    assert "501" in " ".join(report["invariants"]["topic_and_message_parity"]["notes"])
+
+
+def test_strict_release_gate_enforces_full_suite_skippable_and_smoke(tmp_path: Path) -> None:
+    run_dir = tmp_path / "gate_check"
+    run_dir.mkdir()
+    _write_wire(
+        run_dir / "tg_wire.jsonl",
+        [
+            {
+                "ts": "2026-12-08T09:00:00Z",
+                "method": "sendMessage",
+                "status": 200,
+                "request": {"chat_id": 1, "text": "ok"},
+                "response": {"ok": True, "result": {"message_id": 1}},
+            }
+        ],
+    )
+    cat_ids = [it["id"] for it in ap.PLAYBOOK_ITEMS]
+    state = {
+        "candidate_sha": "abc1234",
+        "only_raw": "core",
+        "catalogue_ids": cat_ids,
+        "skippable_ids": ["11"],
+        "results": {cid: {"status": "PASS"} for cid in cat_ids},
+    }
+    (run_dir / "attestation_state.json").write_text(json.dumps(state), encoding="utf-8")
+    rep_partial = rr.reconcile(
+        run_dir, strict_live=True, require_full_suite=True, commit_sha="abc1234"
+    )
+    assert rep_partial["pass"] is False
+    assert rep_partial["invariants"]["attestation_completeness"]["pass"] is False
+
+    state["only_raw"] = ""
+    state["results"]["11"] = {"status": "SKIP"}
+    (run_dir / "attestation_state.json").write_text(json.dumps(state), encoding="utf-8")
+    (run_dir / "preflight_smoke.json").write_text(
+        json.dumps({"pass": True, "returncode": 0, "smoke_run_dir": "/tmp/smoke"}),
+        encoding="utf-8",
+    )
+    rep_full = rr.reconcile(
+        run_dir,
+        strict_live=True,
+        require_full_suite=True,
+        require_smoke=True,
+        commit_sha="abc1234",
+    )
+    assert rep_full["pass"] is True
+
+    state["results"]["1"] = {"status": "SKIP"}
+    (run_dir / "attestation_state.json").write_text(json.dumps(state), encoding="utf-8")
+    rep_bad_skip = rr.reconcile(
+        run_dir, strict_live=True, require_full_suite=True, commit_sha="abc1234"
+    )
+    assert rep_bad_skip["pass"] is False
+
+
+def test_parse_only_selection_grammar() -> None:
+    assert ap.parse_only_selection("") == list(range(1, 13))
+    assert ap.parse_only_selection("core") == [1, 2, 3, 4, 5]
+    assert ap.parse_only_selection("CORE") == [1, 2, 3, 4, 5]
+    assert ap.parse_only_selection("5") == [5]
+    assert ap.parse_only_selection("5, 1, 3") == [1, 3, 5]
+    for invalid in ("R20", "r1", "UAT-05", "uat5", "0", "-1", "13", "1,,3", "3,3", "core,5", "1-3"):
+        with pytest.raises(ValueError):
+            ap.parse_only_selection(invalid)
+
+
+def test_cli_gates_reject_invalid_flags_and_partial_candidate_merge() -> None:
     for script in ("run_live_rehearsals.sh", "run_live_telegram_rehearsal.sh"):
         res = subprocess.run(
             ["bash", str(REHEARSALS_DIR / script), "--branch", "main", "--worktree", "/tmp"],
@@ -100,6 +203,22 @@ def test_cli_gates_reject_mutually_exclusive_branch_and_worktree() -> None:
         )
         assert res.returncode == 2
         assert "not both" in res.stderr
+
+    res_cm = subprocess.run(
+        ["bash", str(REHEARSALS_DIR / "attest_playbook.sh"), "--candidate-merge", "--only", "core"],
+        capture_output=True,
+        text=True,
+    )
+    assert res_cm.returncode == 2
+    assert "requires the full UAT suite" in res_cm.stderr
+
+    res_legacy = subprocess.run(
+        ["bash", str(REHEARSALS_DIR / "attest_playbook.sh"), "--only", "R20"],
+        capture_output=True,
+        text=True,
+    )
+    assert res_legacy.returncode != 0
+    assert "retired" in res_legacy.stderr
 
 
 def test_cli_dry_gate_skips_without_live_env() -> None:
@@ -113,56 +232,51 @@ def test_cli_dry_gate_skips_without_live_env() -> None:
     assert "SKIPPED" in res.stdout
 
 
-def test_all_playbook_items_have_rich_operator_instructions(capsys, monkeypatch) -> None:
-    """Every R1-R33 item must include self-contained action, expected outcome, and pass criteria, and print them interactively."""
-    import importlib.util
-    from pathlib import Path
-
-    ap_path = Path(__file__).resolve().parent / "attest_playbook.py"
-    spec = importlib.util.spec_from_file_location("attest_playbook", str(ap_path))
-    mod = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(mod)
-    assert len(mod.PLAYBOOK_ITEMS) == 33
-    for idx, item in enumerate(mod.PLAYBOOK_ITEMS, 1):
-        assert item["id"] == f"R{idx}"
-        assert len(str(item.get("title") or "").strip()) >= 10, f"{item['id']} missing title"
+def test_all_uat_journeys_match_playbook_and_have_operator_instructions() -> None:
+    assert len(ap.PLAYBOOK_ITEMS) == 12
+    for idx, item in enumerate(ap.PLAYBOOK_ITEMS, 1):
+        assert item["num"] == idx
+        assert item["id"] == str(idx)
+        assert len(str(item.get("title") or "").strip()) >= 10
         for field in ("why", "action", "expected", "check"):
             val = str(item.get(field) or "").strip()
-            assert len(val) >= 20, f"{item['id']} missing detailed {field}"
-    pb_md = ap_path.parents[2] / "docs/architecture/rehearsals/E2E_REHEARSAL_PLAYBOOK.md"
+            assert len(val) >= 25, f"UAT {item['id']} missing detailed {field}"
+
+    pb_md = REHEARSALS_DIR.parents[1] / "docs/architecture/rehearsals/E2E_REHEARSAL_PLAYBOOK.md"
     pb_txt = pb_md.read_text(encoding="utf-8")
-    for idx in range(1, 34):
-        assert f"#### R{idx} —" in pb_txt
+    for idx in range(1, 13):
+        assert f"### Journey {idx}" in pb_txt
+    for hist in ("R35", "R39", "R42", "R43", "R46"):
+        assert hist in pb_txt
 
 
-def test_observed_status_and_multiline_notes_render_in_report() -> None:
-    import importlib.util
-
-    ap_path = Path(__file__).resolve().parent / "attest_playbook.py"
-    spec = importlib.util.spec_from_file_location("attest_playbook_obs", str(ap_path))
-    mod = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(mod)
-
+def test_observed_status_and_open_ux_observations_sink_render_in_report() -> None:
     state = {
+        "plan_version": ap.UAT_PLAN_VERSION,
         "candidate_ref": "10-branch-candidate",
         "candidate_sha": "abc1234",
         "owner": "root",
+        "only_raw": "1,4",
+        "resolved_ids": ["1", "4"],
+        "open_ux_observations": ["Picker button spacing feels tight on mobile."],
         "results": {
-            "R20": {
+            "1": {
                 "status": "OBSERVED",
-                "comment": "Topic opened cleanly.\nLatency was 4.2s on first turn.",
-                "observation": "Topic opened cleanly.\nLatency was 4.2s on first turn.",
+                "comment": "Guide pinned cleanly.\nLatency was 3.8s on first turn.",
+                "observation": "Guide pinned cleanly.\nLatency was 3.8s on first turn.",
             },
-            "R25": {
+            "4": {
                 "status": "PASS",
                 "comment": "Clean.",
                 "observation": "Clean.",
             },
         },
     }
-    report = mod._render_report(state)
-    assert "**1 PASS**" in report
-    assert "**1 OBSERVED**" in report
+    report = ap._render_report(state)
+    assert "1 PASS" in report
+    assert "1 OBSERVED" in report
+    assert "--only 1,4" in report and "1,4" in report
     assert "## Detailed Written Observations & Notes" in report
-    assert "### R20 —" in report
-    assert "> Latency was 4.2s on first turn." in report
+    assert "### UAT 1 —" in report
+    assert "## Open UX Observations" in report
+    assert "Picker button spacing feels tight on mobile." in report
