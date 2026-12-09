@@ -195,6 +195,7 @@ def test_cursor_cli_parsing_cmd_and_timeout(tmp_path: Path, monkeypatch) -> None
     assert meta["usage"]["completion_tokens_details"]["reasoning_tokens"] == 55
 
     ndjson = "\n".join([
+        json.dumps({"type": "system", "subtype": "init", "model": "Grok 4.7 256K Medium", "session_id": "s2"}),
         json.dumps({"type": "tool_call", "subtype": "started", "name": "read_file"}),
         json.dumps({"type": "tool_call", "subtype": "started", "name": "grep"}),
         json.dumps({"type": "assistant", "message": {"content": [{"type": "text", "text": "Part 1 "}]}}),
@@ -204,12 +205,22 @@ def test_cursor_cli_parsing_cmd_and_timeout(tmp_path: Path, monkeypatch) -> None
     assert s_content == "Final Verdict"
     assert s_meta["tool_calls"] == 2
     assert s_meta["session_id"] == "s2"
+    assert s_meta["model"] == "Grok 4.7 256K Medium"
 
     adapter = CursorCliAdapter()
-    spec = RunSpec("cur", "cursor_cli", "sonnet-4.5", "cur.md", mode="agentic-readonly", params={"output_format": "stream-json"})
-    cmd = adapter.build_command("/usr/bin/agent", spec)
-    assert "--mode" in cmd and "ask" in cmd
-    assert "--stream-partial-output" in cmd
+    spec = RunSpec(
+        "cur",
+        "cursor_cli",
+        "grok-4.7-medium",
+        "cur.md",
+        mode="agentic-readonly",
+        params={"output_format": "stream-json", "trust": True},
+    )
+    cmd = adapter.build_command("/root/.grok/bin/agent-host", spec, prompt_file=tmp_path / "prompt.txt")
+    assert "--permission-mode" in cmd and "plan" in cmd
+    assert "--sandbox" in cmd and "enabled" in cmd
+    assert "--always-approve" not in cmd
+    assert "--prompt-file" in cmd
 
     # Watchdog timeout test using a tiny sleeping fake binary
     fake_bin = tmp_path / "fake_agent.sh"
