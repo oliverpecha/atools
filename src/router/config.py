@@ -7,10 +7,15 @@ from typing import Any, Dict, Optional
 CONFIG_PATH = Path(os.environ.get("ATOOLS_CONFIG", Path.home() / ".atools" / "arouter" / "config.json"))
 
 DEFAULT_ENGINES: Dict[str, Dict[str, str]] = {
+    "grok": {
+        "smart": "grok-4.7-xhigh-fast",
+        "balanced": "grok-4.7-medium",
+        "cheap": "default",
+    },
     "cursor": {
         "smart": "grok-4.7-xhigh-fast",
-        "balanced": "cursor-grok-4.6-medium",
-        "cheap": "auto",
+        "balanced": "grok-4.7-medium",
+        "cheap": "default",
     },
     "goose": {
         "smart": "gemini-3.8-flash",
@@ -40,18 +45,32 @@ def load_config() -> Dict[str, Any]:
             data = json.load(f)
             if not isinstance(data, dict):
                 return {"engines": DEFAULT_ENGINES, "default_engine": "goose"}
+            from router.grok_cli import normalize_grok_model
+
             # Schema migration: convert flat config to scoped engines
             if "engines" not in data:
-                cursor_tiers = {
-                    "smart": data.get("smart", DEFAULT_ENGINES["cursor"]["smart"]),
-                    "balanced": data.get("balanced", DEFAULT_ENGINES["cursor"]["balanced"]),
-                    "cheap": data.get("cheap", DEFAULT_ENGINES["cursor"]["cheap"]),
+                grok_tiers = {
+                    "smart": normalize_grok_model(data.get("smart", DEFAULT_ENGINES["grok"]["smart"])),
+                    "balanced": normalize_grok_model(data.get("balanced", DEFAULT_ENGINES["grok"]["balanced"])),
+                    "cheap": normalize_grok_model(data.get("cheap", DEFAULT_ENGINES["grok"]["cheap"])),
                 }
                 data["engines"] = {
-                    "cursor": cursor_tiers,
-                    "goose": DEFAULT_ENGINES["goose"],
+                    "grok": grok_tiers,
+                    "cursor": dict(grok_tiers),
+                    "goose": dict(DEFAULT_ENGINES["goose"]),
                 }
                 data.setdefault("default_engine", "goose")
+            elif isinstance(data.get("engines"), dict):
+                engs = data["engines"]
+                if "grok" not in engs:
+                    base_cur = engs.get("cursor") if isinstance(engs.get("cursor"), dict) else DEFAULT_ENGINES["grok"]
+                    engs["grok"] = {
+                        "smart": normalize_grok_model(base_cur.get("smart", DEFAULT_ENGINES["grok"]["smart"])),
+                        "balanced": normalize_grok_model(base_cur.get("balanced", DEFAULT_ENGINES["grok"]["balanced"])),
+                        "cheap": normalize_grok_model(base_cur.get("cheap", DEFAULT_ENGINES["grok"]["cheap"])),
+                    }
+            if str(data.get("default_engine") or "").strip().lower() in ("cursor", "cursor-agent"):
+                data["default_engine"] = "grok"
             return data
     except Exception:
         return {"engines": DEFAULT_ENGINES, "default_engine": "goose"}
@@ -68,16 +87,16 @@ DEFAULT_MODES: Dict[str, Dict[str, str]] = {
     "pennies": {
         "label": "🪙 pennies mode",
         "tier": "cheap",
-        "engine": "cursor",
-        "model": "auto",
-        "description": "Cursor auto low-cost routing",
+        "engine": "grok",
+        "model": "default",
+        "description": "Grok CLI default low-cost routing",
     },
     "drink": {
         "label": "🥤 drink mode",
         "tier": "balanced",
-        "engine": "cursor",
-        "model": "cursor-grok-4.6-medium",
-        "description": "Cursor Grok 4.6 balanced coding",
+        "engine": "grok",
+        "model": "grok-4.7-medium",
+        "description": "Grok 4.7 balanced coding",
     },
     "lunch": {
         "label": "🌮 lunch mode",
@@ -106,6 +125,11 @@ def load_modes_config() -> Dict[str, Dict[str, str]]:
             if isinstance(v, dict):
                 base = dict(merged.get(k, {}))
                 base.update({str(sk): str(sv) for sk, sv in v.items() if sv is not None})
+                if str(base.get("engine") or "").strip().lower() in ("cursor", "cursor-agent"):
+                    from router.grok_cli import normalize_grok_model
+                    base["engine"] = "grok"
+                    if base.get("model"):
+                        base["model"] = normalize_grok_model(base["model"])
                 merged[str(k)] = base
     return merged
 
@@ -113,8 +137,10 @@ def load_modes_config() -> Dict[str, Dict[str, str]]:
 def load_tier_config(engine: Optional[str] = None) -> Dict[str, str]:
     cfg = load_config()
     engines = cfg.get("engines", {})
-    eng = engine or cfg.get("default_engine", "goose")
-    return dict(engines.get(eng, DEFAULT_ENGINES.get(eng, DEFAULT_ENGINES["cursor"])))
+    eng = str(engine or cfg.get("default_engine", "goose")).strip().lower()
+    if eng in ("cursor", "cursor-agent"):
+        eng = "grok"
+    return dict(engines.get(eng, DEFAULT_ENGINES.get(eng, DEFAULT_ENGINES["grok"])))
 
 
 def save_config(cfg: Dict[str, Any]) -> None:

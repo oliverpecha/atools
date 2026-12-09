@@ -23,11 +23,14 @@ def test_eligibility_gating_keys_and_binaries(tmp_path, monkeypatch):
     for k in ("NVIDIA_API_KEY", "GOOGLE_API_KEY", "GEMINI_API_KEY", "OPENROUTER_API_KEY", "ANTHROPIC_API_KEY", "OPENAI_API_KEY"):
         monkeypatch.delenv(k, raising=False)
 
-    monkeypatch.setattr(mr.shutil, "which", lambda b: f"/usr/bin/{b}" if b in ("goose", "cursor-agent") else None)
+    monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.delenv("GROK_HOME", raising=False)
+    monkeypatch.delenv("ATOOLS_GROK_BIN", raising=False)
+    monkeypatch.setattr(mr.shutil, "which", lambda b: f"/usr/bin/{b}" if b in ("goose", "grok") else None)
     called = []
     monkeypatch.setattr(mr, "_discover_nvidia_models", lambda k: (called.append("nvidia") or ["nvidia/nemotron-test"]))
     monkeypatch.setattr(mr, "_discover_google_models", lambda k: (called.append("google") or ["gemini-2.5-flash"]))
-    monkeypatch.setattr(mr, "_discover_cursor_cli_models", lambda b: (called.append("cursor") or ["auto", "gpt-5"]))
+    monkeypatch.setattr(mr, "_discover_grok_cli_models", lambda b, env_map=None: (called.append("grok") or ["default", "grok-4.7-medium"]))
 
     cat_path = tmp_path / "model_catalog.json"
     cat = mr.load_or_refresh_catalog(
@@ -36,9 +39,9 @@ def test_eligibility_gating_keys_and_binaries(tmp_path, monkeypatch):
         catalog_path=cat_path,
         env_file=env_file,
     )
-    assert set(cat["routes"].keys()) == {"goose/nvidia", "cursor/native"}
+    assert set(cat["routes"].keys()) == {"goose/nvidia", "grok/native"}
     assert "google" not in called
-    assert "nvidia" in called and "cursor" in called
+    assert "nvidia" in called and "grok" in called
 
 
 def test_route_priority_disambiguation_and_reordering(tmp_path):

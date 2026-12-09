@@ -34,6 +34,7 @@ from router.model_resolver.discovery import (
     _discover_openrouter_models,
     _discover_anthropic_models,
     _discover_openai_models,
+    _discover_grok_cli_models,
     _discover_cursor_cli_models,
     _custom_goose_provider_path,
     _discover_custom_goose_models,

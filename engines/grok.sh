@@ -1,0 +1,144 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+resolve_grok_bin() {
+    if [[ -n "${ATOOLS_GROK_BIN:-}" ]]; then
+        if [[ "$ATOOLS_GROK_BIN" == */* || "$ATOOLS_GROK_BIN" == .* ]]; then
+            if [[ -x "$ATOOLS_GROK_BIN" && ! -d "$ATOOLS_GROK_BIN" ]]; then
+                printf '%s\n' "$ATOOLS_GROK_BIN"
+                return 0
+            fi
+        else
+            local found
+            found="$(command -v "$ATOOLS_GROK_BIN" 2>/dev/null || true)"
+            if [[ -n "$found" && -x "$found" ]]; then
+                printf '%s\n' "$found"
+                return 0
+            fi
+        fi
+        echo "🚨 [ERROR] Explicit ATOOLS_GROK_BIN not found or not executable: $ATOOLS_GROK_BIN" >&2
+        return 127
+    fi
+
+    local grok_home="${GROK_HOME:-${HOME:-/root}/.grok}"
+    if [[ -x "$grok_home/bin/agent-host" && ! -d "$grok_home/bin/agent-host" ]]; then
+        printf '%s\n' "$grok_home/bin/agent-host"
+        return 0
+    fi
+
+    local path_grok
+    path_grok="$(command -v grok 2>/dev/null || true)"
+    if [[ -n "$path_grok" && -x "$path_grok" ]]; then
+        printf '%s\n' "$path_grok"
+        return 0
+    fi
+
+    echo "🚨 [ERROR] Grok CLI not found (checked ATOOLS_GROK_BIN, $grok_home/bin/agent-host, and 'grok' on PATH)." >&2
+    echo "   Install/login via: grok login --device-code (or set XAI_API_KEY)." >&2
+    return 127
+}
+
+load_xai_key_from_env_file() {
+    if [[ -n "${XAI_API_KEY:-}" ]]; then
+        return 0
+    fi
+    local env_file="${ATOOLS_ENV_FILE:-/root/.env}"
+    if [[ ! -f "$env_file" ]]; then
+        return 0
+    fi
+    local line key val
+    while IFS= read -r line || [[ -n "$line" ]]; do
+        line="${line#"${line%%[![:space:]]*}"}"
+        [[ -z "$line" || "$line" == \#* ]] && continue
+        line="${line#export }"
+        if [[ "$line" == XAI_API_KEY=* ]]; then
+            val="${line#XAI_API_KEY=}"
+            val="${val#"${val%%[![:space:]]*}"}"
+            val="${val%"${val##*[![:space:]]}"}"
+            val="${val#\"}"; val="${val%\"}"
+            val="${val#\'}"; val="${val%\'}"
+            if [[ -n "$val" ]]; then
+                export XAI_API_KEY="$val"
+                return 0
+            fi
+        fi
+    done < "$env_file"
+}
+
+check_grok_auth() {
+    local bin="$1"
+    if [[ "${ATOOLS_SKIP_GROK_AUTH_PREFLIGHT:-0}" == "1" ]]; then
+        return 0
+    fi
+    if [[ -n "${XAI_API_KEY:-}" ]]; then
+        return 0
+    fi
+    local out="" rc=0
+    set +e
+    out="$(timeout 2 "$bin" whoami 2>&1)"
+    rc=$?
+    set -e
+    # Strip ANSI escape codes
+    local clean
+    clean="$(printf '%s' "$out" | sed -E 's/\x1b\[[0-9;]*[A-Za-z]//g')"
+    local low
+    low="$(printf '%s' "$clean" | tr '[:upper:]' '[:lower:]')"
+    if [[ "$rc" -ne 0 ]] || [[ -z "${low//[[:space:]]/}" ]] || [[ "$low" == *"not logged in"* ]] || [[ "$low" == *"not authenticated"* ]] || [[ "$low" == *"not signed in"* ]]; then
+        echo "🚨 [ERROR] Grok CLI not authenticated (${clean:-rc=$rc})." >&2
+        echo "   Run 'grok login --device-code' or set XAI_API_KEY in ${ATOOLS_ENV_FILE:-/root/.env}." >&2
+        return 1
+    fi
+    return 0
+}
+
+GROK_BIN="$(resolve_grok_bin)" || exit $?
+load_xai_key_from_env_file
+check_grok_auth "$GROK_BIN" || exit $?
+
+RAW_MODEL="${1:-default}"
+shift || true
+
+case "$(printf '%s' "$RAW_MODEL" | tr '[:upper:]' '[:lower:]')" in
+    ""|auto) MODEL="default" ;;
+    cursor-grok-4.6-medium) MODEL="grok-4.7-medium" ;;
+    *) MODEL="$RAW_MODEL" ;;
+esac
+
+PIPED_INPUT=""
+if [[ ! -t 0 ]]; then
+    PIPED_INPUT=$(cat)
+fi
+
+PROMPT="$*"
+if [[ -n "$PIPED_INPUT" ]]; then
+    if [[ -n "$PROMPT" ]]; then
+        PROMPT="${PROMPT}
+
+Context / Piped Input:
+${PIPED_INPUT}"
+    else
+        PROMPT="$PIPED_INPUT"
+    fi
+fi
+
+CMD=("$GROK_BIN" "--no-auto-update")
+if [[ "${ATOOLS_GROK_ALWAYS_APPROVE:-0}" == "1" ]]; then
+    CMD+=("--always-approve")
+else
+    CMD+=("--permission-mode" "auto")
+fi
+CMD+=("--model" "$MODEL")
+
+if [[ -n "${ATOOLS_THINKING:-}" ]]; then
+    case "$(printf '%s' "$ATOOLS_THINKING" | tr '[:upper:]' '[:lower:]')" in
+        none|minimal|low|medium|high|xhigh|max)
+            CMD+=("--reasoning-effort" "$(printf '%s' "$ATOOLS_THINKING" | tr '[:upper:]' '[:lower:]')")
+            ;;
+    esac
+fi
+
+if [[ -n "$PROMPT" ]]; then
+    exec "${CMD[@]}" "$PROMPT"
+else
+    exec "${CMD[@]}"
+fi
