@@ -54,7 +54,7 @@ PLAYBOOK_ITEMS: List[Dict[str, Any]] = [
         "suite": "Telegram Core",
         "title": "Human-in-the-Loop Feedback, Approval Gate (appr:) & Concurrent Replies",
         "why": "Verifies operator confirmation gates (Approve, Reject, duplicate/stale tap idempotency) and isolated bidirectional replies across two active topics.",
-        "action": "1) In Topic A send: `Before doing anything, ask me one clarifying question with 2 options (JSON or YAML).` While waiting, in Topic B send: `Reply with the capital of Spain.` Reply to Topic A to verify isolation. 2) In a Cursor topic, send a guarded command prompt (e.g. `Run: rm -i /tmp/uat3_nonexistent_testfile`) to trigger an approval card -> tap Approve twice quickly, then trigger a second approval and tap Reject.",
+        "action": "1) In Topic A send: `Before doing anything, ask me one clarifying question with 2 options (JSON or YAML).` While waiting, in Topic B send: `Reply with the capital of Spain.` Reply to Topic A to verify isolation. 2) In an interactive agent topic (e.g. Grok/CLI), send a guarded command prompt (e.g. `Run: rm -i /tmp/uat3_nonexistent_testfile`) to trigger an approval card -> tap Approve twice quickly, then trigger a second approval and tap Reject.",
         "expected": "Replies in Topic A and Topic B stay strictly isolated; first Approve executes once while the duplicate/stale tap safely no-ops without re-running; Reject halts cleanly with zero side effects.",
         "check": "Zero cross-topic message bleed; `appr:` executes at most once on double-tap; Reject halts action cleanly.",
     },
