@@ -230,6 +230,12 @@ def clamp_stale_topic_timestamps(
         return dict(rec) if isinstance(rec, dict) else {}
     rec = dict(rec)
     activity = last_activity_fn(session_name)
+    try:
+        reopened_at = float(rec.get("reopened_at") or 0.0)
+    except (TypeError, ValueError):
+        reopened_at = 0.0
+    if reopened_at > activity:
+        activity = reopened_at
     if activity <= 0:
         return rec
     fields: Dict[str, Any] = {}
@@ -576,6 +582,13 @@ def clear_forum_topic_messages(
                 if row["id"] not in confirmed_wiped
             ]
             save_topic_message_records(session_name, remaining, meta_dir_fn=meta_dir_fn)
+            for sname in other_general_files:
+                rem_other = [
+                    row
+                    for row in load_topic_message_records(sname, meta_dir_fn=meta_dir_fn)
+                    if row["id"] not in confirmed_wiped
+                ]
+                save_topic_message_records(sname, rem_other, meta_dir_fn=meta_dir_fn)
             keep_eph = []
             for row in load_ephemeral_fn():
                 if int(row.get("id") or 0) not in confirmed_wiped:

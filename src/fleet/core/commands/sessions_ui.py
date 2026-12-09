@@ -656,32 +656,46 @@ def handle_sessions_pick(index: int) -> str:
         from fleet.notify import (
             cancel_kill_autoclose,
             get_or_create_forum_topic,
+            get_topic_record,
             reopen_forum_topic,
             update_forum_topic_status,
             upsert_topic_record,
         )
 
         cancel_kill_autoclose(session)
+        now_ts = _commands_facade().time.time()
+        prev_rec = get_topic_record(session) or {}
+        prev_tid = int(prev_rec.get("thread_id") or 0)
+        is_purged = str(prev_rec.get("state") or "") == "purged" or prev_tid <= 0
+        reopened_live = False
+        if not is_purged:
+            try:
+                reopened_live = bool(reopen_forum_topic(session, icon="🔄", suffix="Reopened"))
+            except Exception:
+                reopened_live = False
+        tid_new = 0
+        if not reopened_live:
+            tid_new = int(get_or_create_forum_topic(session) or 0)
+            update_forum_topic_status(session, icon="🔄", suffix="Reopened")
+        else:
+            tid_new = prev_tid
         upsert_topic_record(
             session,
             state="working",
             manual_attach=True,
             closed_at=None,
-            last_active_at=_commands_facade().time.time(),
+            last_active_at=now_ts,
+            reopened_at=now_ts,
+            **({"thread_id": tid_new} if tid_new > 0 else {}),
         )
-        try:
-            reopen_forum_topic(session)
-        except Exception:
-            pass
-        get_or_create_forum_topic(session)
-        update_forum_topic_status(session, icon="🔄", suffix="Reopened")
         # Silent reopen: open the topic tab and await the user's real follow-up.
         rec = _commands_facade()._sessions_topic_meta(session, sha)
+        banner_tid = tid_new or int(rec.get("thread_id") or 0)
         _commands_facade()._send_open_topic_banner(
             session,
             sha,
             f"▶️ Resumed `{_commands_facade()._display_session(session)}`",
-            thread_id=int(rec.get("thread_id") or 0),
+            thread_id=banner_tid,
         )
     except Exception:
         pass

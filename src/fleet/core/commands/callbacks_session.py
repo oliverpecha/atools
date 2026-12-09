@@ -502,13 +502,15 @@ def _handle_session_callback(data: str, message_id: Optional[int] = None, thread
                 shown = _commands_facade()._display_session(session)
                 if rec_keep:
                     msg_text = f"⭐ `{shown}` won't be removed"
+                    toggle_kb = [[{"text": "unstar ☆", "callback_data": f"star:{session}"[:64]}]]
                 else:
                     msg_text = f"☆ `{shown}` is subject to timed removal"
+                    toggle_kb = [[{"text": "star ⭐️", "callback_data": f"star:{session}"[:64]}]]
                 _commands_facade()._tg_hook("_send_telegram", _commands_facade()._send_telegram)(
                     session,
                     "-",
                     msg_text,
-                    extra={"mode": "status", "category": "lifecycle_controls"},
+                    extra={"mode": "status", "category": "lifecycle_controls", "keyboard": toggle_kb},
                 )
             except Exception:
                 pass

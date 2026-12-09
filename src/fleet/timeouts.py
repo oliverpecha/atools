@@ -113,7 +113,7 @@ class FleetTimeouts:
     kill_autoclose_s: float = 10.0
     session_panel_ttl_s: float = 40.0
     session_panel_safety_s: float = 2.0
-    fleet_options_ttl_s: float = 30.0
+    fleet_options_ttl_s: float = 15.0
     readme_card_ttl_s: float = 40.0
     empty_sweep_ttl_s: float = 10.0
     spawn_error_ttl_s: float = 16.0

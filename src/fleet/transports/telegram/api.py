@@ -180,12 +180,20 @@ def delete_telegram_message(
         except Exception:
             pass
         err_s = f"{exc} {body}".lower()
-        if "message to delete not found" in err_s or "message_id_invalid" in err_s:
+        if (
+            "message to delete not found" in err_s
+            or "message_id_invalid" in err_s
+            or "message can't be deleted" in err_s
+        ):
             return True
         return False
     except Exception as exc:
         err_s = str(exc).lower()
-        if "message to delete not found" in err_s or "message_id_invalid" in err_s:
+        if (
+            "message to delete not found" in err_s
+            or "message_id_invalid" in err_s
+            or "message can't be deleted" in err_s
+        ):
             return True
         return False
 
@@ -540,11 +548,12 @@ def send_telegram(
                     time.sleep(min(max(retry_after, 0.5), 35.0))
                 else:
                     payload.pop("parse_mode", None)
-                    payload.pop("reply_markup", None)
+                    err_low = f"{err} {err_body}".lower()
+                    if any(k in err_low for k in ("reply_markup", "inline_keyboard", "button_")):
+                        payload.pop("reply_markup", None)
                     payload["text"] = plain
             else:
                 payload.pop("parse_mode", None)
-                payload.pop("reply_markup", None)
                 payload["text"] = plain
             try:
                 raw = post_fn(url, json.dumps(payload).encode("utf-8"), headers)

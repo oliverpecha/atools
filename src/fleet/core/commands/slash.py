@@ -198,11 +198,6 @@ def handle_slash(
                 target_sess = resolved
         extra_ids = [int(message_id)] if isinstance(message_id, int) and message_id > 0 else []
         deleted = clear_forum_topic_messages(target_sess, extra_ids=extra_ids)
-        if isinstance(message_id, int) and message_id > 0:
-            try:
-                delete_telegram_message(int(message_id))
-            except Exception:
-                pass
         if target_sess == _commands_facade().FLEET_SESSION_NAME:
             _commands_facade().post_general_readme_card(pin=False)
         return f"clear: {deleted}"

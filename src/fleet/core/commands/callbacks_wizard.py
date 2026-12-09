@@ -471,7 +471,7 @@ def _handle_wizard_and_fleet_callback(data: str, message_id: Optional[int] = Non
                 from fleet.notify import edit_telegram_message, register_ephemeral_bar
 
                 ttl_s = _commands_facade()._live_timer("fleet_options_ttl_s", _commands_facade()._FLEET_OPTIONS_TTL_S, _commands_facade()._FLEET_TIMEOUTS.fleet_options_ttl_s)
-                c_body = "⚠️ **Remove inactive topics?**\nThis removes all exited, unstarred forum topics."
+                c_body = "⚠️ **Remove inactive topics?**\nThis removes all exited, unstarred forum topics.\nTap confirm before timeout (auto-cancels if ignored)."
                 _commands_facade()._tg_hook("edit_telegram_message", edit_telegram_message)(
                     int(message_id),
                     format_ephemeral_card_with_bar(c_body, ttl_s, ttl_s),
@@ -517,7 +517,7 @@ def _handle_wizard_and_fleet_callback(data: str, message_id: Optional[int] = Non
                 from fleet.notify import edit_telegram_message, register_ephemeral_bar
 
                 ttl_s = _commands_facade()._live_timer("fleet_options_ttl_s", _commands_facade()._FLEET_OPTIONS_TTL_S, _commands_facade()._FLEET_TIMEOUTS.fleet_options_ttl_s)
-                c_body = "⚠️ **Remove all forum topics?**\nThis removes every session topic."
+                c_body = "⚠️ **Remove all forum topics?**\nThis removes every session topic.\nTap confirm before timeout (auto-cancels if ignored)."
                 _commands_facade()._tg_hook("edit_telegram_message", edit_telegram_message)(
                     int(message_id),
                     format_ephemeral_card_with_bar(c_body, ttl_s, ttl_s),

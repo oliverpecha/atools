@@ -1,0 +1,210 @@
+"""Regression tests for bugs surfaced during live UAT attestation (e94fcdd)."""
+
+from __future__ import annotations
+
+import io
+import json
+import urllib.error
+from pathlib import Path
+
+from fleet import formatting
+from fleet.core import commands, reconciler
+from fleet.core.watcher import loop as watcher_loop
+from fleet.transports.telegram import api, topic_store, topics
+
+
+def test_markdown_to_telegram_html_escapes_angle_brackets_in_blockquotes_and_spans() -> None:
+    md = (
+        "`demo` •\nremoved after letting it go 💨\n\n"
+        "> Use `OnceLock<Regex>` or OnceLock<Regex> and as_chunks::<4>()\n"
+        "> WAVE3B FAILED | <reason>\n"
+        "**bold <tag>** *ital <tag>* ~~strike <tag>~~"
+    )
+    html = formatting.markdown_to_telegram_html(md)
+    assert "<reason>" not in html
+    assert "&lt;reason&gt;" in html
+    assert "&lt;Regex&gt;" in html
+    assert "&lt;4&gt;" in html
+    assert "<b>bold &lt;tag&gt;</b>" in html
+    assert "<i>ital &lt;tag&gt;</i>" in html
+    assert "<s>strike &lt;tag&gt;</s>" in html
+    assert "<blockquote>" in html and "</blockquote>" in html
+
+
+def test_send_telegram_preserves_reply_markup_on_html_parse_fallback(monkeypatch) -> None:
+    from fleet import notify as notify_mod
+
+    calls = []
+
+    def fake_post(url, body, headers, timeout=10.0):
+        payload = json.loads(body.decode("utf-8"))
+        calls.append(payload)
+        if len(calls) == 1:
+            raise urllib.error.HTTPError(
+                url,
+                400,
+                "Bad Request",
+                {},
+                io.BytesIO(b'{"ok":false,"error_code":400,"description":"Bad Request: can\'t parse entities"}'),
+            )
+        return b'{"ok":true,"result":{"message_id":77}}'
+
+    monkeypatch.setattr(notify_mod, "_load_notify_cfg", lambda: {"telegram": {"bot_token": "T", "chat_id": "-1001"}})
+    monkeypatch.setattr(notify_mod, "_post", fake_post)
+    monkeypatch.setattr(notify_mod, "remember_topic_message", lambda *a, **k: None)
+    monkeypatch.setattr(notify_mod, "_notify_fail", lambda *a, **k: None, raising=False)
+
+    kb = [[{"text": "▶️ resume", "callback_data": "reopen:s1:-"}]]
+    mid = notify_mod.send_telegram(
+        "arouter-fleet",
+        "-",
+        "bad <tag>",
+        extra={"mode": "system", "keyboard": kb},
+    )
+    assert mid == 77
+    assert len(calls) == 2
+    assert "parse_mode" not in calls[1]
+    assert calls[1]["reply_markup"] == {"inline_keyboard": kb}
+
+
+def test_delete_telegram_message_prunes_48h_undeletable_and_other_general_files(tmp_path: Path) -> None:
+    meta_fn = lambda: tmp_path
+    topic_store.remember_topic_message("arouter-fleet", 101, thread_id=0, meta_dir_fn=meta_fn)
+    topic_store.remember_topic_message("other-sess", 202, thread_id=0, meta_dir_fn=meta_fn)
+
+    def fake_post(url, body, headers, timeout=8.0):
+        raise urllib.error.HTTPError(
+            url,
+            400,
+            "Bad Request",
+            {},
+            io.BytesIO(b'{"ok":false,"error_code":400,"description":"Bad Request: message can\'t be deleted"}'),
+        )
+
+    deleted = topic_store.clear_forum_topic_messages(
+        "arouter-fleet",
+        cfg={"telegram": {"bot_token": "T", "chat_id": "1"}},
+        meta_dir_fn=meta_fn,
+        cfg_loader=lambda: {},
+        dedicated_topic_id_fn=lambda _s: None,
+        delete_messages_fn=lambda ids, cfg=None: api.delete_telegram_messages_ids(
+            ids,
+            cfg=cfg,
+            cfg_loader=lambda: {},
+            creds_fn=lambda _c: ("T", "1"),
+            post_fn=fake_post,
+            delete_single_fn=lambda mid, cfg=None: api.delete_telegram_message(
+                mid,
+                cfg=cfg,
+                cfg_loader=lambda: {},
+                creds_fn=lambda _c: ("T", "1"),
+                post_fn=fake_post,
+            ),
+        ),
+        load_ephemeral_fn=lambda: [],
+        save_ephemeral_fn=lambda _r: None,
+    )
+    assert deleted == 2
+    assert topic_store.load_topic_message_ids("arouter-fleet", meta_dir_fn=meta_fn) == []
+    assert topic_store.load_topic_message_ids("other-sess", meta_dir_fn=meta_fn) == []
+
+
+def test_reopen_purged_topic_creates_fresh_topic_and_respects_reopened_at(tmp_path: Path, monkeypatch) -> None:
+    now = 2_000_000_000.0
+    old_ts = now - 80_000.0  # >22h ago
+    rec = {
+        "session": "old-sess",
+        "thread_id": 999,
+        "state": "working",
+        "last_active_at": now,
+        "reopened_at": now,
+    }
+    topic_store.upsert_topic_record("old-sess", meta_dir_fn=lambda: tmp_path, **rec)
+    clamped = topic_store.clamp_stale_topic_timestamps(
+        "old-sess",
+        rec=rec,
+        meta_dir_fn=lambda: tmp_path,
+        last_activity_fn=lambda _s: old_ts,
+    )
+    assert clamped["last_active_at"] == now
+
+    # Dead topic on Telegram -> reopen_forum_topic marks purged and skips editForumTopic
+    edited = []
+
+    def fake_post(url, body, headers, timeout=10.0):
+        raise urllib.error.HTTPError(
+            url,
+            400,
+            "Bad Request",
+            {},
+            io.BytesIO(b'{"ok":false,"error_code":400,"description":"Bad Request: MESSAGE_THREAD_NOT_FOUND"}'),
+        )
+
+    upserted = []
+    ok = topics.reopen_forum_topic(
+        "old-sess",
+        cfg={"telegram": {"bot_token": "T", "chat_id": "1"}},
+        transmit_allowed_fn=lambda _s: True,
+        dedicated_topic_id_fn=lambda _s: 999,
+        get_record_fn=lambda _s: {"thread_id": 999, "state": "closed"},
+        cfg_loader=lambda: {},
+        creds_fn=lambda _c: ("T", "1"),
+        post_fn=fake_post,
+        sync_topic_file_fn=lambda *a: None,
+        upsert_record_fn=lambda s, **kw: upserted.append((s, kw)) or kw,
+        update_status_fn=lambda *a, **k: edited.append((a, k)) or True,
+    )
+    assert ok is False
+    assert edited == []
+    assert upserted[-1][1]["state"] == "purged"
+
+
+def test_star_callback_attaches_toggle_keyboard(monkeypatch) -> None:
+    sent = []
+    state = {"keep": False}
+
+    def fake_set_keep(_s):
+        state["keep"] = not state["keep"]
+        return True
+
+    monkeypatch.setattr("fleet.notify.set_topic_keep", fake_set_keep)
+    monkeypatch.setattr("fleet.notify.get_topic_record", lambda _s: {"keep": state["keep"]})
+    monkeypatch.setattr(commands, "_send_telegram", lambda *a, **k: sent.append((a, k)) or True)
+    monkeypatch.setattr("fleet._send_telegram", lambda *a, **k: sent.append((a, k)) or True, raising=False)
+
+    assert commands.handle_callback("star:uat2-l1") == "star"
+    kb1 = (sent[0][1].get("extra") or {}).get("keyboard")
+    assert kb1 == [[{"text": "unstar ☆", "callback_data": "star:uat2-l1"}]]
+
+    assert commands.handle_callback("star:uat2-l1") == "star"
+    kb2 = (sent[1][1].get("extra") or {}).get("keyboard")
+    assert kb2 == [[{"text": "star ⭐️", "callback_data": "star:uat2-l1"}]]
+
+
+def test_watcher_flushes_pending_first_prompt_on_idle_session_with_no_ready_body(monkeypatch) -> None:
+    flushed = []
+    state = {"cursor-wizard": {"pending_followups": ["What is the darkest color in earth"]}}
+
+    monkeypatch.setattr(
+        "fleet.core.watcher.get_running_sessions",
+        lambda: [{"session": "cursor-wizard", "name": "cursor-wizard", "engine": "cursor"}],
+    )
+    monkeypatch.setattr("fleet.core.watcher.capture_pane", lambda _s: "→ Plan, search, build anything")
+    monkeypatch.setattr(
+        "fleet.core.watcher._get_telemetry",
+        lambda _s, engine="": {"sha": "abc12345", "last_role": "", "last_msg": "", "turn": 0},
+    )
+    monkeypatch.setattr("fleet.core.watcher.pane_looks_idle_at_followup", lambda *a, **k: True)
+    monkeypatch.setattr("fleet.core.watcher._busy_tick", lambda *a, **k: None)
+
+    def fake_hook(name, default):
+        if name == "_flush_pending_followup":
+            return lambda s, st, sha="": flushed.append((s, list(st.get("pending_followups") or []))) or True
+        if name == "_get_telemetry":
+            return lambda _s, engine="": {"sha": "abc12345", "last_role": "", "last_msg": "", "turn": 0}
+        return default
+
+    monkeypatch.setattr("fleet.core.watcher._tg_hook", fake_hook)
+
+    watcher_loop.watch_turns_once(now=1000.0, idle_grace=0.0, state=state, reconcile=False)
+    assert flushed == [("cursor-wizard", ["What is the darkest color in earth"])]

@@ -344,21 +344,43 @@ def reopen_forum_topic(
         cfg = cfg_loader()
     token, chat_id = creds_fn(cfg)
     ok = False
+    dead_topic = False
     if token and chat_id:
         url = f"https://api.telegram.org/bot{token}/reopenForumTopic"
         payload = {"chat_id": chat_id, "message_thread_id": thread_id}
         try:
             post_fn(url, json.dumps(payload).encode("utf-8"), {"Content-Type": "application/json; charset=utf-8"})
             ok = True
-        except Exception:
-            ok = False
+        except Exception as exc:
+            err_body = ""
+            if isinstance(exc, urllib.error.HTTPError):
+                try:
+                    err_body = exc.read().decode("utf-8", errors="replace") if exc.fp else ""
+                except Exception:
+                    err_body = ""
+            err_s = f"{exc} {err_body}".lower()
+            if "topic_not_modified" in err_s or "not modified" in err_s:
+                ok = True
+            elif any(k in err_s for k in ("not found", "topic_id_invalid", "topic_deleted", "message_thread_not_found")):
+                dead_topic = True
+            ok = ok and not dead_topic
+    if dead_topic:
+        upsert_record_fn(
+            session_name,
+            thread_id=0,
+            state="purged",
+            closed_at=None,
+        )
+        return False
+    now_ts = time.time()
     sync_topic_file_fn(session_name, thread_id)
     upsert_record_fn(
         session_name,
         thread_id=thread_id,
         state="working",
         closed_at=None,
-        last_active_at=time.time(),
+        last_active_at=now_ts,
+        reopened_at=now_ts,
     )
     update_status_fn(session_name, icon=icon, suffix=suffix, cfg=cfg)
     return ok

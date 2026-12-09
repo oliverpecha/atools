@@ -299,8 +299,14 @@ def reconcile_forum_topics(
                 closed_ref = float(rec.get("closed_at") or rec.get("last_active_at") or rec.get("created_at") or 0.0)
             except (TypeError, ValueError):
                 closed_ref = 0.0
+            try:
+                reopened_at = float(rec.get("reopened_at") or 0.0)
+            except (TypeError, ValueError):
+                reopened_at = 0.0
             ref_candidates = [v for v in (activity, closed_ref) if v and v > 0]
             ref_ts = min(ref_candidates) if ref_candidates else 0.0
+            if reopened_at > ref_ts:
+                ref_ts = reopened_at
             idle_long = ref_ts > 0 and (ts - ref_ts) >= ttl
             if not idle_long:
                 continue

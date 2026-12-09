@@ -296,6 +296,15 @@ def watch_turns_once(
             sess_state.pop("await_assistant", None)
 
         if not idle:
+            if pane_idle and not sess_state.get("await_assistant"):
+                try:
+                    _watcher_facade()._tg_hook("_hydrate_pending", lambda *a, **k: None)(session, sess_state)
+                except Exception:
+                    pass
+                if sess_state.get("pending_followups") or sess_state.get("pending_followup"):
+                    _watcher_facade()._tg_hook("_flush_pending_followup", lambda *a, **k: False)(
+                        session, sess_state, str(telemetry.get("sha") or "")
+                    )
             sess_state.pop("idle_since", None)
             _watcher_facade()._busy_tick(session, sess_state, telemetry, pane_txt, user_prompt, ts)
             continue
@@ -334,6 +343,14 @@ def watch_turns_once(
 
         ready_body = str(telemetry.get("last_msg") or "")
         if not _usable_turn(ready_body) or _watcher_facade()._is_prompt_echo(ready_body, user_prompt):
+            try:
+                _watcher_facade()._tg_hook("_hydrate_pending", lambda *a, **k: None)(session, sess_state)
+            except Exception:
+                pass
+            if sess_state.get("pending_followups") or sess_state.get("pending_followup"):
+                _watcher_facade()._tg_hook("_flush_pending_followup", lambda *a, **k: False)(
+                    session, sess_state, str(telemetry.get("sha") or "")
+                )
             _watcher_facade()._emit_processing_feedback(session, sess_state, ts)
             continue
 
