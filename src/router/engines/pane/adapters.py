@@ -282,10 +282,34 @@ class GoosePaneAdapter(BasePaneAdapter):
             return True
         return bool(_pane_facade()._GOOSE_CHROME_DROP_RE.match(stripped))
 
+class GrokPaneAdapter(BasePaneAdapter):
+    """Grok CLI 2.0+ TUI adapter (handles status-line ctx bar and box borders)."""
+
+    engine_name = "grok"
+
+    def _is_bottom_footer_line(self, stripped: str) -> bool:
+        if super()._is_bottom_footer_line(stripped):
+            return True
+        if "│" in stripped and ("% ctx" in stripped.lower() or "grok" in stripped.lower()):
+            return True
+        if set(stripped) <= {"─", "━", "╌", "═", "-", "┌", "┐", "└", "┘", "│", "╭", "╮", "╰", "╯"}:
+            return True
+        return False
+
+    def _drop_chrome_line(self, stripped: str) -> bool:
+        if super()._drop_chrome_line(stripped):
+            return True
+        if "│" in stripped and "% ctx" in stripped.lower():
+            return True
+        return False
+
+
 class GenericPaneAdapter(BasePaneAdapter):
     """Fallback adapter for unknown engines."""
 
     engine_name = "generic"
+
+_GROK_ADAPTER = GrokPaneAdapter()
 
 _CURSOR_ADAPTER = CursorPaneAdapter()
 
@@ -296,6 +320,8 @@ _GENERIC_ADAPTER = GenericPaneAdapter()
 def get_pane_adapter(engine: str = "", pane_text: str = "") -> BasePaneAdapter:
     """Dispatch strictly by explicit engine name; only inspect pane_text if engine is empty."""
     eng = str(engine or "").strip().lower()
+    if eng in ("grok", "grok-cli"):
+        return _pane_facade()._GROK_ADAPTER
     if eng in ("cursor", "cursor-agent"):
         return _pane_facade()._CURSOR_ADAPTER
     if eng == "goose":

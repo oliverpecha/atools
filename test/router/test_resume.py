@@ -395,10 +395,14 @@ def test_resume_agent_origin_skips_model_flag(tmp_path, monkeypatch):
     monkeypatch.setattr(proc, "spawn_detached_session", fake_spawn)
     monkeypatch.setattr(proc, "wait_for_followup_prompt", lambda *a, **k: True)
     monkeypatch.setattr(proc, "attach_session", lambda n, **k: 0)
-    monkeypatch.setattr(proc.shutil, "which", lambda n: "/bin/agent" if n == "agent" else None)
+    monkeypatch.setenv("ATOOLS_SKIP_GROK_AUTH_PREFLIGHT", "1")
+    monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.delenv("GROK_HOME", raising=False)
+    monkeypatch.delenv("ATOOLS_GROK_BIN", raising=False)
+    monkeypatch.setattr(proc.shutil, "which", lambda n: "/bin/grok" if n == "grok" else None)
     monkeypatch.setattr(
         "sessions.storage.resolve_session_path",
-        lambda target, name_only=False: ("/tmp/t.jsonl", "deadbeef-0000-0000-0000-000000000000"),
+        lambda target, name_only=False: ("/tmp/.grok/sessions/cwd/deadbeef-0000-0000-0000-000000000000/updates.jsonl", "deadbeef-0000-0000-0000-000000000000"),
     )
     monkeypatch.setattr("sessions.storage._first_user_query", lambda p: "hello")
     monkeypatch.setattr(proc, "load_session_metadata", lambda n: None)
@@ -428,17 +432,21 @@ def test_resume_cheap_passes_model(tmp_path, monkeypatch):
     monkeypatch.setattr(proc, "spawn_detached_session", fake_spawn)
     monkeypatch.setattr(proc, "wait_for_followup_prompt", lambda *a, **k: True)
     monkeypatch.setattr(proc, "attach_session", lambda n, **k: 0)
-    monkeypatch.setattr(proc.shutil, "which", lambda n: "/bin/agent" if n == "agent" else None)
+    monkeypatch.setenv("ATOOLS_SKIP_GROK_AUTH_PREFLIGHT", "1")
+    monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.delenv("GROK_HOME", raising=False)
+    monkeypatch.delenv("ATOOLS_GROK_BIN", raising=False)
+    monkeypatch.setattr(proc.shutil, "which", lambda n: "/bin/grok" if n == "grok" else None)
     monkeypatch.setattr(
         "sessions.storage.resolve_session_path",
-        lambda target, name_only=False: ("/tmp/t.jsonl", "9c1dd10e-f5b1-4303-a6f9-eadefdc83a58"),
+        lambda target, name_only=False: ("/tmp/.grok/sessions/cwd/9c1dd10e-f5b1-4303-a6f9-eadefdc83a58/updates.jsonl", "9c1dd10e-f5b1-4303-a6f9-eadefdc83a58"),
     )
     monkeypatch.setattr("sessions.storage._first_user_query", lambda p: "orig")
     monkeypatch.setattr(proc, "resolve_resume_session_name", lambda uid, query="": "Cursor-S12")
     monkeypatch.setattr(
         proc,
         "load_session_metadata",
-        lambda n: {"session": n, "tier": "cheap", "model": "composer-1", "prompt": "orig"},
+        lambda n: {"session": n, "engine": "grok", "tier": "cheap", "model": "composer-1", "prompt": "orig"},
     )
     rc = proc.resume_tracked_session("9c1dd10e")
     assert rc == 0
@@ -461,7 +469,7 @@ def test_resume_live_session_attaches(tmp_path, monkeypatch):
     monkeypatch.setattr(proc, "load_session_metadata", lambda n: {"session": n, "prompt": "x"})
     monkeypatch.setattr(
         "sessions.storage.resolve_session_path",
-        lambda target, name_only=False: ("/tmp/t.jsonl", "9c1dd10e-f5b1-4303-a6f9-eadefdc83a58"),
+        lambda target, name_only=False: ("/tmp/.grok/sessions/cwd/9c1dd10e-f5b1-4303-a6f9-eadefdc83a58/updates.jsonl", "9c1dd10e-f5b1-4303-a6f9-eadefdc83a58"),
     )
     monkeypatch.setattr("sessions.storage._first_user_query", lambda p: "You are Cursor-S12")
     monkeypatch.setattr(proc, "resolve_resume_session_name", lambda uid, query="": "Cursor-S12")

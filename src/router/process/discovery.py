@@ -46,6 +46,19 @@ def _proc_cmdline(pid: int) -> List[str]:
         return []
     return [p.decode("utf-8", "replace") for p in raw.split(b"\0") if p]
 
+def is_grok_agent_argv(argv: List[str]) -> bool:
+    if not argv:
+        return False
+    exe = str(argv[0] or "")
+    norm_exe = exe.replace("\\", "/")
+    base = _process_facade().os.path.basename(norm_exe)
+    if base in ("agent-host", "grok"):
+        return True
+    if "/.grok/bin/agent-host" in norm_exe or "/.grok/downloads/agent-host" in norm_exe:
+        return True
+    return False
+
+
 def is_cursor_agent_argv(argv: List[str]) -> bool:
     if not argv:
         return False
@@ -66,6 +79,13 @@ def chat_id_from_agent_argv(argv: List[str]) -> Optional[str]:
 def chat_id_from_fd_path(path: str) -> Optional[str]:
     if not path:
         return None
+    try:
+        from sessions.storage.grok import grok_session_id_from_fd_path
+        gsid = grok_session_id_from_fd_path(path)
+        if gsid:
+            return gsid
+    except Exception:
+        pass
     if "agent-transcripts" not in path and "/chats/" not in path:
         return None
     m = _process_facade()._UUID_RE.search(path)
@@ -167,7 +187,9 @@ def list_live_agent_sessions(exclude_tmux: bool = True, now: Optional[float] = N
         return []
     for pid in pids:
         argv = _process_facade()._proc_cmdline(pid)
-        if not _process_facade().is_cursor_agent_argv(argv):
+        is_grok = _process_facade().is_grok_agent_argv(argv)
+        is_cursor = _process_facade().is_cursor_agent_argv(argv)
+        if not (is_grok or is_cursor):
             continue
         if exclude_tmux and _process_facade()._pid_under_tmux(pid, pane_pids):
             continue
@@ -206,7 +228,7 @@ def list_live_agent_sessions(exclude_tmux: bool = True, now: Optional[float] = N
             "name": display,
             "tier": _process_facade().format_active_tier(arouter_meta.get("tier") or "agent", source="agent"),
             "model": str(arouter_meta.get("model") or chat_meta.get("model") or "-"),
-            "engine": str(arouter_meta.get("engine") or "cursor"),
+            "engine": str(arouter_meta.get("engine") or ("grok" if is_grok else "cursor")),
             "elapsed": _process_facade().format_duration(now - start_ts),
             "log_file": str(_process_facade().get_log_path(session_name)),
             "prompt": prompt,

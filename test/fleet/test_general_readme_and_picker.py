@@ -967,7 +967,7 @@ def test_wizard_spawn_posts_open_topic_url_banner(monkeypatch):
 
     assert commands.handle_callback("new:mode:pennies", message_id=750) == "new:mode:pennies"
     res = commands.handle_pending_general_prompt("Give-a-go", message_id=751)
-    assert res == "spawned cursor/cheap:Give-a-go"
+    assert res == "spawned grok/cheap:Give-a-go"
     assert len(sent) == 1
     assert "Give-a-go" in sent[0][0][2]
     kb = sent[0][1]["extra"]["keyboard"]

@@ -82,9 +82,11 @@ from router.engines.pane.questions import (
 
 from router.engines.pane.adapters import (
     BasePaneAdapter,
+    GrokPaneAdapter,
     CursorPaneAdapter,
     GoosePaneAdapter,
     GenericPaneAdapter,
+    _GROK_ADAPTER,
     _CURSOR_ADAPTER,
     _GOOSE_ADAPTER,
     _GENERIC_ADAPTER,
