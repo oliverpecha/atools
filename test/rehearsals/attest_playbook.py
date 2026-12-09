@@ -42,7 +42,7 @@ PLAYBOOK_ITEMS: List[Dict[str, Any]] = [
         "suite": "Telegram Core",
         "title": "End-to-End L0->L1->L2 Lifecycle & Silent Subsession Delivery",
         "why": "Verifies multi-tier orchestration where L1 coordinates a child L2 worker silently and delivers the synthesized result back to the operator's L1 topic.",
-        "action": "Spawn an L1 task that delegates to one L2 worker: `arouter --detach --label uat2-l1 balanced 'Spawn one L2 cheap pod to compute 6*7, wait for its digest, and report the result.'`",
+        "action": "Run in terminal (unbiased delegation task): `arouter --detach --label uat2-l1 balanced 'Compute 6*7, save the numeric result to /tmp/uat2_result.txt, verify the file contains 42, and report the final result.'` (or add a small multi-file task so L1 delegates to an L2 worker naturally).",
         "expected": "L1 opens/updates its dedicated Telegram topic and `afleet` tracks it; child `*-l2` runs silently with zero stray Telegram topics; L1 delivers the final `42` answer card.",
         "check": "L1 topic receives start + final completion card (`42`); zero `*-l2` forum topics appear; `meta.json` records `parent_id` lineage.",
     },
@@ -54,7 +54,7 @@ PLAYBOOK_ITEMS: List[Dict[str, Any]] = [
         "suite": "Telegram Core",
         "title": "Human-in-the-Loop Feedback, Approval Gate (appr:) & Concurrent Replies",
         "why": "Verifies operator confirmation gates (Approve, Reject, duplicate/stale tap idempotency) and isolated bidirectional replies across two active topics.",
-        "action": "1) Trigger a clarifying question in Topic A and reply while also replying to a separate Topic B. 2) Trigger a guarded `appr:` action: tap Approve once, then immediately tap Approve a second time; trigger another `appr:` and tap Reject.",
+        "action": "1) In Topic A send: `Before doing anything, ask me one clarifying question with 2 options (JSON or YAML).` While waiting, in Topic B send: `Reply with the capital of Spain.` Reply to Topic A to verify isolation. 2) In a Cursor topic, send a guarded command prompt (e.g. `Run: rm -i /tmp/uat3_nonexistent_testfile`) to trigger an approval card -> tap Approve twice quickly, then trigger a second approval and tap Reject.",
         "expected": "Replies in Topic A and Topic B stay strictly isolated; first Approve executes once while the duplicate/stale tap safely no-ops without re-running; Reject halts cleanly with zero side effects.",
         "check": "Zero cross-topic message bleed; `appr:` executes at most once on double-tap; Reject halts action cleanly.",
     },
@@ -66,7 +66,7 @@ PLAYBOOK_ITEMS: List[Dict[str, Any]] = [
         "suite": "Telegram Core",
         "title": "let go Countdown, abort, General Recap & Purged log: -> resume Chain",
         "why": "Verifies reversible topic teardown (`let go` + `abort`) and post-purge recovery from #General (`log:` without topic recreation, followed by `resume` into `Reopened`).",
-        "action": "In a completed topic, tap `options` -> `let go 💨`, then tap `✋ abort` within 8s. Tap `let go 💨` again and let the 8s countdown finish. On the #General recap card, tap `📜 log`, then tap `▶️ resume`.",
+        "action": "In a **Finished** topic (not a still-running Ready topic — Finished cards show `let go 💨` directly), tap `let go 💨`, then tap `✋ abort` within 8s. Tap `let go 💨` again and let the countdown finish. On the #General recap card, tap `📜 log`, then tap `▶️ resume`.",
         "expected": "`✋ abort` cancels teardown; second `let go 💨` deletes the forum topic and posts a 2-line #General recap; `📜 log` delivers the `.md` file directly in #General (zero topic creation); `▶️ resume` opens the topic in `🔄 Reopened` status with zero TUI spinner garbage.",
         "check": "Abort works; #General recap renders cleanly; `📜 log` stays in #General; `▶️ resume` posts `▶️ Resumed` shortcut and clean `🔄 Reopened` recap.",
     },
@@ -78,7 +78,7 @@ PLAYBOOK_ITEMS: List[Dict[str, Any]] = [
         "suite": "CLI Core",
         "title": "Direct CLI Ergonomics: Single-Shot, Custom --model, Tiers & --thinking",
         "why": "Verifies direct terminal UX outside Telegram: single-shot output hygiene, explicit `--model` & `--thinking` delivery, tier switching, invalid-model fail-fast, and Ctrl+C teardown.",
-        "action": "Run in terminal: 1) `arouter --single-shot cheap 'Write a 2-line haiku about Barcelona.'` 2) `arouter --single-shot --model <verified_model> --thinking low balanced 'Reply PONG.'` 3) `arouter --single-shot --model nonexistent-model-xyz cheap 'hi'` 4) Start a streaming CLI run and press `Ctrl+C` mid-turn.",
+        "action": "Run 4 commands in terminal: 1) `arouter --single-shot cheap 'Write a 2-line haiku about Barcelona.'` 2) `arouter --single-shot --thinking low balanced 'Reply PONG.'` (or with explicit thinking model: `arouter --single-shot --model google:gemini-3.8-flash --thinking low 'Reply PONG.'`) 3) `arouter --single-shot --model nonexistent-model-xyz cheap 'hi'` 4) `arouter balanced 'Write a 300-word essay about Barcelona.'` and press `Ctrl+C` mid-response.",
         "expected": "1 & 2 stream/print clean stdout and exit 0 using the requested tier/model/thinking level (no silent default fallback); 3 exits non-zero immediately with actionable candidate hints on stderr; 4 exits cleanly on SIGINT without orphan engine processes or broken TTY echo.",
         "check": "Exit codes (0 vs non-zero), target model/thinking honored in `meta.json`, actionable error on bad model, and clean TTY after `Ctrl+C`.",
     },
@@ -90,7 +90,7 @@ PLAYBOOK_ITEMS: List[Dict[str, Any]] = [
         "suite": "Sessions & Subsessions",
         "title": "Two-Panel /sessions, Pagination/Refresh & Manual -l2 Subsession Reopen",
         "why": "Verifies session discovery UX: History + Active split panels, delete-before-regenerate pagination, and on-demand operator attach to a normally silent `-l2` subsession.",
-        "action": "While an L1 + `-l2` subsession exist, run `/sessions` in #General. Tap `next`/`refresh` on the panels, reopen a closed history item, and tap the active `-l2` entry to manually attach.",
+        "action": "1) In #General tap `📋 sessions` (or send `/sessions`). 2) Tap `next ➡️`, then `🔄 refresh` (verify old panel is replaced, not duplicated). 3) Tap a closed history number to reopen its topic. 4) While an L1+L2 run is active, tap the `-l2` entry in Active sessions to open its dedicated topic.",
         "expected": "`/sessions` renders History and Active panels cleanly, deletes old panel messages before posting refreshed pages, reopens closed sessions with `▶️ Resumed`, and opens a dedicated bidirectional topic for the selected `-l2` (`manual_attach=True`).",
         "check": "Zero duplicate lingering `/sessions` panels during pagination; manual `-l2` pick opens a working forum topic.",
     },
@@ -102,7 +102,7 @@ PLAYBOOK_ITEMS: List[Dict[str, Any]] = [
         "suite": "Topic Retention",
         "title": "Starred (keep=True) Preservation on Sweeps & Dynamic unstar",
         "why": "Verifies operator retention control: starring protects an idle/timed-out topic from `/remove_inactive_topics`, and unstarring immediately restores sweep eligibility.",
-        "action": "In a finished topic, tap `star ⭐️` (or via `options`). Run `/remove_inactive_topics` in #General. Then open `options` in the starred topic, tap `unstar ☆`, and run `/remove_inactive_topics` again.",
+        "action": "1) In a **Finished** topic, tap `star ⭐️` (verify `unstar ☆` appears right under the confirmation card). 2) In #General tap `⚙️ options` -> `🧹 remove inactive topics` -> tap `⚠️ confirm remove inactive` within 15s (verify starred topic survives). 3) Back in the topic, tap `unstar ☆`, then confirm `🧹 remove inactive topics` again (verify topic is removed).",
         "expected": "Starring posts ``⭐ `<label>` won't be removed`` and flips options to `unstar ☆`; first `/remove_inactive_topics` skips the starred topic; unstarring posts ``☆ `<label>` is subject to timed removal`` and second sweep removes it cleanly.",
         "check": "Starred topic survives sweep intact; dynamic `unstar ☆` toggles cleanly and allows removal on subsequent sweep.",
     },
@@ -114,7 +114,7 @@ PLAYBOOK_ITEMS: List[Dict[str, Any]] = [
         "suite": "Content Delivery",
         "title": "Explicit .tg_attach Delivery & >4096-Char Markdown Boundary Rendering",
         "why": "Verifies file delivery security/UX and Telegram's 4096-char message split boundary with fenced code blocks.",
-        "action": "Prompt a session to: 1) stage one explicit `.tg_attach` report file while also mentioning `/etc/hostname` in prose, and 2) emit a >4,500-character response containing fenced code blocks and inline backticks.",
+        "action": "In an open topic, send: `1) Write a 3-line summary to /tmp/uat8_report.txt and attach it via .tg_attach, while also mentioning /etc/hostname in plain text (do not attach /etc/hostname). 2) In the same reply, output a >4,500-character technical overview with at least two fenced Python code blocks and inline backticks.`",
         "expected": "Telegram delivers `sendDocument` ONLY for the explicit `.tg_attach` artifact (ignoring prose file mentions) and splits the >4,500-char Markdown cleanly across 2+ messages with balanced code fences and zero HTTP 400 parse failures.",
         "check": "Exact 1 `sendDocument` received with intact content; multi-part long response renders formatted Markdown with zero dropped chunks or buttons.",
     },
@@ -126,7 +126,7 @@ PLAYBOOK_ITEMS: List[Dict[str, Any]] = [
         "suite": "Lifecycle Controls",
         "title": "Turn-Cap / Watchdog Timeout Card & Kill Countdown Ergonomics",
         "why": "Verifies operator-visible notification and teardown controls when an agent hits ATOOLS_MAX_TURNS or watchdog timeout, plus manual `kill:` countdown.",
-        "action": "Launch a multi-step prompt capped at `--turns 1` (or `--timeout 15s`), observe the pause/timeout card in Telegram, then trigger `kill:` from `options` on an active/paused topic.",
+        "action": "1) Run in terminal: `arouter --detach --label uat9 --turns 1 cheap 'Inspect /etc/os-release and summarize it in 3 steps.'` (or `--timeout 15s`) and verify the pause/timeout card in Telegram. 2) On an active/paused topic, tap `options` -> `🛑 kill` and watch the countdown reap it and post a #General recap.",
         "expected": "Turn-cap / timeout posts an accurate status card (and preserves `⭐️ starred` if starred, never overwriting with Hijacked); `kill:` displays the 8s countdown bar, reaps the session/topic, and posts `removed after killed 🛑` in #General.",
         "check": "Clean timeout/turn-cap card delivered; 0 orphan processes; `kill:` countdown animates and posts standardized #General recap.",
     },
@@ -138,7 +138,7 @@ PLAYBOOK_ITEMS: List[Dict[str, Any]] = [
         "suite": "Daemon Resilience",
         "title": "Live Daemon Restart Mid-Flight (systemctl --user restart arouter-fleet.service)",
         "why": "Verifies that restarting the Fleet daemon while an agent turn is running neither double-launches work nor strands the operator without the final completion card.",
-        "action": "Start a ~15-20s agent task in Telegram, run `systemctl --user restart arouter-fleet.service` mid-turn, and watch the topic through completion.",
+        "action": "1) In Telegram send: `Write a detailed 20-line numbered explanation of how TCP handshakes work.` 2) ~3 seconds later in terminal run: `systemctl --user restart arouter-fleet.service` 3) Watch the topic finish cleanly and deliver the final Ready card.",
         "expected": "Daemon restarts cleanly within startup grace without false premature-finish alerts, picks up the active tmux session, and delivers the completion card once finished with zero Python tracebacks.",
         "check": "Topic receives final completion card after daemon restart; zero duplicate launches or tracebacks in `arouter-fleet.log`.",
     },
@@ -160,9 +160,9 @@ PLAYBOOK_ITEMS: List[Dict[str, Any]] = [
         "core": False,
         "skippable": False,
         "suite": "Final Cleanup",
-        "title": "Multi-Topic Inactive Chunking & Two-Step /remove_all_topics (Cancel + Confirm)",
+        "title": "Two-Step /remove_all_topics Final Cleanup (Cancel + Confirm)",
         "why": "Verifies destructive bulk-cleanup safety (step-2 cancellation must not delete topics) and leaves the Telegram forum clean at the end of UAT.",
-        "action": "1) With 3+ inactive topics present, run `/remove_inactive_topics` (or test #General `⚙️ options` -> `🗑 remove all topics` -> tap Cancel at step 2 first!). 2) Re-open `/remove_all_topics` (or `🗑 remove all topics`) and tap `⚠️ confirm remove all`.",
+        "action": "1) In #General tap `⚙️ options` -> `🗑 remove all topics` -> tap `✖️ cancel` at step 2 (verify 0 topics removed; note: letting the 15s timer expire also auto-cancels). 2) Tap `⚙️ options` -> `🗑 remove all topics` -> tap `⚠️ confirm remove all` within 15s.",
         "expected": "Cancelling at step 2 deletes ZERO forum topics; confirming step 2 deletes remaining forum topics on Telegram, purges confirmed entries from `topics.json`, and posts `🧹 Removed N forum topic(s).` with balanced Markdown.",
         "check": "Step-2 cancel leaves all topics untouched; confirmed wipe removes all non-General topics cleanly with HTTP 200 wire parity.",
     },
@@ -387,7 +387,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     state_path.write_text(json.dumps(state, indent=2) + "\n", encoding="utf-8")
     print(f"\n=== Interactive Live UAT Attestation ({UAT_PLAN_VERSION}) ===")
     print(f"Selected journeys ({len(items)}/{len(PLAYBOOK_ITEMS)}): {'.'.join(resolved_ids)}")
-    print("Commands: [y] pass | [n] fail | [o] observed (UX note) | [s] skip | [g] add global UX note | [q] save & exit\n")
+    print("Commands: [y] yes (pass) | [n] no (fail) | [w] write (UX note) | [s] skip | [q] quit\n")
     quit_early = False
     for idx, item in enumerate(items, 1):
         rid = item["id"]
@@ -406,28 +406,31 @@ def main(argv: Sequence[str] | None = None) -> int:
         print(f"  3. PASS IF:      {item['check']}")
         while True:
             try:
-                ans = input("  Result [y/n/o/s/g/q]: ").strip().lower()
+                raw_ans = input("  Result [(y)es / (n)o / (w)rite / (s)kip / (q)uit]: ").strip().lower()
             except (EOFError, KeyboardInterrupt):
-                ans = "q"
+                raw_ans = "q"
+            ans_map = {
+                "y": "y", "yes": "y",
+                "n": "n", "no": "n",
+                "w": "w", "write": "w",
+                "s": "s", "skip": "s",
+                "q": "q", "quit": "q",
+            }
+            ans = ans_map.get(raw_ans, "")
             if ans == "q":
                 print("\nSaving progress and generating report...")
                 quit_early = True
                 break
-            if ans == "g":
-                gnote = _read_multiline_note("Global Open UX Observation", required=True)
-                if gnote:
-                    state.setdefault("open_ux_observations", []).append(gnote)
-                    state_path.write_text(json.dumps(state, indent=2) + "\n", encoding="utf-8")
-                    print("  -> Added to ## Open UX Observations.")
-                continue
-            if ans in ("y", "n", "o", "s"):
-                status = {"y": "PASS", "n": "FAIL", "o": "OBSERVED", "s": "SKIP"}[ans]
-                if ans == "o":
-                    note = _read_multiline_note("Written UX observation / experiment result", required=True)
+            if ans in ("y", "n", "w", "s"):
+                status = {"y": "PASS", "n": "FAIL", "w": "OBSERVED", "s": "SKIP"}[ans]
+                if ans == "w":
+                    note = _read_multiline_note("Written observation / UX note", required=True)
                 elif ans == "n":
                     note = _read_multiline_note("What failed / observed behavior", required=False)
-                else:
+                elif ans == "y":
                     note = _read_multiline_note("Written notes / observations", required=False)
+                else:
+                    note = ""
                 state["results"][rid] = {
                     "status": status,
                     "comment": note,
@@ -436,9 +439,16 @@ def main(argv: Sequence[str] | None = None) -> int:
                 }
                 state_path.write_text(json.dumps(state, indent=2) + "\n", encoding="utf-8")
                 break
-            print("  Invalid choice. Enter y (pass), n (fail), o (UX observation), s (skip), g (global UX note), or q (quit).")
+            print("  Invalid choice. Enter y (yes), n (no), w (write), s (skip), or q (quit).")
         if quit_early:
             break
+    if not quit_early:
+        print(f"\n{'=' * 76}")
+        final_note = _read_multiline_note("Any further comments before generating the report?", required=False)
+        if final_note:
+            state.setdefault("open_ux_observations", []).append(final_note)
+            state_path.write_text(json.dumps(state, indent=2) + "\n", encoding="utf-8")
+            print("  -> Added to ## Open UX Observations.")
     report_md = _render_report(state, run_dir=args.run_dir)
     report_path = args.run_dir / "PLAYBOOK_ATTESTATION_REPORT.md"
     report_path.write_text(report_md, encoding="utf-8")

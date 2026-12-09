@@ -280,3 +280,60 @@ def test_observed_status_and_open_ux_observations_sink_render_in_report() -> Non
     assert "### UAT 1 —" in report
     assert "## Open UX Observations" in report
     assert "Picker button spacing feels tight on mobile." in report
+
+
+def test_interactive_prompt_choices_and_closing_comments(tmp_path: Path, monkeypatch) -> None:
+    # Covers: y (optional note), w (single write prompt -> OBSERVED), s (true skip, no note prompt),
+    # and end-of-run overall comments appended to ## Open UX Observations.
+    answers = iter([
+        "y",
+        "",                         # optional note skipped on y
+        "w",
+        "Observed minor spacing.",  # single write prompt on w
+        "",                         # terminate multiline note
+        "s",                        # skip immediately (no note prompt!)
+        "Overall run felt smooth.", # closing overall comment
+        "",                         # terminate closing comment
+    ])
+    prompts = []
+
+    def fake_input(prompt: str = "") -> str:
+        prompts.append(prompt)
+        return next(answers)
+
+    monkeypatch.setattr("builtins.input", fake_input)
+    rc = ap.main([
+        "--run-dir", str(tmp_path),
+        "--repo-root", str(tmp_path),
+        "--candidate-ref", "test-ref",
+        "--candidate-sha", "abc1234",
+        "--owner", "tester",
+        "--only", "1,2,11",
+    ])
+    assert rc == 0
+    state = json.loads((tmp_path / "attestation_state.json").read_text(encoding="utf-8"))
+    assert state["results"]["1"]["status"] == "PASS"
+    assert state["results"]["1"]["comment"] == ""
+    assert state["results"]["2"]["status"] == "OBSERVED"
+    assert state["results"]["2"]["comment"] == "Observed minor spacing."
+    assert state["results"]["11"]["status"] == "SKIP"
+    assert state["results"]["11"]["comment"] == ""
+    assert state["open_ux_observations"] == ["Overall run felt smooth."]
+    assert any("[(y)es / (n)o / (w)rite / (s)kip / (q)uit]" in p for p in prompts)
+
+
+def test_interactive_quit_exits_without_closing_comments(tmp_path: Path, monkeypatch) -> None:
+    answers = iter(["q"])
+    monkeypatch.setattr("builtins.input", lambda _p="": next(answers))
+    rc = ap.main([
+        "--run-dir", str(tmp_path),
+        "--repo-root", str(tmp_path),
+        "--candidate-ref", "test-ref",
+        "--candidate-sha", "abc1234",
+        "--owner", "tester",
+        "--only", "1,2",
+    ])
+    assert rc == 0
+    state = json.loads((tmp_path / "attestation_state.json").read_text(encoding="utf-8"))
+    assert state["results"] == {}
+    assert state["open_ux_observations"] == []
