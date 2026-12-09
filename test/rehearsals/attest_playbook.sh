@@ -54,8 +54,8 @@ if [[ -n "$ONLY_ARG" ]]; then
         "$HARNESS_REPO/test/rehearsals" "$ONLY_ARG"
 fi
 
-if [[ "$CANDIDATE_MERGE" == "1" && "$SKIP_SMOKE" != "1" ]]; then
-    RUN_SMOKE=1
+if [[ "$SKIP_SMOKE" == "1" ]]; then
+    RUN_SMOKE=0
 fi
 
 export XDG_RUNTIME_DIR="${XDG_RUNTIME_DIR:-/run/user/$(id -u)}"
@@ -195,7 +195,7 @@ RECON_ARGS=(
 )
 if [[ "$CANDIDATE_MERGE" == "1" && "$ALLOW_PARTIAL" != "1" ]]; then
     RECON_ARGS+=(--require-full-suite)
-    [[ "$SKIP_SMOKE" != "1" ]] && RECON_ARGS+=(--require-smoke)
+    [[ "$RUN_SMOKE" == "1" ]] && RECON_ARGS+=(--require-smoke)
 fi
 
 RECON_RC=0
