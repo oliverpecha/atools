@@ -29,6 +29,37 @@ def _reader_facade():
     return mod
 
 
+def _live_grok_transcript(meta_path: Path) -> Optional[tuple[str, str]]:
+    """Prefer the live native Grok jsonl over a frozen arouter export snapshot."""
+    if not meta_path.is_file():
+        return None
+    try:
+        cm = json.loads(meta_path.read_text(encoding="utf-8"))
+    except Exception:
+        return None
+    if not isinstance(cm, dict):
+        return None
+    eng = str(cm.get("engine") or "").strip().lower()
+    if eng not in ("grok", "grok-cli"):
+        return None
+    bound = str(
+        cm.get("engine_session_id") or cm.get("chat_id") or cm.get("session_id") or ""
+    ).strip()
+    src = str((cm.get("artifacts") or {}).get("transcript_source") or "").strip()
+    if src and Path(src).is_file():
+        return src, bound or Path(src).parent.name
+    if not bound:
+        return None
+    try:
+        from sessions.storage.grok import find_grok_transcript_file
+        gf = find_grok_transcript_file(bound)
+        if gf is not None and gf.is_file():
+            return str(gf), bound
+    except Exception:
+        pass
+    return None
+
+
 def _live_cursor_transcript(meta_path: Path) -> Optional[tuple[str, str]]:
     """Prefer the live Cursor jsonl over a frozen arouter export snapshot."""
     if not meta_path.is_file():
@@ -94,7 +125,7 @@ def _resolve_session_transcript(session_name: str) -> tuple[Optional[str], Optio
             return None, None
         candidate = Path(resolved_path)
         if candidate.is_file() and candidate.name == "transcript.jsonl":
-            live = _live_cursor_transcript(candidate.parent / "meta.json")
+            live = _live_grok_transcript(candidate.parent / "meta.json") or _live_cursor_transcript(candidate.parent / "meta.json")
             if live:
                 return live
             return str(candidate), str(resolved_id or candidate.parent.name)
@@ -370,7 +401,9 @@ def get_session_turn_telemetry(session_name: str, engine: str = "") -> Dict[str,
             return empty
 
     sha = full_id[:8]
-    meta = _reader_facade().get_session_meta(sha)
+    meta = _reader_facade().get_session_meta(full_id)
+    if not meta.get("model") and target_file:
+        meta = _reader_facade().enrich_meta_from_transcript(meta, target_file)
     last_role = ""
     assistant_turns = 0
     user_turns = 0
