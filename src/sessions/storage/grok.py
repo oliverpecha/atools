@@ -49,9 +49,18 @@ def find_grok_session_dir(session_id: str) -> Optional[Path]:
     sid = str(session_id or "").strip()
     if not sid:
         return None
-    for sdir in get_grok_session_dirs():
-        if sdir.name == sid or sdir.name.startswith(sid):
+    dirs = get_grok_session_dirs()
+    for sdir in dirs:
+        if sdir.name == sid:
             return sdir
+    prefix_matches = [sdir for sdir in dirs if sdir.name.startswith(sid)]
+    if len(prefix_matches) == 1:
+        return prefix_matches[0]
+    if len(prefix_matches) > 1:
+        from sessions.storage.primitives import AmbiguousSessionError
+        raise AmbiguousSessionError(
+            f"Ambiguous Grok session ID prefix '{sid}' matches {len(prefix_matches)} sessions."
+        )
     return None
 
 

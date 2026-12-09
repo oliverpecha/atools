@@ -127,3 +127,20 @@ def test_scoped_config_migration_derives_grok_from_cursor(tmp_path, monkeypatch)
         "balanced": "grok-4.7-medium",
         "smart": "grok-4.7-xhigh-fast",
     }
+
+
+def test_save_tier_config_normalizes_cursor_to_grok(tmp_path, monkeypatch):
+    cfg_file = tmp_path / "config.json"
+    cfg_file.write_text(
+        json.dumps({
+            "default_engine": "grok",
+            "engines": {
+                "grok": {"cheap": "default", "balanced": "grok-4.7-medium", "smart": "grok-4.7-xhigh-fast"},
+            },
+        }),
+        encoding="utf-8",
+    )
+    monkeypatch.setattr(rcfg, "CONFIG_PATH", cfg_file)
+    rcfg.save_tier_config({"cheap": "default", "balanced": "grok-4.7-high", "smart": "grok-4.7-xhigh-fast"}, engine="cursor")
+    assert rcfg.load_tier_config("cursor")["balanced"] == "grok-4.7-high"
+    assert rcfg.load_tier_config("grok")["balanced"] == "grok-4.7-high"

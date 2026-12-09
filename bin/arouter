@@ -430,6 +430,19 @@ if [[ -z "$ENGINE" ]]; then
     exit 1
 fi
 
+case "$ENGINE" in
+    grok|grok-cli)
+        ENGINE="grok"
+        ;;
+    cursor|cursor-agent)
+        echo "⚠️  [DEPRECATED] --engine $ENGINE is retired; routing launch to --engine grok." >&2
+        ENGINE="grok"
+        ;;
+esac
+if [[ "${EXPLICIT_ENGINE:-}" == "cursor" || "${EXPLICIT_ENGINE:-}" == "cursor-agent" || "${EXPLICIT_ENGINE:-}" == "grok-cli" ]]; then
+    EXPLICIT_ENGINE="grok"
+fi
+
 if [[ ${#FILTERED_ARGS[@]} -gt 0 && "${FILTERED_ARGS[0]}" == "run" ]]; then
     FILTERED_ARGS=("${FILTERED_ARGS[@]:1}")
 fi
@@ -599,12 +612,7 @@ else
 fi
 
 case "$ENGINE" in
-    grok|grok-cli)       ENGINE="grok"; ENGINE_SCRIPT="$ENGINES_DIR/grok.sh" ;;
-    cursor|cursor-agent)
-        echo "⚠️  [DEPRECATED] --engine $ENGINE is retired; routing launch to --engine grok." >&2
-        ENGINE="grok"
-        ENGINE_SCRIPT="$ENGINES_DIR/grok.sh"
-        ;;
+    grok|grok-cli|cursor|cursor-agent) ENGINE_SCRIPT="$ENGINES_DIR/grok.sh" ;;
     openai-codex|codex)   ENGINE_SCRIPT="$ENGINES_DIR/openai-codex.sh" ;;
     claude-code|claude)   ENGINE_SCRIPT="$ENGINES_DIR/claude-code.sh" ;;
     google-agy|agy)       ENGINE_SCRIPT="$ENGINES_DIR/google-agy.sh" ;;

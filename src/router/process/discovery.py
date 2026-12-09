@@ -52,7 +52,7 @@ def is_grok_agent_argv(argv: List[str]) -> bool:
     exe = str(argv[0] or "")
     norm_exe = exe.replace("\\", "/")
     base = _process_facade().os.path.basename(norm_exe)
-    if base in ("agent-host", "grok"):
+    if base in ("agent-host", "grok") or base.startswith("agent-host-"):
         return True
     if "/.grok/bin/agent-host" in norm_exe or "/.grok/downloads/agent-host" in norm_exe:
         return True

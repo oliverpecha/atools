@@ -139,6 +139,22 @@ def _resolve_session_transcript(session_name: str) -> tuple[Optional[str], Optio
                 cm = None
             if (
                 isinstance(cm, dict)
+                and str(cm.get("engine") or "").strip().lower() in ("grok", "grok-cli")
+            ):
+                from sessions.storage.grok import (
+                    discover_proven_grok_native_id_from_proc,
+                    find_grok_transcript_file,
+                )
+                bound_native = str(cm.get("engine_session_id") or cm.get("chat_id") or "").strip()
+                if not bound_native:
+                    lbl = str(cm.get("label") or cm.get("session") or "").strip()
+                    bound_native = discover_proven_grok_native_id_from_proc(lbl) or ""
+                if bound_native:
+                    gf = find_grok_transcript_file(bound_native)
+                    if gf is not None and gf.is_file():
+                        return str(gf), bound_native
+            elif (
+                isinstance(cm, dict)
                 and str(cm.get("engine") or "").strip().lower() in ("cursor", "cursor-agent")
             ):
                 bound_native = str(cm.get("engine_session_id") or "").strip()

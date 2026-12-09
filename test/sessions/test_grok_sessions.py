@@ -116,3 +116,52 @@ def test_grok_native_storage_canonical_export_and_resume_contract(tmp_path, monk
     assert target["engine"] == "grok"
     assert target["engine_session_id"] == native_id
     assert target["canonical_id"] == cid_bound
+
+
+def test_direct_grok_resolve_live_telemetry_and_ambiguous_prefix(tmp_path, monkeypatch):
+    from sessions.reader import get_session_turn_telemetry
+    from sessions.storage import AmbiguousSessionError, resolve_session_path
+    from sessions.storage.grok import find_grok_session_dir
+
+    grok_home = tmp_path / ".grok"
+    sess_root = tmp_path / "canonical_sessions"
+    monkeypatch.setenv("ATOOLS_GROK_HOME", str(grok_home))
+    monkeypatch.setenv("ATOOLS_SESSIONS_ROOT", str(sess_root))
+    monkeypatch.delenv("ATOOLS_SESSION_DIR", raising=False)
+
+    sid1 = "0195c111-aaaa-7000-8000-111111111111"
+    sid2 = "0195c111-bbbb-7000-8000-222222222222"
+    for sid in (sid1, sid2):
+        d = grok_home / "sessions" / "%2Froot%2Fatools" / sid
+        d.mkdir(parents=True)
+        lines = [
+            json.dumps({"type": "system", "subtype": "init", "model": "Grok 4.7 256K Medium", "session_id": sid}),
+            json.dumps({"role": "user", "message": "ping"}),
+            json.dumps({"role": "assistant", "message": "pong"}),
+        ]
+        (d / "updates.jsonl").write_text("\n".join(lines) + "\n", encoding="utf-8")
+
+    # Ambiguous shared UUIDv7 prefix raises AmbiguousSessionError
+    with pytest.raises(AmbiguousSessionError):
+        find_grok_session_dir("0195c111")
+
+    # Unique prefix resolves direct headless Grok session without canonical metadata
+    resolved_path, resolved_id = resolve_session_path("0195c111-aaaa")
+    assert resolved_id == sid1
+    assert resolved_path and resolved_path.endswith("updates.jsonl")
+
+    # Live unexported canonical Grok session resolves telemetry via engine_session_id
+    cid, sdir, _ = get_or_create_canonical_session_for_spawn(
+        session_name="live-grok-unexported",
+        tier="balanced",
+        model="grok-4.7-medium",
+        engine="grok",
+        cwd="/root/atools",
+        extra={"engine_session_id": sid1},
+    )
+    (sdir / "console.log").write_text("running...\n", encoding="utf-8")
+    assert not (sdir / "transcript.jsonl").exists()
+    tel = get_session_turn_telemetry(cid)
+    assert tel["full_id"] == sid1
+    assert tel["model"] == "Grok 4.7 256K Medium"
+    assert tel["assistant_turns"] >= 1

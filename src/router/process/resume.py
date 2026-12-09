@@ -198,6 +198,18 @@ def resume_tracked_session(
         default_engine = str(old.get("engine") or "grok")
     else:
         default_engine = str(old.get("engine") or "cursor")
+    recorded_engine = str(old.get("engine") or "").strip().lower()
+    fpath_norm = str(fpath or "").replace("\\", "/")
+    is_historical_cursor = (
+        recorded_engine in ("cursor", "cursor-agent")
+        or "/.cursor/" in fpath_norm
+        or (not recorded_engine and default_engine in ("cursor", "cursor-agent"))
+    )
+    if is_historical_cursor:
+        _process_facade().sys.stderr.write(
+            "🚨 [ERROR] Historical Cursor Agent session cannot be resumed under Grok CLI (incompatible native store and CLI flags).\n"
+        )
+        return 1
     resolved_engine = (engine or default_engine).strip().lower()
 
     if resolved_engine == "goose":

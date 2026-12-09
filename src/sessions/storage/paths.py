@@ -487,6 +487,12 @@ def resolve_session_path(
     if res and res[0] is not None:
         return res
 
+    if not name_only:
+        from sessions.storage.grok import find_grok_transcript_file
+        gf = find_grok_transcript_file(target)
+        if gf is not None and gf.is_file():
+            return str(gf), gf.parent.name
+
     legacy_hits: List[Tuple[str, str]] = []
     seen_stems = set()
     for cd in _storage_facade()._legacy_candidate_dirs():

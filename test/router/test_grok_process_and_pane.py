@@ -12,6 +12,7 @@ def test_is_grok_agent_argv_strict_executable_matching():
     assert proc.is_grok_agent_argv(["/root/.grok/bin/agent-host", "--model", "grok-4.7-medium"])
     assert proc.is_grok_agent_argv(["grok", "-p", "hello"])
     assert proc.is_grok_agent_argv(["/root/.grok/downloads/agent-host-2.0.15-linux-x86_64"])
+    assert proc.is_grok_agent_argv(["/opt/grok/downloads/agent-host-2.0.15"])
     assert not proc.is_grok_agent_argv(["python3", "-c", "print('grok')"])
     assert not proc.is_grok_agent_argv(["vim", "grok_cli.py"])
 
@@ -44,7 +45,8 @@ def test_resume_historical_cursor_session_fails_fast(tmp_path, monkeypatch, caps
     monkeypatch.setattr("sessions.storage._first_user_query", lambda p: "legacy prompt")
     monkeypatch.setattr(proc, "load_session_metadata", lambda n: {"engine": "cursor", "model": "cursor-grok-4.6-medium"})
 
-    rc = proc.resume_tracked_session("aaaa1111")
+    # Must fail fast even if caller explicitly passes engine="grok"
+    rc = proc.resume_tracked_session("aaaa1111", engine="grok")
     assert rc == 1
     err = capsys.readouterr().err
     assert "Historical Cursor Agent session cannot be resumed under Grok CLI" in err

@@ -152,19 +152,27 @@ def save_config(cfg: Dict[str, Any]) -> None:
 def save_tier_config(tier_cfg: Dict[str, str], engine: Optional[str] = None) -> None:
     cfg = load_config()
     engines = cfg.setdefault("engines", {})
-    eng = engine or cfg.get("default_engine", "goose")
+    eng = str(engine or cfg.get("default_engine", "goose")).strip().lower()
+    if eng in ("cursor", "cursor-agent"):
+        eng = "grok"
     engines[eng] = dict(tier_cfg)
     save_config(cfg)
 
 
 def supports_auto_tier(engine: str) -> bool:
-    return "auto" in DEFAULT_ENGINES.get(engine, {}) or engine == "cursor"
+    eng = str(engine or "").strip().lower()
+    if eng in ("cursor", "cursor-agent"):
+        eng = "grok"
+    return "auto" in DEFAULT_ENGINES.get(eng, {}) or eng == "grok"
 
 
-def resolve_tier_model(tier: str, engine: str = "cursor") -> str:
+def resolve_tier_model(tier: str, engine: str = "grok") -> str:
     cfg = load_config()
     engines = cfg.get("engines", {})
-    eng_cfg = engines.get(engine) or DEFAULT_ENGINES.get(engine, {})
+    eng = str(engine or "grok").strip().lower()
+    if eng in ("cursor", "cursor-agent"):
+        eng = "grok"
+    eng_cfg = engines.get(eng) or DEFAULT_ENGINES.get(eng, {})
     if tier == "auto" and not supports_auto_tier(engine) and "auto" not in eng_cfg:
         raise ValueError(f"Engine '{engine}' does not support tier 'auto'. Choose cheap, balanced, or smart.")
     if tier in eng_cfg:
