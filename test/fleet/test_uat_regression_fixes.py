@@ -208,3 +208,74 @@ def test_watcher_flushes_pending_first_prompt_on_idle_session_with_no_ready_body
 
     watcher_loop.watch_turns_once(now=1000.0, idle_grace=0.0, state=state, reconcile=False)
     assert flushed == [("cursor-wizard", ["What is the darkest color in earth"])]
+
+
+def test_chunk_text_balances_code_fences_across_chunks() -> None:
+    code_body = "\n".join(
+        [
+            "from __future__ import annotations",
+            "class Demo:",
+            "    def __init__(self) -> None:",
+            "        self.x = 1",
+        ]
+        + [f"    # padding line {i:03d} " + ("x" * 60) for i in range(45)]
+    )
+    md = f"Intro text.\n\n```python\n{code_body}\n```\n\nOutro with `__init__`."
+    chunks = formatting.chunk_text(md, max_chars=1200)
+    assert len(chunks) >= 2
+    for ch in chunks:
+        fence_lines = [ln for ln in ch.splitlines() if ln.lstrip().startswith("```")]
+        assert len(fence_lines) % 2 == 0, f"Unbalanced fences in chunk: {ch[:120]}"
+        html = formatting.markdown_to_telegram_html(ch)
+        assert "<b>future</b>" not in html
+        assert "<b>init</b>" not in html
+
+
+def test_collect_turn_attachments_honors_inline_tg_attach_directive_only(tmp_path: Path, monkeypatch) -> None:
+    from fleet.transports.telegram import attachments
+
+    monkeypatch.delenv("ATOOLS_TG_AUTO_ATTACH_PATHS", raising=False)
+    report = tmp_path / "uat8_report.txt"
+    report.write_text("line1\nline2\nline3\n", encoding="utf-8")
+    prose_only = tmp_path / "hostname.txt"
+    prose_only.write_text("MochiClaw\n", encoding="utf-8")
+
+    text = (
+        f"Summary written and mentioned {prose_only} in prose only.\n\n"
+        f".tg_attach {report}\n"
+    )
+    files = attachments.collect_turn_attachments("uat8-sess", text, meta_dir_fn=lambda: tmp_path)
+    assert files == [report.resolve()]
+
+
+def test_kill_countdown_uses_abort_button_and_abort_cancels_kill(monkeypatch) -> None:
+    from fleet import notify as notify_mod
+
+    sent_kill = []
+    monkeypatch.setattr(notify_mod, "mark_session_killed", lambda _s: None)
+    monkeypatch.setattr(notify_mod, "upsert_topic_record", lambda *a, **k: None)
+    monkeypatch.setattr(notify_mod, "update_forum_topic_status", lambda *a, **k: True)
+    monkeypatch.setattr(notify_mod, "_ensure_autoclose_ticker", lambda: None)
+    monkeypatch.setattr(
+        notify_mod,
+        "send_telegram",
+        lambda *a, **k: sent_kill.append((a, k)) or 901,
+    )
+
+    ok = notify_mod.begin_telegram_kill("uat9-sess", sha="64e83bdd")
+    assert ok is True
+    kb = sent_kill[0][1]["extra"]["keyboard"]
+    assert kb == [[{"text": "✋ abort", "callback_data": "abort:uat9-sess"}]]
+
+    cancelled = []
+    sent_abort = []
+    monkeypatch.setattr(notify_mod, "get_topic_record", lambda _s: {"state": "killed", "close_kind": "kill"})
+    monkeypatch.setattr(notify_mod, "cancel_kill_autoclose", lambda s: cancelled.append(s))
+    monkeypatch.setattr(commands, "_send_telegram", lambda *a, **k: sent_abort.append((a, k)) or 902)
+    monkeypatch.setattr("fleet._send_telegram", lambda *a, **k: sent_abort.append((a, k)) or 902, raising=False)
+
+    res = commands.handle_callback("abort:uat9-sess")
+    assert res == "abort"
+    assert cancelled == ["uat9-sess"]
+    assert "Aborted topic removal" in sent_abort[0][0][2]
+    assert "Resumed" not in sent_abort[0][0][2]

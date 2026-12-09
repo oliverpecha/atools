@@ -531,13 +531,20 @@ def _handle_session_callback(data: str, message_id: Optional[int] = None, thread
         session = raw[6:].strip()
         if session:
             try:
-                from fleet.notify import cancel_let_go_autoclose
+                from fleet.notify import cancel_kill_autoclose, cancel_let_go_autoclose, get_topic_record
 
-                cancel_let_go_autoclose(session)
+                rec = get_topic_record(session) or {}
+                kind = str(rec.get("close_kind") or "")
+                if kind == "kill" or str(rec.get("state") or "") == "killed":
+                    cancel_kill_autoclose(session)
+                    msg_txt = f"✋ Aborted topic removal for `{session}`."
+                else:
+                    cancel_let_go_autoclose(session)
+                    msg_txt = f"✋ Aborted let-go for `{session}`."
                 _commands_facade()._tg_hook("_send_telegram", _commands_facade()._send_telegram)(
                     session,
                     "-",
-                    f"✋ Aborted let-go for `{session}`.",
+                    msg_txt,
                     extra={"mode": "turn", "footer": "✋ Aborted"},
                 )
             except Exception:

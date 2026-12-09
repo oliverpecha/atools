@@ -45,7 +45,7 @@ def split_utf16(text: str, max_chars: int) -> List[str]:
 
 
 def chunk_text(text: str, max_chars: int = 3600) -> List[str]:
-    """Split long text on line boundaries so full tables/logs arrive intact across 1-3 messages."""
+    """Split long text on line boundaries while keeping fenced code blocks balanced across chunks."""
     raw = (text or "").strip()
     if not raw:
         return [""]
@@ -54,30 +54,51 @@ def chunk_text(text: str, max_chars: int = 3600) -> List[str]:
     chunks: List[str] = []
     current: List[str] = []
     cur_len = 0
-    for line in raw.splitlines():
-        line_len = utf16_len(line)
-        if line_len > max_chars:
-            if current:
-                chunks.append("\n".join(current))
-                current = []
-                cur_len = 0
-            chunks.extend(split_utf16(line, max_chars))
-            continue
-        if current and cur_len + 1 + line_len > max_chars:
-            chunks.append("\n".join(current))
-            current = [line]
-            cur_len = line_len
-        else:
-            if current:
-                cur_len += 1 + line_len
-            else:
-                cur_len = line_len
-            current.append(line)
-    if current:
+    open_fence: str = ""
+
+    def _flush() -> None:
+        nonlocal current, cur_len
+        if not current:
+            return
+        if open_fence:
+            current.append("```")
         chunks.append("\n".join(current))
-    if len(chunks) > 4:
-        return chunks[:1] + ["… [middle chunks omitted] …"] + chunks[-2:]
-    return chunks
+        current = [open_fence] if open_fence else []
+        cur_len = utf16_len(open_fence) if open_fence else 0
+
+    for line in raw.splitlines():
+        stripped = line.lstrip()
+        is_fence = stripped.startswith("```")
+        line_len = utf16_len(line)
+        reserve = 4 if open_fence else 0
+        if line_len > max_chars - reserve:
+            if current and not (len(current) == 1 and open_fence and current[0] == open_fence):
+                _flush()
+            for part in split_utf16(line, max_chars - reserve):
+                if open_fence:
+                    chunks.append(f"{open_fence}\n{part}\n```")
+                else:
+                    chunks.append(part)
+            continue
+        if current and cur_len + 1 + line_len + reserve > max_chars:
+            _flush()
+        if current:
+            cur_len += 1 + line_len
+        else:
+            cur_len = line_len
+        current.append(line)
+        if is_fence:
+            if open_fence:
+                open_fence = ""
+            else:
+                open_fence = stripped
+    if current and not (len(current) == 1 and open_fence and current[0] == open_fence):
+        if open_fence:
+            current.append("```")
+        chunks.append("\n".join(current))
+    if len(chunks) > 8:
+        return chunks[:2] + ["… [middle chunks omitted] …"] + chunks[-2:]
+    return chunks or [""]
 
 
 def html_esc(text: str) -> str:
