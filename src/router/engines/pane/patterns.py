@@ -56,6 +56,9 @@ _GOOSE_CHROME_DROP_RE = re.compile(
     r"^\s*(?:"
     r"starting session\b.*|logging to\b.*|working directory:.*|"
     r"goose is ready.*|G O O S E.*|__\(\s*O\)>.*|"
+    r"\\____\).*|L\s+L(?:\s+goose is ready.*)?|"
+    r"●\s*(?:new|resumed)\s+session\b.*|\d{8}_\d+\s*·\s*/.*|"
+    r"[✓⏳]\s*(?:loading\s+)?extensions.*|"
     r"loading extension.*|extension\s+\S+\s+loaded.*|"
     r"Cost:.*|⏱.*|[━╌─]+\s+\d+%.*"
     r")$",

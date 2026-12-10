@@ -132,7 +132,7 @@ def resume_tracked_session(
     full_id: Optional[str] = None
 
     import sessions.storage as _storage_mod
-    resolver_patched = getattr(_storage_mod.resolve_session_path, "__module__", "") != "sessions.storage"
+    resolver_patched = not getattr(_storage_mod.resolve_session_path, "__module__", "").startswith("sessions.storage")
 
     if not _process_facade().is_legacy_flat_test_mode() and not resolver_patched:
         try:
