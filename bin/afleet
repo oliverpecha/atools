@@ -1,0 +1,20 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+pwd -P >/dev/null 2>&1 || cd /
+
+SOURCE="${BASH_SOURCE[0]}"
+while [ -L "$SOURCE" ]; do
+    DIR="$(cd -P "$(dirname "$SOURCE")" >/dev/null 2>&1 && pwd)"
+    SOURCE="$(readlink "$SOURCE")"
+    [[ "$SOURCE" != /* ]] && SOURCE="$DIR/$SOURCE"
+done
+REPO_DIR="$(cd -P "$(dirname "$SOURCE")/.." >/dev/null 2>&1 && pwd)"
+export ATOOLS_DOCS_ROOT="${ATOOLS_DOCS_ROOT:-$REPO_DIR}"
+
+if [[ "${ATOOLS_USE_PY:-0}" != "1" ]] && [[ "${ATOOLS_RUST_ALL:-0}" == "1" || "${ATOOLS_RUST_AFLEET:-0}" == "1" ]] && [[ -x /usr/local/libexec/atools/afleet ]]; then
+    exec /usr/local/libexec/atools/afleet "$@"
+fi
+
+export PYTHONPATH="${REPO_DIR}/src${PYTHONPATH:+:${PYTHONPATH}}"
+exec python3 -m fleet "$@"

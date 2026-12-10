@@ -12,7 +12,27 @@ PODS_ROOT="${ATOOLS_PODS_ROOT:-/var/lib/atools/pods}"
 RETRIEVER_ROOT="${ATOOLS_RETRIEVER_ROOT:-/var/lib/atools/retrievers}"
 LIBEXEC=/usr/local/libexec/atools
 AUTH_LOG_DIR="${ATOOLS_AUTH_LOG_DIR:-/var/log/atools/authoritative}"
-export PYTHONPATH="/root/atools/src:${PYTHONPATH:-}"
+GOOSE_SH_DIR="$(cd -P "$(dirname "${BASH_SOURCE[0]}")" >/dev/null 2>&1 && pwd)"
+REPO_DIR="$(cd -P "${GOOSE_SH_DIR}/.." >/dev/null 2>&1 && pwd)"
+export PYTHONPATH="${REPO_DIR}/src:${PYTHONPATH:-}"
+
+_atools_storage() {
+  if [[ "${ATOOLS_USE_PY:-0}" != "1" ]] && [[ "${ATOOLS_RUST_ALL:-0}" == "1" || "${ATOOLS_RUST_ASESSIONS:-0}" == "1" ]] && [[ -x "${LIBEXEC}/asessions" ]]; then
+    "${LIBEXEC}/asessions" internal-storage "$@"
+  else
+    python3 -m sessions.storage "$@"
+  fi
+}
+
+_atools_tmux_check() {
+  local subcmd="$1"
+  if [[ "${ATOOLS_USE_PY:-0}" != "1" ]] && [[ "${ATOOLS_RUST_ALL:-0}" == "1" || "${ATOOLS_RUST_TMUX:-0}" == "1" ]] && [[ -x "${LIBEXEC}/atools-tmux" ]]; then
+    "${LIBEXEC}/atools-tmux" "$subcmd"
+  else
+    local fn="${subcmd//-/_}"
+    python3 -c "import sys; from router.engines.pane import ${fn}; sys.exit(0 if ${fn}(sys.stdin.read()) else 1)"
+  fi
+}
 
 if [[ -f "${ROOT_HOME}/.env" ]]; then
   set -a
@@ -235,6 +255,7 @@ case "$PROVIDER" in
   google)     CRED_ENV_KEY="GOOGLE_API_KEY";     CRED_ENV_FALLBACKS="GOOGLE_API_KEY,GEMINI_API_KEY" ;;
   nvidia)     CRED_ENV_KEY="NVIDIA_API_KEY";     CRED_ENV_FALLBACKS="NVIDIA_API_KEY,NGC_API_KEY" ;;
   openrouter) CRED_ENV_KEY="OPENROUTER_API_KEY"; CRED_ENV_FALLBACKS="OPENROUTER_API_KEY" ;;
+  google_flex|gemini_flex) CRED_ENV_KEY="GOOGLE_API_KEY"; CRED_ENV_FALLBACKS="GOOGLE_API_KEY,GEMINI_API_KEY" ;;
   anthropic)  CRED_ENV_KEY="ANTHROPIC_API_KEY";  CRED_ENV_FALLBACKS="ANTHROPIC_API_KEY" ;;
   openai)     CRED_ENV_KEY="OPENAI_API_KEY";     CRED_ENV_FALLBACKS="OPENAI_API_KEY" ;;
   *)          CRED_ENV_KEY="${PROVIDER^^}_API_KEY"; CRED_ENV_FALLBACKS="$CRED_ENV_KEY" ;;
@@ -267,6 +288,59 @@ export GOOSE_DISABLE_KEYRING=1
 export GOOSE_CLI_SHOW_THINKING="${GOOSE_CLI_SHOW_THINKING:-1}"
 [[ -n "${GOOSE_THINKING_EFFORT:-}" ]] && export GOOSE_THINKING_EFFORT
 export GOOSE_MAX_TOKENS="${GOOSE_MAX_TOKENS:-65536}"
+GOOSE_WIRE_PROVIDER="$PROVIDER"
+_LLM_PROXY_ENABLED="${ATOOLS_LLM_PROXY:-${ATOOLS_NIM_PROXY:-1}}"
+_LLM_PROXY_PORT="${LLM_PROXY_PORT:-${NIM_PROXY_PORT:-18432}}"
+if [[ "$PROVIDER" == "google_flex" || "$PROVIDER" == "gemini_flex" ]]; then
+  MODEL="${MODEL%-flex}"
+  PROVIDER="google"
+  GOOSE_WIRE_PROVIDER="google"
+  export GOOSE_PROVIDER="google"
+  export GOOSE_MODEL="$MODEL"
+  if [[ "${ATOOLS_TEST_MODE:-0}" != "1" ]]; then
+    if ! (exec 3<>/dev/tcp/127.0.0.1/"${_LLM_PROXY_PORT}") 2>/dev/null; then
+      echo "google_flex requires active atools-llm-proxy on 127.0.0.1:${_LLM_PROXY_PORT}; failing closed to prevent un-discounted billing" >&2
+      exit 78
+    fi
+    _FLEX_EFF="${ATOOLS_THINKING:-${GOOSE_THINKING_EFFORT:-}}"
+    _FLEX_EFF="${_FLEX_EFF,,}"
+    [[ "$_FLEX_EFF" == "off" ]] && _FLEX_EFF="none"
+    if [[ -n "$_FLEX_EFF" && "$_FLEX_EFF" =~ ^(none|minimal|low|medium|high|xhigh|max)$ ]]; then
+      export GOOGLE_HOST="http://127.0.0.1:${_LLM_PROXY_PORT}/google_flex/effort/${_FLEX_EFF}"
+    else
+      export GOOGLE_HOST="http://127.0.0.1:${_LLM_PROXY_PORT}/google_flex"
+    fi
+  fi
+elif [[ "${ATOOLS_TEST_MODE:-0}" != "1" && "${_LLM_PROXY_ENABLED}" != "0" ]]; then
+  _PROXY_CFG="/root/.config/goose/custom_providers/${PROVIDER}_proxy.json"
+  if [[ -f "${_PROXY_CFG}" ]] && (exec 3<>/dev/tcp/127.0.0.1/"${_LLM_PROXY_PORT}") 2>/dev/null; then
+    _EFF_RAW="${ATOOLS_THINKING:-${GOOSE_THINKING_EFFORT:-}}"
+    _EFF_NORM="${_EFF_RAW,,}"
+    [[ "${_EFF_NORM}" == "off" ]] && _EFF_NORM="none"
+    if [[ -n "${_EFF_NORM}" && "${_EFF_NORM}" =~ ^(none|minimal|low|medium|high|xhigh|max)$ ]]; then
+      _EFF_NAME="${PROVIDER}_proxy_${_EFF_NORM}"
+      _EFF_CFG="/root/.config/goose/custom_providers/${_EFF_NAME}.json"
+      python3 - "${_PROXY_CFG}" "${_EFF_CFG}" "${_EFF_NAME}" "http://127.0.0.1:${_LLM_PROXY_PORT}/${PROVIDER}/effort/${_EFF_NORM}/v1" <<'PYEOF'
+import json, os, sys
+src_p, dst_p, name, base_url = sys.argv[1:5]
+data = json.loads(open(src_p, encoding="utf-8").read())
+data["name"] = name
+data["base_url"] = base_url
+data["display_name"] = f"{data.get('display_name', name)} [{name.rsplit('_', 1)[-1]}]"
+tmp = f"{dst_p}.tmp.{os.getpid()}"
+with open(tmp, "w", encoding="utf-8") as fp:
+    json.dump(data, fp, indent=2)
+    fp.write("\n")
+os.replace(tmp, dst_p)
+PYEOF
+      GOOSE_WIRE_PROVIDER="${_EFF_NAME}"
+      export GOOSE_PROVIDER="${_EFF_NAME}"
+    else
+      GOOSE_WIRE_PROVIDER="${PROVIDER}_proxy"
+      export GOOSE_PROVIDER="${PROVIDER}_proxy"
+    fi
+  fi
+fi
 
 # True single-shot mode: 1-turn, tool-free full-context pass (standalone or -L2).
 if [[ "$SINGLE_SHOT_MODE" == true ]]; then
@@ -307,7 +381,7 @@ if [[ "$SINGLE_SHOT_MODE" == true ]]; then
     SS_INIT_ARGS=(init-session --label "${SESSION_LABEL:-singleshot-$(date +%s)}" --engine goose --model "$MODEL" --cwd "$CUR_CWD")
     [[ -n "${ATOOLS_TIER:-}" ]] && SS_INIT_ARGS+=(--tier "$ATOOLS_TIER")
     [[ -n "$SESSION_UUID" ]] && SS_INIT_ARGS+=(--canonical-id "$SESSION_UUID")
-    SESSION_UUID="$(python3 -m sessions.storage "${SS_INIT_ARGS[@]}" 2>/dev/null || echo "$SESSION_UUID")"
+    SESSION_UUID="$(_atools_storage "${SS_INIT_ARGS[@]}" 2>/dev/null || echo "$SESSION_UUID")"
     [[ -n "$SESSION_UUID" ]] && export ATOOLS_CANONICAL_ID="$SESSION_UUID"
   fi
   REPO_RECIPE_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/recipes" 2>/dev/null && pwd || true)"
@@ -324,8 +398,9 @@ if [[ "$SINGLE_SHOT_MODE" == true ]]; then
   fi
   SS_ISOLATED_HOME="$(mktemp -d "${TMPDIR:-/tmp}/atools-ss-home-XXXXXX")"
   mkdir -p "$SS_ISOLATED_HOME/.config/goose" "$SS_ISOLATED_HOME/.local/share"
+  [[ -d /root/.config/goose/custom_providers ]] && cp -a /root/.config/goose/custom_providers "$SS_ISOLATED_HOME/.config/goose/"
   SS_CMD=("$GOOSE_BIN" run --no-session --no-profile --max-turns "${ATOOLS_SINGLE_SHOT_MAX_TURNS:-1}" --provider "$PROVIDER" --model "$MODEL" "${SYS_FLAGS[@]}" --instructions "$EFFECTIVE_INSTR_FILE" -q)
-  SS_ENV=(env "HOME=$SS_ISOLATED_HOME" "XDG_CONFIG_HOME=$SS_ISOLATED_HOME/.config" "XDG_DATA_HOME=$SS_ISOLATED_HOME/.local/share")
+  SS_ENV=(env -u ATOOLS_USE_PY -u ATOOLS_RUST_ALL -u ATOOLS_RUST_ASESSIONS -u ATOOLS_RUST_ABENCH -u ATOOLS_RUST_AROUTER -u ATOOLS_RUST_AFLEET -u ATOOLS_RUST_TMUX "HOME=$SS_ISOLATED_HOME" "XDG_CONFIG_HOME=$SS_ISOLATED_HOME/.config" "XDG_DATA_HOME=$SS_ISOLATED_HOME/.local/share" ${GOOGLE_HOST:+"GOOGLE_HOST=$GOOGLE_HOST"})
   set +e
   if [[ -n "$CONSOLE_LOG" && ! -s "$CONSOLE_LOG" ]]; then
     "${SS_ENV[@]}" "${SS_CMD[@]}" 2>&1 | tee -a "$CONSOLE_LOG"
@@ -336,7 +411,7 @@ if [[ "$SINGLE_SHOT_MODE" == true ]]; then
   fi
   set -e
   if [[ -n "$SESSION_UUID" ]]; then
-    python3 -m sessions.storage record-exit --canonical-id "$SESSION_UUID" --exit-code "$SS_EC" >/dev/null 2>&1 || true
+    _atools_storage record-exit --canonical-id "$SESSION_UUID" --exit-code "$SS_EC" >/dev/null 2>&1 || true
   fi
   if (( SS_EC != 0 )); then
     echo "🚨 [single-shot] Goose exited with status ${SS_EC} (session=${SESSION_LABEL:-none})" >&2
@@ -367,37 +442,37 @@ if [[ "$IS_SUBWORKER" != true ]]; then
     [[ -n "${ATOOLS_CANONICAL_ID:-}" ]] && INIT_ARGS+=(--canonical-id "$ATOOLS_CANONICAL_ID")
     if (( ${#RESUME_FLAGS[@]} > 0 )); then
       if [[ -z "$EXPLICIT_SID" ]]; then
-        SESSION_UUID="$(python3 -m sessions.storage "${INIT_ARGS[@]}")"
+        SESSION_UUID="$(_atools_storage "${INIT_ARGS[@]}")"
         echo "L1 resume failed closed: missing explicit --session-id." >&2
-        python3 -m sessions.storage record-exit --canonical-id "$SESSION_UUID" --exit-code 64 >/dev/null 2>&1 || true
+        _atools_storage record-exit --canonical-id "$SESSION_UUID" --exit-code 64 >/dev/null 2>&1 || true
         exit 64
       fi
       INIT_ARGS+=(--engine-session-id "$EXPLICIT_SID" --resume)
-      SESSION_UUID="$(python3 -m sessions.storage "${INIT_ARGS[@]}")"
+      SESSION_UUID="$(_atools_storage "${INIT_ARGS[@]}")"
       if [[ ! -f "$DB_PATH" || ! -r "$DB_PATH" ]]; then
         echo "L1 resume failed closed: Goose database '${DB_PATH}' is missing or unreadable." >&2
-        python3 -m sessions.storage record-exit --canonical-id "$SESSION_UUID" --exit-code 64 >/dev/null 2>&1 || true
+        _atools_storage record-exit --canonical-id "$SESSION_UUID" --exit-code 64 >/dev/null 2>&1 || true
         exit 64
       fi
-      if ! python3 -m sessions.storage poll-l1-native-id \
+      if ! _atools_storage poll-l1-native-id \
         --canonical-id "$SESSION_UUID" \
         --db-path "$DB_PATH" \
         --cwd "$CUR_CWD" \
         --spawn-epoch "$SPAWN_EPOCH" \
         --explicit-sid "$EXPLICIT_SID" >/dev/null 2>&1; then
         echo "L1 resume failed closed: native session '${EXPLICIT_SID}' not found in ${DB_PATH}." >&2
-        python3 -m sessions.storage record-exit --canonical-id "$SESSION_UUID" --exit-code 64 >/dev/null 2>&1 || true
+        _atools_storage record-exit --canonical-id "$SESSION_UUID" --exit-code 64 >/dev/null 2>&1 || true
         exit 64
       fi
     else
-      SESSION_UUID="$(python3 -m sessions.storage "${INIT_ARGS[@]}")"
+      SESSION_UUID="$(_atools_storage "${INIT_ARGS[@]}")"
       L1_NAME_FLAGS=(--name "$SESSION_UUID")
     fi
     export ATOOLS_CANONICAL_ID="$SESSION_UUID"
     (
       for _ in $(seq 1 50); do
         if [[ -f "$DB_PATH" && -r "$DB_PATH" ]]; then
-          if python3 -m sessions.storage poll-l1-native-id \
+          if _atools_storage poll-l1-native-id \
             --canonical-id "$SESSION_UUID" \
             --db-path "$DB_PATH" \
             --cwd "$CUR_CWD" \
@@ -443,14 +518,10 @@ if [[ "$IS_SUBWORKER" != true ]]; then
         # either swallows the prompt or interrupts the TUI (Ctrl+C-style exit).
         # Never write to this pane: stdout/stderr is Goose's TTY.
         pane_ready() {
-          printf '%s' "$1" | python3 -c 'import sys
-from router.engines.pane import goose_initial_prompt_ready
-sys.exit(0 if goose_initial_prompt_ready(sys.stdin.read()) else 1)'
+          printf '%s' "$1" | _atools_tmux_check goose-initial-prompt-ready
         }
         pane_idle() {
-          printf '%s' "$1" | python3 -c 'import sys
-from router.engines.pane import goose_tui_idle_composer
-sys.exit(0 if goose_tui_idle_composer(sys.stdin.read()) else 1)'
+          printf '%s' "$1" | _atools_tmux_check goose-tui-idle-composer
         }
         pane=""
         idle_hits=0
@@ -502,9 +573,9 @@ sys.exit(0 if goose_tui_idle_composer(sys.stdin.read()) else 1)'
   set +e
   if [[ -n "$INSTR_FILE" ]]; then
     [[ -f "$INSTR_FILE" && -r "$INSTR_FILE" ]] || { echo "instructions file not found or unreadable: $INSTR_FILE" >&2; exit 64; }
-    "$GOOSE_BIN" run "${L1_NAME_FLAGS[@]}" "${RESUME_FLAGS[@]}" "${SYS_FLAGS[@]}" --provider "$PROVIDER" --model "$MODEL" "${MAX_TURNS_FLAGS[@]}" --max-tool-repetitions 3 --instructions "$INSTR_FILE"
+    env -u ATOOLS_USE_PY -u ATOOLS_RUST_ALL -u ATOOLS_RUST_ASESSIONS -u ATOOLS_RUST_ABENCH -u ATOOLS_RUST_AROUTER -u ATOOLS_RUST_AFLEET -u ATOOLS_RUST_TMUX "$GOOSE_BIN" run "${L1_NAME_FLAGS[@]}" "${RESUME_FLAGS[@]}" "${SYS_FLAGS[@]}" --provider "$GOOSE_WIRE_PROVIDER" --model "$MODEL" "${MAX_TURNS_FLAGS[@]}" --max-tool-repetitions 3 --instructions "$INSTR_FILE"
   else
-    "$GOOSE_BIN" session "${L1_NAME_FLAGS[@]}" "${RESUME_FLAGS[@]}" "${SYS_FLAGS[@]}" --provider "$PROVIDER" --model "$MODEL" "${MAX_TURNS_FLAGS[@]}" --max-tool-repetitions 3
+    env -u ATOOLS_USE_PY -u ATOOLS_RUST_ALL -u ATOOLS_RUST_ASESSIONS -u ATOOLS_RUST_ABENCH -u ATOOLS_RUST_AROUTER -u ATOOLS_RUST_AFLEET -u ATOOLS_RUST_TMUX "$GOOSE_BIN" session "${L1_NAME_FLAGS[@]}" "${RESUME_FLAGS[@]}" "${SYS_FLAGS[@]}" --provider "$GOOSE_WIRE_PROVIDER" --model "$MODEL" "${MAX_TURNS_FLAGS[@]}" --max-tool-repetitions 3
   fi
   L1_EC=$?
   set -e
@@ -513,26 +584,26 @@ sys.exit(0 if goose_tui_idle_composer(sys.stdin.read()) else 1)'
       kill "$POLLER_PID" 2>/dev/null || true
       wait "$POLLER_PID" 2>/dev/null || true
     fi
-    if ! python3 -m sessions.storage verify-native-bound --canonical-id "$SESSION_UUID" >/dev/null 2>&1; then
-      python3 -m sessions.storage poll-l1-native-id \
+    if ! _atools_storage verify-native-bound --canonical-id "$SESSION_UUID" >/dev/null 2>&1; then
+      _atools_storage poll-l1-native-id \
         --canonical-id "$SESSION_UUID" \
         --db-path "$DB_PATH" \
         --cwd "$CUR_CWD" \
         --spawn-epoch "$SPAWN_EPOCH" \
         --explicit-sid "${EXPLICIT_SID:-}" >/dev/null 2>&1 || true
     fi
-    if ! python3 -m sessions.storage verify-native-bound --canonical-id "$SESSION_UUID" >/dev/null 2>&1; then
+    if ! _atools_storage verify-native-bound --canonical-id "$SESSION_UUID" >/dev/null 2>&1; then
       if [[ "${ATOOLS_TEST_MODE:-0}" == "1" && "${ATOOLS_REQUIRE_L1_BINDING:-0}" != "1" ]]; then
-        python3 -m sessions.storage record-exit --canonical-id "$SESSION_UUID" --exit-code "$L1_EC" >/dev/null 2>&1 || true
+        _atools_storage record-exit --canonical-id "$SESSION_UUID" --exit-code "$L1_EC" >/dev/null 2>&1 || true
         exit "$L1_EC"
       fi
       echo "L1 session failed closed: native Goose session ID could not be bound." >&2
       FAIL_BIND_EC="$L1_EC"
       (( FAIL_BIND_EC == 0 )) && FAIL_BIND_EC=78
-      python3 -m sessions.storage record-binding-incomplete --canonical-id "$SESSION_UUID" --exit-code "$FAIL_BIND_EC" >/dev/null 2>&1 || true
+      _atools_storage record-binding-incomplete --canonical-id "$SESSION_UUID" --exit-code "$FAIL_BIND_EC" >/dev/null 2>&1 || true
       exit "$FAIL_BIND_EC"
     fi
-    python3 -m sessions.storage record-exit --canonical-id "$SESSION_UUID" --exit-code "$L1_EC" >/dev/null 2>&1 || true
+    _atools_storage record-exit --canonical-id "$SESSION_UUID" --exit-code "$L1_EC" >/dev/null 2>&1 || true
   fi
   exit "$L1_EC"
 fi
@@ -547,7 +618,7 @@ L2_INIT_ARGS=(init-session --label "$SESSION_LABEL" --engine goose --model "$MOD
 [[ -n "${ATOOLS_TIER:-}" ]] && L2_INIT_ARGS+=(--tier "$ATOOLS_TIER")
 [[ -n "${ATOOLS_CANONICAL_ID:-}" ]] && L2_INIT_ARGS+=(--canonical-id "$ATOOLS_CANONICAL_ID")
 ((${#RESUME_FLAGS[@]})) && L2_INIT_ARGS+=(--resume)
-L2_CANONICAL_ID="$(python3 -m sessions.storage "${L2_INIT_ARGS[@]}")"
+L2_CANONICAL_ID="$(_atools_storage "${L2_INIT_ARGS[@]}")"
 export ATOOLS_CANONICAL_ID="$L2_CANONICAL_ID"
 mkdir -p "$DIGEST_DIR" "$LOCK_DIR" "$AUTH_LOG_DIR" "$PODS_ROOT" "$RETRIEVER_ROOT"
 chmod 0700 "$DIGEST_DIR" "$LOCK_DIR" "$AUTH_LOG_DIR"
@@ -706,6 +777,7 @@ trap cleanup_wrapper_resources EXIT
 chown root:root "$POD_HOME" "$POD_CONFIG_HOME" "$POD_CONFIG_DIR" "${POD_HOME}/.local" "${POD_HOME}/.local/share" \
   "${POD_HOME}/.cache" "${POD_HOME}/.local/state" "$POD_RUNTIME" "$POD_RUNTIME_BIN" "$POD_META" "$POD_VERIFY_WORKSPACE"
 chmod 0711 "$POD_HOME" "${POD_HOME}/.local" "${POD_HOME}/.local/share" "${POD_HOME}/.cache" "${POD_HOME}/.local/state" "$POD_RUNTIME"
+if [[ -d /root/.config/goose/custom_providers ]]; then cp -a /root/.config/goose/custom_providers "$POD_CONFIG_DIR/"; chmod 0755 "$POD_CONFIG_DIR/custom_providers"; chmod 0644 "$POD_CONFIG_DIR/custom_providers"/*.json 2>/dev/null || true; fi
 chmod 0555 "$POD_CONFIG_HOME" "$POD_CONFIG_DIR" "$POD_RUNTIME_BIN"
 chmod 0700 "$POD_META" "$POD_VERIFY_WORKSPACE"
 
@@ -854,7 +926,7 @@ if ((${#RESUME_FLAGS[@]})) && [[ "${RESUME_WITH_HISTORY:-false}" == "true" ]]; t
   done
   POD_SID=""
   POD_RESOLVE_RC=0
-  POD_SID="$(python3 -m sessions.storage resolve-pod-sid \
+  POD_SID="$(_atools_storage resolve-pod-sid \
     --db-path "$POD_DB" \
     --label "$SESSION_LABEL" \
     --explicit-sid "$EXPLICIT_POD_SID" \
@@ -862,7 +934,7 @@ if ((${#RESUME_FLAGS[@]})) && [[ "${RESUME_WITH_HISTORY:-false}" == "true" ]]; t
   if (( POD_RESOLVE_RC != 0 )) || [[ -z "$POD_SID" ]]; then
     rm -f "$CRED_FILE"
     echo "L2 resume failed closed (rc=${POD_RESOLVE_RC}): requested session '${EXPLICIT_POD_SID:-$SESSION_LABEL}' not uniquely resolved in pod DB." >&2
-    python3 -m sessions.storage record-exit --canonical-id "$L2_CANONICAL_ID" --exit-code 64 >/dev/null 2>&1 || true
+    _atools_storage record-exit --canonical-id "$L2_CANONICAL_ID" --exit-code 64 >/dev/null 2>&1 || true
     exit 64
   fi
   SESS_ARGS=(--resume --session-id "$POD_SID")
@@ -950,7 +1022,7 @@ run_runner_service() {
     --setenv="GOOSE_CONTEXT_STRATEGY=${GOOSE_CONTEXT_STRATEGY:-summarize}" \
     --setenv="GOOSE_MAX_TOKENS=${GOOSE_MAX_TOKENS:-65536}" --setenv="ATOOLS_SUBWORKER_ACTIVE=1" \
     --setenv="ATOOLS_PROGRESS_MODE=silent" \
-    ${ATOOLS_THINKING:+--setenv="ATOOLS_THINKING=${ATOOLS_THINKING}"} ${GOOSE_THINKING_EFFORT:+--setenv="GOOSE_THINKING_EFFORT=${GOOSE_THINKING_EFFORT}"} \
+    ${ATOOLS_THINKING:+--setenv="ATOOLS_THINKING=${ATOOLS_THINKING}"} ${GOOSE_THINKING_EFFORT:+--setenv="GOOSE_THINKING_EFFORT=${GOOSE_THINKING_EFFORT}"} ${GOOGLE_HOST:+--setenv="GOOGLE_HOST=${GOOGLE_HOST}"} \
     --setenv="ATOOLS_NOTIFY_DISABLE=1" --setenv="ATOOLS_SESSION_LABEL=${SESSION_LABEL}" --setenv="ATOOLS_SESSION_NAME=${SESSION_LABEL}" \
     --setenv="ATOOLS_SLOT_ID=${SLOT}" --setenv="ATOOLS_POD_CONFIG=${POD_CONFIG_DIR}/config.yaml" -- \
     "${LIBEXEC}/credential_exec.sh" -- "$GOOSE_BIN" run "${SESS_ARGS[@]}" "${SYS_FLAGS[@]}" \
@@ -1009,7 +1081,7 @@ CFG
       "${SERVICE_PROPS[@]}" -p RuntimeMaxSec=35s --setenv="HOME=${ret_home}" --setenv="XDG_CONFIG_HOME=${ret_home}/.config" \
       --setenv="XDG_DATA_HOME=${ret_home}/.local/share" --setenv="XDG_CACHE_HOME=${ret_cache}" \
       --setenv="TMPDIR=${ret_tmp}" --setenv="PATH=/usr/local/bin:/usr/bin:/bin" \
-      --setenv="GOOSE_PROVIDER=${PROVIDER}" --setenv="GOOSE_MODEL=${MODEL}" --setenv="ATOOLS_CRED_ENV_KEY=${CRED_ENV_KEY}" \
+      --setenv="GOOSE_PROVIDER=${PROVIDER}" --setenv="GOOSE_MODEL=${MODEL}" --setenv="ATOOLS_CRED_ENV_KEY=${CRED_ENV_KEY}" ${GOOGLE_HOST:+--setenv="GOOGLE_HOST=${GOOGLE_HOST}"} \
       --setenv="GOOSE_DISABLE_KEYRING=1" --setenv="GOOSE_TELEMETRY=false" -- \
       "${LIBEXEC}/credential_exec.sh" -- "$GOOSE_BIN" run --no-session "${ret_sys_flags[@]}" --provider "$PROVIDER" --model "$MODEL" --max-turns 1 --text "$input" 2>/dev/null)"; then
       ret_rc=0
@@ -1139,7 +1211,7 @@ PY
   if [[ "${ATOOLS_TEST_MODE:-0}" == "1" && "${ATOOLS_REQUIRE_L2_NATIVE_ID:-0}" != "1" ]]; then
     pub_extra+=(--allow-mock-unmapped)
   fi
-  python3 -m sessions.storage publish-l2 \
+  _atools_storage publish-l2 \
     --canonical-id "$L2_CANONICAL_ID" \
     --label "$SESSION_LABEL" \
     --runner-exit "$SET_EXIT" \

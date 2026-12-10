@@ -2,10 +2,11 @@ SHELL := /bin/bash
 .SHELLFLAGS := -euo pipefail -c
 
 REPO := /root/atools-rust
+LIBEXEC := /usr/local/libexec/atools
 HOST_TARGET := /var/tmp/atools-rust-target
 PREFLIGHT_TMP := /var/tmp/atools-rust-preflight
 
-.PHONY: preflight measure-pod verify-wave0 check-anticheat
+.PHONY: preflight install-libexec measure-pod verify-compliance-staging verify-proofs-rust verify-wave0 check-anticheat
 
 preflight:
 	@branch="$$(git -C $(REPO) rev-parse --abbrev-ref HEAD)"; \
@@ -24,6 +25,18 @@ preflight:
 	  fi; \
 	done
 	@echo "PREFLIGHT_OK"
+
+install-libexec: preflight
+	@rel_tmp="$$(mktemp -d /var/tmp/atools-rel-XXXXXX)"; \
+	trap "rm -rf $$rel_tmp" EXIT; \
+	flock /tmp/atools-cargo.lock nice -n 10 env TMPDIR="$$rel_tmp" CARGO_BUILD_JOBS=1 CARGO_INCREMENTAL=0 \
+	  $(REPO)/rust/bin/pod-cargo build --workspace --bins --release; \
+	mkdir -p "$(LIBEXEC)"; \
+	for name in asessions abench atools-tmux arouter afleet; do \
+	  install -m 0755 "$$rel_tmp/target/release/$$name" "$(LIBEXEC)/$${name}.tmp.$$$$"; \
+	  mv -f "$(LIBEXEC)/$${name}.tmp.$$$$" "$(LIBEXEC)/$$name"; \
+	done; \
+	sha256sum $(LIBEXEC)/{asessions,abench,atools-tmux,arouter,afleet}
 
 measure-pod: preflight
 	@mroot="/var/tmp/atools-measure-pod-$$$$"; \
@@ -44,7 +57,7 @@ measure-pod: preflight
 	) & \
 	sampler_pid=$$!; \
 	t0="$$(date +%s)"; \
-	systemd-run --wait --pipe \
+	flock /tmp/atools-cargo.lock systemd-run --wait --pipe \
 	  --unit="$$unit" \
 	  --property=MemoryAccounting=yes \
 	  --property=MemoryMax=2G \
@@ -56,7 +69,9 @@ measure-pod: preflight
 	  --property=ReadWritePaths="$$mroot/tmp" \
 	  --property=WorkingDirectory="$$mroot/workspace" \
 	  --setenv="TMPDIR=$$mroot/tmp" \
-	  -- /bin/bash -lc 'set -euo pipefail; ./rust/bin/pod-cargo clippy -p w1-probe --all-targets -- -D warnings; ./rust/bin/pod-cargo test -p w1-probe -- --test-threads=2; ./rust/bin/pod-cargo clippy -p atools-core --all-targets -- -D warnings; ./rust/bin/pod-cargo test -p atools-core -- --test-threads=2'; \
+	  --setenv="CARGO_BUILD_JOBS=1" \
+	  --setenv="CARGO_INCREMENTAL=0" \
+	  -- /bin/bash -lc 'set -euo pipefail; ./rust/bin/pod-cargo clippy --workspace --all-targets -- -D warnings; ./rust/bin/pod-cargo test --workspace -- --test-threads=2'; \
 	elapsed=$$(( $$(date +%s) - t0 )); \
 	kill "$$sampler_pid" 2>/dev/null || true; \
 	wait "$$sampler_pid" 2>/dev/null || true; \
@@ -65,6 +80,40 @@ measure-pod: preflight
 	echo "MEASURE_POD_RESULT elapsed_sec=$$elapsed (gate<=540) host_cgroup_memory_peak_mib=$$peak_mib (gate<=1536) bytes=$$peak_bytes"; \
 	(( elapsed <= 540 )) || { echo "FAIL: elapsed $$elapsed > 540s" >&2; exit 1; }; \
 	(( peak_mib <= 1536 )) || { echo "FAIL: memory.peak $${peak_mib} MiB > 1536 MiB" >&2; exit 1; }
+
+verify-compliance-staging: preflight
+	@stg="$$(mktemp -d /tmp/atools-comp-stg-XXXXXX)"; \
+	trap "rm -rf $$stg" EXIT; \
+	mkdir -p "$$stg/sys_bin" "$$stg/user_bin"; \
+	for b in arouter asessions abench afleet; do \
+	  ln -sf "$(REPO)/bin/$$b" "$$stg/sys_bin/$$b"; \
+	  ln -sf "$(REPO)/bin/$$b" "$$stg/user_bin/$$b"; \
+	done; \
+	for t in acheap abalanced asmart; do \
+	  printf '#!/usr/bin/env bash\nexec "%s/sys_bin/arouter" %s "$$@"\n' "$$stg" "$${t#a}" > "$$stg/sys_bin/$$t"; \
+	  chmod 0755 "$$stg/sys_bin/$$t"; \
+	done; \
+	echo "=== COMPLIANCE STAGING: DEFAULT (PYTHON) ==="; \
+	ATOOLS_SYS_BIN="$$stg/sys_bin" ATOOLS_USER_BIN="$$stg/user_bin" PATH="$$stg/user_bin:$$stg/sys_bin:$$PATH" \
+	  bash "$(REPO)/audit/atools-compliance_audit.sh" --adapter cursor --repo "$(REPO)"; \
+	echo "=== COMPLIANCE STAGING: ATOOLS_RUST_ALL=1 ==="; \
+	ATOOLS_RUST_ALL=1 ATOOLS_SYS_BIN="$$stg/sys_bin" ATOOLS_USER_BIN="$$stg/user_bin" PATH="$$stg/user_bin:$$stg/sys_bin:$$PATH" \
+	  bash "$(REPO)/audit/atools-compliance_audit.sh" --adapter cursor --repo "$(REPO)"
+
+verify-proofs-rust: preflight
+	@for s in engines commit_msg; do \
+	  echo "=== PROOF SUITE (RUST): $$s ==="; \
+	  (cd "$(REPO)" && ATOOLS_RUST_ALL=1 PYTHONPATH=/nonexistent PATH="$(REPO)/bin:$$PATH" \
+	    bash "$(REPO)/proof/run_suite_$${s}.sh"); \
+	done
+	@echo "=== DETACHED LONG-FLAG SPAWN SMOKE (RUST) ==="
+	@lab="w6-make-smoke-$$$$"; \
+	ATOOLS_RUST_ALL=1 PYTHONPATH=/nonexistent ATOOLS_NOTIFY_DISABLE=1 ATOOLS_TEST_MODE=1 \
+	  "$(REPO)/bin/arouter" --engine goose --model google:gemini-3.8-flash --detach --label "$$lab" --timeout 10s "echo smoke" >/dev/null; \
+	"$(REPO)/bin/arouter" kill "$$lab" >/dev/null 2>&1 || true
+	@echo "=== ROLLBACK PRECEDENCE SMOKE (ATOOLS_USE_PY=1 overrides ATOOLS_RUST_ALL=1) ==="
+	@ATOOLS_USE_PY=1 ATOOLS_RUST_ALL=1 "$(REPO)/bin/arouter" --show >/dev/null
+	@echo "VERIFY_PROOFS_RUST_OK"
 
 check-anticheat:
 	@git -C $(REPO) diff --quiet -- rust/Cargo.toml rust/Cargo.lock rust/.cargo/config.toml "rust/crates/*/tests/fixtures/**" || { \

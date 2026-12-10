@@ -10,6 +10,11 @@ while [ -L "$SOURCE" ]; do
     [[ "$SOURCE" != /* ]] && SOURCE="$DIR/$SOURCE"
 done
 REPO_DIR="$(cd -P "$(dirname "$SOURCE")/.." >/dev/null 2>&1 && pwd)"
-export PYTHONPATH="$REPO_DIR/src:${PYTHONPATH:-}"
+export ATOOLS_DOCS_ROOT="${ATOOLS_DOCS_ROOT:-$REPO_DIR}"
 
+if [[ "${ATOOLS_USE_PY:-0}" != "1" ]] && [[ "${ATOOLS_RUST_ALL:-0}" == "1" || "${ATOOLS_RUST_ASESSIONS:-0}" == "1" ]] && [[ -x /usr/local/libexec/atools/asessions ]]; then
+    exec /usr/local/libexec/atools/asessions "$@"
+fi
+
+export PYTHONPATH="$REPO_DIR/src:${PYTHONPATH:-}"
 exec python3 "$REPO_DIR/src/sessions/cli.py" "$@"
