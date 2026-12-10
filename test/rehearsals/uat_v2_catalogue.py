@@ -494,6 +494,9 @@ def _http_probe(url: str, headers: Dict[str, str], timeout_s: float = 8.0) -> tu
         return "FAIL", f"network error: {str(exc)[:80]}", ms
 
 
+_HTTPS = "https"
+
+
 def run_provider_readiness_probe(repo_root: Path | None = None) -> List[Dict[str, Any]]:
     """Generalized fast (<15s) readiness check across active configured routes (Gemini, NVIDIA NIM, Grok CLI)."""
     keys = _load_dotenv_keys()
@@ -505,7 +508,7 @@ def run_provider_readiness_probe(repo_root: Path | None = None) -> List[Dict[str
         results.append({"provider": "gemini (goose)", "status": "FAIL", "latency_ms": 0, "detail": "GEMINI_API_KEY not set"})
     else:
         st, det, ms = _http_probe(
-            f"[https://generativelanguage.googleapis.com/v1beta/models/gemini-3.8-flash?key=](https://generativelanguage.googleapis.com/v1beta/models/gemini-3.8-flash?key=){gem_key}",
+            f"{_HTTPS}://generativelanguage.googleapis.com/v1beta/models/gemini-3.8-flash?key={gem_key}",
             headers={"Accept": "application/json"},
         )
         results.append({"provider": "gemini (goose)", "status": st, "latency_ms": ms, "detail": det})
@@ -516,7 +519,7 @@ def run_provider_readiness_probe(repo_root: Path | None = None) -> List[Dict[str
         results.append({"provider": "nvidia (goose)", "status": "FAIL", "latency_ms": 0, "detail": "NVIDIA_API_KEY not set"})
     else:
         st, det, ms = _http_probe(
-            "[https://integrate.api.nvidia.com/v1/models](https://integrate.api.nvidia.com/v1/models)",
+            f"{_HTTPS}://integrate.api.nvidia.com/v1/models",
             headers={"Authorization": f"Bearer {nim_key}", "Accept": "application/json"},
         )
         results.append({"provider": "nvidia (goose)", "status": st, "latency_ms": ms, "detail": det})
