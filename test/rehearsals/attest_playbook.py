@@ -45,15 +45,19 @@ def _utc_now() -> str:
 
 
 def _read_result_key(prompt: str) -> str:
-    """Read a single valid decision key (p/f/o/s/q) without requiring Enter on a TTY; ignore wrong keys."""
+    """Read a single valid decision key (p/f/o/s/q) without Enter on a TTY; flush stale stdin first."""
     valid = {"p": "PASS", "f": "FAIL", "o": "OBSERVED", "s": "SKIP", "q": "QUIT"}
     if sys.stdin.isatty():
         import termios
         import tty
 
+        fd = sys.stdin.fileno()
+        try:
+            termios.tcflush(fd, termios.TCIFLUSH)
+        except Exception:
+            pass
         sys.stdout.write(prompt)
         sys.stdout.flush()
-        fd = sys.stdin.fileno()
         old_settings = termios.tcgetattr(fd)
         try:
             tty.setcbreak(fd)
@@ -75,7 +79,6 @@ def _read_result_key(prompt: str) -> str:
         finally:
             termios.tcsetattr(fd, termios.TCSADRAIN, old_settings)
 
-    # Non-TTY fallback (automated tests / piped stdin)
     while True:
         try:
             raw = input(prompt).strip().lower()
@@ -89,24 +92,29 @@ def _read_result_key(prompt: str) -> str:
 
 
 def _read_note(prompt_label: str, required: bool = False) -> str:
-    """Single-Enter note reader; end a line with '\\' to continue onto another line."""
-    while True:
-        lines: List[str] = []
-        prompt = f"{prompt_label} (Enter to submit; end line with '\\' for another line): "
+    """Optional note reader: Enter submits immediately; multi-line terminal pastes are captured into one note."""
+    prompt = f"{prompt_label} (optional — Enter to submit, multi-line paste OK): "
+    try:
+        first = input(prompt)
+    except EOFError:
+        return ""
+    lines: List[str] = [first]
+    # Drain any remaining lines that arrived in the same paste burst on a TTY
+    if sys.stdin.isatty():
+        import select
+
         while True:
             try:
-                raw = input(prompt if not lines else "  > ")
-            except EOFError:
-                return "\n".join(lines).strip()
-            if raw.endswith("\\"):
-                lines.append(raw[:-1])
-                continue
-            lines.append(raw)
-            break
-        text = "\n".join(lines).strip()
-        if text or not required:
-            return text
-        print("  Note is required for this status. Please enter a brief observation.")
+                ready, _, _ = select.select([sys.stdin], [], [], 0.12)
+            except Exception:
+                break
+            if not ready:
+                break
+            extra = sys.stdin.readline()
+            if not extra:
+                break
+            lines.append(extra.rstrip("\r\n"))
+    return "\n".join(lines).strip()
 
 
 def _load_yaml_or_json(path: Path) -> Dict[str, Any]:
@@ -387,17 +395,16 @@ def main(argv: Sequence[str] | None = None) -> int:
 
         choice = _read_result_key("Result [(p)ass / (f)ail / (o)bserved / (s)kip / (q)uit]: ")
         if choice == "p":
-            note = _read_note("Optional note", required=False)
+            note = _read_note("Pass note")
             state["items"][it.slug].update({"status": "PASS", "note": note, "ts": _utc_now()})
         elif choice == "f":
-            note = _read_note("Failure note", required=True)
+            note = _read_note("Failure note")
             state["items"][it.slug].update({"status": "FAIL", "note": note, "ts": _utc_now()})
         elif choice == "o":
-            note = _read_note("Observation note", required=True)
+            note = _read_note("Observation note")
             state["items"][it.slug].update({"status": "OBSERVED", "note": note, "ts": _utc_now()})
         elif choice == "s":
-            reason = _read_note("Skip reason", required=False) or "skipped by operator"
-            state["items"][it.slug].update({"status": "SKIP", "skip_reason": reason, "ts": _utc_now()})
+            state["items"][it.slug].update({"status": "SKIP", "skip_reason": "skipped by operator", "ts": _utc_now()})
         elif choice == "q":
             quit_early = True
 

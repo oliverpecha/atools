@@ -99,10 +99,11 @@ CATALOGUE: List[UatItem] = [
         scope="CORE",
         tests="Verifies arouter --show displays the active engine header and --set updates default and --engine-scoped tiers cleanly without bleed.",
         do=(
-            "Run in terminal:\n"
+            "In your second terminal, first point PATH to the candidate build, then run:\n"
+            "  export PATH=\"/tmp/atools-candidate-attest/bin:$PATH\"\n"
             "  arouter --show\n"
             "  arouter --engine grok --show\n"
-            "  arouter --set cheap gemini:gemini-3.8-flash\n"
+            "  arouter --set cheap google:gemini-3.8-flash\n"
             "  arouter --engine grok --set cheap grok-4.7-low\n"
             "  arouter --show && arouter --engine grok --show"
         ),
@@ -151,16 +152,17 @@ CATALOGUE: List[UatItem] = [
     ),
     UatItem(
         slug="cli.duplicate_label_guard",
-        group="CORE" if False else "cli",
-        title="Unique Label Guard & Streaming Ctrl+C Teardown",
+        group="cli",
+        title="Unique Label Guard (Duplicate --label Rejection)",
         scope="FULL",
-        tests="Verifies duplicate labels are rejected cleanly and Ctrl+C tears down a streaming run cleanly.",
+        tests="Verifies launching a second session with an already-active --label is rejected cleanly.",
         do=(
-            "1) Run: arouter --single-shot cheap 'Count slowly from 1 to 100.' and press Ctrl+C mid-stream.\n"
-            "2) Verify your terminal prompt returns cleanly with no orphaned spinner."
+            "Run twice with the same label:\n"
+            "  arouter --engine goose --detach --label uatDup-{ts} cheap 'Count slowly from 1 to 20.'\n"
+            "  arouter --engine goose --detach --label uatDup-{ts} cheap 'Duplicate check'"
         ),
-        expect="Clean interrupt exit with normal terminal state.",
-        pass_if="No hung process or broken terminal state after Ctrl+C.",
+        expect="First command launches uatDup-{ts}; second command fails fast explaining that label uatDup-{ts} already exists.",
+        pass_if="Second command rejects the duplicate label without clobbering the first session.",
     ),
     # --- Block 2: Seed Topics (Terminal Spawn) ---
     UatItem(
