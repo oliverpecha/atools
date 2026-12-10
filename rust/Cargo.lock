@@ -3,6 +3,32 @@
 version = 4
 
 [[package]]
+name = "abench"
+version = "0.1.0"
+dependencies = [
+ "atools-core",
+ "clap",
+ "regex",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "trycmd",
+]
+
+[[package]]
+name = "afleet"
+version = "0.1.0"
+dependencies = [
+ "atools-core",
+ "atools-tmux",
+ "clap",
+ "regex",
+ "serde",
+ "serde_json",
+ "tempfile",
+]
+
+[[package]]
 name = "ahash"
 version = "0.8.15"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -99,6 +125,20 @@ dependencies = [
 ]
 
 [[package]]
+name = "arouter"
+version = "0.1.0"
+dependencies = [
+ "atools-core",
+ "atools-tmux",
+ "clap",
+ "regex",
+ "rusqlite",
+ "serde",
+ "serde_json",
+ "tempfile",
+]
+
+[[package]]
 name = "asessions"
 version = "0.1.0"
 dependencies = [
@@ -124,6 +164,18 @@ dependencies = [
  "textwrap",
  "trycmd",
  "unicode-width",
+]
+
+[[package]]
+name = "atools-tmux"
+version = "0.1.0"
+dependencies = [
+ "atools-core",
+ "clap",
+ "regex",
+ "serde",
+ "serde_json",
+ "tempfile",
 ]
 
 [[package]]

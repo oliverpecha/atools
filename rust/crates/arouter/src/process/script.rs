@@ -1,0 +1,228 @@
+//! Detached runner and boot scripts.
+
+use std::env;
+use std::path::{Path, PathBuf};
+
+use super::store::{atomic_write_text, get_exit_path, is_legacy_flat_test_mode, resolve_metadata_dir, ProcessError};
+use crate::io_util::shell_quote;
+
+#[allow(clippy::too_many_arguments)]
+pub fn create_runner_script(
+    session_name: &str,
+    engine_script: &str,
+    dispatch_args: &[String],
+    watchdog_timeout: &str,
+    kill_grace: &str,
+    tier: &str,
+    model: &str,
+    engine: &str,
+    canonical_dir: Option<&Path>,
+    canonical_id: Option<&str>,
+) -> Result<PathBuf, ProcessError> {
+    let (runner_path, boot_path, exit_path, exit_tmp, gate_path, preview_path, cid) = if is_legacy_flat_test_mode() {
+        let meta = resolve_metadata_dir();
+        let _ = std::fs::create_dir_all(&meta);
+        (
+            meta.join(format!("{session_name}.run.sh")),
+            meta.join(format!("{session_name}.boot.sh")),
+            get_exit_path(session_name),
+            meta.join(format!("{session_name}.exit.tmp")),
+            meta.join(format!("{session_name}.pipe_ready")),
+            meta.join(format!("{session_name}.preview")),
+            session_name.to_string(),
+        )
+    } else {
+        let cdir = canonical_dir.map(Path::to_path_buf).or_else(|| super::store::canonical_dir_for(session_name, true)).ok_or_else(|| ProcessError::Contract(format!("Cannot resolve canonical directory for '{session_name}'")))?;
+        let cid = canonical_id.map(|s| s.to_string()).unwrap_or_else(|| cdir.file_name().map(|s| s.to_string_lossy().to_string()).unwrap_or_else(|| session_name.into()));
+        (
+            cdir.join(format!("{session_name}.run.sh")),
+            cdir.join(format!("{session_name}.boot.sh")),
+            cdir.join("exit.code"),
+            cdir.join("exit.code.tmp"),
+            cdir.join(".pipe_ready"),
+            cdir.join("preview.txt"),
+            cid,
+        )
+    };
+    let boot_root = env::var("ATOOLS_SESSIONS_ROOT").unwrap_or_default();
+    let boot_env = if boot_root.trim().is_empty() {
+        String::new()
+    } else {
+        format!("export ATOOLS_SESSIONS_ROOT={}\n", shell_quote(boot_root.trim()))
+    };
+    let q = |p: &Path| shell_quote(&p.display().to_string());
+    let boot = format!(
+        r#"#!/usr/bin/env bash
+{boot_env}for _ in $(seq 1 300); do
+    [[ -f {gate} ]] && break
+    sleep 0.01
+done
+if [[ ! -f {gate} ]]; then
+    ec=78
+    printf '%s\n' "$ec" > {exit_tmp} && mv -f {exit_tmp} {exit_path}
+    rm -f {runner} {bootp} {exit_tmp} 2>/dev/null || true
+    exit 78
+fi
+rm -f {gate} 2>/dev/null || true
+exec bash {runner}
+"#,
+        gate = q(&gate_path),
+        exit_tmp = q(&exit_tmp),
+        exit_path = q(&exit_path),
+        runner = q(&runner_path),
+        bootp = q(&boot_path),
+    );
+    atomic_write_text(&boot_path, &boot, 0o700)?;
+
+    let mut effective = dispatch_args.to_vec();
+    if engine.trim().eq_ignore_ascii_case("goose") {
+        if let Some((prov, model_only)) = model.split_once(':') {
+            if !prov.trim().is_empty() && !model_only.trim().is_empty() {
+                let raw = model.to_string();
+                let clean = model_only.trim().to_string();
+                effective = effective
+                    .into_iter()
+                    .map(|a| if a == raw { clean.clone() } else { a.replace(&format!("={raw}"), &format!("={clean}")) })
+                    .collect();
+            }
+        }
+    }
+    let mut cmd_parts = vec![engine_script.to_string()];
+    cmd_parts.extend(effective);
+    let cmd_str = cmd_parts.iter().map(|a| shell_quote(a)).collect::<Vec<_>>().join(" ");
+    let suppress = if env::var("ATOOLS_SUPPRESS_RUNNER_BANNER").ok().as_deref() == Some("1") { "1" } else { "0" };
+    let telemetry = if matches!(watchdog_timeout, "0" | "off") {
+        format!("ℹ️  [arouter] Engine: {engine} | Model: {model} (tier: {tier}) | Watchdog: off")
+    } else {
+        format!("ℹ️  [arouter] Engine: {engine} | Model: {model} (tier: {tier}) | Watchdog: {watchdog_timeout} (kill grace: {kill_grace})")
+    };
+    let single = env::var("ATOOLS_SINGLE_SHOT").ok().as_deref() == Some("1");
+    let threshold = super::spawn::resolve_goose_auto_compact_threshold(session_name, env::var("ATOOLS_EXECUTION_CLASS").ok().as_deref(), single, env::var("GOOSE_AUTO_COMPACT_THRESHOLD").ok().as_deref(), None);
+    let mut env_exports = String::new();
+    for key in [
+        "ATOOLS_MAX_TURNS",
+        "ATOOLS_MAX_ACTIONS",
+        "ATOOLS_MAX_CONCURRENT_PODS",
+        "ATOOLS_MODEL",
+        "ATOOLS_SINGLE_SHOT",
+        "ATOOLS_INSTRUCTIONS_FILE",
+        "ATOOLS_SESSIONS_ROOT",
+        "ATOOLS_NOTIFY_DISABLE",
+        "ATOOLS_TEST_MODE",
+        "ATOOLS_TEST_GOOSE_BIN",
+        "ATOOLS_EXECUTION_CLASS",
+        "PYTHONPATH",
+        "ATOOLS_THINKING",
+        "GOOSE_THINKING_EFFORT",
+        "GOOSE_AUTO_COMPACT_TOKEN_LIMIT",
+        "GOOSE_DISABLE_SESSION_NAMING",
+        "ATOOLS_FORCE_SINGLE_SHOT_COMPACT",
+    ] {
+        if let Ok(val) = env::var(key) {
+            if !val.trim().is_empty() {
+                env_exports.push_str(&format!("export {key}={}\n", shell_quote(val.trim())));
+            }
+        }
+    }
+    if engine.trim().eq_ignore_ascii_case("goose") {
+        env_exports.push_str(&format!("export GOOSE_AUTO_COMPACT_THRESHOLD={}\n", shell_quote(&threshold)));
+        if single && env::var_os("GOOSE_DISABLE_SESSION_NAMING").is_none() {
+            env_exports.push_str("export GOOSE_DISABLE_SESSION_NAMING=true\n");
+        }
+        if let Some((prov, model_only)) = model.split_once(':') {
+            if !prov.trim().is_empty() && !model_only.trim().is_empty() {
+                env_exports.push_str(&format!("export GOOSE_PROVIDER={}\n", shell_quote(prov.trim())));
+                env_exports.push_str(&format!("export GOOSE_MODEL={}\n", shell_quote(model_only.trim())));
+            }
+        }
+    }
+    let content = format!(
+        r#"#!/usr/bin/env bash
+set -uo pipefail
+export ATOOLS_SESSION_LABEL={label}
+export ATOOLS_SESSION_NAME={label}
+export ATOOLS_CANONICAL_ID={cidq}
+export ATOOLS_TIER={tierq}
+{env_exports}
+GUARD_PID=""
+cleanup() {{
+    local ec=$?
+    if [[ -n "$GUARD_PID" ]]; then kill "$GUARD_PID" 2>/dev/null || true; fi
+    printf '%s\n' "$ec" > {exit_tmp} && mv -f {exit_tmp} {exit_path}
+    rm -f {runner} {bootp} {exit_tmp} {gate}
+}}
+trap cleanup EXIT
+trap 'exit 143' TERM
+trap 'exit 129' HUP
+trap 'exit 130' INT
+execute_work() {{
+    export ATOOLS_SUPPRESS_RUNNER_BANNER="${{ATOOLS_SUPPRESS_RUNNER_BANNER:-{suppress}}}"
+    if [[ "${{ATOOLS_SUPPRESS_RUNNER_BANNER:-0}}" != "1" ]]; then
+        echo >&2 {telemetry}
+    fi
+    local ec=0
+    if [[ "{watchdog_timeout}" != "0" && "{watchdog_timeout}" != "off" && -x /usr/bin/timeout ]]; then
+        /usr/bin/timeout --foreground -k "{kill_grace}" "{watchdog_timeout}" {cmd_str}
+        ec=$?
+    else
+        {cmd_str}
+        ec=$?
+    fi
+    return $ec
+}}
+execute_work
+exit $?
+"#,
+        label = shell_quote(session_name),
+        cidq = shell_quote(&cid),
+        tierq = shell_quote(tier),
+        exit_tmp = q(&exit_tmp),
+        exit_path = q(&exit_path),
+        runner = q(&runner_path),
+        bootp = q(&boot_path),
+        gate = q(&gate_path),
+        telemetry = shell_quote(&telemetry),
+    );
+    let _ = preview_path;
+    atomic_write_text(&runner_path, &content, 0o700)?;
+    Ok(boot_path)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::test_lock::env_guard;
+    use std::os::unix::fs::PermissionsExt;
+
+    #[test]
+    fn runner_quotes_and_strips_goose_provider() {
+        let _g = env_guard();
+        let dir = std::env::temp_dir().join(format!("proc-script-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        env::set_var("ATOOLS_SESSION_DIR", &dir);
+        let boot = create_runner_script(
+            "job a",
+            "/bin/echo",
+            &["google:gemini-3".into(), "say hi".into()],
+            "30m",
+            "3s",
+            "smart",
+            "google:gemini-3",
+            "goose",
+            None,
+            None,
+        )
+        .unwrap();
+        let runner = dir.join("job a.run.sh");
+        let text = std::fs::read_to_string(&runner).unwrap();
+        assert!(text.contains("gemini-3"));
+        assert!(text.contains("GOOSE_PROVIDER=google"));
+        assert!(text.contains("'say hi'") || text.contains("say hi"));
+        assert!(boot.is_file());
+        let mode = std::fs::metadata(&runner).unwrap().permissions().mode() & 0o777;
+        assert_eq!(mode, 0o700);
+        env::remove_var("ATOOLS_SESSION_DIR");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+}

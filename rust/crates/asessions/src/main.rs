@@ -1,4 +1,6 @@
 use clap::{Parser, Subcommand};
+use std::env;
+use std::ffi::OsString;
 use std::process;
 
 use asessions::storage::cli::{dispatch, InternalStorageCmd};
@@ -20,15 +22,19 @@ enum TopCmd {
 }
 
 fn main() {
-    let cli = Cli::parse_from(std::env::args_os());
-    let code = match cli.command {
-        TopCmd::InternalStorage { subcmd } => match dispatch(subcmd) {
-            Ok(c) => c,
-            Err(err) => {
-                eprintln!("{err}");
-                1
-            }
-        },
-    };
-    process::exit(code);
+    let args: Vec<OsString> = env::args_os().collect();
+    if args.get(1).is_some_and(|a| a == "internal-storage") {
+        let cli = Cli::parse_from(args);
+        let code = match cli.command {
+            TopCmd::InternalStorage { subcmd } => match dispatch(subcmd) {
+                Ok(c) => c,
+                Err(err) => {
+                    eprintln!("{err}");
+                    1
+                }
+            },
+        };
+        process::exit(code);
+    }
+    process::exit(asessions::dispatch::run(&args));
 }
