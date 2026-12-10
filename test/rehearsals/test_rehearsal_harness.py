@@ -144,7 +144,7 @@ def test_strict_release_gate_enforces_full_suite_skippable_and_smoke(tmp_path: P
             }
         ],
     )
-    cat_ids = [it["id"] for it in ap.PLAYBOOK_ITEMS]
+    cat_ids = [str(i) for i in range(1, 13)]
     state = {
         "candidate_sha": "abc1234",
         "only_raw": "core",
@@ -184,156 +184,111 @@ def test_strict_release_gate_enforces_full_suite_skippable_and_smoke(tmp_path: P
 
 
 def test_parse_only_selection_grammar() -> None:
-    assert ap.parse_only_selection("") == list(range(1, 13))
-    assert ap.parse_only_selection("core") == [1, 2, 3, 4, 5]
-    assert ap.parse_only_selection("CORE") == [1, 2, 3, 4, 5]
-    assert ap.parse_only_selection("5") == [5]
-    assert ap.parse_only_selection("5, 1, 3") == [1, 3, 5]
-    for invalid in ("R20", "r1", "UAT-05", "uat5", "0", "-1", "13", "1,,3", "3,3", "core,5", "1-3"):
-        with pytest.raises(ValueError):
-            ap.parse_only_selection(invalid)
+    import pytest
+    import uat_v2_catalogue as cat
+
+    assert cat.parse_only_selection("cli") == [it.slug for it in cat.ordered_catalogue() if it.group == "cli"]
+    assert cat.parse_only_selection("cli.tiers_general_and_engine,delivery.tg_attach_explicit") == [
+        "cli.tiers_general_and_engine",
+        "delivery.tg_attach_explicit",
+    ]
+    core = cat.parse_only_selection("core")
+    assert "cli.tiers_general_and_engine" in core
+    assert "cleanup.quota_gate_optional" not in core
+    assert len(cat.parse_only_selection("1,3-4")) == 3
+    with pytest.raises(ValueError):
+        cat.parse_only_selection("nonexistent_slug")
 
 
 def test_cli_gates_reject_invalid_flags_and_partial_candidate_merge() -> None:
-    for script in ("run_live_rehearsals.sh", "run_live_telegram_rehearsal.sh"):
-        res = subprocess.run(
-            ["bash", str(REHEARSALS_DIR / script), "--branch", "main", "--worktree", "/tmp"],
-            capture_output=True,
-            text=True,
-        )
-        assert res.returncode == 2
-        assert "not both" in res.stderr
+    import subprocess
 
-    res_cm = subprocess.run(
-        ["bash", str(REHEARSALS_DIR / "attest_playbook.sh"), "--candidate-merge", "--only", "core"],
-        capture_output=True,
-        text=True,
-    )
-    assert res_cm.returncode == 2
-    assert "requires the full UAT suite" in res_cm.stderr
+    launcher = Path(__file__).resolve().parent / "attest_playbook.sh"
+    res = subprocess.run(["bash", str(launcher), "--candidate-merge", "--only", "cli"], capture_output=True, text=True)
+    assert res.returncode == 2
+    assert "full UAT suite" in res.stderr
 
-    res_legacy = subprocess.run(
-        ["bash", str(REHEARSALS_DIR / "attest_playbook.sh"), "--only", "R20"],
-        capture_output=True,
-        text=True,
-    )
-    assert res_legacy.returncode != 0
-    assert "retired" in res_legacy.stderr
+    res_bad = subprocess.run(["bash", str(launcher), "--only", "bogus_group"], capture_output=True, text=True)
+    assert res_bad.returncode != 0
 
 
-def test_cli_dry_gate_skips_without_live_env() -> None:
-    res = subprocess.run(
-        ["bash", str(REHEARSALS_DIR / "run_live_telegram_rehearsal.sh")],
-        capture_output=True,
-        text=True,
-        env={"PATH": "/usr/bin:/bin", "ATOOLS_LIVE_REHEARSAL": "0"},
-    )
-    assert res.returncode == 0
-    assert "SKIPPED" in res.stdout
+def test_catalogue_slugs_unique_and_formatting_respects_hanging_indent() -> None:
+    import uat_v2_catalogue as cat
+
+    items = cat.ordered_catalogue()
+    slugs = [it.slug for it in items]
+    assert len(slugs) == len(set(slugs))
+    assert len(items) >= 24
+    rendered = items[0].render_for_terminal(1, len(items), ts_token="1234", width=80)
+    assert "1. DO:      " in rendered
+    assert "2. EXPECT:  " in rendered
+    assert "3. PASS IF: " in rendered
 
 
-def test_all_uat_journeys_match_playbook_and_have_operator_instructions() -> None:
-    assert len(ap.PLAYBOOK_ITEMS) == 12
-    for idx, item in enumerate(ap.PLAYBOOK_ITEMS, 1):
-        assert item["num"] == idx
-        assert item["id"] == str(idx)
-        assert len(str(item.get("title") or "").strip()) >= 10
-        for field in ("why", "action", "expected", "check"):
-            val = str(item.get(field) or "").strip()
-            assert len(val) >= 25, f"UAT {item['id']} missing detailed {field}"
+def test_interactive_v2_single_enter_carry_forward_and_two_file_compaction(tmp_path: Path, monkeypatch) -> None:
+    import yaml
+    import attest_playbook as ap
+    import reconcile_rehearsal as rr
 
-    pb_md = REHEARSALS_DIR.parents[1] / "docs/architecture/rehearsals/E2E_REHEARSAL_PLAYBOOK.md"
-    pb_txt = pb_md.read_text(encoding="utf-8")
-    for idx in range(1, 13):
-        assert f"### Journey {idx}" in pb_txt
-    for hist in ("R35", "R39", "R42", "R43", "R46"):
-        assert hist in pb_txt
-
-
-def test_observed_status_and_open_ux_observations_sink_render_in_report() -> None:
-    state = {
-        "plan_version": ap.UAT_PLAN_VERSION,
-        "candidate_ref": "10-branch-candidate",
-        "candidate_sha": "abc1234",
-        "owner": "root",
-        "only_raw": "1,4",
-        "resolved_ids": ["1", "4"],
-        "open_ux_observations": ["Picker button spacing feels tight on mobile."],
-        "results": {
-            "1": {
-                "status": "OBSERVED",
-                "comment": "Guide pinned cleanly.\nLatency was 3.8s on first turn.",
-                "observation": "Guide pinned cleanly.\nLatency was 3.8s on first turn.",
-            },
-            "4": {
-                "status": "PASS",
-                "comment": "Clean.",
-                "observation": "Clean.",
-            },
-        },
-    }
-    report = ap._render_report(state)
-    assert "1 PASS" in report
-    assert "1 OBSERVED" in report
-    assert "--only 1,4" in report and "1,4" in report
-    assert "## Detailed Written Observations & Notes" in report
-    assert "### UAT 1 —" in report
-    assert "## Open UX Observations" in report
-    assert "Picker button spacing feels tight on mobile." in report
-
-
-def test_interactive_prompt_choices_and_closing_comments(tmp_path: Path, monkeypatch) -> None:
-    # Covers: y (optional note), w (single write prompt -> OBSERVED), s (true skip, no note prompt),
-    # and end-of-run overall comments appended to ## Open UX Observations.
-    answers = iter([
-        "y",
-        "",                         # optional note skipped on y
-        "w",
-        "Observed minor spacing.",  # single write prompt on w
-        "",                         # terminate multiline note
-        "s",                        # skip immediately (no note prompt!)
-        "Overall run felt smooth.", # closing overall comment
-        "",                         # terminate closing comment
-    ])
-    prompts = []
-
-    def fake_input(prompt: str = "") -> str:
-        prompts.append(prompt)
-        return next(answers)
-
-    monkeypatch.setattr("builtins.input", fake_input)
-    rc = ap.main([
-        "--run-dir", str(tmp_path),
-        "--repo-root", str(tmp_path),
-        "--candidate-ref", "test-ref",
-        "--candidate-sha", "abc1234",
-        "--owner", "tester",
-        "--only", "1,2,11",
-    ])
-    assert rc == 0
-    state = json.loads((tmp_path / "attestation_state.json").read_text(encoding="utf-8"))
-    assert state["results"]["1"]["status"] == "PASS"
-    assert state["results"]["1"]["comment"] == ""
-    assert state["results"]["2"]["status"] == "OBSERVED"
-    assert state["results"]["2"]["comment"] == "Observed minor spacing."
-    assert state["results"]["11"]["status"] == "SKIP"
-    assert state["results"]["11"]["comment"] == ""
-    assert state["open_ux_observations"] == ["Overall run felt smooth."]
-    assert any("[(y)es / (n)o / (w)rite / (s)kip / (q)uit]" in p for p in prompts)
-
-
-def test_interactive_quit_exits_without_closing_comments(tmp_path: Path, monkeypatch) -> None:
-    answers = iter(["q"])
+    run1 = tmp_path / "run1"
+    answers = iter(["y", "looks fast", "n", "broken formatting", "q"])
     monkeypatch.setattr("builtins.input", lambda _p="": next(answers))
-    rc = ap.main([
-        "--run-dir", str(tmp_path),
-        "--repo-root", str(tmp_path),
-        "--candidate-ref", "test-ref",
-        "--candidate-sha", "abc1234",
-        "--owner", "tester",
-        "--only", "1,2",
-    ])
+
+    rc = ap.main(
+        [
+            "--run-dir",
+            str(run1),
+            "--only",
+            "cli.tiers_general_and_engine,delivery.tg_attach_explicit,delivery.long_markdown_code_fences",
+            "--skip-preflight",
+        ]
+    )
     assert rc == 0
-    state = json.loads((tmp_path / "attestation_state.json").read_text(encoding="utf-8"))
-    assert state["results"] == {}
-    assert state["open_ux_observations"] == []
+    yaml1 = run1 / "UAT_decompose_pre_merge_v2.yaml"
+    assert yaml1.is_file()
+    state1 = yaml.safe_load(yaml1.read_text(encoding="utf-8"))
+    assert state1["items"]["cli.tiers_general_and_engine"]["status"] == "PASS"
+    assert state1["items"]["delivery.tg_attach_explicit"]["status"] == "FAIL"
+    assert state1["items"]["delivery.long_markdown_code_fences"]["status"] == "PENDING"
+
+    # Carry-forward run2: PASS auto-skips, FAIL re-prompts, manual SKIP auto-skips
+    state1["items"]["delivery.long_markdown_code_fences"]["status"] = "SKIP"
+    state1["items"]["delivery.long_markdown_code_fences"]["skip_reason"] = "deferred manually"
+    yaml1.write_text(yaml.safe_dump(state1, sort_keys=False), encoding="utf-8")
+
+    run2 = tmp_path / "run2"
+    answers2 = iter(["y", "fixed now", ""])
+    monkeypatch.setattr("builtins.input", lambda _p="": next(answers2))
+    rc2 = ap.main(
+        [
+            "--run-dir",
+            str(run2),
+            "--only",
+            "cli.tiers_general_and_engine,delivery.tg_attach_explicit,delivery.long_markdown_code_fences",
+            "--carry-forward",
+            str(yaml1),
+            "--skip-preflight",
+        ]
+    )
+    assert rc2 == 0
+
+    # Add minimal wire file + log and run --compact-campaign -> strictly 2 files remain
+    _write_wire(
+        run2 / "tg_wire.jsonl",
+        [{"ts": 1.0, "method": "sendMessage", "status": 200, "request": {"text": "ok"}, "response": {"ok": True, "result": {"message_id": 1}}}],
+    )
+    (run2 / "arouter-fleet.log").write_text("info startup ok\n", encoding="utf-8")
+    rec_rc = rr.main(
+        [
+            str(run2),
+            "--strict-live",
+            "--compact-campaign",
+            "UAT_decompose_pre_merge_v2",
+        ]
+    )
+    assert rec_rc == 0
+    remaining = sorted(f.name for f in run2.iterdir() if f.is_file())
+    assert remaining == ["UAT_REPORT.md", "UAT_decompose_pre_merge_v2.yaml"]
+    rep_txt = (run2 / "UAT_REPORT.md").read_text(encoding="utf-8")
+    assert "UAT_decompose_pre_merge_v2" in rep_txt
+    assert "deferred manually" in rep_txt

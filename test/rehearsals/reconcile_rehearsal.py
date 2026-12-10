@@ -418,6 +418,12 @@ def check_builtin_secret_patterns(artifact_dir: Path) -> Tuple[bool, List[str]]:
     return True, ["Zero built-in API key/token prefixes detected across artifacts"]
 
 
+def _find_campaign_yaml(artifact_dir: Path) -> Optional[Path]:
+    for cand in sorted(artifact_dir.glob("UAT_*.yaml")):
+        return cand
+    return None
+
+
 def check_attestation_completeness(
     artifact_dir: Path,
     *,
@@ -425,6 +431,33 @@ def check_attestation_completeness(
     expected_sha: Optional[str] = None,
 ) -> Tuple[bool, List[str]]:
     """Verify interactive attestation_state.json has zero FAIL/PENDING and no partial --only filter on full release gates."""
+    yaml_path = _find_campaign_yaml(artifact_dir)
+    if yaml_path is not None:
+        import yaml
+        try:
+            ydata = yaml.safe_load(yaml_path.read_text(encoding="utf-8"))
+        except Exception:
+            return False, [f"{yaml_path.name} is corrupt YAML"]
+        if not isinstance(ydata, dict):
+            return False, [f"{yaml_path.name} is not a YAML mapping"]
+        items = ydata.get("items") or {}
+        selected = ydata.get("selected_slugs") or list(items.keys())
+        skippable = set(ydata.get("skippable_slugs") or [])
+        only_raw = str(ydata.get("only_raw") or "").strip()
+        notes: List[str] = []
+        if require_full_suite and only_raw:
+            notes.append(f"Partial --only filter '{only_raw}' not allowed on full release gate")
+        for slug in selected:
+            rec = items.get(slug) if isinstance(items, dict) else None
+            st = str((rec or {}).get("status") or "PENDING").upper()
+            if st == "FAIL":
+                notes.append(f"UAT item {slug} recorded FAIL")
+            elif st == "PENDING":
+                notes.append(f"UAT item {slug} is still PENDING")
+            elif st == "SKIP" and require_full_suite and slug not in skippable:
+                notes.append(f"Non-skippable UAT item {slug} was SKIPPED")
+        return (len(notes) == 0), (notes or [f"All {len(selected)} campaign items attested cleanly"])
+
     state_path = artifact_dir / "attestation_state.json"
     if not state_path.is_file():
         return True, ["No attestation_state.json present (non-interactive run)"]
@@ -648,6 +681,7 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     ap.add_argument("--require-smoke", action="store_true", help="Require passing preflight_smoke.json in artifact_dir")
     ap.add_argument("--candidate-ref", default=None, help="Candidate branch/ref attested by this run")
     ap.add_argument("--attest-owner", default=None, help="Owner/operator identity recorded in attestation")
+    ap.add_argument("--compact-campaign", default="", help="Fold artifacts into UAT_REPORT.md + <campaign>.yaml and remove intermediates")
     args = ap.parse_args(argv)
     report = reconcile(
         args.artifact_dir,
@@ -664,6 +698,54 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         attest_owner=args.attest_owner,
     )
     print(json.dumps(report, indent=2))
+    if args.compact_campaign:
+        import hashlib, yaml
+        art_dir = Path(args.artifact_dir)
+        camp_yaml = art_dir / f"{args.compact_campaign}.yaml"
+        if camp_yaml.is_file():
+            try:
+                from test.rehearsals.attest_playbook import _render_report
+            except ImportError:
+                import sys as _sys
+                _sys.path.insert(0, str(Path(__file__).resolve().parent))
+                from attest_playbook import _render_report  # type: ignore
+
+            state = yaml.safe_load(camp_yaml.read_text(encoding="utf-8")) or {}
+            state["reconciliation"] = {
+                "pass": bool(report.get("pass")),
+                "wire_event_count": int(report.get("wire_event_count") or 0),
+                "invariants": report.get("invariants") or {},
+            }
+            wire_errs = list(((report.get("invariants") or {}).get("wire_http_200_parity") or {}).get("notes") or [])
+            fleet_tail: List[str] = []
+            flog = art_dir / "arouter-fleet.log"
+            if flog.is_file():
+                flines = flog.read_text(encoding="utf-8", errors="replace").splitlines()
+                err_lines = [ln for ln in flines if "Traceback" in ln or "ERROR" in ln or "Exception" in ln]
+                fleet_tail = err_lines[-30:] if err_lines else []
+
+            camp_yaml.write_text(yaml.safe_dump(state, sort_keys=False, allow_unicode=True, width=110), encoding="utf-8")
+            checksums = {camp_yaml.name: hashlib.sha256(camp_yaml.read_bytes()).hexdigest()}
+            report_md = _render_report(
+                state,
+                reconciliation=report,
+                wire_errors=wire_errs,
+                fleet_log_tail=fleet_tail,
+                checksums=checksums,
+            )
+            (art_dir / "UAT_REPORT.md").write_text(report_md, encoding="utf-8")
+            for clutter in (
+                "attestation_state.json",
+                "reconciliation_report.json",
+                "telegram_transcript.md",
+                "tg_wire.jsonl",
+                "arouter-fleet.log",
+                "SHA256SUMS.txt",
+                "PLAYBOOK_ATTESTATION_REPORT.md",
+            ):
+                cp = art_dir / clutter
+                if cp.is_file():
+                    cp.unlink()
     return 0 if report["pass"] else 1
 
 
