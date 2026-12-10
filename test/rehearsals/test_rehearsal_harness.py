@@ -231,7 +231,7 @@ def test_interactive_v2_single_enter_carry_forward_and_two_file_compaction(tmp_p
     import reconcile_rehearsal as rr
 
     run1 = tmp_path / "run1"
-    answers = iter(["y", "looks fast", "n", "broken formatting", "q"])
+    answers = iter(["x", "p", "looks fast", "z", "f", "broken formatting", "q"])
     monkeypatch.setattr("builtins.input", lambda _p="": next(answers))
 
     rc = ap.main(
@@ -257,7 +257,7 @@ def test_interactive_v2_single_enter_carry_forward_and_two_file_compaction(tmp_p
     yaml1.write_text(yaml.safe_dump(state1, sort_keys=False), encoding="utf-8")
 
     run2 = tmp_path / "run2"
-    answers2 = iter(["y", "fixed now", ""])
+    answers2 = iter(["p", "fixed now", ""])
     monkeypatch.setattr("builtins.input", lambda _p="": next(answers2))
     rc2 = ap.main(
         [

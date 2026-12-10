@@ -481,7 +481,7 @@ def _http_probe(url: str, headers: Dict[str, str], timeout_s: float = 8.0) -> tu
         with urllib.request.urlopen(req, timeout=timeout_s) as resp:
             ms = int((time.monotonic() - t0) * 1000)
             code = getattr(resp, "status", 200)
-            return ("PASS" if 200 <= code < 300 else "WARN"), f"HTTP {code}", ms
+            return ("PASS" if 200 <= code < 300 else "WARN"), ("✓ API reachable" if 200 <= code < 300 else f"HTTP {code}"), ms
     except urllib.error.HTTPError as exc:
         ms = int((time.monotonic() - t0) * 1000)
         if exc.code in (401, 403):

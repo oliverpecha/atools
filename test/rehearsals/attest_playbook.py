@@ -44,6 +44,50 @@ def _utc_now() -> str:
     return datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
 
 
+def _read_result_key(prompt: str) -> str:
+    """Read a single valid decision key (p/f/o/s/q) without requiring Enter on a TTY; ignore wrong keys."""
+    valid = {"p": "PASS", "f": "FAIL", "o": "OBSERVED", "s": "SKIP", "q": "QUIT"}
+    if sys.stdin.isatty():
+        import termios
+        import tty
+
+        sys.stdout.write(prompt)
+        sys.stdout.flush()
+        fd = sys.stdin.fileno()
+        old_settings = termios.tcgetattr(fd)
+        try:
+            tty.setcbreak(fd)
+            while True:
+                ch = sys.stdin.read(1)
+                if not ch or ch == "\x04":
+                    sys.stdout.write("QUIT\n")
+                    sys.stdout.flush()
+                    return "q"
+                if ch == "\x03":
+                    sys.stdout.write("^C\n")
+                    sys.stdout.flush()
+                    raise KeyboardInterrupt
+                key = ch.lower()
+                if key in valid:
+                    sys.stdout.write(f"{key} ({valid[key]})\n")
+                    sys.stdout.flush()
+                    return key
+        finally:
+            termios.tcsetattr(fd, termios.TCSADRAIN, old_settings)
+
+    # Non-TTY fallback (automated tests / piped stdin)
+    while True:
+        try:
+            raw = input(prompt).strip().lower()
+        except EOFError:
+            return "q"
+        if not raw:
+            continue
+        key = raw[0]
+        if key in valid:
+            return key
+
+
 def _read_note(prompt_label: str, required: bool = False) -> str:
     """Single-Enter note reader; end a line with '\\' to continue onto another line."""
     while True:
@@ -341,31 +385,21 @@ def main(argv: Sequence[str] | None = None) -> int:
 
         print(it.render_for_terminal(idx, total, ts_token=ts_token))
 
-        while True:
-            try:
-                choice = input("Result [y=PASS / n=FAIL / w=OBSERVED / s=SKIP / q=QUIT]: ").strip().lower()
-            except EOFError:
-                choice = "q"
-            if choice in ("y", "yes"):
-                note = _read_note("Optional note", required=False)
-                state["items"][it.slug].update({"status": "PASS", "note": note, "ts": _utc_now()})
-                break
-            if choice in ("n", "no"):
-                note = _read_note("Failure note", required=True)
-                state["items"][it.slug].update({"status": "FAIL", "note": note, "ts": _utc_now()})
-                break
-            if choice in ("w", "obs", "observed"):
-                note = _read_note("Observation note", required=True)
-                state["items"][it.slug].update({"status": "OBSERVED", "note": note, "ts": _utc_now()})
-                break
-            if choice in ("s", "skip"):
-                reason = _read_note("Skip reason", required=False) or "skipped by operator"
-                state["items"][it.slug].update({"status": "SKIP", "skip_reason": reason, "ts": _utc_now()})
-                break
-            if choice in ("q", "quit"):
-                quit_early = True
-                break
-            print("  Please enter y, n, w, s, or q.")
+        choice = _read_result_key("Result [(p)ass / (f)ail / (o)bserved / (s)kip / (q)uit]: ")
+        if choice == "p":
+            note = _read_note("Optional note", required=False)
+            state["items"][it.slug].update({"status": "PASS", "note": note, "ts": _utc_now()})
+        elif choice == "f":
+            note = _read_note("Failure note", required=True)
+            state["items"][it.slug].update({"status": "FAIL", "note": note, "ts": _utc_now()})
+        elif choice == "o":
+            note = _read_note("Observation note", required=True)
+            state["items"][it.slug].update({"status": "OBSERVED", "note": note, "ts": _utc_now()})
+        elif choice == "s":
+            reason = _read_note("Skip reason", required=False) or "skipped by operator"
+            state["items"][it.slug].update({"status": "SKIP", "skip_reason": reason, "ts": _utc_now()})
+        elif choice == "q":
+            quit_early = True
 
         _save_campaign_yaml(yaml_path, state)
         report_path.write_text(_render_report(state), encoding="utf-8")
