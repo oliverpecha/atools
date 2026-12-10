@@ -413,6 +413,7 @@ def register_ephemeral_bar(
     kind: str = "countdown",
     now: Optional[float] = None,
     live_session: str = "",
+    preserve_deadline: bool = False,
 ) -> None:
     _tg_ephem.register_ephemeral_bar(
         message_id,
@@ -422,6 +423,7 @@ def register_ephemeral_bar(
         kind=kind,
         now=now,
         live_session=live_session,
+        preserve_deadline=preserve_deadline,
         meta_dir_fn=_notify_facade()._session_meta_dir,
     )
 

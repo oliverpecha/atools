@@ -62,7 +62,7 @@ def _handle_session_callback(data: str, message_id: Optional[int] = None, thread
         _commands_facade().send_sessions_card(page=0, needle="")
         return "sessions"
 
-    if raw == "sessions:all" or raw.startswith("sessions:") or raw.startswith("go:"):
+    if raw.startswith("go:"):
         try:
             from fleet.notify import (
                 delete_telegram_message,
@@ -79,16 +79,39 @@ def _handle_session_callback(data: str, message_id: Optional[int] = None, thread
             pass
 
     if raw == "sessions:all" or raw.startswith("sessions:"):
+        edit_mid: Optional[int] = None
+        if message_id and int(message_id) > 0:
+            try:
+                from fleet.notify import is_sessions_panel_message
+
+                if is_sessions_panel_message(int(message_id)):
+                    edit_mid = int(message_id)
+            except Exception:
+                edit_mid = None
+
+        def _call_sessions(**kw: Any) -> None:
+            if edit_mid is not None:
+                try:
+                    _commands_facade().send_sessions_card(**kw, edit_message_id=edit_mid)
+                    return
+                except TypeError:
+                    pass
+            kw.pop("preserve_timer", None)
+            _commands_facade().send_sessions_card(**kw)
+
+        if raw == "sessions:active":
+            _call_sessions(page=0, needle="", view="active", preserve_timer=True)
+            return "sessions"
         if raw == "sessions:inactive":
-            _commands_facade().send_sessions_card(page=0, needle="", view="inactive")
+            _call_sessions(page=0, needle="", view="inactive", preserve_timer=True)
             return "sessions"
         if raw in ("sessions:next", "sessions:page:next"):
-            _commands_facade().send_sessions_card(page=_commands_facade()._SESSIONS_PAGE + 1, view="inactive")
+            _call_sessions(page=_commands_facade()._SESSIONS_PAGE + 1, view="inactive", preserve_timer=True)
             return "sessions"
         if raw in ("sessions:prev", "sessions:page:prev"):
-            _commands_facade().send_sessions_card(page=max(0, _commands_facade()._SESSIONS_PAGE - 1), view="inactive")
+            _call_sessions(page=max(0, _commands_facade()._SESSIONS_PAGE - 1), view="inactive", preserve_timer=True)
             return "sessions"
-        _commands_facade().send_sessions_card(page=0, needle="", view="auto")
+        _call_sessions(page=0, needle="", view="auto", preserve_timer=False)
         return "sessions"
 
     if raw.startswith("go:"):
@@ -109,6 +132,12 @@ def _handle_session_callback(data: str, message_id: Optional[int] = None, thread
                 res = _commands_facade()._tg_hook("handle_swipe_reply", _commands_facade().handle_swipe_reply)(sess, sha, "Yes", message_id=message_id)
                 if message_id:
                     edit_telegram_reply_markup(message_id, keyboard=[])
+                _commands_facade()._tg_hook("_send_telegram", _commands_facade()._send_telegram)(
+                    sess,
+                    sha,
+                    f"✅ Turn-cap approved — continuing `{_commands_facade()._display_session(sess)}`.",
+                    extra={"mode": "status", "category": "lifecycle_controls", "disable_notification": True, "keyboard": []},
+                )
                 return f"maxturns:{res}"
 
     if raw.startswith("appr:"):
@@ -535,6 +564,13 @@ def _handle_session_callback(data: str, message_id: Optional[int] = None, thread
 
                 rec = get_topic_record(session) or {}
                 kind = str(rec.get("close_kind") or "")
+                is_starred = bool(rec.get("keep"))
+                star_btn = (
+                    {"text": "unstar ☆", "callback_data": f"star:{session}"[:64]}
+                    if is_starred
+                    else {"text": "star ⭐️", "callback_data": f"star:{session}"[:64]}
+                )
+                finished_kb = [[star_btn, {"text": "let go 💨", "callback_data": f"letgo:{session}"[:64]}]]
                 if kind == "kill" or str(rec.get("state") or "") == "killed":
                     cancel_kill_autoclose(session)
                     msg_txt = f"✋ Aborted topic removal for `{session}`."
@@ -545,7 +581,12 @@ def _handle_session_callback(data: str, message_id: Optional[int] = None, thread
                     session,
                     "-",
                     msg_txt,
-                    extra={"mode": "turn", "footer": "✋ Aborted"},
+                    extra={
+                        "mode": "status",
+                        "category": "lifecycle_controls",
+                        "footer": "✋ Aborted",
+                        "keyboard": finished_kb,
+                    },
                 )
             except Exception:
                 pass

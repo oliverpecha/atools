@@ -174,7 +174,7 @@ def begin_telegram_kill(session_name: str, sha: str = "-") -> bool:
             "mode": "status",
             "category": "lifecycle_controls",
             "footer": f"Killed ‼️ · {shown}",
-            "keyboard": [[{"text": "✋ abort", "callback_data": f"abort:{session_name}"}]],
+            "keyboard": build_kill_autoclose_keyboard(session_name, sha_s),
         },
     )
     if isinstance(mid, int) and not isinstance(mid, bool) and mid > 0:

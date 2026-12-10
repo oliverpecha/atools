@@ -146,7 +146,7 @@ def test_reopen_purged_topic_creates_fresh_topic_and_respects_reopened_at(tmp_pa
         cfg={"telegram": {"bot_token": "T", "chat_id": "1"}},
         transmit_allowed_fn=lambda _s: True,
         dedicated_topic_id_fn=lambda _s: 999,
-        get_record_fn=lambda _s: {"thread_id": 999, "state": "closed"},
+        get_record_fn=lambda _s: {"thread_id": 999, "state": "closed", "tg_closed": True},
         cfg_loader=lambda: {},
         creds_fn=lambda _c: ("T", "1"),
         post_fn=fake_post,
@@ -279,3 +279,177 @@ def test_kill_countdown_uses_abort_button_and_abort_cancels_kill(monkeypatch) ->
     assert cancelled == ["uat9-sess"]
     assert "Aborted topic removal" in sent_abort[0][0][2]
     assert "Resumed" not in sent_abort[0][0][2]
+
+
+# --- Wave 1 (7c27e0c UAT v2.0) regression tests ---
+
+
+def test_kill_autoclose_keyboard_emits_abort_on_ticks() -> None:
+    from fleet.transports.telegram.keyboards import build_kill_autoclose_keyboard
+
+    kb = build_kill_autoclose_keyboard("sess-kill-1", "deadbeef")
+    assert kb == [[{"text": "✋ abort", "callback_data": "abort:sess-kill-1"}]]
+
+
+def test_reopen_and_edit_topic_skip_redundant_http_400(tmp_path: Path) -> None:
+    from fleet.transports.telegram import topic_store, topics
+
+    posted = []
+
+    def fake_post(url, body, headers, timeout=10.0):
+        posted.append((url, body))
+        return b'{"ok":true,"result":true}'
+
+    tfile = tmp_path / "s-dedupe.tg_topic"
+    tfile.write_text("555\n", encoding="utf-8")
+    topic_store.upsert_topic_record(
+        "s-dedupe",
+        meta_dir_fn=lambda: tmp_path,
+        thread_id=555,
+        state="closed",
+        last_topic_name="",
+        last_topic_icon="",
+    )
+
+    ok1 = topics.update_forum_topic_status(
+        "s-dedupe",
+        icon="✅",
+        suffix="ready",
+        cfg={"telegram": {"bot_token": "T", "chat_id": "1"}},
+        dedicated_topic_id_fn=lambda _s: 555,
+        topic_path_fn=lambda _s: tfile,
+        cfg_loader=lambda: {},
+        creds_fn=lambda _c: ("T", "1"),
+        topic_title_fn=lambda s, i, suf: f"{s} · {suf}",
+        custom_emoji_id_fn=lambda _i, _c: "",
+        get_record_fn=lambda s: topic_store.get_topic_record(s, meta_dir_fn=lambda: tmp_path),
+        upsert_record_fn=lambda s, **kw: topic_store.upsert_topic_record(s, meta_dir_fn=lambda: tmp_path, **kw),
+        post_fn=fake_post,
+    )
+    assert ok1 is True
+    assert len(posted) == 1
+
+    ok2 = topics.update_forum_topic_status(
+        "s-dedupe",
+        icon="✅",
+        suffix="ready",
+        cfg={"telegram": {"bot_token": "T", "chat_id": "1"}},
+        dedicated_topic_id_fn=lambda _s: 555,
+        topic_path_fn=lambda _s: tfile,
+        cfg_loader=lambda: {},
+        creds_fn=lambda _c: ("T", "1"),
+        topic_title_fn=lambda s, i, suf: f"{s} · {suf}",
+        custom_emoji_id_fn=lambda _i, _c: "",
+        get_record_fn=lambda s: topic_store.get_topic_record(s, meta_dir_fn=lambda: tmp_path),
+        upsert_record_fn=lambda s, **kw: topic_store.upsert_topic_record(s, meta_dir_fn=lambda: tmp_path, **kw),
+        post_fn=fake_post,
+    )
+    assert ok2 is True
+    assert len(posted) == 1
+
+    reopen_posted = []
+    ok3 = topics.reopen_forum_topic(
+        "s-dedupe",
+        cfg={"telegram": {"bot_token": "T", "chat_id": "1"}},
+        transmit_allowed_fn=lambda _s: True,
+        dedicated_topic_id_fn=lambda _s: 555,
+        get_record_fn=lambda s: topic_store.get_topic_record(s, meta_dir_fn=lambda: tmp_path),
+        cfg_loader=lambda: {},
+        creds_fn=lambda _c: ("T", "1"),
+        post_fn=lambda u, *a, **k: reopen_posted.append(u) or b'{"ok":true}',
+        sync_topic_file_fn=lambda *a: None,
+        upsert_record_fn=lambda s, **kw: topic_store.upsert_topic_record(s, meta_dir_fn=lambda: tmp_path, **kw),
+        update_status_fn=lambda *a, **k: True,
+    )
+    assert ok3 is True
+    assert reopen_posted == []
+
+
+def test_abort_letgo_emits_finished_topic_controls(monkeypatch) -> None:
+    from fleet.core import commands
+
+    sent = []
+    monkeypatch.setattr("fleet.notify.get_topic_record", lambda _s: {"state": "letting_go", "close_kind": "letgo", "keep": False})
+    monkeypatch.setattr("fleet.notify.cancel_let_go_autoclose", lambda _s: None)
+    monkeypatch.setattr(commands, "_tg_hook", lambda name, default: (lambda s, sha, body, extra=None: sent.append((s, body, extra))) if name == "_send_telegram" else default)
+
+    assert commands.handle_callback("abort:fin-sess") == "abort"
+    assert len(sent) == 1
+    _s, body, extra = sent[0]
+    assert "Aborted let-go" in body
+    assert extra["mode"] == "status"
+    assert extra["keyboard"] == [[
+        {"text": "star ⭐️", "callback_data": "star:fin-sess"},
+        {"text": "let go 💨", "callback_data": "letgo:fin-sess"},
+    ]]
+
+
+def test_sessions_ui_includes_l2_in_inactive_and_edits_in_place(tmp_path: Path, monkeypatch) -> None:
+    from fleet.core import commands
+    from fleet.transports.telegram import ephemeral
+
+    hist = [
+        {"uuid": "aaaa1111bbbb2222", "label": "uatL1-1726-l2", "tier": "cheap", "query": "subtask 1"},
+        {"uuid": "cccc3333dddd4444", "label": "uatL1-1726-l2", "tier": "cheap", "query": "subtask 2"},
+        {"uuid": "eeee5555ffff6666", "label": "uatA-1726", "tier": "cheap", "query": "main task"},
+    ]
+    monkeypatch.setattr("sessions.cli.get_all_history_records", lambda limit=None, strict=False: hist)
+    monkeypatch.setattr(commands, "_tg_hook", lambda name, default: (lambda: []) if name == "get_running_sessions" else default)
+    monkeypatch.setattr(commands, "_sessions_topic_meta", lambda s, sha="": {"thread_id": 0, "open": False, "sha": sha})
+
+    cat = commands._sessions_catalog()
+    labels = [(x["session"], x["full_id"], x["is_sub"]) for x in cat["history"]]
+    assert ("uatL1-1726-l2", "aaaa1111bbbb2222", True) in labels
+    assert ("uatL1-1726-l2", "cccc3333dddd4444", True) in labels
+    assert ("uatA-1726", "eeee5555ffff6666", False) in labels
+
+    monkeypatch.setattr("fleet.state.session_meta_dir", lambda: tmp_path)
+    now0 = 1_700_000_000.0
+    ephemeral.register_ephemeral_bar(
+        888,
+        base_text="old",
+        total_s=60.0,
+        kind="panel",
+        now=now0,
+        meta_dir_fn=lambda: tmp_path,
+    )
+    ephemeral.register_ephemeral_bar(
+        888,
+        base_text="new",
+        total_s=60.0,
+        kind="panel",
+        now=now0 + 25.0,
+        preserve_deadline=True,
+        meta_dir_fn=lambda: tmp_path,
+    )
+    rows = ephemeral.load_ephemeral_messages(meta_dir_fn=lambda: tmp_path)
+    assert rows[0]["delete_at"] == now0 + 60.0
+    assert rows[0]["bar_text"] == "new"
+
+
+def test_watcher_outbox_prevents_restart_vibing_drift_and_goose_boot_scrape(tmp_path: Path, monkeypatch) -> None:
+    from fleet.core import watcher
+    from fleet import state as fleet_state
+
+    monkeypatch.setattr("fleet.state.session_meta_dir", lambda: tmp_path)
+    tel = {"sha": "abc12345", "last_role": "assistant", "last_msg": "Madrid", "user_turns": 1, "mtime": 100.0}
+    rid = fleet_state.ready_outbox_id(tel)
+    fleet_state.outbox_record("uatB-1726", rid)
+
+    phase_calls = []
+    monkeypatch.setattr(watcher, "_tg_hook", lambda name, default: {
+        "reconcile_forum_topics": lambda **k: None,
+        "get_running_sessions": lambda: [{"session": "uatB-1726", "engine": "goose", "prompt": "Capital of Spain?"}],
+        "capture_pane": lambda _s: "Madrid\nCost: $0.001 USD (100 tokens: in 90, out 10)\n> Enter to send",
+        "_get_telemetry": lambda _s, engine="": dict(tel),
+        "_set_topic_phase": lambda s, st, i, suf: phase_calls.append((s, i, suf)) or True,
+        "_notify_turn": lambda *a, **k: True,
+        "_flush_pending_followup": lambda *a, **k: False,
+        "_hydrate_pending": lambda *a, **k: None,
+    }.get(name, default))
+
+    fresh_state = {}
+    notified = watcher.watch_turns_once(now=200.0, idle_grace=2.5, state=fresh_state, reconcile=False)
+    assert notified == []
+    assert phase_calls == []
+    assert fresh_state["uatB-1726"]["topic_phase"] == "✅|ready"

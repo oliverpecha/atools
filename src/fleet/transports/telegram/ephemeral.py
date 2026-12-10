@@ -232,6 +232,7 @@ def register_ephemeral_bar(
     kind: str = "countdown",
     now: Optional[float] = None,
     live_session: str = "",
+    preserve_deadline: bool = False,
     meta_dir_fn: Callable[[], Path],
 ) -> None:
     """Attach (or refresh) an animated auto-close progress bar on an ephemeral message."""
@@ -253,10 +254,20 @@ def register_ephemeral_bar(
         if str(row.get("kind") or "") == "react":
             continue
         found = True
-        row["delete_at"] = delete_at
+        prev_del = float(row.get("delete_at") or 0.0)
+        if preserve_deadline and prev_del > ts:
+            eff_del = prev_del
+            eff_tot = max(1.0, float(row.get("bar_total_s") or tot))
+            rem = max(0.0, eff_del - ts)
+            filled = max(0, min(8, int(round((min(rem, eff_tot) / eff_tot) * 8))))
+            row["delete_at"] = eff_del
+            row["bar_total_s"] = eff_tot
+            row["bar_last_filled"] = filled
+        else:
+            row["delete_at"] = delete_at
+            row["bar_total_s"] = tot
+            row["bar_last_filled"] = 8
         row["bar_text"] = base_text
-        row["bar_total_s"] = tot
-        row["bar_last_filled"] = 8
         row.pop("bar_next_edit_at", None)
         if keyboard is not None:
             row["bar_keyboard"] = keyboard

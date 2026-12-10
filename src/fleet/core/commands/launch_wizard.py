@@ -342,6 +342,19 @@ def _spawn_pending_general_session(label_override: str = "", message_id: Optiona
     clean_lbl = _commands_facade()._sanitize_session_label(label_override)
     name = clean_lbl or f"tg-{mode}-{int(_commands_facade().time.time())}"
     argv = _commands_facade()._resolve_engine_tier_cmd(engine, tier, name, "", model=model)
+    spec_label = f"{engine}/{model or tier}"
+    if isinstance(picker_mid, int) and picker_mid > 0:
+        try:
+            from fleet.notify import edit_telegram_message
+
+            _commands_facade()._tg_hook("edit_telegram_message", edit_telegram_message)(
+                picker_mid,
+                f"⏳ **Starting session** `{name}` (`{spec_label}`)…",
+                keyboard=[],
+            )
+        except Exception:
+            pass
+    err_kb = [[{"text": "✖️ close", "callback_data": "fleetopt:close"}]]
     try:
         res = _commands_facade().subprocess.run(argv, capture_output=True, text=True, check=False, timeout=_commands_facade().load_fleet_timeouts().spawn_cmd_timeout_s)
         if res.returncode == 0:
@@ -368,11 +381,17 @@ def _spawn_pending_general_session(label_override: str = "", message_id: Optiona
         _commands_facade()._tg_hook("_send_telegram", _commands_facade()._send_telegram)(
             _commands_facade().FLEET_SESSION_NAME,
             "-",
-            f"⚠️ Failed to spawn `{name}` ({engine}/{tier}): {hint}",
-            extra={"mode": "system", "ttl_s": _commands_facade()._live_timer("spawn_error_ttl_s", _commands_facade()._SPAWN_ERROR_TTL_S, _commands_facade()._FLEET_TIMEOUTS.spawn_error_ttl_s)},
+            f"⚠️ **Failed to spawn** `{name}` (`{spec_label}`)\n{hint}",
+            extra={"mode": "system", "category": "error_approval", "keyboard": err_kb},
         )
         return f"spawn failed {engine}/{tier}:{name}: {hint}"
     except Exception as exc:
+        _commands_facade()._tg_hook("_send_telegram", _commands_facade()._send_telegram)(
+            _commands_facade().FLEET_SESSION_NAME,
+            "-",
+            f"⚠️ **Failed to spawn** `{name}` (`{spec_label}`)\n{exc}",
+            extra={"mode": "system", "category": "error_approval", "keyboard": err_kb},
+        )
         return f"spawn failed {engine}/{tier}:{name}: {exc}"
     finally:
         if isinstance(picker_mid, int) and picker_mid > 0:

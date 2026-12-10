@@ -340,6 +340,10 @@ def handle_swipe_reply(session_name: str, sha: str, text: str, message_id: Optio
                 reopen_forum_topic(session_name)
         except Exception:
             pass
+        sess_state = _commands_facade()._WATCH_STATE.setdefault(session_name, {})
+        sess_state.pop("notified_fp", None)
+        _commands_facade()._arm_live_followup(sess_state, text)
+        _commands_facade()._tg_hook("_set_topic_phase", _commands_facade()._set_topic_phase)(session_name, sess_state, "⏳", "vibing")
         _commands_facade()._tg_hook("_send_telegram", _commands_facade()._send_telegram)(
             session_name,
             sha,

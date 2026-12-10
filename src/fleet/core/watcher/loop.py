@@ -257,13 +257,22 @@ def watch_turns_once(
             sess_state.pop("idle_since", None)
             continue
 
+        is_goose_now = _watcher_facade()._is_goose_session(session, pane_txt)
+        is_grok_now = eng_hint in ("grok", "grok-cli")
+        goose_boot_only = (
+            is_goose_now
+            and "0 tokens: in 0, out 0" in (pane_txt or "")
+            and "⏱" not in (pane_txt or "")
+        )
         if (
-            _watcher_facade()._is_goose_session(session, pane_txt)
+            (is_goose_now or is_grok_now)
+            and not goose_boot_only
             and pane_idle
             and not telemetry.get("last_msg")
             and last_role != "assistant"
         ):
-            scraped_answer = _watcher_facade().extract_pane_answer(pane_txt, prompt=user_prompt, engine=eng_hint)
+            scrape_src = live_pane if (is_grok_now and user_prompt) else pane_txt
+            scraped_answer = _watcher_facade().extract_pane_answer(scrape_src, prompt=user_prompt, engine=eng_hint)
             if scraped_answer and not _watcher_facade()._is_prompt_echo(scraped_answer, user_prompt):
                 last_role = "assistant"
                 telemetry["last_role"] = "assistant"
@@ -321,6 +330,18 @@ def watch_turns_once(
         else:
             sess_state.pop("await_change_from", None)
 
+        from fleet.cards import is_usable_turn_text as _usable_turn
+        from fleet.state import outbox_has, ready_outbox_id
+
+        still_writing = _watcher_facade()._transcript_still_writing(telemetry, ts)
+        ready_id = ready_outbox_id(telemetry)
+        if (not still_writing) and outbox_has(session, ready_id):
+            sess_state["fp"] = fp
+            sess_state["notified_fp"] = fp
+            sess_state["topic_phase"] = "✅|ready"
+            _watcher_facade()._tg_hook("_flush_pending_followup", lambda *a, **k: False)(session, sess_state, str(telemetry.get("sha") or ""))
+            continue
+
         if sess_state.get("fp") != fp:
             sess_state["fp"] = fp
             sess_state["idle_since"] = ts
@@ -328,7 +349,6 @@ def watch_turns_once(
         if sess_state.get("idle_since") is None:
             sess_state["idle_since"] = ts
 
-        still_writing = _watcher_facade()._transcript_still_writing(telemetry, ts)
         in_grace = (ts - float(sess_state["idle_since"])) < float(idle_grace)
         if (in_grace or still_writing) and not force_ready:
             _watcher_facade()._emit_processing_feedback(session, sess_state, ts)
@@ -337,9 +357,6 @@ def watch_turns_once(
         if sess_state.get("notified_fp") == fp:
             _watcher_facade()._tg_hook("_flush_pending_followup", lambda *a, **k: False)(session, sess_state, str(telemetry.get("sha") or ""))
             continue
-
-        from fleet.cards import is_usable_turn_text as _usable_turn
-        from fleet.state import outbox_has, ready_outbox_id
 
         ready_body = str(telemetry.get("last_msg") or "")
         if not _usable_turn(ready_body) or _watcher_facade()._is_prompt_echo(ready_body, user_prompt):
@@ -352,12 +369,6 @@ def watch_turns_once(
                     session, sess_state, str(telemetry.get("sha") or "")
                 )
             _watcher_facade()._emit_processing_feedback(session, sess_state, ts)
-            continue
-
-        ready_id = ready_outbox_id(telemetry)
-        if outbox_has(session, ready_id):
-            sess_state["notified_fp"] = fp
-            _watcher_facade()._tg_hook("_flush_pending_followup", lambda *a, **k: False)(session, sess_state, str(telemetry.get("sha") or ""))
             continue
 
         try:

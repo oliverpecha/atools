@@ -199,19 +199,40 @@ def _sessions_catalog() -> Dict[str, List[Dict[str, Any]]]:
             all_hist_recs = get_all_history_records(limit=None, strict=False)
         except TypeError:
             all_hist_recs = get_all_history_records(limit=None)
-        raw_hist = take_recent_main_history(all_hist_recs, active_keys, limit=None)
     except Exception:
-        raw_hist = []
-    for rec in raw_hist:
+        all_hist_recs = []
+    seen_hist_keys: set[str] = set()
+    for rec in all_hist_recs or []:
+        if not isinstance(rec, dict):
+            continue
+        uid_full = str(rec.get("full_id") or rec.get("uuid") or rec.get("id") or "").strip()
+        uid8 = uid_full[:8].lower()
+        cid8 = str(rec.get("canonical_id") or "")[:8].lower()
+        eng8 = str(rec.get("engine_session_id") or "")[:8].lower()
+        lbl_low = str(rec.get("label") or rec.get("session") or "").strip().lower()
+        if (
+            (uid8 and uid8 in active_keys)
+            or (cid8 and cid8 in active_keys)
+            or (eng8 and eng8 in active_keys)
+            or (lbl_low and lbl_low in active_keys)
+        ):
+            continue
+        dedup_key = uid_full.lower() if uid_full else f"lbl:{lbl_low}:{rec.get('finished') or ''}"
+        if dedup_key in seen_hist_keys:
+            continue
+        seen_hist_keys.add(dedup_key)
         name = str(rec.get("label") or rec.get("name") or rec.get("uuid") or "").strip()
         if not name or name in ("—", "-", "N/A"):
             name = str(rec.get("uuid") or "")
-        sha = str(rec.get("uuid") or rec.get("full_id") or "")[:8]
+        sha = uid_full[:8] if uid_full else ""
         meta = _commands_facade()._sessions_topic_meta(name, sha)
+        is_sub = bool(explorer_is_sub_depth(rec))
         history.append(
             {
                 "session": name,
                 "sha": meta.get("sha") or sha or "-",
+                "full_id": uid_full,
+                "is_sub": is_sub,
                 "query": _commands_facade()._sessions_query_of(str(rec.get("query") or "")),
                 "tier": str(rec.get("tier") or "—"),
                 "when": str(rec.get("elapsed") or rec.get("duration") or rec.get("finished") or ""),
@@ -425,7 +446,8 @@ def format_sessions_panels(
             label = _commands_facade()._clip_tg(_commands_facade()._display_session(sess), _commands_facade()._SESSIONS_LABEL_W)
             cap = _commands_facade()._KEYCAP.get(n, str(n))
             tier = str(item.get("tier") or "").strip()
-            head = f"{cap} **{label}**"
+            sub_badge = "🧩 " if (not active and item.get("is_sub")) else ""
+            head = f"{cap} {sub_badge}**{label}**"
             if tier and tier not in ("-", "—"):
                 head += f" · {tier}"
             out.append(head)
@@ -526,6 +548,8 @@ def format_sessions_panels(
         h_lines.append("_No history yet. Use_ `/cheap` _to start._")
     h_kb = _num_rows(list(range(len(hist_slice), 0, -1)))
     nav: List[Dict[str, str]] = []
+    if active_all:
+        nav.append({"text": "🟢 Active", "callback_data": "sessions:active"})
     if hist_page > 0:
         nav.append({"text": "◀️ prev", "callback_data": "sessions:prev"})
     nav.append({"text": "🔄 refresh", "callback_data": "sessions:inactive"})
@@ -535,8 +559,69 @@ def format_sessions_panels(
     panels.append(("\n".join(h_lines).strip(), h_kb))
     return panels
 
-def send_sessions_card(page: Optional[int] = None, needle: Optional[str] = None, view: str = "auto") -> str:
+def send_sessions_card(
+    page: Optional[int] = None,
+    needle: Optional[str] = None,
+    view: str = "auto",
+    *,
+    edit_message_id: Optional[int] = None,
+    preserve_timer: bool = False,
+) -> str:
     panels = _commands_facade().format_sessions_panels(page=page, needle=needle, view=view)
+    from fleet.cards import format_ephemeral_card_with_bar
+    from fleet.notify import edit_telegram_message, register_ephemeral_bar
+    from fleet.state import session_meta_dir as _session_meta_dir
+    from fleet.transports.telegram.ephemeral import load_ephemeral_messages
+
+    panel_ttl_s = float(_commands_facade().load_fleet_timeouts().session_panel_ttl_s)
+    if edit_message_id and int(edit_message_id) > 0 and len(panels) == 1:
+        mid_edit = int(edit_message_id)
+        text, keyboard = panels[0]
+        rem_s = panel_ttl_s
+        tot_s = panel_ttl_s
+        if preserve_timer:
+            try:
+                now_ts = _commands_facade().time.time()
+                for row in load_ephemeral_messages(meta_dir_fn=_session_meta_dir) or []:
+                    if int(row.get("id") or 0) == mid_edit and str(row.get("kind") or "") != "react":
+                        del_at = float(row.get("delete_at") or 0.0)
+                        if del_at > now_ts:
+                            tot_s = max(1.0, float(row.get("bar_total_s") or panel_ttl_s))
+                            rem_s = min(tot_s, max(1.0, del_at - now_ts))
+                        break
+            except Exception:
+                rem_s = panel_ttl_s
+                tot_s = panel_ttl_s
+        rendered = format_ephemeral_card_with_bar(text, rem_s, tot_s)
+        edited = False
+        try:
+            edited = bool(
+                _commands_facade()._tg_hook("edit_telegram_message", edit_telegram_message)(
+                    mid_edit, rendered, keyboard=keyboard
+                )
+            )
+        except Exception:
+            edited = False
+        if edited:
+            try:
+                register_ephemeral_bar(
+                    mid_edit,
+                    base_text=text,
+                    total_s=tot_s,
+                    keyboard=keyboard,
+                    kind="panel",
+                    preserve_deadline=preserve_timer,
+                )
+            except TypeError:
+                register_ephemeral_bar(
+                    mid_edit,
+                    base_text=text,
+                    total_s=tot_s,
+                    keyboard=keyboard,
+                    kind="panel",
+                )
+            return f"sessions: {len(_commands_facade()._SESSIONS_PICKS)}"
+
     try:
         from fleet.notify import finalize_ephemeral_messages, retire_sessions_panels
 
@@ -544,10 +629,6 @@ def send_sessions_card(page: Optional[int] = None, needle: Optional[str] = None,
         finalize_ephemeral_messages()
     except Exception:
         pass
-    from fleet.cards import format_ephemeral_card_with_bar
-    from fleet.notify import register_ephemeral_bar
-
-    panel_ttl_s = float(_commands_facade().load_fleet_timeouts().session_panel_ttl_s)
     for text, keyboard in panels:
         rendered = format_ephemeral_card_with_bar(text, panel_ttl_s, panel_ttl_s)
         mid = _commands_facade()._tg_hook("_send_telegram", _commands_facade()._send_telegram)(
@@ -679,6 +760,13 @@ def handle_sessions_pick(index: int) -> str:
             update_forum_topic_status(session, icon="🔄", suffix="Reopened")
         else:
             tid_new = prev_tid
+        picked_full_id = str(item.get("full_id") or "").strip()
+        extra_rec: Dict[str, Any] = {}
+        if tid_new > 0:
+            extra_rec["thread_id"] = tid_new
+        if picked_full_id:
+            extra_rec["full_id"] = picked_full_id
+            extra_rec["sha"] = picked_full_id[:8]
         upsert_topic_record(
             session,
             state="working",
@@ -686,7 +774,7 @@ def handle_sessions_pick(index: int) -> str:
             closed_at=None,
             last_active_at=now_ts,
             reopened_at=now_ts,
-            **({"thread_id": tid_new} if tid_new > 0 else {}),
+            **extra_rec,
         )
         # Silent reopen: open the topic tab and await the user's real follow-up.
         rec = _commands_facade()._sessions_topic_meta(session, sha)

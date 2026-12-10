@@ -84,6 +84,19 @@ def handle_approval_callback(session_name: str, action: str, message_id: Optiona
     if message_id:
         edit_telegram_reply_markup(message_id, keyboard=[])
     _commands_facade()._WATCH_STATE.get(session_name, {}).pop("approval_notice_open", None)
+    notice_map = {
+        "y": "✅ Approved (once).",
+        "tab": "✅ Approved (always for session).",
+        "n": "❌ Denied.",
+    }
+    notice_txt = notice_map.get(act)
+    if notice_txt:
+        _commands_facade()._tg_hook("_send_telegram", _commands_facade()._send_telegram)(
+            session_name,
+            "-",
+            notice_txt,
+            extra={"mode": "status", "category": "lifecycle_controls", "disable_notification": True, "keyboard": []},
+        )
     return f"approval:{act}"
 
 def handle_question_callback(session_name: str, action: str, message_id: Optional[int] = None) -> str:

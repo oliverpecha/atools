@@ -219,6 +219,9 @@ def get_or_create_forum_topic(
                 state="working",
                 closed_at=None,
                 last_active_at=time.time(),
+                last_topic_name=str(payload.get("name") or "")[:120],
+                last_topic_icon=str(payload.get("icon_custom_emoji_id") or ""),
+                tg_closed=False,
             )
             return thread_id
     except Exception:
@@ -266,14 +269,19 @@ def update_forum_topic_status(
     token, chat_id = creds_fn(cfg)
     if not token or not chat_id:
         return False
+    existing_rec = get_record_fn(session_name) or {}
+    if str(existing_rec.get("state") or "") == "purged":
+        return False
     label = topic_title_fn(session_name, icon, suffix)
+    want_name = label[:120]
+    custom = custom_emoji_id_fn(icon, cfg)
+    want_icon = str(custom or "")
     url = f"https://api.telegram.org/bot{token}/editForumTopic"
     payload: Dict[str, Any] = {
         "chat_id": chat_id,
         "message_thread_id": thread_id,
-        "name": label[:120],
+        "name": want_name,
     }
-    custom = custom_emoji_id_fn(icon, cfg)
     if custom:
         payload["icon_custom_emoji_id"] = custom
 
@@ -288,7 +296,26 @@ def update_forum_topic_status(
             state = "error" if state != "purged" else state
         elif icon in ("🏁", "‼️", "🚨", "🛑", "🏴‍☠️"):
             state = "closed" if state != "purged" else state
-        upsert_record_fn(session_name, thread_id=thread_id, last_active_at=time.time(), state=state)
+        upsert_record_fn(
+            session_name,
+            thread_id=thread_id,
+            last_active_at=time.time(),
+            state=state,
+            last_topic_name=want_name,
+            last_topic_icon=want_icon,
+        )
+
+    try:
+        cached_tid = int(existing_rec.get("thread_id") or 0)
+    except (TypeError, ValueError):
+        cached_tid = 0
+    if (
+        cached_tid == thread_id
+        and existing_rec.get("last_topic_name") == want_name
+        and str(existing_rec.get("last_topic_icon") or "") == want_icon
+    ):
+        _record_state()
+        return True
 
     try:
         post_fn(url, json.dumps(payload).encode("utf-8"), {"Content-Type": "application/json; charset=utf-8"}, timeout=5.0)
@@ -299,9 +326,22 @@ def update_forum_topic_status(
             err_body = exc.read().decode("utf-8", "replace")
         except Exception:
             err_body = ""
-        if exc.code == 400 and "TOPIC_NOT_MODIFIED" in err_body:
+        err_low = err_body.lower()
+        if exc.code == 400 and ("topic_not_modified" in err_low or "not modified" in err_low):
             _record_state()
             return True
+        if exc.code == 400 and any(
+            k in err_low for k in ("not found", "topic_id_invalid", "topic_deleted", "message_thread_not_found")
+        ):
+            upsert_record_fn(
+                session_name,
+                thread_id=0,
+                state="purged",
+                closed_at=None,
+                last_topic_name="",
+                last_topic_icon="",
+            )
+            return False
         return False
     except Exception:
         return False
@@ -343,9 +383,12 @@ def reopen_forum_topic(
     if cfg is None:
         cfg = cfg_loader()
     token, chat_id = creds_fn(cfg)
+    rec_before = get_record_fn(session_name) or {}
     ok = False
     dead_topic = False
-    if token and chat_id:
+    # close_forum_topic is permanently disabled, so calling /reopenForumTopic on an
+    # already-open topic triggers Telegram HTTP 400. Only call it if explicitly closed.
+    if token and chat_id and rec_before.get("tg_closed") is True:
         url = f"https://api.telegram.org/bot{token}/reopenForumTopic"
         payload = {"chat_id": chat_id, "message_thread_id": thread_id}
         try:
@@ -370,6 +413,9 @@ def reopen_forum_topic(
             thread_id=0,
             state="purged",
             closed_at=None,
+            last_topic_name="",
+            last_topic_icon="",
+            tg_closed=False,
         )
         return False
     now_ts = time.time()
@@ -381,9 +427,14 @@ def reopen_forum_topic(
         closed_at=None,
         last_active_at=now_ts,
         reopened_at=now_ts,
+        tg_closed=False,
     )
-    update_status_fn(session_name, icon=icon, suffix=suffix, cfg=cfg)
-    return ok
+    status_ok = bool(update_status_fn(session_name, icon=icon, suffix=suffix, cfg=cfg))
+    if not status_ok:
+        after_rec = get_record_fn(session_name) or {}
+        if str(after_rec.get("state") or "") == "purged":
+            return False
+    return bool(ok or status_ok)
 
 
 def delete_forum_topic(
