@@ -544,8 +544,8 @@ def test_r11_r12_config_switch_isolation_and_auto_tier_contract(tmp_path: Path) 
                     "cursor": {"cheap": "auto", "balanced": "cursor-grok-4.6-medium", "smart": "auto"},
                 },
             },
-            "cursor",
-            "auto",
+            "grok",
+            "default",
         ),
     ]
     cfg_path = tmp_path / "config.json"
