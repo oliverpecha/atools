@@ -283,23 +283,41 @@ class GoosePaneAdapter(BasePaneAdapter):
         return bool(_pane_facade()._GOOSE_CHROME_DROP_RE.match(stripped))
 
 class GrokPaneAdapter(BasePaneAdapter):
-    """Grok CLI 2.0+ TUI adapter (handles status-line ctx bar and box borders)."""
+    """Grok CLI 2.0+ TUI adapter (handles status-line ctx bar, boxed prompt, and 2.0.15 chrome)."""
 
     engine_name = "grok"
 
     def _is_bottom_footer_line(self, stripped: str) -> bool:
         if super()._is_bottom_footer_line(stripped):
             return True
-        if "│" in stripped and ("% ctx" in stripped.lower() or "grok" in stripped.lower()):
+        low = stripped.lower()
+        if "│" in stripped and ("% ctx" in low or "grok" in low or "shift+tab:mode" in low or "❯" in stripped):
             return True
-        if set(stripped) <= {"─", "━", "╌", "═", "-", "┌", "┐", "└", "┘", "│", "╭", "╮", "╰", "╯"}:
+        if (
+            "grok 4." in low
+            or "shift+tab:mode" in low
+            or "run /doctor" in low
+            or "worked for " in low
+            or low == "[unified]"
+            or "[dashboard]" in low
+            or low.startswith("tip:")
+        ):
+            return True
+        if set(stripped) <= {"─", "━", "╌", "═", "-", "┌", "┐", "└", "┘", "│", "╭", "╮", "╰", "╯", " "}:
             return True
         return False
 
     def _drop_chrome_line(self, stripped: str) -> bool:
         if super()._drop_chrome_line(stripped):
             return True
-        if "│" in stripped and "% ctx" in stripped.lower():
+        low = stripped.lower()
+        if "│" in stripped and ("% ctx" in low or "shift+tab:mode" in low):
+            return True
+        if (
+            low.startswith(("◆ thought for ", "worked for ", "run /doctor", "clipboard may be unreachable", "tip:"))
+            or "[dashboard]" in low
+            or low == "[unified]"
+        ):
             return True
         return False
 

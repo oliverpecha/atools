@@ -137,6 +137,18 @@ if [[ -n "${ATOOLS_THINKING:-}" ]]; then
     esac
 fi
 
+if [[ "${ATOOLS_SINGLE_SHOT:-0}" == "1" ]]; then
+    if [[ -z "$PROMPT" ]]; then
+        echo "🚨 [ERROR] Grok single-shot mode requires a non-empty prompt." >&2
+        exit 64
+    fi
+    CMD+=("--no-memory")
+    if [[ -n "${ATOOLS_GROK_OUTPUT_FORMAT:-}" ]]; then
+        CMD+=("--output-format" "${ATOOLS_GROK_OUTPUT_FORMAT}")
+    fi
+    exec "${CMD[@]}" -p "$PROMPT" </dev/null
+fi
+
 if [[ -n "$PROMPT" ]]; then
     exec "${CMD[@]}" "$PROMPT"
 else

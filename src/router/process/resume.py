@@ -132,7 +132,7 @@ def resume_tracked_session(
     full_id: Optional[str] = None
 
     import sessions.storage as _storage_mod
-    resolver_patched = getattr(_storage_mod.resolve_session_path, "__module__", "") != "sessions.storage"
+    resolver_patched = not getattr(_storage_mod.resolve_session_path, "__module__", "").startswith("sessions.storage")
 
     if not _process_facade().is_legacy_flat_test_mode() and not resolver_patched:
         try:
@@ -194,7 +194,7 @@ def resume_tracked_session(
 
     if (fpath and str(fpath).startswith("goose:")) or (full_id and _process_facade().re.fullmatch(r"\d{8}_\d+", full_id)):
         default_engine = "goose"
-    elif fpath and "/.grok/sessions/" in str(fpath).replace("\\", "/"):
+    elif fpath and ("/.grok/sessions/" in str(fpath).replace("\\", "/") or "/.grok/agent-host/sessions/" in str(fpath).replace("\\", "/")):
         default_engine = str(old.get("engine") or "grok")
     else:
         default_engine = str(old.get("engine") or "cursor")

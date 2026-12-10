@@ -144,3 +144,45 @@ def test_save_tier_config_normalizes_cursor_to_grok(tmp_path, monkeypatch):
     rcfg.save_tier_config({"cheap": "default", "balanced": "grok-4.7-high", "smart": "grok-4.7-xhigh-fast"}, engine="cursor")
     assert rcfg.load_tier_config("cursor")["balanced"] == "grok-4.7-high"
     assert rcfg.load_tier_config("grok")["balanced"] == "grok-4.7-high"
+
+def test_parse_grok_models_output_live_2_0_15_format() -> None:
+    from router.grok_cli import parse_grok_models_output
+
+    raw = (
+        "You are logged in with cursor.com.\n\n"
+        "Default model: grok-4.7\n\n"
+        "Available models:\n"
+        "  - default\n"
+        "  * grok-4.7 (default)\n"
+        "  - grok-4.6\n"
+    )
+    models = parse_grok_models_output(raw)
+    assert "default" in models
+    assert "grok-4.7" in models
+    assert "grok-4.6" in models
+    assert "You" not in models
+
+
+def test_load_route_priority_normalizes_retired_cursor_native(tmp_path) -> None:
+    import json
+    from router.model_resolver import discovery
+
+    cfg = tmp_path / "config.json"
+    cfg.write_text(json.dumps({"route_priority": ["goose/google", "cursor/native", "grok/native"]}), encoding="utf-8")
+    rp = discovery.load_route_priority(config_path=cfg)
+    assert rp == ["goose/google", "grok/native"]
+
+def test_catalog_cache_refreshes_stale_cursor_native(tmp_path, monkeypatch) -> None:
+    import json, time
+    from router.model_resolver import discovery
+
+    cpath = tmp_path / "model_catalog.json"
+    cpath.write_text(
+        json.dumps({"fetched_at": time.time(), "ttl_seconds": 3600, "routes": {"cursor/native": ["Default", "You"]}}),
+        encoding="utf-8",
+    )
+    monkeypatch.setattr("router.model_resolver.discover_route_models", lambda r, env: ["default", "grok-4.7"] if r == "grok/native" else None)
+    monkeypatch.setattr("router.model_resolver.load_env_keys", lambda env_file=None: {})
+    cat = discovery.load_or_refresh_catalog(routes=["grok/native"], catalog_path=cpath)
+    assert "grok/native" in cat["routes"]
+    assert "default" in cat["routes"]["grok/native"]

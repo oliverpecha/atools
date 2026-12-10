@@ -111,7 +111,12 @@ def load_route_priority(config_path: Optional[Path] = None) -> List[str]:
             if isinstance(data, dict):
                 rp = data.get("route_priority")
                 if isinstance(rp, list) and all(isinstance(x, str) and "/" in x for x in rp):
-                    return list(rp)
+                    out: List[str] = []
+                    for item in rp:
+                        norm = "grok/native" if item.strip().lower() in ("cursor/native", "cursor-agent/native") else item
+                        if norm not in out:
+                            out.append(norm)
+                    return out
         except Exception:
             pass
     return list(_mr_facade().DEFAULT_ROUTE_PRIORITY)
@@ -373,6 +378,7 @@ def load_or_refresh_catalog(
                 isinstance(cached, dict)
                 and isinstance(cached.get("routes"), dict)
                 and (now - float(cached.get("fetched_at", 0))) < ttl_seconds
+                and not ("grok/native" in route_list and "grok/native" not in cached["routes"] and "cursor/native" in cached["routes"])
             ):
                 return cached
         except Exception:

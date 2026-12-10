@@ -257,7 +257,13 @@ def sync_session_transcript_artifact(canonical_id: str) -> Optional[Path]:
             gf = find_grok_transcript_file(native_id)
             if gf is not None and gf.is_file():
                 try:
-                    raw_text = gf.read_text(encoding="utf-8", errors="replace")
+                    if gf.suffix == ".sqlite":
+                        from sessions.storage.grok import export_grok_sqlite_to_jsonl
+                        raw_text = export_grok_sqlite_to_jsonl(gf)
+                    else:
+                        raw_text = gf.read_text(encoding="utf-8", errors="replace")
+                    if not raw_text.strip():
+                        raise OSError("empty grok transcript")
                     atomic_write_text(tpath, _scrub_sensitive_text(raw_text), mode=0o600)
                     artifacts["transcript_state"] = "exported"
                     artifacts["transcript_source"] = str(gf)

@@ -191,13 +191,30 @@ def parse_grok_models_output(raw_stdout: str, raw_stderr: str = "") -> list[str]
         if not line:
             continue
         line_low = line.lower()
-        if line_low.startswith(("available", "default model:", "models", "tip:", "usage:", "you are not")):
+        if line_low.startswith((
+            "available",
+            "default model:",
+            "models",
+            "tip:",
+            "usage:",
+            "you are ",
+            "logged in",
+            "signed in",
+            "warning:",
+            "note:",
+        )):
             continue
-        if line.startswith("*"):
+        has_bullet = False
+        if line[0] in ("*", "-", "•"):
+            has_bullet = True
             line = line[1:].strip()
         if not line:
             continue
-        token = line.split()[0].strip(",:")
+        parts = line.split()
+        # Skip prose sentences when not bulleted (e.g. login banners ending in a period)
+        if not has_bullet and len(parts) > 2 and line.endswith("."):
+            continue
+        token = parts[0].strip(",:")
         if re.match(r"^[A-Za-z0-9][A-Za-z0-9._:/-]{0,127}$", token):
             models.add(token)
     return sorted(models)

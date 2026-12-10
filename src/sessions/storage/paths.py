@@ -175,7 +175,7 @@ def resolve_for_resume(
         raise StorageContractError(f"Session '{clean}' not found.")
     if (fpath and str(fpath).startswith("goose:")) or _GOOSE_ID_RE.fullmatch(full_id):
         eng = "goose"
-    elif fpath and "/.grok/sessions/" in str(fpath).replace("\\", "/"):
+    elif fpath and ("/.grok/sessions/" in str(fpath).replace("\\", "/") or "/.grok/agent-host/sessions/" in str(fpath).replace("\\", "/")):
         eng = "grok"
     else:
         eng = "cursor"

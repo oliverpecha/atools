@@ -29,6 +29,26 @@ def _reader_facade():
     return mod
 
 
+def _iter_transcript_entries(target_file: str) -> List[Dict[str, Any]]:
+    tp = Path(target_file)
+    if tp.suffix == ".sqlite":
+        try:
+            from sessions.storage.grok import read_grok_sqlite_messages
+            return read_grok_sqlite_messages(tp)
+        except Exception:
+            return []
+    entries: List[Dict[str, Any]] = []
+    with open(target_file, "r", encoding="utf-8") as fp:
+        for line in fp:
+            try:
+                entry = json.loads(line)
+            except Exception:
+                continue
+            if isinstance(entry, dict):
+                entries.append(entry)
+    return entries
+
+
 def _live_grok_transcript(meta_path: Path) -> Optional[tuple[str, str]]:
     """Prefer the live native Grok jsonl over a frozen arouter export snapshot."""
     if not meta_path.is_file():
@@ -290,20 +310,18 @@ def get_session_completion_and_sha(session_name: str) -> tuple[Optional[str], Op
     last_assistant_msg = ""
     if target_file:
         try:
-            with open(target_file, "r", encoding="utf-8") as fp:
-                turn_parts: List[str] = []
-                for line in fp:
-                    entry = json.loads(line)
-                    role = str(entry.get("role") or "").lower()
-                    if role in ("user", "human"):
-                        q = clean_text(entry.get("message", entry.get("content", "")))
-                        if q:
-                            turn_parts = []
-                    elif role in ("assistant", "model", "agent"):
-                        txt = _extract_assistant_prose(entry)
-                        if txt and not _looks_like_tool_payload(txt):
-                            turn_parts.append(txt)
-                            last_assistant_msg = turn_parts[-1]
+            turn_parts: List[str] = []
+            for entry in _iter_transcript_entries(target_file):
+                role = str(entry.get("role") or "").lower()
+                if role in ("user", "human"):
+                    q = clean_text(entry.get("message", entry.get("content", "")))
+                    if q:
+                        turn_parts = []
+                elif role in ("assistant", "model", "agent"):
+                    txt = _extract_assistant_prose(entry)
+                    if txt and not _looks_like_tool_payload(txt):
+                        turn_parts.append(txt)
+                        last_assistant_msg = turn_parts[-1]
         except Exception:
             pass
 
@@ -437,14 +455,8 @@ def get_session_turn_telemetry(session_name: str, engine: str = "") -> Dict[str,
     tool_idx = 0
 
     try:
-        with open(target_file, "r", encoding="utf-8") as fp:
-            for line in fp:
-                try:
-                    entry = json.loads(line)
-                except Exception:
-                    continue
-                if not isinstance(entry, dict):
-                    continue
+        for entry in _iter_transcript_entries(target_file):
+            if True:
                 role = entry.get("role")
                 norm_role = _normalize_turn_role(role)
                 if norm_role in ("user", "assistant"):

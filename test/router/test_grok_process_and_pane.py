@@ -103,3 +103,21 @@ def test_resume_grok_session_uses_grok_binary_auth_and_flags(tmp_path, monkeypat
     assert "--resume" in captured["dispatch_args"]
     assert "0195b111-2222-7000-8000-111122223333" in captured["dispatch_args"]
     assert "continue" in captured["dispatch_args"]
+
+def test_grok_pane_adapter_2_0_15_tui_extract() -> None:
+    from router.engines.pane import extract_pane_answer, pane_looks_idle_at_followup
+
+    pane = (
+        "~                                                                       17k / 256k │ [Dashboard]\n"
+        "❯ Reply with one short sentence confirming Grok CLI is live.\n"
+        "◆ Thought for 0.5s\n"
+        "Grok CLI is live.\n"
+        "Worked for 4.3s\n"
+        "Run /doctor for details and fixes\n"
+        "╭──────────────────────────────────────────────────────────────────────────────╮\n"
+        "│ ❯                                                                            │\n"
+        "╰──────────────────────────────────────────────── Grok 4.7 (low) · auto-review ─╯\n"
+        "Shift+Tab:mode  │  Ctrl+x:shortcuts                                    [unified]\n"
+    )
+    assert pane_looks_idle_at_followup(pane, engine="grok") is True
+    assert extract_pane_answer(pane, prompt="Reply with one short sentence confirming Grok CLI is live.", engine="grok") == "Grok CLI is live."
