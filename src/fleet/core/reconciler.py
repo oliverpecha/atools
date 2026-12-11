@@ -201,7 +201,7 @@ def reconcile_forum_topics(
         for p in meta.glob("*.tg_topic"):
             cname = p.name[: -len(".tg_topic")]
             crec = reg_topics.get(cname) if isinstance(reg_topics, dict) else None
-            if isinstance(crec, dict) and crec.get("state") in ("closed", "purged", "killed", "letting_go"):
+            if isinstance(crec, dict) and crec.get("state") in ("closed", "purged", "killed", "letting_go", "reopened"):
                 continue
             candidates.add(cname)
     for name, rec in reg_topics.items():

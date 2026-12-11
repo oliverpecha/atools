@@ -55,6 +55,70 @@ def _commands_facade():
         import fleet.core.commands as mod
     return mod
 
+DESTRUCTIVE_CONFIRM_TTL_S = 15.0
+
+
+def present_destructive_confirm(
+    *,
+    title: str,
+    detail: str,
+    confirm_label: str,
+    confirm_callback: str,
+    cancel_callback: str = "fleetopt:close",
+    edit_message_id: Optional[int] = None,
+    target_session: Optional[str] = None,
+) -> Optional[int]:
+    """Single canonical Pattern C destructive confirmation (⚠️ confirm / ✖️ cancel, 15s fail-closed)."""
+    from fleet.cards import format_ephemeral_card_with_bar
+    from fleet.notify import edit_telegram_message, register_ephemeral_bar
+
+    ttl_s = DESTRUCTIVE_CONFIRM_TTL_S
+    kb = [
+        [
+            {"text": f"⚠️ {confirm_label}", "callback_data": confirm_callback[:64]},
+            {"text": "✖️ cancel", "callback_data": cancel_callback[:64]},
+        ]
+    ]
+    c_body = f"⚠️ **{title}**\n{detail}\nTap confirm before timeout (auto-cancels if ignored)."
+    rendered = format_ephemeral_card_with_bar(c_body, ttl_s, ttl_s)
+    if edit_message_id and int(edit_message_id) > 0:
+        _commands_facade()._tg_hook("edit_telegram_message", edit_telegram_message)(
+            int(edit_message_id),
+            rendered,
+            keyboard=kb,
+        )
+        register_ephemeral_bar(
+            int(edit_message_id),
+            base_text=c_body,
+            total_s=ttl_s,
+            keyboard=kb,
+            kind="countdown",
+        )
+        return int(edit_message_id)
+    dest = target_session or _commands_facade().FLEET_SESSION_NAME
+    mid = _commands_facade()._tg_hook("_send_telegram", _commands_facade()._send_telegram)(
+        dest,
+        "-",
+        rendered,
+        extra={
+            "mode": "destructive_confirm",
+            "category": "destructive_confirm",
+            "ttl_s": ttl_s,
+            "keyboard": kb,
+        },
+    )
+    if isinstance(mid, int) and not isinstance(mid, bool) and mid > 0:
+        register_ephemeral_bar(
+            mid,
+            base_text=c_body,
+            total_s=ttl_s,
+            keyboard=kb,
+            kind="countdown",
+        )
+        return mid
+    return None
+
+
 
 def _handle_wizard_and_fleet_callback(data: str, message_id: Optional[int] = None, thread_id: Optional[int] = None) -> Optional[str]:
     raw = (data or "").strip()
@@ -434,55 +498,23 @@ def _handle_wizard_and_fleet_callback(data: str, message_id: Optional[int] = Non
                     pass
             return "fleetopt:close"
         if action == "clear_confirm":
-            kb = [
-                [
-                    {"text": "⚠️ confirm clear General", "callback_data": "fleetopt:clear"},
-                    {"text": "✖️ cancel", "callback_data": "fleetopt:close"},
-                ]
-            ]
             if message_id:
-                from fleet.cards import format_ephemeral_card_with_bar
-                from fleet.notify import edit_telegram_message, register_ephemeral_bar
-
-                ttl_s = _commands_facade()._live_timer("fleet_options_ttl_s", _commands_facade()._FLEET_OPTIONS_TTL_S, _commands_facade()._FLEET_TIMEOUTS.fleet_options_ttl_s)
-                c_body = "⚠️ **Clear #General?**\nThis clears tracked messages in `#General` and reposts the Guide."
-                _commands_facade()._tg_hook("edit_telegram_message", edit_telegram_message)(
-                    int(message_id),
-                    format_ephemeral_card_with_bar(c_body, ttl_s, ttl_s),
-                    keyboard=kb,
-                )
-                register_ephemeral_bar(
-                    int(message_id),
-                    base_text=c_body,
-                    total_s=ttl_s,
-                    keyboard=kb,
-                    kind="countdown",
+                present_destructive_confirm(
+                    title="Clear #General?",
+                    detail="This clears tracked messages in `#General` and reposts the Guide.",
+                    confirm_label="confirm clear General",
+                    confirm_callback="fleetopt:clear",
+                    edit_message_id=int(message_id),
                 )
             return "fleetopt:clear_confirm"
         if action == "remove_inactive_confirm":
-            kb = [
-                [
-                    {"text": "⚠️ confirm remove inactive", "callback_data": "fleetopt:remove_inactive"},
-                    {"text": "✖️ cancel", "callback_data": "fleetopt:close"},
-                ]
-            ]
             if message_id:
-                from fleet.cards import format_ephemeral_card_with_bar
-                from fleet.notify import edit_telegram_message, register_ephemeral_bar
-
-                ttl_s = _commands_facade()._live_timer("fleet_options_ttl_s", _commands_facade()._FLEET_OPTIONS_TTL_S, _commands_facade()._FLEET_TIMEOUTS.fleet_options_ttl_s)
-                c_body = "⚠️ **Remove inactive topics?**\nThis removes all exited, unstarred forum topics.\nTap confirm before timeout (auto-cancels if ignored)."
-                _commands_facade()._tg_hook("edit_telegram_message", edit_telegram_message)(
-                    int(message_id),
-                    format_ephemeral_card_with_bar(c_body, ttl_s, ttl_s),
-                    keyboard=kb,
-                )
-                register_ephemeral_bar(
-                    int(message_id),
-                    base_text=c_body,
-                    total_s=ttl_s,
-                    keyboard=kb,
-                    kind="countdown",
+                present_destructive_confirm(
+                    title="Remove inactive topics?",
+                    detail="This removes all exited, unstarred forum topics.",
+                    confirm_label="confirm remove inactive",
+                    confirm_callback="fleetopt:remove_inactive",
+                    edit_message_id=int(message_id),
                 )
             return "fleetopt:remove_inactive_confirm"
         if action == "remove_inactive":
@@ -506,29 +538,13 @@ def _handle_wizard_and_fleet_callback(data: str, message_id: Optional[int] = Non
         if action == "clear":
             return _commands_facade().handle_slash("clear", "", message_id=message_id, thread_id=1)
         if action == "remove_all_confirm":
-            kb = [
-                [
-                    {"text": "⚠️ confirm remove all", "callback_data": "fleetopt:remove_all"},
-                    {"text": "✖️ cancel", "callback_data": "fleetopt:close"},
-                ]
-            ]
             if message_id:
-                from fleet.cards import format_ephemeral_card_with_bar
-                from fleet.notify import edit_telegram_message, register_ephemeral_bar
-
-                ttl_s = _commands_facade()._live_timer("fleet_options_ttl_s", _commands_facade()._FLEET_OPTIONS_TTL_S, _commands_facade()._FLEET_TIMEOUTS.fleet_options_ttl_s)
-                c_body = "⚠️ **Remove all forum topics?**\nThis removes every session topic.\nTap confirm before timeout (auto-cancels if ignored)."
-                _commands_facade()._tg_hook("edit_telegram_message", edit_telegram_message)(
-                    int(message_id),
-                    format_ephemeral_card_with_bar(c_body, ttl_s, ttl_s),
-                    keyboard=kb,
-                )
-                register_ephemeral_bar(
-                    int(message_id),
-                    base_text=c_body,
-                    total_s=ttl_s,
-                    keyboard=kb,
-                    kind="countdown",
+                present_destructive_confirm(
+                    title="Remove all forum topics?",
+                    detail="This removes every session topic.",
+                    confirm_label="confirm remove all",
+                    confirm_callback="fleetopt:remove_all",
+                    edit_message_id=int(message_id),
                 )
             return "fleetopt:remove_all_confirm"
         if action == "remove_all":

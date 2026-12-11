@@ -100,16 +100,16 @@ def _handle_session_callback(data: str, message_id: Optional[int] = None, thread
             _commands_facade().send_sessions_card(**kw)
 
         if raw == "sessions:active":
-            _call_sessions(page=0, needle="", view="active", preserve_timer=True)
+            _call_sessions(page=0, needle="", view="active", preserve_timer=False)
             return "sessions"
         if raw == "sessions:inactive":
-            _call_sessions(page=0, needle="", view="inactive", preserve_timer=True)
+            _call_sessions(page=0, needle="", view="inactive", preserve_timer=False)
             return "sessions"
         if raw in ("sessions:next", "sessions:page:next"):
-            _call_sessions(page=_commands_facade()._SESSIONS_PAGE + 1, view="inactive", preserve_timer=True)
+            _call_sessions(page=_commands_facade()._SESSIONS_PAGE + 1, view="inactive", preserve_timer=False)
             return "sessions"
         if raw in ("sessions:prev", "sessions:page:prev"):
-            _call_sessions(page=max(0, _commands_facade()._SESSIONS_PAGE - 1), view="inactive", preserve_timer=True)
+            _call_sessions(page=max(0, _commands_facade()._SESSIONS_PAGE - 1), view="inactive", preserve_timer=False)
             return "sessions"
         _call_sessions(page=0, needle="", view="auto", preserve_timer=False)
         return "sessions"
@@ -158,57 +158,9 @@ def _handle_session_callback(data: str, message_id: Optional[int] = None, thread
         session = (parts[0] or "").strip()
         sha = (parts[1] if len(parts) > 1 else "-") or "-"
         if session:
-            try:
-                from fleet.cards import _balance_md_code, _md_quote_block, _ready_summary_lines, _strip_wrapping_quotes
-                from fleet.notify import (
-                    cancel_kill_autoclose,
-                    get_or_create_forum_topic,
-                    session_user_and_ready_excerpts,
-                    update_forum_topic_status,
-                    upsert_topic_record,
-                )
+            from fleet.core.commands.sessions_ui import reopen_session_topic
 
-                cancel_kill_autoclose(session)
-                upsert_topic_record(
-                    session,
-                    state="working",
-                    manual_attach=True,
-                    closed_at=None,
-                    last_active_at=_commands_facade().time.time(),
-                    thread_id=0,
-                )
-                get_or_create_forum_topic(session, icon="🔄", suffix="Reopened")
-                update_forum_topic_status(session, icon="🔄", suffix="Reopened")
-                user_ex, ready_ex = session_user_and_ready_excerpts(session)
-                user_bit = _balance_md_code(_strip_wrapping_quotes(user_ex[:800])) if user_ex else ""
-                recap_parts = [
-                    "👤 last request",
-                    _md_quote_block(user_bit or "—"),
-                    "",
-                    *_ready_summary_lines(ready_ex),
-                ]
-                body = "\n".join(recap_parts).strip()
-                _commands_facade()._tg_hook("_send_telegram", _commands_facade()._send_telegram)(
-                    session,
-                    sha,
-                    body,
-                    extra={"mode": "turn", "footer": f"▶️ Resumed · {_commands_facade()._display_session(session)}"},
-                )
-                rec = _commands_facade()._sessions_topic_meta(session, sha)
-                url = _commands_facade()._topic_deeplink(int(rec.get("thread_id") or 0))
-                gen_extra: Dict[str, Any] = {"mode": "system"}
-                if url:
-                    gen_extra["keyboard"] = [[{"text": f"↗️ open {_commands_facade()._display_session(session)}", "url": url}]]
-                _commands_facade()._tg_hook("_send_telegram", _commands_facade()._send_telegram)(
-                    _commands_facade().FLEET_SESSION_NAME,
-                    sha,
-                    f"▶️ Resumed `{_commands_facade()._display_session(session)}`",
-                    extra=gen_extra,
-                )
-                _commands_facade().bump_general_guide()
-                # Silent resume: await user's real follow-up.
-            except Exception:
-                pass
+            reopen_session_topic(session, sha=sha)
         return "reopen"
 
     if raw.startswith("log:"):
@@ -366,10 +318,33 @@ def _handle_session_callback(data: str, message_id: Optional[int] = None, thread
         session = raw[5:].strip()
         if session:
             try:
-                from fleet.notify import begin_telegram_kill
+                from fleet.core.commands.callbacks_wizard import present_destructive_confirm
 
+                shown = _commands_facade()._display_session(session)
+                present_destructive_confirm(
+                    title=f"Kill `{shown}`?",
+                    detail="This terminates the live session and removes its forum topic.",
+                    confirm_label="confirm kill",
+                    confirm_callback=f"kill_confirm:{session}",
+                    target_session=session,
+                )
+            except Exception:
+                pass
+        return "kill_confirm_prompt"
+
+    if raw.startswith("kill_confirm:"):
+        session = raw[13:].strip()
+        if session:
+            try:
+                from fleet.notify import delete_telegram_message, execute_confirmed_kill
+
+                if message_id:
+                    try:
+                        delete_telegram_message(int(message_id))
+                    except Exception:
+                        pass
                 _commands_facade()._tg_hook("kill_session", _commands_facade().kill_session)(session)
-                begin_telegram_kill(session)
+                execute_confirmed_kill(session)
             except Exception:
                 pass
         return "kill"
@@ -549,9 +524,32 @@ def _handle_session_callback(data: str, message_id: Optional[int] = None, thread
         session = raw[6:].strip()
         if session:
             try:
-                from fleet.notify import begin_telegram_let_go
+                from fleet.core.commands.callbacks_wizard import present_destructive_confirm
 
-                begin_telegram_let_go(session)
+                shown = _commands_facade()._display_session(session)
+                present_destructive_confirm(
+                    title=f"Remove topic `{shown}`?",
+                    detail="This removes the finished forum topic and posts a recap in `#General`.",
+                    confirm_label="confirm let go",
+                    confirm_callback=f"letgo_confirm:{session}",
+                    target_session=session,
+                )
+            except Exception:
+                pass
+        return "letgo_confirm_prompt"
+
+    if raw.startswith("letgo_confirm:"):
+        session = raw[14:].strip()
+        if session:
+            try:
+                from fleet.notify import delete_telegram_message, execute_confirmed_let_go
+
+                if message_id:
+                    try:
+                        delete_telegram_message(int(message_id))
+                    except Exception:
+                        pass
+                execute_confirmed_let_go(session)
             except Exception:
                 pass
         return "letgo"

@@ -481,3 +481,34 @@ def notify_topic_purged(
     if ok:
         _notify_facade()._bump_general_guide_safe()
     return ok
+
+
+def execute_confirmed_kill(session_name: str, sha: str = "-") -> bool:
+    """Immediately finalize a Pattern C confirmed kill: delete topic and post #General recap."""
+    if not session_name:
+        return False
+    _notify_facade().mark_session_killed(session_name)
+    rec = _notify_facade().get_topic_record(session_name) or {}
+    sha_s = str(sha or rec.get("sha") or "-")
+    _notify_facade().delete_forum_topic(session_name)
+    try:
+        _send_killed_general_recap(session_name, sha_s)
+    except Exception:
+        pass
+    _bump_general_guide_safe()
+    return True
+
+
+def execute_confirmed_let_go(session_name: str, sha: str = "-") -> bool:
+    """Immediately finalize a Pattern C confirmed let-go: delete topic and post #General recap."""
+    if not session_name:
+        return False
+    rec = _notify_facade().get_topic_record(session_name) or {}
+    sha_s = str(sha or rec.get("sha") or "-")
+    _notify_facade().delete_forum_topic(session_name)
+    try:
+        _send_let_go_general_recap(session_name, sha_s)
+    except Exception:
+        pass
+    _bump_general_guide_safe()
+    return True

@@ -17,6 +17,7 @@ class MessageCategory(str, Enum):
     SESSION_PANEL = "session_panel"
     MICRO_SIGNAL = "micro_signal"
     TOPIC_MUTATION = "topic_mutation"
+    DESTRUCTIVE_CONFIRM = "destructive_confirm"
 
 
 @dataclass(frozen=True)
@@ -84,6 +85,15 @@ CATEGORY_POLICIES: Dict[MessageCategory, CategoryPolicy] = {
         persistence="stateful",
         track_in_tg_msgs=False,
     ),
+    MessageCategory.DESTRUCTIVE_CONFIRM: CategoryPolicy(
+        category=MessageCategory.DESTRUCTIVE_CONFIRM,
+        origin="fleet",
+        scope="topic_and_general",
+        persistence="ephemeral",
+        track_in_tg_msgs=True,
+        ephemeral_kind="countdown",
+        default_ttl_s=15.0,
+    ),
 }
 
 _MODE_TO_CATEGORY: Dict[str, MessageCategory] = {
@@ -114,6 +124,8 @@ _MODE_TO_CATEGORY: Dict[str, MessageCategory] = {
     # 5. Session Panel
     "ps": MessageCategory.SESSION_PANEL,
     "sessions_panel": MessageCategory.SESSION_PANEL,
+    # Destructive confirmation (Pattern C: ⚠️ confirm / ✖️ cancel, 15s fail-closed)
+    "destructive_confirm": MessageCategory.DESTRUCTIVE_CONFIRM,
 }
 
 _METHOD_TO_CATEGORY: Dict[str, MessageCategory] = {

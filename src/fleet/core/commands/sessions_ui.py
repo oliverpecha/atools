@@ -733,12 +733,28 @@ def handle_sessions_pick(index: int) -> str:
 
     if not session:
         return "go"
+    picked_full_id = str(item.get("full_id") or "").strip()
+    reopen_session_topic(session, sha=sha, full_id=picked_full_id)
+    return "go-reopen"
+
+
+def reopen_session_topic(session: str, *, sha: str = "-", full_id: str = "") -> int:
+    """Unified reopen flow for closed history records and silent -l2 subsessions.
+
+    1. Marks manual_attach=True and state='reopened' BEFORE topic creation so -l2
+       subsessions pass the Telegram gate and reconciler does not flip to 'finished'.
+    2. Posts in order: session params -> resumed recap -> topic label Reopened -> prompt-request card.
+    3. Posts the #General open-topic banner and bumps the Guide.
+    """
+    tid_new = 0
     try:
+        from fleet.cards import _balance_md_code, _md_quote_block, _ready_summary_lines, _strip_wrapping_quotes
         from fleet.notify import (
             cancel_kill_autoclose,
             get_or_create_forum_topic,
             get_topic_record,
             reopen_forum_topic,
+            session_user_and_ready_excerpts,
             update_forum_topic_status,
             upsert_topic_record,
         )
@@ -748,47 +764,103 @@ def handle_sessions_pick(index: int) -> str:
         prev_rec = get_topic_record(session) or {}
         prev_tid = int(prev_rec.get("thread_id") or 0)
         is_purged = str(prev_rec.get("state") or "") == "purged" or prev_tid <= 0
+
+        pre_extra: Dict[str, Any] = {}
+        if full_id:
+            pre_extra["full_id"] = full_id
+            pre_extra["sha"] = full_id[:8]
+        # Set manual_attach=True & state='reopened' BEFORE creating/reopening topic so -l2 passes gate
+        upsert_topic_record(
+            session,
+            state="reopened",
+            manual_attach=True,
+            closed_at=None,
+            last_active_at=now_ts,
+            reopened_at=now_ts,
+            **pre_extra,
+        )
+
         reopened_live = False
         if not is_purged:
             try:
                 reopened_live = bool(reopen_forum_topic(session, icon="🔄", suffix="Reopened"))
             except Exception:
                 reopened_live = False
-        tid_new = 0
         if not reopened_live:
-            tid_new = int(get_or_create_forum_topic(session) or 0)
+            tid_new = int(get_or_create_forum_topic(session, icon="🔄", suffix="Reopened") or 0)
             update_forum_topic_status(session, icon="🔄", suffix="Reopened")
         else:
             tid_new = prev_tid
-        picked_full_id = str(item.get("full_id") or "").strip()
-        extra_rec: Dict[str, Any] = {}
+
+        post_extra: Dict[str, Any] = dict(pre_extra)
         if tid_new > 0:
-            extra_rec["thread_id"] = tid_new
-        if picked_full_id:
-            extra_rec["full_id"] = picked_full_id
-            extra_rec["sha"] = picked_full_id[:8]
+            post_extra["thread_id"] = tid_new
         upsert_topic_record(
             session,
-            state="working",
+            state="reopened",
             manual_attach=True,
             closed_at=None,
             last_active_at=now_ts,
             reopened_at=now_ts,
-            **extra_rec,
+            **post_extra,
         )
-        # Silent reopen: open the topic tab and await the user's real follow-up.
+
+        shown = _commands_facade()._display_session(session)
+        # 1. Session parameters card
+        try:
+            params_body = _commands_facade()._session_params_text(session, sha)
+            if params_body:
+                _commands_facade()._tg_hook("_send_telegram", _commands_facade()._send_telegram)(
+                    session,
+                    sha,
+                    params_body,
+                    extra={"mode": "status", "category": "lifecycle_controls", "footer": f"⚙️ Params · {shown}"},
+                )
+        except Exception:
+            pass
+
+        # 2. Resumed recap card (last request + last ready)
+        try:
+            user_ex, ready_ex = session_user_and_ready_excerpts(session)
+            user_bit = _balance_md_code(_strip_wrapping_quotes(user_ex[:800])) if user_ex else ""
+            recap_parts = [
+                "👤 last request",
+                _md_quote_block(user_bit or "—"),
+                "",
+                *_ready_summary_lines(ready_ex),
+            ]
+            body = "\n".join(recap_parts).strip()
+            _commands_facade()._tg_hook("_send_telegram", _commands_facade()._send_telegram)(
+                session,
+                sha,
+                body,
+                extra={"mode": "turn", "footer": f"▶️ Resumed · {shown}"},
+            )
+        except Exception:
+            pass
+
+        # 3. Topic status Reopened + prompt-request card
+        update_forum_topic_status(session, icon="🔄", suffix="Reopened")
+        _commands_facade()._tg_hook("_send_telegram", _commands_facade()._send_telegram)(
+            session,
+            sha,
+            f"💬 `{shown}` is reopened. Send a message below to resume this session.",
+            extra={"mode": "status", "category": "lifecycle_controls"},
+        )
+
+        # 4. #General open-topic banner
         rec = _commands_facade()._sessions_topic_meta(session, sha)
         banner_tid = tid_new or int(rec.get("thread_id") or 0)
         _commands_facade()._send_open_topic_banner(
             session,
             sha,
-            f"▶️ Resumed `{_commands_facade()._display_session(session)}`",
+            f"▶️ Resumed `{shown}`",
             thread_id=banner_tid,
         )
     except Exception:
         pass
     _commands_facade().bump_general_guide()
-    return "go-reopen"
+    return tid_new
 
 def _sessions_all_text() -> str:
     text, _kb = _commands_facade().format_sessions_card()

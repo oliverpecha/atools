@@ -227,6 +227,8 @@ from fleet.notify.autoclose import (
     begin_telegram_kill,
     cancel_kill_autoclose,
     cancel_let_go_autoclose,
+    execute_confirmed_kill,
+    execute_confirmed_let_go,
     begin_telegram_let_go,
     _bump_general_guide_safe,
     notify_topic_closed_from_kill,

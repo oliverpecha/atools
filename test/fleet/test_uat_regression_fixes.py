@@ -453,3 +453,74 @@ def test_watcher_outbox_prevents_restart_vibing_drift_and_goose_boot_scrape(tmp_
     assert notified == []
     assert phase_calls == []
     assert fresh_state["uatB-1726"]["topic_phase"] == "✅|ready"
+
+
+def test_pattern_c_destructive_confirm_standardized(monkeypatch) -> None:
+    from fleet.core import commands
+    from fleet.transports.telegram.taxonomy import CATEGORY_POLICIES, MessageCategory
+
+    pol = CATEGORY_POLICIES[MessageCategory.DESTRUCTIVE_CONFIRM]
+    assert pol.default_ttl_s == 15.0
+    assert pol.ephemeral_kind == "countdown"
+
+    calls = []
+    monkeypatch.setattr(
+        "fleet.core.commands.callbacks_wizard.present_destructive_confirm",
+        lambda **kw: calls.append(kw) or 901,
+    )
+    assert commands.handle_callback("kill:demo-sess") == "kill_confirm_prompt"
+    assert commands.handle_callback("letgo:demo-sess") == "letgo_confirm_prompt"
+    assert commands.handle_callback("fleetopt:clear_confirm", message_id=10) == "fleetopt:clear_confirm"
+    assert commands.handle_callback("fleetopt:remove_inactive_confirm", message_id=11) == "fleetopt:remove_inactive_confirm"
+    assert commands.handle_callback("fleetopt:remove_all_confirm", message_id=12) == "fleetopt:remove_all_confirm"
+    assert [c["confirm_callback"] for c in calls] == [
+        "kill_confirm:demo-sess",
+        "letgo_confirm:demo-sess",
+        "fleetopt:clear",
+        "fleetopt:remove_inactive",
+        "fleetopt:remove_all",
+    ]
+
+
+def test_reopen_l2_sets_manual_attach_before_create_and_state_reopened(monkeypatch) -> None:
+    from fleet import notify as notify_mod
+    from fleet.core.commands.sessions_ui import reopen_session_topic
+
+    events = []
+    monkeypatch.setattr(notify_mod, "cancel_kill_autoclose", lambda s: None)
+    monkeypatch.setattr(notify_mod, "get_topic_record", lambda s: {})
+    monkeypatch.setattr(
+        notify_mod,
+        "upsert_topic_record",
+        lambda s, **kw: events.append(("upsert", s, kw.get("state"), kw.get("manual_attach"))) or {},
+    )
+    monkeypatch.setattr(
+        notify_mod,
+        "get_or_create_forum_topic",
+        lambda s, icon="⏳", suffix="vibing": events.append(("create", s, icon, suffix)) or 777,
+    )
+    monkeypatch.setattr(notify_mod, "update_forum_topic_status", lambda *a, **k: True)
+    monkeypatch.setattr(notify_mod, "session_user_and_ready_excerpts", lambda s: ("req", "ans"))
+    monkeypatch.setattr("fleet.core.commands._send_telegram", lambda *a, **k: 1)
+    monkeypatch.setattr("fleet.core.commands.bump_general_guide", lambda: None)
+
+    tid = reopen_session_topic("uat-10-l2", sha="abcd1234", full_id="abcd12345678")
+    assert tid == 777
+    assert events[0] == ("upsert", "uat-10-l2", "reopened", True)
+    assert events[1] == ("create", "uat-10-l2", "🔄", "Reopened")
+
+
+def test_sessions_callbacks_reset_timer(monkeypatch) -> None:
+    from fleet.core import commands
+
+    recorded = []
+    monkeypatch.setattr("fleet.notify.is_sessions_panel_message", lambda mid: True)
+    monkeypatch.setattr(
+        commands,
+        "send_sessions_card",
+        lambda **kw: recorded.append(kw) or "sessions: 1",
+    )
+    for cb in ("sessions:active", "sessions:inactive", "sessions:next", "sessions:prev"):
+        commands.handle_callback(cb, message_id=55)
+    assert len(recorded) == 4
+    assert all(r.get("preserve_timer") is False for r in recorded)
