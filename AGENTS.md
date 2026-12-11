@@ -18,3 +18,7 @@
 - `rules/git-safety.md` mirrors to `~/.cursor/rules/git-safety.md` (`SYNC-01`).
 - `rules/goosehints` mirrors to `~/.config/goose/.goosehints`.
 - Keep repo copies and installed copies identical (via `install.sh` or direct copy).
+
+## Benchmark & Fixture Hygiene
+- **Canonical Policy**: Follow `/home/syncer/Sync/atools-bench/README.md` for all `abench` inputs, mock fixtures, and run archiving.
+- **Cutover Safety**: Keep migration fixtures, `ref/` snapshots, and run archives in `/home/syncer/Sync/atools-bench/` (not `/tmp/` or `/root/atools-rust/bench/`) so they survive production cutover to `/root/atools`.
