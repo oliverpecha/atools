@@ -121,3 +121,38 @@ def test_grok_pane_adapter_2_0_15_tui_extract() -> None:
     )
     assert pane_looks_idle_at_followup(pane, engine="grok") is True
     assert extract_pane_answer(pane, prompt="Reply with one short sentence confirming Grok CLI is live.", engine="grok") == "Grok CLI is live."
+
+
+def test_inject_live_reply_grok_tui_sends_keys(monkeypatch) -> None:
+    from router.engines import tmux_io
+
+    pane = (
+        "~                                                                       17k / 256k │ [Dashboard]\n"
+        "╭──────────────────────────────────────────────────────────────────────────────╮\n"
+        "│ ❯                                                                            │\n"
+        "╰──────────────────────────────────────────────── Grok 4.7 (low) · auto-review ─╯\n"
+        "Shift+Tab:mode  │  Ctrl+x:shortcuts                                    [unified]\n"
+    )
+    sent_cmds = []
+    monkeypatch.setattr(tmux_io.shutil, "which", lambda name: "/usr/bin/tmux")
+    monkeypatch.setattr(
+        tmux_io,
+        "_tg_hook",
+        lambda name, default: (
+            (lambda s: pane)
+            if name == "capture_pane"
+            else ((lambda s, p="": False) if name == "_is_goose_session" else ((lambda s: "grok") if name == "_session_engine" else default))
+        ),
+    )
+    monkeypatch.setattr(
+        tmux_io.subprocess,
+        "run",
+        lambda cmd, **kw: sent_cmds.append(cmd) or subprocess.CompletedProcess(cmd, 0, stdout="", stderr=""),
+    )
+    monkeypatch.setattr(tmux_io.time, "sleep", lambda _s: None)
+
+    assert tmux_io.inject_live_reply("uat-08_grok", "Run rm -f /tmp/test") is True
+    assert sent_cmds == [
+        ["tmux", "send-keys", "-t", "uat-08_grok", "-l", "Run rm -f /tmp/test"],
+        ["tmux", "send-keys", "-t", "uat-08_grok", "C-m"],
+    ]
