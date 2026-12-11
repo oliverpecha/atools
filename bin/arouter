@@ -627,14 +627,10 @@ run_supervised() {
     shift
     local ec=0
 
-    local thinking_bit=""
-    if [[ -n "${ATOOLS_THINKING:-}" ]]; then
-        thinking_bit=" | Thinking: ${ATOOLS_THINKING}"
-    fi
     if [[ "$WATCHDOG_TIMEOUT" != "0" && "$WATCHDOG_TIMEOUT" != "off" ]]; then
-        echo >&2 "ℹ️  [arouter] Engine: $ENGINE | Model: $MODEL (tier: $TARGET)${thinking_bit} | Watchdog: $WATCHDOG_TIMEOUT (kill grace: $KILL_GRACE)"
+        echo >&2 "ℹ️  [arouter] Engine: $ENGINE | Model: $MODEL (tier: $TARGET) | Watchdog: $WATCHDOG_TIMEOUT (kill grace: $KILL_GRACE)"
     else
-        echo >&2 "ℹ️  [arouter] Engine: $ENGINE | Model: $MODEL (tier: $TARGET)${thinking_bit} | Watchdog: off"
+        echo >&2 "ℹ️  [arouter] Engine: $ENGINE | Model: $MODEL (tier: $TARGET) | Watchdog: off"
     fi
 
     local sup_label="${SESSION_LABEL:-}"
