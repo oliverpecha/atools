@@ -211,6 +211,21 @@ with open(path, 'w') as f: json.dump(cfg, f, indent=2)"
         echo "✅ Tier '$TIER' mapped to '$MODEL'"
         exit 0
         ;;
+    model-resolver)
+        shift
+        if _use_rust_arouter; then exec /usr/local/libexec/atools/arouter model-resolver "$@"; fi
+        exec python3 -m router.model_resolver "$@"
+        ;;
+    empty-turn-guard)
+        shift
+        if _use_rust_arouter; then exec /usr/local/libexec/atools/arouter empty-turn-guard "$@"; fi
+        exec python3 -m router.empty_turn_guard "$@"
+        ;;
+    session-cost)
+        shift
+        if _use_rust_arouter; then exec /usr/local/libexec/atools/arouter session-cost "$@"; fi
+        exec python3 -m router.session_cost_report "$@"
+        ;;
 esac
 
 WATCHDOG_TIMEOUT="${ATOOLS_TIMEOUT:-30m}"
