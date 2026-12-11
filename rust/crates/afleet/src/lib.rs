@@ -12,6 +12,7 @@ mod test_env;
 mod uat_regression;
 
 pub mod atomic_file;
+pub mod docs_cli;
 pub mod cards;
 pub mod core;
 pub mod daemon;

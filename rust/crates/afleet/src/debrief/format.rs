@@ -103,8 +103,11 @@ pub fn format_session_debrief(session_name: &str, sha: &str) -> String {
                 cwd = alt;
             }
         }
-        if (model.is_empty() || model == "gemini-3.8-flash") && sm.get("model").is_some_and(|v| !crate::jsonutil::py_falsy(v)) {
-            model = py_str(sm.get("model").unwrap());
+        if model.is_empty() || model == "gemini-3.8-flash" {
+            model = match sm.get("model") {
+                Some(raw) if !crate::jsonutil::py_falsy(raw) => py_str(raw),
+                _ => model,
+            };
         }
     }
     let mut elapsed_s = session_run_seconds(session_name);
@@ -263,11 +266,11 @@ pub fn format_session_debrief(session_name: &str, sha: &str) -> String {
         lines.push(format!("dirty  **{dirty}** files"));
     }
     let mut turn_bits = Vec::new();
-    if count_visible(user_n.as_ref()) {
-        turn_bits.push(format!("{} user", py_str(user_n.as_ref().unwrap())));
+    if let Some(user) = user_n.as_ref().filter(|user| count_visible(Some(user))) {
+        turn_bits.push(format!("{} user", py_str(user)));
     }
-    if count_visible(agent_n.as_ref()) {
-        turn_bits.push(format!("{} agent", py_str(agent_n.as_ref().unwrap())));
+    if let Some(agent) = agent_n.as_ref().filter(|agent| count_visible(Some(agent))) {
+        turn_bits.push(format!("{} agent", py_str(agent)));
     }
     if tool_n != 0 {
         turn_bits.push(format!("{tool_n} tool calls"));
@@ -338,5 +341,67 @@ fn count_visible(v: Option<&Value>) -> bool {
         Some(val) if val.is_null() => false,
         Some(Value::String(s)) if s.is_empty() => false,
         Some(val) => py_int(val).map(|n| n != 0).unwrap_or(true),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::Arc;
+
+    use serde_json::json;
+
+    use super::*;
+    use crate::hooks;
+
+    struct HookReset;
+    impl Drop for HookReset {
+        fn drop(&mut self) {
+            hooks::update_hooks(|h| {
+                h.load_session_metadata = None;
+                h.get_session_turn_telemetry = None;
+                h.get_session_meta = None;
+                h.load_session_audit = None;
+                h.read_exit_code = None;
+            });
+        }
+    }
+
+    #[test]
+    fn debrief_missing_fields_skips_model_and_turns() {
+        let _guard = crate::test_env::lock();
+        let _reset = HookReset;
+        let dir = tempfile::tempdir().expect("temp");
+        let cwd = dir.path().display().to_string();
+        let cwd_meta = cwd.clone();
+        hooks::update_hooks(|h| {
+            h.load_session_metadata = Some(Arc::new(|name| Some(json!({"session": name, "model": "gemini-3.8-flash"}))));
+            h.get_session_turn_telemetry = Some(Arc::new({
+                let cwd_meta = cwd_meta.clone();
+                move |_| Some(json!({"sha": "deadbeef", "cwd": cwd_meta.clone()}))
+            }));
+            h.get_session_meta = Some(Arc::new(|_| Some(json!({"title": "untitled", "cwd": "unknown"}))));
+            h.load_session_audit = Some(Arc::new(|_| Some(json!({"meta": {}}))));
+            h.read_exit_code = None;
+        });
+        let text = format_session_debrief("missing-fields", "deadbeef");
+        assert!(text.contains("missing-fields"));
+        assert!(text.contains("gemini-3.8-flash"));
+        assert!(!text.contains(" user"));
+        assert!(!text.contains(" agent"));
+
+        let cwd_turns = cwd.clone();
+        hooks::update_hooks(|h| {
+            h.load_session_metadata = Some(Arc::new(|name| Some(json!({"session": name}))));
+            h.get_session_turn_telemetry = Some(Arc::new({
+                let cwd_turns = cwd_turns.clone();
+                move |_| Some(json!({"sha": "cafebabe", "cwd": cwd_turns.clone()}))
+            }));
+            h.get_session_meta = Some(Arc::new(|_| Some(json!({}))));
+            h.load_session_audit = Some(Arc::new(|_| Some(json!({"user_turns": 3}))));
+        });
+        let text = format_session_debrief("partial-turns", "cafebabe");
+        assert!(text.contains("3 user"));
+        assert!(!text.contains(" agent"));
+        assert!(text.contains("`—`") || text.contains("model  `—`"));
     }
 }

@@ -1,3 +1,4 @@
+#![cfg(test)]
 //! Offline proof that an isolated HOME never discovers host Cursor sessions.
 
 use std::fs;

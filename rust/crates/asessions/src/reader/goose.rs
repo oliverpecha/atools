@@ -426,25 +426,48 @@ pub(crate) fn build_session(raw: &RawSession, msgs: &[RawMsg], light: bool, firs
     }
 }
 
+fn try_query_maps(conn: &Connection, sql: &str, params: &[&dyn rusqlite::ToSql]) -> Option<Vec<Map<String, Value>>> {
+    conn.prepare(sql).ok()?;
+    Some(query_maps(conn, sql, params))
+}
+
 fn first_queries(conn: &Connection) -> HashMap<String, String> {
-    let rows = query_maps(
-        conn,
-        "SELECT session_id, content_json, metadata_json FROM messages WHERE lower(role) IN ('user', 'human') ORDER BY id ASC",
-        &[],
-    );
+    let mut stmt = match conn.prepare(
+        "SELECT session_id, substr(IFNULL(metadata_json, ''), 1, 1024), substr(IFNULL(content_json, ''), 1, 8192) \
+         FROM messages WHERE lower(role) IN ('user', 'human') ORDER BY id ASC",
+    ) {
+        Ok(stmt) => stmt,
+        Err(_) => return HashMap::new(),
+    };
+    let mut rows = match stmt.query([]) {
+        Ok(rows) => rows,
+        Err(_) => return HashMap::new(),
+    };
     let mut out = HashMap::new();
-    for row in rows {
-        let sid = map_str(&row, "session_id");
+    loop {
+        let row = match rows.next() {
+            Ok(Some(row)) => row,
+            _ => break,
+        };
+        let sid: String = row.get(0).unwrap_or_default();
         if sid.is_empty() || out.contains_key(&sid) {
             continue;
         }
-        if skip_meta(&map_str(&row, "metadata_json")) {
+        let meta: String = row.get(1).unwrap_or_default();
+        if skip_meta(&meta) {
+            drop(meta);
             continue;
         }
-        let (texts, _, _, _, _, _) = texts_from_blocks(&map_str(&row, "content_json"));
-        let body = texts.join("\n").trim().to_string();
-        if !body.is_empty() {
-            out.insert(sid, body.replace('\n', " ").trim().to_string());
+        drop(meta);
+        let content: String = row.get(2).unwrap_or_default();
+        let (texts, _, _, _, _, _) = texts_from_blocks(&content);
+        let mut query = crate::reader::list_meta::cap_flat_query(&texts.join("\n"));
+        if query.is_empty() {
+            query = crate::reader::list_meta::salvage_text_query(&content);
+        }
+        drop(content);
+        if !query.is_empty() {
+            out.insert(sid, query);
         }
     }
     out
@@ -457,11 +480,14 @@ fn load_from_db(dbp: &Path, light: bool) -> Vec<GooseSession> {
     let Ok(conn) = open_sqlite_readonly(dbp) else {
         return Vec::new();
     };
-    let session_rows = query_maps(
-        &conn,
-        "SELECT * FROM sessions WHERE session_type = 'user' ORDER BY updated_at DESC, created_at DESC",
-        &[],
-    );
+    let full_sql = "SELECT * FROM sessions WHERE session_type = 'user' ORDER BY updated_at DESC, created_at DESC";
+    let session_rows = if light {
+        crate::reader::list_meta::light_session_sql(&conn)
+            .and_then(|sql| try_query_maps(&conn, &sql, &[]))
+            .unwrap_or_else(|| query_maps(&conn, full_sql, &[]))
+    } else {
+        query_maps(&conn, full_sql, &[])
+    };
     if session_rows.is_empty() {
         return Vec::new();
     }

@@ -99,34 +99,38 @@ pub fn upsert_topic_record(session_name: &str, fields: &Map<String, Value>, meta
     }
     let build = || {
         let mut data = load_topics_registry(meta);
-        let topics = data.entry("topics").or_insert_with(|| Value::Object(Map::new()));
-        if !topics.is_object() {
-            *topics = Value::Object(Map::new());
+        if !data.get("topics").is_some_and(|v| v.is_object()) {
+            data.insert("topics".into(), Value::Object(Map::new()));
         }
-        let topics = topics.as_object_mut().expect("topics object");
-        let now = now_epoch();
-        let mut rec = match topics.get(session_name).and_then(|v| v.as_object()).cloned() {
-            Some(existing) => existing,
-            None => {
-                let mut rec = Map::new();
-                rec.insert("session".into(), Value::String(session_name.to_string()));
-                rec.insert("thread_id".into(), Value::from(0));
-                rec.insert("sha".into(), Value::String(String::new()));
-                rec.insert("full_id".into(), Value::String(String::new()));
-                rec.insert("state".into(), Value::String("working".into()));
-                rec.insert("exit_code".into(), Value::Null);
-                rec.insert("keep".into(), Value::Bool(false));
-                rec.insert("created_at".into(), json_f64(now));
-                rec.insert("last_active_at".into(), json_f64(now));
-                rec.insert("closed_at".into(), Value::Null);
-                rec
+        let rec = {
+            let Some(topics) = data.get_mut("topics").and_then(Value::as_object_mut) else {
+                return Map::new();
+            };
+            let now = now_epoch();
+            let mut rec = match topics.get(session_name).and_then(|v| v.as_object()).cloned() {
+                Some(existing) => existing,
+                None => {
+                    let mut rec = Map::new();
+                    rec.insert("session".into(), Value::String(session_name.to_string()));
+                    rec.insert("thread_id".into(), Value::from(0));
+                    rec.insert("sha".into(), Value::String(String::new()));
+                    rec.insert("full_id".into(), Value::String(String::new()));
+                    rec.insert("state".into(), Value::String("working".into()));
+                    rec.insert("exit_code".into(), Value::Null);
+                    rec.insert("keep".into(), Value::Bool(false));
+                    rec.insert("created_at".into(), json_f64(now));
+                    rec.insert("last_active_at".into(), json_f64(now));
+                    rec.insert("closed_at".into(), Value::Null);
+                    rec
+                }
+            };
+            for (k, v) in fields {
+                rec.insert(k.clone(), v.clone());
             }
+            rec.insert("session".into(), Value::String(session_name.to_string()));
+            topics.insert(session_name.to_string(), Value::Object(rec.clone()));
+            rec
         };
-        for (k, v) in fields {
-            rec.insert(k.clone(), v.clone());
-        }
-        rec.insert("session".into(), Value::String(session_name.to_string()));
-        topics.insert(session_name.to_string(), Value::Object(rec.clone()));
         save_topics_registry_unlocked(&data, meta);
         rec
     };
@@ -344,4 +348,30 @@ pub fn aliases_for_thread(thread_id: i64, meta: &Path) -> Vec<String> {
 
 pub fn meta_dir() -> PathBuf {
     session_meta_dir()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn upsert_recovers_malformed_topics_json() {
+        for raw in ["[]\n", "{\"topics\": null}\n"] {
+            let dir = tempfile::tempdir().expect("temp");
+            let path = topics_registry_path(dir.path());
+            std::fs::write(&path, raw).expect("write topics");
+            let mut fields = Map::new();
+            fields.insert("thread_id".into(), json!(7));
+            let rec = upsert_topic_record("sess", &fields, dir.path());
+            assert_eq!(rec.get("session").and_then(|v| v.as_str()), Some("sess"));
+            assert_eq!(rec.get("thread_id").and_then(|v| v.as_i64()), Some(7));
+            let loaded = load_topics_registry(dir.path());
+            let topics = loaded.get("topics").and_then(|v| v.as_object()).expect("topics object");
+            assert!(topics.get("sess").is_some_and(|v| v.is_object()));
+            let saved = std::fs::read_to_string(&path).expect("saved");
+            let parsed: Value = serde_json::from_str(&saved).expect("json");
+            assert!(parsed.get("topics").is_some_and(|v| v.is_object()));
+        }
+    }
 }

@@ -4,3 +4,6 @@ pub mod canonical;
 pub mod cli;
 pub mod primitives;
 pub mod transcripts;
+
+#[cfg(test)]
+mod record_exit_tests;

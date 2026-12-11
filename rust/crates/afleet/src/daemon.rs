@@ -174,6 +174,17 @@ pub fn route_non_help(args: &[std::ffi::OsString]) -> Result<(), i32> {
         }
     }
     let rest: Vec<&str> = args.iter().skip(1).filter_map(|s| s.to_str()).collect();
+    if let Some(arg) = rest.first().copied() {
+        let folded = arg.trim().to_ascii_lowercase();
+        let kind = match folded.as_str() {
+            "--guide" | "guide" => Some("guide"),
+            "--readme" | "readme" => Some("readme"),
+            _ => None,
+        };
+        if let Some(kind) = kind {
+            return Err(crate::docs_cli::write_kind(kind));
+        }
+    }
     if rest.first().copied() == Some("notify") {
         return Err(notify::notify_main(&args[1..]));
     }

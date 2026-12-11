@@ -43,12 +43,12 @@ fn state() -> &'static Mutex<ProxyRuntime> {
 }
 
 pub fn with_runtime<T>(f: impl FnOnce(&ProxyRuntime) -> T) -> T {
-    let guard = state().lock().expect("proxy runtime");
+    let guard = state().lock().unwrap_or_else(|e| e.into_inner());
     f(&guard)
 }
 
 pub fn configure_runtime(update: impl FnOnce(&mut ProxyRuntime)) {
-    let mut guard = state().lock().expect("proxy runtime");
+    let mut guard = state().lock().unwrap_or_else(|e| e.into_inner());
     update(&mut guard);
 }
 
@@ -95,7 +95,7 @@ pub fn default_runtime() -> ProxyRuntime {
                         UpstreamConfig {
                             name: name.clone(),
                             base_url: base,
-                            max_concurrency: cfg.get("max_concurrency").and_then(|v| v.as_u64()).unwrap_or(4) as usize,
+                            max_concurrency: usize::try_from(cfg.get("max_concurrency").and_then(|v| v.as_u64()).unwrap_or(4)).unwrap_or(usize::MAX),
                             thinking_style: cfg.get("thinking_style").and_then(|v| v.as_str()).unwrap_or("openai").to_string(),
                         },
                     );
@@ -269,7 +269,7 @@ pub fn log_event(record: &mut Value) {
     }
     let line = serde_json::to_string(record).unwrap_or_else(|_| "{}".into());
     let path = with_runtime(|rt| rt.log_path.clone());
-    let _guard = log_lock().lock().expect("log");
+    let _guard = log_lock().lock().unwrap_or_else(|e| e.into_inner());
     if let Some(parent) = path.parent() {
         let _ = fs::create_dir_all(parent);
     }

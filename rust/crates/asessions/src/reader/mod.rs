@@ -5,6 +5,7 @@ use std::fmt;
 pub mod blocks;
 pub mod goose;
 mod goose_match;
+pub(crate) mod list_meta;
 pub mod locate;
 pub mod meta;
 mod meta_match;

@@ -112,11 +112,11 @@ mod tests {
         .unwrap();
         drop(conn);
         std::env::set_var("GOOSE_SESSIONS_DB", &path);
-        assert_eq!(db_last_turn_empty_sig("20260101_1"), "db_empty:20260101_1:9");
-        assert_eq!(db_last_turn_empty_sig("o'hara"), "db_empty:o'hara:3");
-        assert_eq!(db_last_turn_empty_sig("20260101_1' OR '1'='1"), "");
-        assert_eq!(db_last_turn_empty_sig("20260101_1'; DROP TABLE messages; --"), "");
-        assert_eq!(db_last_turn_empty_sig("20260101_1"), "db_empty:20260101_1:9");
+        assert_eq!(db_last_turn_empty_sig(&path, "20260101_1").as_deref(), Some("db_empty:20260101_1:9"));
+        assert_eq!(db_last_turn_empty_sig(&path, "o'hara").as_deref(), Some("db_empty:o'hara:3"));
+        assert_eq!(db_last_turn_empty_sig(&path, "20260101_1' OR '1'='1"), None);
+        assert_eq!(db_last_turn_empty_sig(&path, "20260101_1'; DROP TABLE messages; --"), None);
+        assert_eq!(db_last_turn_empty_sig(&path, "20260101_1").as_deref(), Some("db_empty:20260101_1:9"));
         std::env::remove_var("GOOSE_SESSIONS_DB");
         let _ = fs::remove_dir_all(path.parent().unwrap());
     }

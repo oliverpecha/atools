@@ -1,3 +1,5 @@
+#![cfg(test)]
+
 use super::proc::cmdline_from_bytes;
 use super::*;
 

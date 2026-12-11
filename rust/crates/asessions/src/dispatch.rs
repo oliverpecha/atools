@@ -68,8 +68,8 @@ pub fn run(args: &[OsString]) -> i32 {
         match arg.to_str() {
             Some(s) => utf8.push(s.to_string()),
             None => {
-                out_println("Error: argument is not valid UTF-8.");
-                return 1;
+                err_println("Error: argument is not valid UTF-8.");
+                return 2;
             }
         }
     }
@@ -250,7 +250,7 @@ fn take_last(args: &[String], i: usize) -> Result<(Option<u64>, usize), i32> {
 #[cfg(test)]
 mod tests {
     use super::{dispatch_with_docs, docs_root_from, tool_doc_kind};
-    use std::ffi::OsStr;
+    use std::ffi::{OsStr, OsString};
     use std::fs;
     use std::path::{Path, PathBuf};
 
@@ -298,6 +298,14 @@ mod tests {
         fs::write(guide_only_dir.join("asessions_guide.md"), "only guide\n").expect("only guide");
         assert_eq!(dispatch_with_docs(&[s("--guide")], guide_only.path()), 0);
         assert_eq!(dispatch_with_docs(&[s("--readme")], guide_only.path()), 1);
+    }
+
+    #[test]
+    fn non_utf8_argument_exits_2() {
+        use std::os::unix::ffi::OsStringExt;
+        let bad = OsString::from_vec(vec![0x61, 0xff]);
+        let code = super::run(&[OsString::from("asessions"), bad]);
+        assert_eq!(code, 2);
     }
 
     #[test]

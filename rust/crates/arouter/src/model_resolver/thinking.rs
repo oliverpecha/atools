@@ -3,7 +3,7 @@
 use std::collections::BTreeMap;
 use std::env;
 use std::fs;
-use std::net::TcpStream;
+use std::net::{SocketAddr, TcpStream};
 use std::path::Path;
 use std::time::Duration;
 
@@ -284,7 +284,8 @@ pub fn is_llm_proxy_active(provider: &str) -> bool {
         .and_then(|s| s.parse().ok())
         .or_else(|| env::var("NIM_PROXY_PORT").ok().and_then(|s| s.parse().ok()))
         .unwrap_or(18432);
-    TcpStream::connect_timeout(&format!("127.0.0.1:{port}").parse().unwrap_or_else(|_| "127.0.0.1:1".parse().expect("addr")), Duration::from_millis(50)).is_ok()
+    let addr = SocketAddr::from(([127, 0, 0, 1], port));
+    TcpStream::connect_timeout(&addr, Duration::from_millis(50)).is_ok()
 }
 
 pub fn check_engine_thinking_wire(engine: &str, provider: &str, vendor: &str, model: &str, spec: &Value) -> (bool, String) {

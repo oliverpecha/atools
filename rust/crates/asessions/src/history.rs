@@ -1,8 +1,6 @@
 //! History record assembly and the static session list.
 
 use std::collections::HashSet;
-use std::fs::File;
-use std::io::{BufRead, BufReader};
 use std::path::Path;
 use std::sync::OnceLock;
 
@@ -101,23 +99,7 @@ fn fit(s: &str, width: usize) -> String {
 }
 
 fn first_user_query(path: &Path) -> String {
-    let Ok(file) = File::open(path) else {
-        return String::new();
-    };
-    for line in BufReader::new(file).lines() {
-        let Ok(line) = line else { continue };
-        let Ok(Value::Object(entry)) = serde_json::from_str::<Value>(&line) else {
-            continue;
-        };
-        let role = entry.get("role").and_then(|v| v.as_str()).unwrap_or("").to_lowercase();
-        if role == "user" || role == "human" {
-            let q = crate::reader::clean_text(entry.get("message").or_else(|| entry.get("content")).unwrap_or(&Value::Null));
-            if !q.is_empty() {
-                return q;
-            }
-        }
-    }
-    String::new()
+    crate::reader::list_meta::list_first_user_query(path)
 }
 
 fn label_and_tier(session_name: &str, records: &[Map<String, Value>]) -> (String, String) {

@@ -69,16 +69,16 @@ impl Permit {
         let max = max.max(1);
         let key = format!("{name}:{max}");
         let gate = {
-            let mut map = gates().lock().expect("gates");
+            let mut map = gates().lock().unwrap_or_else(|e| e.into_inner());
             map.entry(key.clone())
                 .or_insert_with(|| {
                     Arc::new(GateInner { max, cur: Mutex::new(0), cv: Condvar::new() })
                 })
                 .clone()
         };
-        let mut cur = gate.cur.lock().expect("concurrency");
+        let mut cur = gate.cur.lock().unwrap_or_else(|e| e.into_inner());
         while *cur >= gate.max {
-            cur = gate.cv.wait(cur).expect("concurrency wait");
+            cur = gate.cv.wait(cur).unwrap_or_else(|e| e.into_inner());
         }
         *cur += 1;
         Self { key }
@@ -87,10 +87,10 @@ impl Permit {
 
 impl Drop for Permit {
     fn drop(&mut self) {
-        let map = gates().lock().expect("gates");
+        let map = gates().lock().unwrap_or_else(|e| e.into_inner());
         if let Some(gate) = map.get(&self.key).cloned() {
             drop(map);
-            let mut cur = gate.cur.lock().expect("concurrency");
+            let mut cur = gate.cur.lock().unwrap_or_else(|e| e.into_inner());
             *cur = cur.saturating_sub(1);
             gate.cv.notify_one();
         }

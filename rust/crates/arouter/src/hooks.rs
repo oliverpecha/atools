@@ -23,7 +23,7 @@ fn hooks() -> &'static Mutex<HashMap<String, Vec<HookFn>>> {
 }
 
 pub fn clear_hooks(event: Option<&str>) {
-    let mut guard = hooks().lock().expect("hooks lock");
+    let mut guard = hooks().lock().unwrap_or_else(|e| e.into_inner());
     match event {
         None => {
             for list in guard.values_mut() {
@@ -42,7 +42,7 @@ pub fn register_hook<F>(event: &str, func: F)
 where
     F: Fn(&Value) + Send + Sync + 'static,
 {
-    let mut guard = hooks().lock().expect("hooks lock");
+    let mut guard = hooks().lock().unwrap_or_else(|e| e.into_inner());
     let list = guard.entry(event.to_string()).or_default();
     list.push(Arc::new(func));
 }
@@ -52,7 +52,7 @@ fn dispatch(event: &str, payload: Value) {
         return;
     }
     let list = {
-        let guard = hooks().lock().expect("hooks lock");
+        let guard = hooks().lock().unwrap_or_else(|e| e.into_inner());
         guard.get(event).cloned().unwrap_or_default()
     };
     for func in list {

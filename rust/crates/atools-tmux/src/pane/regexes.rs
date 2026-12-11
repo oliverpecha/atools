@@ -51,8 +51,9 @@ pub(crate) struct Res {
     pub only_gt: Regex,
 }
 
-fn compile(name: &str, pat: &str) -> Regex {
-    Regex::new(pat).unwrap_or_else(|err| panic!("regex {name}: {err}"))
+fn compile(name: &'static str, pat: &'static str) -> Regex {
+    let _ = name;
+    Regex::new(pat).expect("static pane regex")
 }
 
 pub(crate) fn res() -> &'static Res {

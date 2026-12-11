@@ -230,13 +230,29 @@ pub fn main(argv: &[String]) -> i32 {
             0
         }
         "thinking" => {
-            let shell = argv.iter().skip(1).any(|a| a == "--shell");
-            let pos: Vec<&str> = argv.iter().skip(1).filter(|a| a.as_str() != "--shell").map(|s| s.as_str()).collect();
-            let spec = pos.first().copied().unwrap_or("");
-            let tier = pos.get(1).copied().unwrap_or("balanced");
-            let req = pos.get(2).copied().unwrap_or("");
-            let role = pos.get(3).copied().unwrap_or("");
-            let engine = pos.get(4).copied().filter(|s| !s.is_empty()).unwrap_or("goose");
+            const USAGE: &str = "Usage: arouter model-resolver thinking <model> <tier> <req> <role> <engine> [--shell]";
+            let mut shell = false;
+            let mut pos: Vec<&str> = Vec::new();
+            for arg in argv.iter().skip(1) {
+                if arg == "--shell" {
+                    shell = true;
+                    continue;
+                }
+                if arg.starts_with("--") {
+                    let _ = writeln_stderr(USAGE);
+                    return 2;
+                }
+                pos.push(arg.as_str());
+            }
+            if pos.len() < 5 {
+                let _ = writeln_stderr(USAGE);
+                return 2;
+            }
+            let spec = pos[0];
+            let tier = pos[1];
+            let req = pos[2];
+            let role = pos[3];
+            let engine = if pos[4].is_empty() { "goose" } else { pos[4] };
             let (mut prov, mut model) = ("", spec);
             if let Some((p, m)) = spec.split_once(':') {
                 prov = p;
@@ -346,5 +362,18 @@ mod tests {
             "goose".into(),
         ]);
         assert_eq!(json_out, 0);
+        assert_eq!(main(&["thinking".into(), "--shell".into()]), 2);
+        assert_eq!(
+            main(&[
+                "thinking".into(),
+                "google:gemini-3.8-flash".into(),
+                "cheap".into(),
+                "low".into(),
+                "".into(),
+                "goose".into(),
+                "--shell".into(),
+            ]),
+            0
+        );
     }
 }

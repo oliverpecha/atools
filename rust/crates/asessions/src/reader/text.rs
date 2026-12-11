@@ -1,5 +1,8 @@
 //! Timestamp, model, and transcript text cleanup helpers.
 
+use std::fs::File;
+use std::io::{BufReader, Read};
+use std::path::Path;
 use std::sync::OnceLock;
 
 use regex::Regex;
@@ -86,6 +89,78 @@ pub fn parse_embedded_timestamp(raw_str: &str) -> Option<i64> {
         }
     }
     None
+}
+
+/// Scan a transcript for `<timestamp>` tags without retaining message bodies.
+pub fn stream_embedded_timestamps(path: &Path) -> Vec<i64> {
+    const OPEN: &[u8] = b"<timestamp>";
+    const CLOSE: &[u8] = b"</timestamp>";
+    let Ok(file) = File::open(path) else {
+        return Vec::new();
+    };
+    let mut reader = BufReader::new(file);
+    let mut window = Vec::new();
+    let mut out = Vec::new();
+    let mut buf = [0u8; 8192];
+    loop {
+        let n = match reader.read(&mut buf) {
+            Ok(0) => break,
+            Ok(n) => n,
+            Err(_) => break,
+        };
+        window.extend_from_slice(&buf[..n]);
+        drain_timestamp_window(&mut window, &mut out, OPEN, CLOSE);
+    }
+    drain_timestamp_window(&mut window, &mut out, OPEN, CLOSE);
+    out
+}
+
+fn drain_timestamp_window(window: &mut Vec<u8>, out: &mut Vec<i64>, open: &[u8], close: &[u8]) {
+    loop {
+        let Some(start) = find_bytes(window, open) else {
+            let keep = suffix_prefix(window, open);
+            if window.len() > keep {
+                window.drain(..window.len() - keep);
+            }
+            return;
+        };
+        let after = start + open.len();
+        if let Some(rel) = find_bytes(&window[after..], close) {
+            if let Ok(text) = std::str::from_utf8(&window[after..after + rel]) {
+                if let Some(ms) = parse_embedded_timestamp(text.trim()) {
+                    out.push(ms);
+                }
+            }
+            let consumed = after + rel + close.len();
+            window.drain(..consumed);
+            continue;
+        }
+        if window.len().saturating_sub(after) > 512 {
+            window.drain(..=start);
+            continue;
+        }
+        if start > 0 {
+            window.drain(..start);
+        }
+        return;
+    }
+}
+
+fn find_bytes(hay: &[u8], needle: &[u8]) -> Option<usize> {
+    if needle.is_empty() || hay.len() < needle.len() {
+        return None;
+    }
+    hay.windows(needle.len()).position(|win| win == needle)
+}
+
+fn suffix_prefix(hay: &[u8], needle: &[u8]) -> usize {
+    let max = needle.len().saturating_sub(1).min(hay.len());
+    for len in (1..=max).rev() {
+        if hay.ends_with(&needle[..len]) {
+            return len;
+        }
+    }
+    0
 }
 
 pub fn format_pretty_utc(ms: Option<i64>) -> String {

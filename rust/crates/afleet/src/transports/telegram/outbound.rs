@@ -111,20 +111,21 @@ pub fn mirror_user_turn_if_needed<P: Poster>(
     true
 }
 
+fn turn_source_msg(telemetry: &Map<String, Value>) -> String {
+    if let Some(bubbles) = telemetry.get("turn_bubbles").and_then(|v| v.as_array()) {
+        if let Some(last) = bubbles.last() {
+            return py_str(last);
+        }
+    }
+    telemetry.get("last_msg").map(py_str).unwrap_or_default()
+}
+
 pub fn notify_turn_ready<P: Poster>(session_name: &str, telemetry: &Map<String, Value>, post: &P) -> bool {
     let cfg = load_notify_cfg();
     if !configured(&cfg) {
         return false;
     }
-    let source_msg = if let Some(bubbles) = telemetry.get("turn_bubbles").and_then(|v| v.as_array()) {
-        if bubbles.is_empty() {
-            telemetry.get("last_msg").map(py_str).unwrap_or_default()
-        } else {
-            py_str(bubbles.last().unwrap())
-        }
-    } else {
-        telemetry.get("last_msg").map(py_str).unwrap_or_default()
-    };
+    let source_msg = turn_source_msg(telemetry);
     let eng = telemetry.get("engine").map(py_str).unwrap_or_default().trim().to_lowercase();
     let mut raw_msg = strip_tui_chrome_lines(&strip_legacy_turn_chrome(&source_msg), &eng);
     if !is_usable_turn_text(&raw_msg) {
@@ -308,4 +309,23 @@ fn decorate_error(session_name: &str, telemetry: &Map<String, Value>, mut raw_ms
         }
     }
     raw_msg
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn turn_source_uses_last_bubble_or_last_msg() {
+        let with_last = json!({"turn_bubbles": ["one", "two"], "last_msg": "fallback"});
+        let map = with_last.as_object().expect("obj");
+        assert_eq!(turn_source_msg(map), "two");
+        let empty = json!({"turn_bubbles": [], "last_msg": "fallback"});
+        assert_eq!(turn_source_msg(empty.as_object().expect("obj")), "fallback");
+        let missing = json!({"last_msg": "only"});
+        assert_eq!(turn_source_msg(missing.as_object().expect("obj")), "only");
+        let none = json!({});
+        assert_eq!(turn_source_msg(none.as_object().expect("obj")), "");
+    }
 }

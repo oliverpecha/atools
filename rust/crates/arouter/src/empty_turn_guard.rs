@@ -11,6 +11,9 @@ use regex::Regex;
 use rusqlite::{Connection, OpenFlags};
 
 use crate::hooks::emit_empty_turn_exhausted;
+use crate::io_util::{writeln_stderr, writeln_stdout};
+
+const GUARD_USAGE: &str = "Usage: arouter empty-turn-guard <tmux_session> [sid] | arouter empty-turn-guard --session-id <sid> --db-path <path> [--once|--check-db]";
 
 pub const NUDGE_TEXT: &str = "Your previous turn returned an empty response. Continue executing your task from where you left off.";
 pub const IDLE_CONFIRM_POLLS: u32 = 2;
@@ -118,38 +121,34 @@ fn open_sqlite_ro(path: &Path) -> Result<Connection, rusqlite::Error> {
     Ok(conn)
 }
 
-pub fn db_last_turn_empty_sig(goose_sid: &str) -> String {
-    if goose_sid.is_empty() {
-        return String::new();
+/// Latest assistant `[]` signature, or `None` when the row is missing or not empty.
+/// Opens `db_path` read-only and waits up to 5000ms on `SQLITE_BUSY`.
+pub fn db_last_turn_empty_sig(db_path: &Path, goose_sid: &str) -> Option<String> {
+    if goose_sid.is_empty() || !db_path.is_file() {
+        return None;
     }
-    let db = goose_db_path();
-    if !db.is_file() {
-        return String::new();
-    }
-    let Ok(conn) = open_sqlite_ro(&db) else {
-        return String::new();
-    };
-    let Some(rows) = crate::goose_sqlite::query_rows(
+    let conn = open_sqlite_ro(db_path).ok()?;
+    let rows = crate::goose_sqlite::query_rows(
         &conn,
         "SELECT id, role, IFNULL(content_json,'') FROM messages WHERE session_id = ?1 ORDER BY id DESC LIMIT 1",
         &[&goose_sid],
-    ) else {
-        return String::new();
-    };
-    let Some(cols) = rows.first() else {
-        return String::new();
-    };
+    )?;
+    let cols = rows.first()?;
     if cols.len() < 3 {
-        return String::new();
+        return None;
     }
     let id = cols[0].as_str();
     let role = cols[1].as_str();
     let content = cols[2].trim();
     if role == "assistant" && content == "[]" {
-        format!("db_empty:{goose_sid}:{id}")
+        Some(format!("db_empty:{goose_sid}:{id}"))
     } else {
-        String::new()
+        None
     }
+}
+
+fn env_db_empty_sig(goose_sid: &str) -> String {
+    db_last_turn_empty_sig(&goose_db_path(), goose_sid).unwrap_or_default()
 }
 
 pub fn capture_pane_tail(session: &str) -> String {
@@ -224,11 +223,7 @@ pub fn step_guard(state: &mut GuardState, pane: &str, nudge: &mut dyn FnMut(&str
     if state.goose_sid.is_empty() {
         state.goose_sid = find_goose_session_id_in_text(pane);
     }
-    let db_sig = if state.goose_sid.is_empty() {
-        String::new()
-    } else {
-        db_last_turn_empty_sig(&state.goose_sid)
-    };
+    let db_sig = env_db_empty_sig(&state.goose_sid);
     let sig = looks_empty_turn_idle(pane, &db_sig);
     if sig.is_empty() {
         state.stable_hits = 0;
@@ -265,7 +260,7 @@ pub fn run_guard(session: &str, goose_sid: &str) -> i32 {
         return 0;
     }
     let mut state = GuardState::new(goose_sid);
-    let cap = max_retries().saturating_mul(3).max(0) as u64;
+    let cap = u64::try_from(max_retries().saturating_mul(3).max(0)).unwrap_or(0);
     let mut loops = 0u64;
     while loops < cap {
         loops += 1;
@@ -299,11 +294,7 @@ fn step_with_session(
     if state.goose_sid.is_empty() {
         state.goose_sid = find_goose_session_id_in_text(pane);
     }
-    let db_sig = if state.goose_sid.is_empty() {
-        String::new()
-    } else {
-        db_last_turn_empty_sig(&state.goose_sid)
-    };
+    let db_sig = env_db_empty_sig(&state.goose_sid);
     let sig = looks_empty_turn_idle(pane, &db_sig);
     if sig.is_empty() {
         state.stable_hits = 0;
@@ -334,12 +325,108 @@ fn step_with_session(
     GuardStep::Continue
 }
 
-pub fn main(args: &[String]) -> i32 {
-    if args.len() < 2 || max_retries() <= 0 {
-        return 0;
+enum GuardInvoke {
+    None,
+    Usage(String),
+    Once { sid: String, db: String },
+    Daemon { session: String, sid: String },
+}
+
+fn take_flag_value(args: &[String], i: usize, flag: &str) -> Result<String, String> {
+    let Some(val) = args.get(i + 1) else {
+        return Err(format!("Missing value for '{flag}'."));
+    };
+    if val.starts_with("--") {
+        return Err(format!("Missing value for '{flag}'."));
     }
-    let sid = args.get(2).map(|s| s.as_str()).unwrap_or("");
-    run_guard(&args[1], sid)
+    Ok(val.clone())
+}
+
+fn parse_guard_args(args: &[String]) -> GuardInvoke {
+    let rest = if args.first().map(String::as_str) == Some("empty-turn-guard") { &args[1..] } else { args };
+    if rest.is_empty() {
+        return GuardInvoke::None;
+    }
+    let mut sid = None;
+    let mut db = None;
+    let mut saw_flag = false;
+    let mut positionals = Vec::new();
+    let mut i = 0;
+    while i < rest.len() {
+        let a = rest[i].as_str();
+        if a == "--once" || a == "--check-db" {
+            saw_flag = true;
+            i += 1;
+            continue;
+        }
+        if a == "--session-id" || a == "--db-path" {
+            saw_flag = true;
+            match take_flag_value(rest, i, a) {
+                Ok(val) if a == "--session-id" => sid = Some(val),
+                Ok(val) => db = Some(val),
+                Err(detail) => return GuardInvoke::Usage(detail),
+            }
+            i += 2;
+            continue;
+        }
+        if let Some(val) = a.strip_prefix("--session-id=") {
+            saw_flag = true;
+            sid = Some(val.to_string());
+            i += 1;
+            continue;
+        }
+        if let Some(val) = a.strip_prefix("--db-path=") {
+            saw_flag = true;
+            db = Some(val.to_string());
+            i += 1;
+            continue;
+        }
+        if a.starts_with("--") {
+            return GuardInvoke::Usage(format!("Unrecognized flag '{a}'."));
+        }
+        positionals.push(a.to_string());
+        i += 1;
+    }
+    if saw_flag {
+        return match (sid, db, positionals.is_empty()) {
+            (Some(sid), Some(db), true) => GuardInvoke::Once { sid, db },
+            _ => GuardInvoke::Usage(String::new()),
+        };
+    }
+    let Some(session) = positionals.first().cloned() else {
+        return GuardInvoke::None;
+    };
+    let sid = positionals.get(1).cloned().unwrap_or_default();
+    GuardInvoke::Daemon { session, sid }
+}
+
+fn usage_exit(detail: &str) -> i32 {
+    if detail.is_empty() {
+        let _ = writeln_stderr(GUARD_USAGE);
+    } else {
+        let _ = writeln_stderr(&format!("{GUARD_USAGE}\n{detail}"));
+    }
+    2
+}
+
+pub fn main(args: &[String]) -> i32 {
+    match parse_guard_args(args) {
+        GuardInvoke::None => 0,
+        GuardInvoke::Usage(detail) => usage_exit(&detail),
+        GuardInvoke::Once { sid, db } => {
+            if let Some(sig) = db_last_turn_empty_sig(Path::new(&db), &sid) {
+                writeln_stdout(&sig)
+            } else {
+                0
+            }
+        }
+        GuardInvoke::Daemon { session, sid } => {
+            if max_retries() <= 0 {
+                return 0;
+            }
+            run_guard(&session, &sid)
+        }
+    }
 }
 
 #[cfg(test)]
@@ -382,5 +469,62 @@ mod tests {
         let _ = step_guard(&mut state, &text, &mut nudge);
         assert_eq!(nudged.get(), 1);
         assert!(matches!(step_guard(&mut state, "", &mut nudge), GuardStep::Exit));
+    }
+
+    fn seed_empty_db(name: &str, sid: &str, msg_id: i64) -> std::path::PathBuf {
+        let nonce = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_nanos()).unwrap_or(0);
+        let dir = std::env::temp_dir().join(format!("etg-{name}-{nonce}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("sessions.db");
+        let conn = rusqlite::Connection::open(&path).unwrap();
+        conn.execute_batch("CREATE TABLE messages (id INTEGER PRIMARY KEY, session_id TEXT, role TEXT, content_json TEXT);").unwrap();
+        conn.execute(
+            "INSERT INTO messages (id, session_id, role, content_json) VALUES (?1, ?2, 'assistant', '[]')",
+            rusqlite::params![msg_id, sid],
+        )
+        .unwrap();
+        path
+    }
+
+    #[test]
+    fn single_shot_returns_sig_during_exclusive_lock() {
+        let sid = "20260101_9";
+        let path = seed_empty_db("once", sid, 9);
+        let held = path.clone();
+        let (tx, rx) = std::sync::mpsc::channel();
+        let worker = std::thread::spawn(move || {
+            let conn = rusqlite::Connection::open(&held).unwrap();
+            conn.execute_batch("BEGIN EXCLUSIVE").unwrap();
+            tx.send(()).unwrap();
+            std::thread::sleep(std::time::Duration::from_millis(350));
+            conn.execute_batch("COMMIT").unwrap();
+        });
+        rx.recv().unwrap();
+        let started = std::time::Instant::now();
+        let args = vec![
+            "empty-turn-guard".to_string(),
+            "--session-id".to_string(),
+            sid.to_string(),
+            "--db-path".to_string(),
+            path.display().to_string(),
+            "--check-db".to_string(),
+        ];
+        let sig = db_last_turn_empty_sig(&path, sid);
+        let code = main(&args);
+        let elapsed = started.elapsed();
+        worker.join().unwrap();
+        assert_eq!(sig.as_deref(), Some("db_empty:20260101_9:9"));
+        assert_eq!(code, 0);
+        assert!(elapsed < std::time::Duration::from_secs(3), "single-shot entered the tmux poll loop: {elapsed:?}");
+        let _ = std::fs::remove_dir_all(path.parent().unwrap());
+    }
+
+    #[test]
+    fn unknown_dash_flag_exits_2() {
+        let started = std::time::Instant::now();
+        assert_eq!(main(&["empty-turn-guard".into(), "--bogus".into()]), 2);
+        assert_eq!(main(&["empty-turn-guard".into(), "sess".into(), "--nope".into()]), 2);
+        assert!(started.elapsed() < std::time::Duration::from_secs(2), "unknown flag entered run_guard");
     }
 }

@@ -118,8 +118,16 @@ pub fn atomic_write_json(path: &Path, payload: &Value, mode: u32) -> Result<(), 
     atomic_write_text(path, &format!("{text}\n"), mode)
 }
 
+fn epoch_secs_u128(stamp: f64) -> u128 {
+    if stamp.is_finite() && stamp >= 0.0 {
+        stamp.trunc() as u128
+    } else {
+        0
+    }
+}
+
 fn remember(name: &str, id: &str) {
-    let mut map = canon_map().lock().expect("canon map");
+    let mut map = canon_map().lock().unwrap_or_else(|e| e.into_inner());
     map.insert(name.to_string(), id.to_string());
 }
 
@@ -132,7 +140,7 @@ pub fn canonical_dir_for(session_name: &str, create: bool) -> Option<PathBuf> {
         return None;
     }
     let root = get_sessions_root();
-    let mapped = canon_map().lock().expect("canon map").get(clean).cloned();
+    let mapped = canon_map().lock().unwrap_or_else(|e| e.into_inner()).get(clean).cloned();
     if let Some(id) = mapped {
         let cand = root.join(&id);
         if cand.is_dir() || create {
@@ -141,7 +149,7 @@ pub fn canonical_dir_for(session_name: &str, create: bool) -> Option<PathBuf> {
             }
             return Some(cand);
         }
-        canon_map().lock().expect("canon map").remove(clean);
+        canon_map().lock().unwrap_or_else(|e| e.into_inner()).remove(clean);
     }
     let direct = root.join(clean);
     if direct.is_dir() && direct.join("meta.json").is_file() {
@@ -157,7 +165,7 @@ pub fn canonical_dir_for(session_name: &str, create: bool) -> Option<PathBuf> {
         let cid = if clean.len() == 32 && clean.chars().all(|c| c.is_ascii_hexdigit()) {
             clean.to_string()
         } else {
-            format!("{:032x}", crate::io_util::now_epoch() as u128)
+            format!("{:032x}", epoch_secs_u128(crate::io_util::now_epoch()))
         };
         let dir = root.join(&cid);
         let _ = fs::create_dir_all(&dir);

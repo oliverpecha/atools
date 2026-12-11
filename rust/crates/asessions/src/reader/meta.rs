@@ -6,7 +6,7 @@ use std::sync::Mutex;
 
 use serde_json::{Map, Value};
 
-use super::text::{format_pretty_utc, parse_embedded_timestamp};
+use super::text::{format_pretty_utc, stream_embedded_timestamps};
 use crate::storage::primitives::parse_utc_to_epoch;
 
 struct CachedChatDirs {
@@ -192,22 +192,47 @@ pub fn get_session_meta(uuid_str: &str) -> Map<String, Value> {
     meta
 }
 
-fn read_store_model(path: &Path) -> Option<(String, String, Option<String>)> {
-    let conn = crate::storage::transcripts::open_sqlite_readonly(path).ok()?;
-    let mut stmt = conn.prepare("SELECT * FROM meta LIMIT 1").ok()?;
+fn quote_ident(name: &str) -> String {
+    format!("\"{}\"", name.replace('"', "\"\""))
+}
+
+/// Header columns only. `substr` keeps a multi-megabyte meta blob off the heap.
+fn bounded_meta_columns(conn: &rusqlite::Connection) -> Option<Vec<String>> {
+    let mut info = conn.prepare("PRAGMA table_info(\"meta\")").ok()?;
+    let names: Vec<String> = info
+        .query_map([], |row| row.get::<_, String>(1))
+        .ok()?
+        .filter_map(|name| name.ok())
+        .collect();
+    if names.is_empty() {
+        return None;
+    }
+    let proj = names
+        .iter()
+        .map(|name| {
+            let q = quote_ident(name);
+            format!("substr({q}, 1, 16384)")
+        })
+        .collect::<Vec<_>>()
+        .join(", ");
+    let sql = format!("SELECT {proj} FROM \"meta\" LIMIT 1");
+    let mut stmt = conn.prepare(&sql).ok()?;
     let mut rows = stmt.query([]).ok()?;
     let row = rows.next().ok()??;
-    let ncols = {
-        // Fall back to named probes; the meta table shape varies.
-        8
-    };
-    let _ = ncols;
-    for idx in 0..16 {
-        let raw: String = match row.get(idx) {
-            Ok(v) => v,
+    let mut out = Vec::with_capacity(names.len());
+    for idx in 0..names.len() {
+        match row.get::<_, String>(idx) {
+            Ok(text) => out.push(text),
             Err(_) => break,
-        };
-        let mut text = raw;
+        }
+    }
+    Some(out)
+}
+
+fn read_store_model(path: &Path) -> Option<(String, String, Option<String>)> {
+    let conn = crate::storage::transcripts::open_sqlite_readonly(path).ok()?;
+    let texts = bounded_meta_columns(&conn)?;
+    for mut text in texts {
         let lower = text.to_ascii_lowercase();
         if lower.starts_with("7b") {
             if let Ok(bytes) = hex_decode(&text) {
@@ -266,19 +291,7 @@ pub fn enrich_meta_from_transcript(meta: &mut Map<String, Value>, fpath: &str) -
     if fpath.is_empty() || !path.is_file() {
         return meta.clone();
     }
-    let mut timestamps = Vec::new();
-    if let Ok(raw) = fs::read_to_string(path) {
-        for line in raw.lines() {
-            if let Some(start) = line.find("<timestamp>") {
-                if let Some(end) = line[start..].find("</timestamp>") {
-                    let inner = &line[start + "<timestamp>".len()..start + end];
-                    if let Some(ms) = parse_embedded_timestamp(inner) {
-                        timestamps.push(ms);
-                    }
-                }
-            }
-        }
-    }
+    let timestamps = stream_embedded_timestamps(path);
     let st = fs::metadata(path).ok();
     let file_mtime = st.as_ref().and_then(|m| m.modified().ok()).and_then(|t| {
         t.duration_since(std::time::UNIX_EPOCH)

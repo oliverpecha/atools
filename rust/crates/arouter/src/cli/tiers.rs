@@ -116,11 +116,13 @@ fn atomic_write(path: &Path, content: &str) -> std::io::Result<()> {
     Ok(())
 }
 
-fn object_mut(value: &mut Value) -> &mut Map<String, Value> {
-    if !value.is_object() {
-        *value = json!({});
+fn force_object(value: &mut Value) -> &mut Map<String, Value> {
+    loop {
+        if let Value::Object(map) = value {
+            return map;
+        }
+        *value = Value::Object(Map::new());
     }
-    value.as_object_mut().expect("object")
 }
 
 pub fn apply_tier_set(tier_name: &str, model: &str, engine: Option<&str>) -> Result<String, i32> {
@@ -133,17 +135,10 @@ pub fn apply_tier_set(tier_name: &str, model: &str, engine: Option<&str>) -> Res
     let default_eng = named_engine(data.get("default_engine").and_then(|v| v.as_str()), "goose");
     let target = named_engine(engine, &default_eng);
     {
-        let root = object_mut(&mut data);
-        let engines = root.entry("engines".to_string()).or_insert_with(|| json!({}));
-        if !engines.is_object() {
-            *engines = json!({});
-        }
-        let engines = engines.as_object_mut().expect("engines");
-        let eng_cfg = engines.entry(target.clone()).or_insert_with(|| json!({}));
-        if !eng_cfg.is_object() {
-            *eng_cfg = json!({});
-        }
-        eng_cfg.as_object_mut().expect("engine cfg").insert(norm.to_string(), Value::String(model.to_string()));
+        let root = force_object(&mut data);
+        let engines = force_object(root.entry("engines".to_string()).or_insert_with(|| json!({})));
+        let eng_cfg = force_object(engines.entry(target.clone()).or_insert_with(|| json!({})));
+        eng_cfg.insert(norm.to_string(), Value::String(model.to_string()));
         if target == default_eng {
             root.insert(norm.to_string(), Value::String(model.to_string()));
         }
@@ -268,6 +263,38 @@ mod tests {
         assert_eq!(raw, "cursor-grok-4.6-medium\n");
         assert_eq!(apply_tier_set("nope", "x", None).unwrap_err(), 1);
         assert_eq!(crate::cli::run_from(&["arouter".into(), "--set".into(), "cheap".into()]), 1);
+        env::remove_var("ATOOLS_ROUTER_CONFIG");
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn set_normalizes_malformed_engine_json() {
+        let _g = env_guard();
+        let dir = std::env::temp_dir().join(format!("tiers-bad-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        let cfg_path = dir.join("config.json");
+        env::set_var("ATOOLS_ROUTER_CONFIG", &cfg_path);
+        env::remove_var("ATOOLS_CONFIG");
+
+        fs::write(&cfg_path, "[]").unwrap();
+        let msg = apply_tier_set("cheap", "m-root", None).unwrap();
+        assert!(msg.contains("[goose]"), "{msg}");
+        let data: Value = serde_json::from_str(&fs::read_to_string(&cfg_path).unwrap()).unwrap();
+        assert_eq!(data["engines"]["goose"]["cheap"], "m-root");
+
+        fs::write(&cfg_path, r#"{"engines":null,"default_engine":"goose"}"#).unwrap();
+        apply_tier_set("balanced", "m-null", None).unwrap();
+        let data: Value = serde_json::from_str(&fs::read_to_string(&cfg_path).unwrap()).unwrap();
+        assert_eq!(data["engines"]["goose"]["balanced"], "m-null");
+        assert!(data["engines"].is_object());
+
+        fs::write(&cfg_path, r#"{"engines":{"goose":"bad"},"default_engine":"goose"}"#).unwrap();
+        apply_tier_set("smart", "m-bad", None).unwrap();
+        let data: Value = serde_json::from_str(&fs::read_to_string(&cfg_path).unwrap()).unwrap();
+        assert_eq!(data["engines"]["goose"]["smart"], "m-bad");
+        assert!(data["engines"]["goose"].is_object());
+
         env::remove_var("ATOOLS_ROUTER_CONFIG");
         let _ = fs::remove_dir_all(&dir);
     }
