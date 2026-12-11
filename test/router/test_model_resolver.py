@@ -53,7 +53,7 @@ def test_route_priority_disambiguation_and_reordering(tmp_path):
         "ttl_seconds": 3600,
         "routes": {
             "goose/google": ["gemini-2.5-flash"],
-            "cursor/native": ["gemini-2.5-flash", "gpt-5"],
+            "grok/native": ["gemini-2.5-flash", "gpt-5"],
             "goose/openrouter": ["gemini-2.5-flash"],
         },
     })
@@ -65,8 +65,8 @@ def test_route_priority_disambiguation_and_reordering(tmp_path):
 
     _write_json(cfg_path, {"route_priority": ["cursor/native", "goose/google"]})
     res2 = mr.resolve_model("gemini-2.5-flash", config_path=cfg_path, catalog_path=cat_path)
-    assert res2["route"] == "cursor/native"
-    assert res2["engine"] == "cursor"
+    assert res2["route"] == "grok/native"
+    assert res2["engine"] == "grok"
     assert res2["dispatch_model"] == "gemini-2.5-flash"
 
 
@@ -80,13 +80,13 @@ def test_explicit_engine_and_provider_prefix(tmp_path):
         "routes": {
             "goose/nvidia": ["meta/llama-3.3-70b-instruct"],
             "goose/google": ["gemini-2.5-flash"],
-            "cursor/native": ["gemini-2.5-flash", "gpt-5"],
+            "grok/native": ["gemini-2.5-flash", "gpt-5"],
         },
     })
 
     res_eng = mr.resolve_model("gemini-2.5-flash", explicit_engine="cursor", config_path=cfg_path, catalog_path=cat_path)
-    assert res_eng["route"] == "cursor/native"
-    assert res_eng["engine"] == "cursor"
+    assert res_eng["route"] == "grok/native"
+    assert res_eng["engine"] == "grok"
 
     res_prov = mr.resolve_model("nvidia:meta/llama-3.3-70b-instruct", config_path=cfg_path, catalog_path=cat_path)
     assert res_prov["route"] == "goose/nvidia"
