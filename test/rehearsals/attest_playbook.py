@@ -4,7 +4,9 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
 import sys
+import time
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Sequence
@@ -91,29 +93,113 @@ def _read_result_key(prompt: str) -> str:
             return key
 
 
+TIMING_HISTORY_PATH = Path(
+    os.environ.get("ATOOLS_UAT_TIMING_HISTORY", "/home/syncer/Sync/abash/rehearsals/uat_timing_history.jsonl")
+)
+
+
+def _fmt_duration(seconds: float) -> str:
+    secs = max(0, int(round(seconds)))
+    if secs < 60:
+        return f"{secs}s"
+    mins, rem = divmod(secs, 60)
+    if mins < 60:
+        return f"{mins}m {rem:02d}s"
+    hrs, mins = divmod(mins, 60)
+    return f"{hrs}h {mins:02d}m"
+
+
+def _load_timing_averages(history_path: Optional[Path] = None) -> Dict[str, float]:
+    path = history_path if history_path is not None else TIMING_HISTORY_PATH
+    buckets: Dict[str, List[float]] = {}
+    if not path.is_file():
+        return {}
+    try:
+        for raw in path.read_text(encoding="utf-8", errors="replace").splitlines():
+            line = raw.strip()
+            if not line:
+                continue
+            try:
+                obj = json.loads(line)
+            except Exception:
+                continue
+            if not isinstance(obj, dict):
+                continue
+            if str(obj.get("status") or "").upper() == "SKIP":
+                continue
+            slug = str(obj.get("slug") or "").strip()
+            dur = obj.get("duration_s")
+            if slug and isinstance(dur, (int, float)) and dur >= 0:
+                buckets.setdefault(slug, []).append(float(dur))
+    except OSError:
+        return {}
+    return {slug: sum(vals) / len(vals) for slug, vals in buckets.items() if vals}
+
+
+def _append_timing_record(
+    *,
+    run_id: str,
+    candidate_sha: str,
+    campaign: str,
+    slug: str,
+    group: str,
+    status: str,
+    duration_s: float,
+    history_path: Optional[Path] = None,
+) -> None:
+    if str(status).upper() == "SKIP":
+        return
+    path = history_path if history_path is not None else TIMING_HISTORY_PATH
+    rec = {
+        "ts_utc": _utc_now(),
+        "run_id": run_id,
+        "candidate_sha": candidate_sha,
+        "campaign": campaign,
+        "slug": slug,
+        "group": group,
+        "status": status,
+        "duration_s": round(max(0.0, float(duration_s)), 2),
+    }
+    try:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        with path.open("a", encoding="utf-8") as fp:
+            fp.write(json.dumps(rec, ensure_ascii=False) + "\n")
+    except OSError:
+        pass
+
+
+def _read_block_action(prompt: str) -> str:
+    """Read block heads-up action: Enter=start, s=skip block, q=quit."""
+    try:
+        raw = input(prompt).strip().lower()
+    except EOFError:
+        return "q"
+    if not raw:
+        return ""
+    if raw[0] in ("s", "q"):
+        return raw[0]
+    return ""
+
+
 def _read_note(prompt_label: str, required: bool = False) -> str:
-    """Optional note reader: Enter submits immediately; multi-line terminal pastes are captured into one note."""
-    prompt = f"{prompt_label} (optional — Enter to submit, multi-line paste OK): "
+    """Consistent multiline note reader: blank first line submits ''; non-empty reads until blank line or Ctrl+D."""
+    clean_lbl = prompt_label.replace("(optional)", "").strip()
+    prompt = f"{clean_lbl} (optional — Enter to skip, or type/paste and press Enter on blank line to submit): "
     try:
         first = input(prompt)
     except EOFError:
         return ""
+    if not first.strip():
+        return ""
     lines: List[str] = [first]
-    # Drain any remaining lines that arrived in the same paste burst on a TTY
-    if sys.stdin.isatty():
-        import select
-
-        while True:
-            try:
-                ready, _, _ = select.select([sys.stdin], [], [], 0.12)
-            except Exception:
-                break
-            if not ready:
-                break
-            extra = sys.stdin.readline()
-            if not extra:
-                break
-            lines.append(extra.rstrip("\r\n"))
+    while True:
+        try:
+            nxt = input()
+        except EOFError:
+            break
+        if not nxt.strip():
+            break
+        lines.append(nxt)
     return "\n".join(lines).strip()
 
 
@@ -337,15 +423,23 @@ def main(argv: Sequence[str] | None = None) -> int:
 
     run_dir = Path(args.run_dir)
     run_dir.mkdir(parents=True, exist_ok=True)
-    yaml_path = run_dir / f"{args.campaign}.yaml"
-    report_path = run_dir / "UAT_REPORT.md"
+    run_id = run_dir.name
+    yaml_path = run_dir / f"{run_id}.yaml"
+    legacy_yaml_path = run_dir / f"{args.campaign}.yaml"
+    report_path = run_dir / f"{run_id}_REPORT.md"
 
     selected_slugs = parse_only_selection(args.only)
     carry_data: Dict[str, Any] = {}
     if yaml_path.is_file():
         carry_data = _load_yaml_or_json(yaml_path)
+    elif legacy_yaml_path.is_file():
+        carry_data = _load_yaml_or_json(legacy_yaml_path)
     elif args.carry_forward:
-        carry_data = _load_yaml_or_json(Path(args.carry_forward))
+        cf_path = Path(args.carry_forward)
+        if not cf_path.is_file():
+            print(f"ERROR: --carry-forward file not found: {cf_path}", file=sys.stderr)
+            return 2
+        carry_data = _load_yaml_or_json(cf_path)
 
     state = _build_initial_state(
         campaign=args.campaign,
@@ -375,54 +469,101 @@ def main(argv: Sequence[str] | None = None) -> int:
     active_items = [it for it in items_ordered if it.slug in selected_set]
     total = len(active_items)
 
+    timing_avgs = _load_timing_averages()
     _save_campaign_yaml(yaml_path, state)
     current_group = None
     quit_early = False
+    interrupted = False
+    skipped_groups: set[str] = set()
 
-    for idx, it in enumerate(active_items, start=1):
-        if it.group != current_group:
-            current_group = it.group
-            print(f"\n{'=' * 78}\n  {GROUP_TITLES.get(current_group, current_group)}\n{'=' * 78}")
+    try:
+        for idx, it in enumerate(active_items, start=1):
+            if it.group != current_group:
+                current_group = it.group
+                group_items = [g_it for g_it in active_items if g_it.group == current_group]
+                pending_in_group = [
+                    g_it for g_it in group_items
+                    if str(state["items"][g_it.slug].get("status") or "PENDING").upper() == "PENDING"
+                ]
+                avg_group_s = sum(timing_avgs.get(g_it.slug, 0.0) for g_it in pending_in_group)
+                avg_tag = f"  (~{_fmt_duration(avg_group_s)} avg)" if avg_group_s > 0 else ""
+                print(f"\n{'=' * 78}\n  {GROUP_TITLES.get(current_group, current_group)}  [{len(pending_in_group)} pending]{avg_tag}\n{'=' * 78}")
+                if pending_in_group:
+                    blk_act = _read_block_action("[Enter = start block / s = skip entire block / q = quit]: ")
+                    if blk_act == "q":
+                        quit_early = True
+                        print("\nSaved progress and exiting early. Resume with --resume or --carry-forward.")
+                        break
+                    if blk_act == "s":
+                        reason = _read_note("Block skip reason") or f"block {current_group} skipped by operator"
+                        for g_it in pending_in_group:
+                            state["items"][g_it.slug].update(
+                                {"status": "SKIP", "skip_reason": reason, "ts": _utc_now()}
+                            )
+                        skipped_groups.add(current_group)
+                        _save_campaign_yaml(yaml_path, state)
+                        report_path.write_text(_render_report(state), encoding="utf-8")
+                        print(f"[SKIP] Marked {len(pending_in_group)} PENDING item(s) in {current_group} as SKIP.")
+                        continue
 
-        rec = state["items"][it.slug]
-        prev_st = str(rec.get("status") or "PENDING").upper()
-        if prev_st in ("PASS", "SKIP"):
-            why = rec.get("skip_reason") or rec.get("note") or f"carried forward ({rec.get('ts') or 'prior run'})"
-            print(f"\n[{idx}/{total}] {it.slug} — AUTO-SKIP ({prev_st}): {why}")
-            continue
+            if it.group in skipped_groups:
+                continue
 
-        print(it.render_for_terminal(idx, total, ts_token=ts_token))
+            rec = state["items"][it.slug]
+            prev_st = str(rec.get("status") or "PENDING").upper()
+            if prev_st in ("PASS", "SKIP"):
+                why = rec.get("skip_reason") or rec.get("note") or f"carried forward ({rec.get('ts') or 'prior run'})"
+                print(f"\n[{idx}/{total}] {it.slug} — AUTO-SKIP ({prev_st}): {why}")
+                continue
 
-        choice = _read_result_key("Result [(p)ass / (f)ail / (o)bserved / (s)kip / (q)uit]: ")
-        if choice == "p":
-            note = _read_note("Pass note")
-            state["items"][it.slug].update({"status": "PASS", "note": note, "ts": _utc_now()})
-        elif choice == "f":
-            note = _read_note("Failure note")
-            state["items"][it.slug].update({"status": "FAIL", "note": note, "ts": _utc_now()})
-        elif choice == "o":
-            note = _read_note("Observation note")
-            state["items"][it.slug].update({"status": "OBSERVED", "note": note, "ts": _utc_now()})
-        elif choice == "s":
-            state["items"][it.slug].update({"status": "SKIP", "skip_reason": "skipped by operator", "ts": _utc_now()})
-        elif choice == "q":
-            quit_early = True
+            item_avg = timing_avgs.get(it.slug, 0.0)
+            avg_hint = f"  (~{_fmt_duration(item_avg)} avg)" if item_avg > 0 else ""
+            try:
+                rendered_item = it.render_for_terminal(idx, total, ts_token=ts_token, avg_hint=avg_hint)
+            except TypeError:
+                rendered_item = it.render_for_terminal(idx, total, ts_token=ts_token)
+            print("\n" + rendered_item)
 
-        _save_campaign_yaml(yaml_path, state)
-        report_path.write_text(_render_report(state), encoding="utf-8")
-        if quit_early:
-            print("\nSaved progress and exiting early. Resume with --carry-forward or --resume.")
-            break
+            t0 = time.monotonic()
+            choice = _read_result_key("Result [(p)ass / (f)ail / (o)bserved / (s)kip / (q)uit]: ")
+            elapsed_s = round(max(0.0, time.monotonic() - t0), 2)
+            if choice == "p":
+                note = _read_note("Pass note")
+                state["items"][it.slug].update({"status": "PASS", "note": note, "duration_s": elapsed_s, "ts": _utc_now()})
+                _append_timing_record(run_id=run_id, candidate_sha=args.candidate_sha, campaign=args.campaign, slug=it.slug, group=it.group, status="PASS", duration_s=elapsed_s)
+            elif choice == "f":
+                note = _read_note("Failure note")
+                state["items"][it.slug].update({"status": "FAIL", "note": note, "duration_s": elapsed_s, "ts": _utc_now()})
+                _append_timing_record(run_id=run_id, candidate_sha=args.candidate_sha, campaign=args.campaign, slug=it.slug, group=it.group, status="FAIL", duration_s=elapsed_s)
+            elif choice == "o":
+                note = _read_note("Observation note")
+                state["items"][it.slug].update({"status": "OBSERVED", "note": note, "duration_s": elapsed_s, "ts": _utc_now()})
+                _append_timing_record(run_id=run_id, candidate_sha=args.candidate_sha, campaign=args.campaign, slug=it.slug, group=it.group, status="OBSERVED", duration_s=elapsed_s)
+            elif choice == "s":
+                state["items"][it.slug].update({"status": "SKIP", "skip_reason": "skipped by operator", "ts": _utc_now()})
+            elif choice == "q":
+                quit_early = True
 
-    if not quit_early:
-        print()
-        extra = _read_note("Closing general UX note (optional)", required=False)
-        if extra:
-            state["open_ux_observations"].append(extra)
             _save_campaign_yaml(yaml_path, state)
             report_path.write_text(_render_report(state), encoding="utf-8")
+            if quit_early:
+                print("\nSaved progress and exiting early. Resume with --carry-forward or --resume.")
+                break
 
-    return 0
+        if not quit_early:
+            print()
+            extra = _read_note("Closing general UX note", required=False)
+            if extra:
+                state["open_ux_observations"].append(extra)
+                _save_campaign_yaml(yaml_path, state)
+                report_path.write_text(_render_report(state), encoding="utf-8")
+    except KeyboardInterrupt:
+        interrupted = True
+        _save_campaign_yaml(yaml_path, state)
+        report_path.write_text(_render_report(state), encoding="utf-8")
+        print(f"\n[Interrupted] Progress saved cleanly. Resume with: --resume {run_dir}")
+
+    return 130 if interrupted else 0
 
 
 if __name__ == "__main__":

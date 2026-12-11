@@ -50,9 +50,17 @@ class UatItem:
     expect: str
     pass_if: str
 
-    def render_for_terminal(self, idx: int, total: int, ts_token: str, width: int = 96) -> str:
+    def render_for_terminal(
+        self,
+        idx: int,
+        total: int,
+        ts_token: str,
+        width: int = 96,
+        avg_hint: str = "",
+    ) -> str:
         tag = f"[{self.scope}]"
-        header = f"=== [{idx}/{total}] {self.slug}  {tag} — {self.title} ==="
+        meta_line = f"[{idx}/{total}] {self.slug}  {tag}{avg_hint}"
+        title_line = f"========= {self.title} ========="
         do_txt = self.do.replace("{ts}", ts_token)
         exp_txt = self.expect.replace("{ts}", ts_token)
         pass_txt = self.pass_if.replace("{ts}", ts_token)
@@ -77,7 +85,9 @@ class UatItem:
 
         parts = [
             "",
-            header,
+            meta_line,
+            title_line,
+            "",
             textwrap.fill(f"WHAT THIS TESTS: {self.tests}", width=width),
             "",
             _fmt("1. DO:      ", do_txt),
@@ -91,7 +101,7 @@ class UatItem:
 
 
 CATALOGUE: List[UatItem] = [
-    # --- Block 1: CLI Config, Tiers & Direct Runs ---
+    # --- Block 1: CLI Config, Tiers & Direct Runs (skippable block when CI covers CLI) ---
     UatItem(
         slug="cli.tiers_general_and_engine",
         group="cli",
@@ -99,12 +109,11 @@ CATALOGUE: List[UatItem] = [
         scope="CORE",
         tests="Verifies arouter --show displays the active engine header and --set updates default and --engine-scoped tiers cleanly without bleed.",
         do=(
-            "In your second terminal, first point PATH to the candidate build, then run:\n"
-            "  export PATH=\"/tmp/atools-candidate-attest/bin:$PATH\"\n"
-            "  arouter --show\n"
-            "  arouter --engine grok --show\n"
-            "  arouter --set cheap google:gemini-3.8-flash\n"
-            "  arouter --engine grok --set cheap grok-4.7-low\n"
+            "In your second terminal, run:\n"
+            "  export PATH=\"/tmp/atools-candidate-attest/bin:$PATH\" && \\\n"
+            "  arouter --show && arouter --engine grok --show && \\\n"
+            "  arouter --set cheap google:gemini-3.8-flash && \\\n"
+            "  arouter --engine grok --set cheap default && \\\n"
             "  arouter --show && arouter --engine grok --show"
         ),
         expect="Default --show displays CURRENT ACTIVE GOOSE TIERS; --engine grok --show displays CURRENT ACTIVE GROK TIERS; each --set updates only its target engine.",
@@ -123,12 +132,12 @@ CATALOGUE: List[UatItem] = [
     UatItem(
         slug="cli.single_shot_thinking",
         group="cli",
-        title="Direct CLI --thinking Flag on Valid Model",
+        title="Direct CLI --thinking Flag on Multi-Step Reasoning Prompt",
         scope="CORE",
-        tests="Verifies --thinking level is accepted and forwarded cleanly.",
-        do="Run: arouter --single-shot --thinking low cheap 'Reply with ONLY the word PONG.'",
-        expect="Returns PONG cleanly with no flag rejection or provider error.",
-        pass_if="Output contains PONG and exits 0.",
+        tests="Verifies --thinking level is forwarded cleanly on a non-trivial reasoning task without flag rejection.",
+        do="Run: arouter --single-shot --thinking low cheap 'A train travels 90 km at 60 km/h and then 120 km at 80 km/h. Show the 2 leg times and average speed in 3 concise lines.'",
+        expect="Returns the 2 leg times (1.5 h each) and average speed (70 km/h) cleanly with no flag rejection or provider error.",
+        pass_if="Correct calculation returned in 3 lines and exits 0.",
     ),
     UatItem(
         slug="cli.invalid_model_failfast",
@@ -143,12 +152,12 @@ CATALOGUE: List[UatItem] = [
     UatItem(
         slug="cli.grok_single_shot",
         group="cli",
-        title="Grok CLI Native Single-Shot & Init Model Capture",
+        title="Grok CLI Native Single-Shot Headless Mode (-p)",
         scope="CORE",
-        tests="Verifies engines/grok.sh runs natively via agent-host and records true model from stream-json init.",
+        tests="Verifies engines/grok.sh runs headlessly (-p --no-memory) via agent-host without dropping into the interactive TUI.",
         do="Run: arouter --engine grok --single-shot cheap 'Reply with ONLY GROK_OK.'",
-        expect="Returns GROK_OK quickly without falling back to legacy cursor-agent paths.",
-        pass_if="Output contains GROK_OK and exits 0.",
+        expect="Returns GROK_OK promptly in stdout and exits 0 without opening the Grok TUI.",
+        pass_if="Output contains GROK_OK, zero TUI screen capture, and exit code 0.",
     ),
     UatItem(
         slug="cli.duplicate_label_guard",
@@ -157,73 +166,74 @@ CATALOGUE: List[UatItem] = [
         scope="FULL",
         tests="Verifies launching a second session with an already-active --label is rejected cleanly.",
         do=(
-            "Run twice with the same label:\n"
-            "  arouter --engine goose --detach --label uatDup-{ts} cheap 'Count slowly from 1 to 20.'\n"
-            "  arouter --engine goose --detach --label uatDup-{ts} cheap 'Duplicate check'"
+            "Run sequentially (second command should exit non-zero):\n"
+            "  arouter --engine goose --detach --label uat-06_dup-{ts} cheap 'Count slowly from 1 to 15.' && \\\n"
+            "  arouter --engine goose --detach --label uat-06_dup-{ts} cheap 'Duplicate check'"
         ),
-        expect="First command launches uatDup-{ts}; second command fails fast explaining that label uatDup-{ts} already exists.",
+        expect="First command launches uat-06_dup-{ts}; second command fails fast explaining that label uat-06_dup-{ts} already exists.",
         pass_if="Second command rejects the duplicate label without clobbering the first session.",
     ),
     # --- Block 2: Seed Topics (Terminal Spawn) ---
     UatItem(
         slug="seed.clarifying_and_short",
         group="seed",
-        title="Seed Topic A (Clarifying Question) & Topic B (Short Answer)",
+        title="Seed Topic A (Plain-Text Clarifying Question) & Topic B (Short Answer)",
         scope="CORE",
-        tests="Spawns two concurrent Goose cheap topics from terminal so later blocks have live topics ready.",
+        tests="Spawns two concurrent Goose cheap topics (Topic A asks a plain-text clarifying question — not an approval card — and Topic B gives a direct answer) with zero premature boot-banner Ready cards.",
         do=(
             "Run both commands:\n"
-            "  arouter --engine goose --detach --label uatA-{ts} cheap 'Before doing anything, ask me one clarifying question with 2 options (JSON or YAML).'\n"
-            "  arouter --engine goose --detach --label uatB-{ts} cheap 'Reply with the capital of Spain.'"
+            "  arouter --engine goose --detach --label uat-07_A-2options-{ts} cheap 'Before writing any output, ask me a brief plain-text clarifying question offering 2 format options (JSON or YAML).' && \\\n"
+            "  arouter --engine goose --detach --label uat-07_B-madrid-{ts} cheap 'Reply with ONLY the capital of Spain.'"
         ),
-        expect="Two Telegram forum topics (uatA-{ts} and uatB-{ts}) open and deliver Ready cards promptly.",
-        pass_if="Topic A asks JSON/YAML question; Topic B answers Madrid; no premature boot-banner Ready card.",
+        expect="Two forum topics (uat-07_A-2options-{ts} and uat-07_B-madrid-{ts}) open and post clean Ready cards (plain-text question in A, 'Madrid' in B) with no premature Goose boot-banner Ready card.",
+        pass_if="Topic A asks JSON/YAML in plain text; Topic B answers Madrid; zero premature initializer cards.",
     ),
     UatItem(
         slug="seed.grok_topic",
         group="seed",
-        title="Seed Interactive Grok CLI Forum Topic",
+        title="Seed Interactive Grok CLI 2.0.15 Forum Topic",
         scope="CORE",
-        tests="Verifies detached Grok CLI session spawns a live Telegram forum topic and delivers Ready card.",
-        do="Run: arouter --engine grok --detach --label uatGrok-{ts} cheap 'Reply with one short sentence confirming Grok CLI is live.'",
-        expect="Forum topic uatGrok-{ts} opens in Telegram and posts a Ready reply.",
-        pass_if="Topic uatGrok-{ts} reaches Ready cleanly.",
+        tests="Verifies a detached Grok CLI 2.0.15 session binds its native agent-host session ID, detects completion from session.sqlite/pane, and reaches Ready.",
+        do="Run: arouter --engine grok --detach --label uat-08_grok-{ts} cheap 'Reply with one short sentence confirming Grok CLI is live.'",
+        expect="Forum topic uat-08_grok-{ts} opens in Telegram, transitions from vibing to Ready, and delivers the confirmation sentence.",
+        pass_if="Topic uat-08_grok-{ts} reaches ✅ ready with the Grok reply (does not stay stuck in ⏳ vibing).",
     ),
     UatItem(
         slug="seed.turns_cap",
         group="seed",
-        title="Seed --turns 1 Topic (Turn-Cap Approval Card)",
+        title="Seed --turns 1 Topic (Turn-Cap Approval Card & Notice)",
         scope="FULL",
-        tests="Verifies --turns 1 pauses after 1 tool batch and sends the Max-Turns approval card to Telegram.",
-        do="Run: arouter --engine goose --detach --label uatTurns-{ts} --turns 1 cheap 'Inspect /etc/os-release and summarize it in 3 steps.'",
-        expect="Topic uatTurns-{ts} pauses at 1-Turn Cap Reached with [Continue (Yes)], [Debrief], [Kill], [log], [live] buttons.",
-        pass_if="Approval card arrives in Telegram; tapping Continue (Yes) completes the 3-step summary.",
+        tests="Verifies --turns 1 pauses after 1 tool batch, sends the Max-Turns approval card, and posts a concise confirmation notice on Continue (Yes).",
+        do="Run: arouter --engine goose --detach --label uat-09_turns1-{ts} --turns 1 cheap 'Inspect /etc/os-release and summarize it in 3 concise bullet points.'",
+        expect="Topic uat-09_turns1-{ts} pauses at 1-Turn Cap Reached with [Continue (Yes)], [Debrief], [Kill], [log], [live]; tapping Continue posts a brief confirmation notice and finishes the summary.",
+        pass_if="Approval card arrives, Continue notice appears, and the 3-bullet summary completes cleanly.",
     ),
     UatItem(
         slug="seed.l1_to_l2_delegation",
         group="seed",
         title="L1->L2 Natural Delegation & Silent Subsession Delivery",
         scope="CORE",
-        tests="Verifies an L1 session delegates a scoped sub-task to a silent L2 worker without spamming a second topic.",
+        tests="Verifies an L1 session delegates a scoped sub-task to a silent -l2 worker without auto-opening a second forum topic.",
         do=(
             "Run:\n"
-            "  arouter --engine goose --detach --label uatL1-{ts} balanced 'Act as L1 coordinator. Delegate an isolated L2 sub-task (using arouter --detach --label uatL1-{ts}-l2 cheap) to compute 6*7, write 42 to /tmp/uat_l2_{ts}.txt, wait for completion, verify the file contains 42, and report the final result.'"
+            "  arouter --engine goose --detach --label uat-10_l1-{ts} balanced 'Act as an L1 coordinator. Delegate an isolated background sub-task to a detached worker labeled uat-10_l1-{ts}-l2 (cheap tier) that writes the product of 6*7 into /tmp/uat_l2_{ts}.txt. Wait for the worker to finish, verify the file contents, and summarize the verified result.'\n"
+            "  (Verify via Telegram + `cat /tmp/uat_l2_{ts}.txt` once L1 posts Ready.)"
         ),
-        expect="L1 topic uatL1-{ts} opens; L2 worker runs silently (no separate forum topic auto-opened); L1 reports verified result 42.",
+        expect="L1 topic uat-10_l1-{ts} opens; L2 worker uat-10_l1-{ts}-l2 executes silently (no separate forum topic auto-opened); L1 reports verified result 42.",
         pass_if="/tmp/uat_l2_{ts}.txt contains 42, L1 delivers Ready summary, and no unsolicited L2 topic appeared.",
     ),
     UatItem(
         slug="seed.daemon_restart_midflight",
         group="seed",
-        title="Live Daemon Restart Mid-Flight (arouter-fleet.service)",
+        title="Live Daemon Restart Mid-Flight (Zero Drift on Idle Topics)",
         scope="FULL",
-        tests="Verifies restarting arouter-fleet.service during an active turn does not lose the reply or traceback.",
+        tests="Verifies restarting arouter-fleet.service during an active turn delivers the reply intact AND leaves already-Ready idle topics at ✅ ready (no ⏳ vibing drift).",
         do=(
-            "1) Run: arouter --engine goose --detach --label uatRestart-{ts} cheap 'Write a detailed 15-line numbered explanation of how TCP handshakes work.'\n"
-            "2) ~5 seconds later, run: systemctl --user restart arouter-fleet.service"
+            "Run chained command:\n"
+            "  arouter --engine goose --detach --label uat-11_restart-{ts} cheap 'Write a 12-line numbered explanation of how a TCP 3-way handshake works.' && sleep 5 && systemctl --user restart arouter-fleet.service"
         ),
-        expect="Daemon restarts cleanly and still delivers the completed 15-line explanation to uatRestart-{ts}.",
-        pass_if="Reply delivered intact after restart with zero Python tracebacks in daemon log.",
+        expect="Daemon restarts cleanly, delivers the 12-line explanation to uat-11_restart-{ts}, and keeps earlier Ready topics (uat-07_A, uat-07_B, uat-08_grok) at ✅ ready.",
+        pass_if="Reply delivered intact after restart, idle Ready topics do NOT flip to vibing, and zero daemon tracebacks.",
     ),
     # --- Block 3: #General Onboarding & Picker ---
     UatItem(
@@ -231,9 +241,9 @@ CATALOGUE: List[UatItem] = [
         group="general",
         title="#General /clear Sweep & Reposted Guide Card",
         scope="CORE",
-        tests="Verifies /clear sweeps recent tracked bot clutter in #General and reposts the #General Guide.",
+        tests="Verifies /clear sweeps tracked bot clutter in #General and reposts the #General Guide.",
         do="In Telegram #General, send /clear.",
-        expect="Recent bot messages are cleared cleanly and #General Guide is reposted at the bottom.",
+        expect="Tracked bot messages are swept cleanly and #General Guide is reposted at the bottom.",
         pass_if="Guide card is visible in #General with its 4 action buttons.",
     ),
     UatItem(
@@ -243,49 +253,52 @@ CATALOGUE: List[UatItem] = [
         scope="CORE",
         tests="Verifies tapping 📋 sessions opens the Active sessions panel without deleting the Guide.",
         do="In #General, tap '📋 sessions' on the Guide card.",
-        expect="Active sessions panel appears listing your seeded topics (uatA, uatB, uatGrok, etc.) while the Guide remains intact.",
+        expect="Active sessions panel appears listing your seeded topics (uat-07_A, uat-07_B, uat-08_grok, etc.) while the Guide remains intact.",
         pass_if="Sessions panel lists active topics and Guide card is still present.",
     ),
     UatItem(
         slug="general.picker_launch_topic",
         group="general",
-        title="Guide '⚡ start' 3-Step Interactive Picker Launch",
+        title="Guide '⚡ start' 3-Step Interactive Picker Launch (Pennies/Grok + Goose)",
         scope="CORE",
-        tests="Verifies the 3-step #General picker cleans up after itself and spawns a live forum topic.",
-        do="In #General, tap '⚡ start' -> pick Engine (Goose) -> pick Tier (cheap) -> send 'Name 3 colors of the Spanish flag.'",
-        expect="Picker messages clean up and a new forum topic opens with Params + Ready answer.",
+        tests="Verifies the 3-step #General picker shows progress while starting, resolves Pennies (Grok default) cleanly, cleans up picker clutter, and spawns a live forum topic.",
+        do="In #General, tap '⚡ start' -> pick Pennies (or Goose cheap) -> enter prompt 'Name the 3 colors of the Spanish flag.'",
+        expect="Picker edits to '⏳ Starting session...', cleans up after spawn, and opens a new forum topic with Params + Ready answer (or persistent closeable error card if a provider fails).",
         pass_if="New topic delivers the 3 colors cleanly and picker clutter is removed.",
     ),
     # --- Block 4: /sessions Browser & Reopen ---
     UatItem(
         slug="sessions.pagination_and_refresh",
         group="sessions",
-        title="/sessions Inactive Pagination & Refresh (No Duplicates)",
+        title="/sessions In-Place Editing, Active<->Inactive Toggle & Pagination",
         scope="FULL",
-        tests="Verifies Inactive history paging (next/prev) and refresh update cleanly without duplicate panels.",
-        do="In #General, tap '📋 sessions' -> '📜 Inactive' -> tap 'next ➡️' -> tap '◀️ prev' -> tap '🔄 refresh'.",
-        expect="Panel updates cleanly across pages with accurate range counters and no duplicate panel stacking.",
-        pass_if="Pagination and refresh work smoothly with a single panel at a time.",
+        tests="Verifies /sessions edits a single card in place across Active, Inactive, next/prev, and refresh while preserving countdown timers and avoiding duplicate panels.",
+        do="In #General, tap '📋 sessions' -> '📜 Inactive' -> 'next ➡️' -> '◀️ prev' -> '🟢 Active' -> '🔄 refresh'.",
+        expect="The same /sessions card edits in place across every tap (no stacked duplicate cards), timer bar continues smoothly on view/page toggles, and '🟢 Active' switches back cleanly.",
+        pass_if="Single card updates smoothly across all 5 taps with accurate page ranges.",
     ),
     UatItem(
         slug="sessions.reopen_inactive_history",
         group="sessions",
         title="Reopen Closed History Record from /sessions Inactive",
         scope="FULL",
-        tests="Verifies selecting a closed history item opens a live reopened topic (not a dead shortcut).",
-        do="In /sessions -> '📜 Inactive', tap a numbered button for a recent finished session.",
-        expect="A live reopened forum topic opens with last-request / last-ready recap and clickable deep link.",
+        tests="Verifies selecting a finished/killed history item from Inactive opens a live reopened topic with recap and responds cleanly on follow-up.",
+        do=(
+            "1) Ensure a clean finished session exists (e.g. kill uat-06_dup-{ts} via options -> '🛑 kill' and let the 10s countdown finish, or pick a finished seeded session).\n"
+            "2) In /sessions -> '📜 Inactive', tap its numbered button to reopen."
+        ),
+        expect="A live reopened forum topic opens with last-request / last-ready recap and clickable deep link (zero HTTP 400 reopenForumTopic wire errors).",
         pass_if="Reopened topic opens cleanly in Telegram with recap card.",
     ),
     UatItem(
         slug="sessions.reopen_l2_subsession",
         group="sessions",
-        title="Manual Attach to Silent -l2 Subsession via /sessions",
+        title="Manual Attach to Silent -l2 Subsession via /sessions Inactive (🧩 Badge)",
         scope="FULL",
-        tests="Verifies a silent -l2 subsession can be manually opened on demand from /sessions.",
-        do="In #General, run /sessions uatL1-{ts}-l2 (or select it in /sessions) and open it.",
-        expect="Dedicated forum topic opens for the -l2 worker showing its history/recap.",
-        pass_if="-l2 topic opens cleanly on manual selection.",
+        tests="Verifies an exited silent -l2 subsession appears in /sessions Inactive with a 🧩 badge and can be opened on demand.",
+        do="In #General, open /sessions -> '📜 Inactive' (or run /sessions uat-10_l1-{ts}-l2), confirm 🧩 uat-10_l1-{ts}-l2 is listed, and tap its button to open it.",
+        expect="Silent -l2 worker appears in Inactive with 🧩 badge and opens a dedicated forum topic showing its recap/history.",
+        pass_if="-l2 record is visible in Inactive and opens cleanly on manual selection.",
     ),
     # --- Block 5: Bidirectional Replies & Approvals ---
     UatItem(
@@ -293,23 +306,27 @@ CATALOGUE: List[UatItem] = [
         group="reply",
         title="Concurrent Isolated Replies in Topic A & Topic B",
         scope="CORE",
-        tests="Verifies replying in two active topics simultaneously keeps context and replies strictly isolated.",
+        tests="Verifies replying in two active topics simultaneously (including resuming if one exited) keeps context and replies strictly isolated.",
         do=(
-            "1) In Topic A (uatA-{ts}), reply: JSON\n"
-            "2) Immediately in Topic B (uatB-{ts}), reply: What is 2+2?"
+            "1) In Topic A (uat-07_A-2options-{ts}), reply: JSON\n"
+            "2) Immediately in Topic B (uat-07_B-madrid-{ts}), reply: What is 2+2?"
         ),
-        expect="Topic A continues with JSON context; Topic B replies 4; zero cross-talk between topics.",
+        expect="Topic A continues with JSON context (no exit 64 native-ID error if resumed); Topic B replies 4; zero cross-talk between topics.",
         pass_if="Both replies land in their own topics accurately.",
     ),
     UatItem(
         slug="reply.approval_gate_idempotent",
         group="reply",
-        title="Guarded Approval Gate (appr:) Idempotency & Reject",
+        title="Guarded Approval Gate (appr:) Idempotency, Notice & Reject",
         scope="CORE",
-        tests="Verifies approval buttons handle double-taps idempotently and Reject cancels cleanly.",
-        do="In Topic uatGrok-{ts} (or an interactive CLI topic), send a prompt requiring approval (e.g. run a shell command), then test Approve (double-tap) or Reject.",
-        expect="Approval card renders cleanly; double-tap does not duplicate execution; Reject cancels safely.",
-        pass_if="Approval/Reject flow completes cleanly with HTTP 200 wire parity.",
+        tests="Verifies approval buttons handle double-taps idempotently, post a concise Approved/Denied notice, and Reject cancels cleanly.",
+        do=(
+            "In Topic uat-08_grok-{ts} (auto-review mode), send a shell-mutation request that triggers an approval prompt, e.g.:\n"
+            "  Run `rm -f /tmp/uat_nonexistent_approval_probe_{ts}` and confirm.\n"
+            "Then double-tap Approve (or tap Reject on a second probe) and observe the buttons + status notice."
+        ),
+        expect="Approval card renders cleanly; tapping strips buttons immediately, posts a concise '✅ Approved' or '❌ Denied' notice, and double-tap does not duplicate execution.",
+        pass_if="Approval/Reject flow completes cleanly with status notice and HTTP 200 wire parity.",
     ),
     # --- Block 6: Attachments & Long Markdown Delivery ---
     UatItem(
@@ -317,10 +334,10 @@ CATALOGUE: List[UatItem] = [
         group="delivery",
         title="Explicit .tg_attach Delivery (Ignores Plain-Text Paths)",
         scope="CORE",
-        tests="Verifies explicit .tg_attach <path> directive sends the requested file while ignoring prose paths like /etc/hostname.",
+        tests="Verifies explicit .tg_attach <path> directive sends only the requested file while ignoring plain-text file paths mentioned in prose.",
         do=(
-            "In Topic A (uatA-{ts}), send:\n"
-            "  Write a 3-line summary to /tmp/uat_attach_{ts}.txt, include a line '.tg_attach /tmp/uat_attach_{ts}.txt' in your reply, and mention /etc/hostname in plain text (do not attach /etc/hostname)."
+            "In Topic A (uat-07_A-2options-{ts}), send:\n"
+            "  Save a 3-line summary of this host's hostname (from /etc/hostname) to /tmp/uat_attach_{ts}.txt, then attach that summary file using a '.tg_attach /tmp/uat_attach_{ts}.txt' line in your reply while referencing /etc/hostname only in prose."
         ),
         expect="Telegram delivers /tmp/uat_attach_{ts}.txt as a document attachment and does NOT attach /etc/hostname.",
         pass_if="Only uat_attach_{ts}.txt arrives as a Telegram file.",
@@ -332,7 +349,7 @@ CATALOGUE: List[UatItem] = [
         scope="CORE",
         tests="Verifies fence-aware chunk_text keeps triple-backtick code blocks balanced across Telegram chunks.",
         do=(
-            "In Topic A (uatA-{ts}), send:\n"
+            "In Topic A (uat-07_A-2options-{ts}), send:\n"
             "  Output a >4,500-character technical overview of async task queues with at least two fenced ```python code blocks that include 'from __future__ import annotations' and 'def __init__(self):'."
         ),
         expect="Reply splits cleanly across multiple Telegram chunks with properly formatted code blocks and intact __future__ / __init__ identifiers.",
@@ -342,39 +359,49 @@ CATALOGUE: List[UatItem] = [
     UatItem(
         slug="lifecycle.kill_abort",
         group="lifecycle",
-        title="Kill Countdown '✋ abort' Button (No Spurious Resumed Card)",
+        title="Kill Countdown '✋ abort' Button Across Ticks (No Spurious Resumed Card)",
         scope="CORE",
-        tests="Verifies tapping 🛑 kill starts a countdown with '✋ abort' and aborting cancels removal without posting a Resumed card.",
-        do="In Topic B (uatB-{ts}), tap options -> '🛑 kill', then tap '✋ abort' during the 10s countdown.",
-        expect="Countdown cancels cleanly and posts an Aborted notice (no spurious 'Resumed' card).",
-        pass_if="Topic stays open, countdown stops, and no 'Resumed' card is sent.",
+        tests="Verifies tapping 🛑 kill keeps '✋ abort' across 2s countdown ticks (never overwritten with ▶️ resume) and aborting cancels removal cleanly.",
+        do="In Topic B (uat-07_B-madrid-{ts}), tap options -> '🛑 kill', wait ~4s (2 countdown ticks) verifying the button stays '✋ abort', then tap '✋ abort'.",
+        expect="Button remains '✋ abort' across ticks; tapping it stops the countdown and posts an Aborted notice with finished controls (no spurious 'Resumed' card).",
+        pass_if="Topic stays open, button never flips to ▶️ resume, and abort succeeds cleanly.",
     ),
     UatItem(
         slug="lifecycle.letgo_log_resume",
         group="lifecycle",
-        title="let go Countdown, Abort, #General Recap & log -> resume Chain",
+        title="let go Abort Controls, #General Recap & log -> resume Chain",
         scope="CORE",
-        tests="Verifies let go abort + completion, #General recap card with log download, and resume reopen.",
+        tests="Verifies let go abort shows finished controls (star/let go, NOT active options), completion posts #General recap, 📜 log downloads .md, and ▶️ resume reopens cleanly.",
         do=(
-            "1) On a finished topic, tap 'let go 💨' -> tap '✋ abort'.\n"
+            "1) On a finished topic (e.g. uat-07_B-madrid-{ts}), tap 'let go 💨' -> tap '✋ abort' and verify buttons are [star ⭐️ | let go 💨].\n"
             "2) Tap 'let go 💨' again and let the 10s countdown finish.\n"
-            "3) In #General recap card, tap '📜 log', then tap '▶️ resume'."
+            "3) In #General recap card, tap '📜 log', then tap '▶️ resume' and send a follow-up 'Ping after resume'."
         ),
-        expect="First let go aborts cleanly; second deletes topic and posts #General recap; 📜 log sends .md; ▶️ resume reopens topic.",
+        expect="Abort shows finished-topic buttons; second let go deletes topic and posts #General recap; 📜 log sends .md; ▶️ resume reopens topic and answers follow-up.",
         pass_if="All 4 steps complete cleanly with HTTP 200.",
     ),
     UatItem(
-        slug="lifecycle.star_and_sweep",
+        slug="lifecycle.star_sweep_timeout_cancel",
         group="lifecycle",
-        title="Starred (keep=True) Preservation on Inactive Sweep & Dynamic Unstar",
+        title="Inactive Sweep Fail-Closed Cancel / Timeout Preservation",
         scope="FULL",
-        tests="Verifies starred topics survive remove_inactive_topics and are removed once unstarred.",
+        tests="Verifies '🧹 remove inactive topics' auto-cancels safely if cancelled or left to expire (15s TTL) without deleting any topic.",
+        do="In #General Options -> '🧹 remove inactive topics' -> tap '✖️ cancel' (or let the 15s confirmation timer expire without tapping Confirm).",
+        expect="Confirmation card cancels/expires cleanly and zero inactive topics are deleted.",
+        pass_if="All existing inactive topics remain intact after cancel/timeout.",
+    ),
+    UatItem(
+        slug="lifecycle.star_and_sweep_confirm",
+        group="lifecycle",
+        title="Starred (keep=True) Preservation on Confirmed Inactive Sweep & Dynamic Unstar",
+        scope="FULL",
+        tests="Verifies confirmed remove_inactive_topics deletes unstarred finished topics, preserves starred ones, and deletes after unstarring.",
         do=(
             "1) Star one finished topic ('star ⭐️'), leave another finished topic unstarred.\n"
-            "2) In #General Options -> '🧹 remove inactive topics' -> confirm.\n"
-            "3) Tap 'unstar ☆' on the surviving topic and run '🧹 remove inactive topics' again."
+            "2) In #General Options -> '🧹 remove inactive topics' -> tap Confirm within 15s.\n"
+            "3) Tap 'unstar ☆' on the surviving topic and run confirmed '🧹 remove inactive topics' again."
         ),
-        expect="First sweep removes unstarred topic while keeping starred topic; second sweep removes the now-unstarred topic.",
+        expect="First confirmed sweep removes the unstarred topic while preserving the starred topic; second sweep removes the now-unstarred topic.",
         pass_if="Star preserves and unstar allows removal cleanly.",
     ),
     # --- Block 8: Quota & Final Cleanup ---
@@ -383,26 +410,35 @@ CATALOGUE: List[UatItem] = [
         group="cleanup",
         title="Manual Quota / Spend-Cap Gate (Skippable via [s])",
         scope="OPT-SKIP",
-        tests="Optional manual verification of provider spend-cap/quota guardrails (press [s] to skip).",
-        do="Press [s] to skip unless actively testing spend caps.",
-        expect="Skipped cleanly without failing release gate.",
-        pass_if="Skipped via [s] or verified when testing spend caps.",
+        tests="Optional verification of provider spend-cap/quota failure surfacing (press [s] to skip during standard release runs).",
+        do=(
+            "Press [s] to skip unless actively testing spend caps. If testing:\n"
+            "  Run `arouter --single-shot --model google:gemini-3.8-flash 'ping'` with a deliberately quota-exhausted key or low spend cap and inspect CLI + Telegram error cards."
+        ),
+        expect="Quota/HTTP 429 error surfaces clearly without silent hang or daemon traceback (or skipped cleanly via [s]).",
+        pass_if="Skipped via [s], or quota error surfaced cleanly when tested.",
     ),
     UatItem(
-        slug="cleanup.remove_all_topics_two_step",
+        slug="cleanup.remove_all_cancel_timeout",
         group="cleanup",
-        title="Two-Step '🗑 remove all topics' (Cancel/Timeout + Confirm)",
+        title="Two-Step '🗑 remove all topics' — Cancel / 15s Timeout Non-Destructive",
         scope="FULL",
-        tests="Verifies 15s Options TTL auto-cancels safely if ignored/cancelled, and Confirm removes all topics cleanly.",
-        do=(
-            "1) In #General, tap '⚙️ options' -> '🗑 remove all topics' -> tap '✖️ cancel' (or let the 15s timer expire).\n"
-            "2) Repeat and tap '⚠️ confirm remove all' within 15s."
-        ),
-        expect="Step 1 preserves all topics; Step 2 deletes all remaining session topics and posts summary in #General.",
-        pass_if="Cancel/timeout is non-destructive and Confirm wipes all test topics cleanly.",
+        tests="Verifies '🗑 remove all topics' is fail-closed when cancelled or allowed to expire after 15s.",
+        do="In #General, tap '⚙️ options' -> '🗑 remove all topics' -> tap '✖️ cancel' (or wait 15s for auto-cancel).",
+        expect="Confirmation cancels/expires without deleting any active, idle, or starred topic.",
+        pass_if="Zero topics are deleted on cancel/timeout.",
+    ),
+    UatItem(
+        slug="cleanup.remove_all_confirm",
+        group="cleanup",
+        title="Two-Step '🗑 remove all topics' — Confirmed Full Wipe Across Topic States",
+        scope="FULL",
+        tests="Verifies confirming '🗑 remove all topics' wipes remaining test topics cleanly (active, idle, finished, and starred) and posts a summary in #General.",
+        do="In #General, tap '⚙️ options' -> '🗑 remove all topics' -> tap '⚠️ confirm remove all' within 15s.",
+        expect="All remaining session topics are deleted cleanly and a summary card posts in #General with zero HTTP 400 errors.",
+        pass_if="All test topics wiped cleanly and summary card delivered with HTTP 200 wire parity.",
     ),
 ]
-
 CATALOGUE_BY_SLUG: Dict[str, UatItem] = {item.slug: item for item in CATALOGUE}
 SKIPPABLE_SLUGS = frozenset(item.slug for item in CATALOGUE if item.scope == "OPT-SKIP")
 

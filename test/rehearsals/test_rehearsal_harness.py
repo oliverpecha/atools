@@ -230,39 +230,55 @@ def test_interactive_v2_single_enter_carry_forward_and_two_file_compaction(tmp_p
     import attest_playbook as ap
     import reconcile_rehearsal as rr
 
-    run1 = tmp_path / "run1"
-    answers = iter(["x", "p", "looks fast", "z", "f", "broken formatting", "q"])
+    timing_file = tmp_path / "uat_timing_history.jsonl"
+    monkeypatch.setattr(ap, "TIMING_HISTORY_PATH", timing_file)
+
+    run1 = tmp_path / "20261211T1300Z_UAT_decompose_pre_merge_v2_abc1234"
+    # Block 1 start (''), invalid key 'x', 'p', multiline note + blank terminator,
+    # Block 6 start (''), invalid key 'z', 'f', note + blank terminator, 'q'
+    answers = iter(["", "x", "p", "looks fast", "second line", "", "", "z", "f", "broken formatting", "", "q"])
     monkeypatch.setattr("builtins.input", lambda _p="": next(answers))
 
     rc = ap.main(
         [
             "--run-dir",
             str(run1),
+            "--candidate-sha",
+            "abc1234",
             "--only",
             "cli.tiers_general_and_engine,delivery.tg_attach_explicit,delivery.long_markdown_code_fences",
             "--skip-preflight",
         ]
     )
     assert rc == 0
-    yaml1 = run1 / "UAT_decompose_pre_merge_v2.yaml"
+    yaml1 = run1 / f"{run1.name}.yaml"
     assert yaml1.is_file()
     state1 = yaml.safe_load(yaml1.read_text(encoding="utf-8"))
     assert state1["items"]["cli.tiers_general_and_engine"]["status"] == "PASS"
+    assert state1["items"]["cli.tiers_general_and_engine"]["note"] == "looks fast\nsecond line"
+    assert isinstance(state1["items"]["cli.tiers_general_and_engine"]["duration_s"], (int, float))
     assert state1["items"]["delivery.tg_attach_explicit"]["status"] == "FAIL"
     assert state1["items"]["delivery.long_markdown_code_fences"]["status"] == "PENDING"
+    assert timing_file.is_file()
+    t_rows = [json.loads(ln) for ln in timing_file.read_text(encoding="utf-8").splitlines() if ln.strip()]
+    assert len(t_rows) == 2
+    assert t_rows[0]["candidate_sha"] == "abc1234"
 
     # Carry-forward run2: PASS auto-skips, FAIL re-prompts, manual SKIP auto-skips
     state1["items"]["delivery.long_markdown_code_fences"]["status"] = "SKIP"
     state1["items"]["delivery.long_markdown_code_fences"]["skip_reason"] = "deferred manually"
     yaml1.write_text(yaml.safe_dump(state1, sort_keys=False), encoding="utf-8")
 
-    run2 = tmp_path / "run2"
-    answers2 = iter(["p", "fixed now", ""])
+    run2 = tmp_path / "20261211T1305Z_UAT_decompose_pre_merge_v2_def5678"
+    # Block 1 has 0 pending (no block prompt), Block 6 has 1 pending (start ''), 'p', note, blank, closing blank
+    answers2 = iter(["", "p", "fixed now", "", ""])
     monkeypatch.setattr("builtins.input", lambda _p="": next(answers2))
     rc2 = ap.main(
         [
             "--run-dir",
             str(run2),
+            "--candidate-sha",
+            "def5678",
             "--only",
             "cli.tiers_general_and_engine,delivery.tg_attach_explicit,delivery.long_markdown_code_fences",
             "--carry-forward",
@@ -272,7 +288,7 @@ def test_interactive_v2_single_enter_carry_forward_and_two_file_compaction(tmp_p
     )
     assert rc2 == 0
 
-    # Add minimal wire file + log and run --compact-campaign -> strictly 2 files remain
+    # Add minimal wire file + log and run --compact-campaign -> strictly 2 run-prefixed files remain
     _write_wire(
         run2 / "tg_wire.jsonl",
         [{"ts": 1.0, "method": "sendMessage", "status": 200, "request": {"text": "ok"}, "response": {"ok": True, "result": {"message_id": 1}}}],
@@ -283,12 +299,81 @@ def test_interactive_v2_single_enter_carry_forward_and_two_file_compaction(tmp_p
             str(run2),
             "--strict-live",
             "--compact-campaign",
-            "UAT_decompose_pre_merge_v2",
+            run2.name,
         ]
     )
     assert rec_rc == 0
     remaining = sorted(f.name for f in run2.iterdir() if f.is_file())
-    assert remaining == ["UAT_REPORT.md", "UAT_decompose_pre_merge_v2.yaml"]
-    rep_txt = (run2 / "UAT_REPORT.md").read_text(encoding="utf-8")
+    assert remaining == [f"{run2.name}.yaml", f"{run2.name}_REPORT.md"]
+    rep_txt = (run2 / f"{run2.name}_REPORT.md").read_text(encoding="utf-8")
     assert "UAT_decompose_pre_merge_v2" in rep_txt
     assert "deferred manually" in rep_txt
+
+
+def test_block_skip_only_touches_pending_and_ctrl_c_exits_130(tmp_path: Path, monkeypatch) -> None:
+    import yaml
+    import attest_playbook as ap
+
+    monkeypatch.setattr(ap, "TIMING_HISTORY_PATH", tmp_path / "timing.jsonl")
+    run_dir = tmp_path / "20261211T1310Z_UAT_blockskip"
+    run_dir.mkdir()
+    seed_yaml = run_dir / f"{run_dir.name}.yaml"
+    seed_state = ap._build_initial_state(
+        campaign="UAT_decompose_pre_merge_v2",
+        candidate_ref="HEAD",
+        candidate_sha="abc1234",
+        owner="root",
+        only_raw="cli.tiers_general_and_engine,cli.single_shot_goose,delivery.tg_attach_explicit",
+        selected_slugs=["cli.tiers_general_and_engine", "cli.single_shot_goose", "delivery.tg_attach_explicit"],
+    )
+    seed_state["items"]["cli.tiers_general_and_engine"]["status"] = "PASS"
+    ap._save_campaign_yaml(seed_yaml, seed_state)
+
+    seq = iter(["s", "covered by CI", ""])
+
+    def fake_input(_p=""):
+        try:
+            return next(seq)
+        except StopIteration:
+            raise KeyboardInterrupt
+
+    monkeypatch.setattr("builtins.input", fake_input)
+    rc = ap.main(
+        [
+            "--run-dir",
+            str(run_dir),
+            "--only",
+            "cli.tiers_general_and_engine,cli.single_shot_goose,delivery.tg_attach_explicit",
+            "--skip-preflight",
+        ]
+    )
+    assert rc == 130
+    saved = yaml.safe_load(seed_yaml.read_text(encoding="utf-8"))
+    assert saved["items"]["cli.tiers_general_and_engine"]["status"] == "PASS"
+    assert saved["items"]["cli.single_shot_goose"]["status"] == "SKIP"
+    assert saved["items"]["cli.single_shot_goose"]["skip_reason"] == "covered by CI"
+    assert saved["items"]["delivery.tg_attach_explicit"]["status"] == "PENDING"
+
+
+def test_wire_http_400_notes_include_telegram_description(tmp_path: Path) -> None:
+    import reconcile_rehearsal as rr
+
+    run_dir = tmp_path / "wire_desc"
+    run_dir.mkdir()
+    _write_wire(
+        run_dir / "tg_wire.jsonl",
+        [
+            {
+                "ts": "2026-12-11T00:00:00Z",
+                "method": "editForumTopic",
+                "status": 400,
+                "error": "HTTP Error 400: Bad Request",
+                "request": {"chat_id": 1, "message_thread_id": 9},
+                "response": {"ok": False, "description": "Bad Request: TOPIC_NOT_MODIFIED"},
+            }
+        ],
+    )
+    report = rr.reconcile(run_dir, strict_live=True, commit_sha="abc1234")
+    assert report["pass"] is False
+    notes = report["invariants"]["wire_http_200_parity"]["notes"]
+    assert any("TOPIC_NOT_MODIFIED" in n for n in notes)

@@ -375,8 +375,9 @@ def check_wire_http_parity(wire_events: List[Dict[str, Any]], *, require_non_emp
         ):
             continue
         if status != 200 or ok is not True or err:
+            desc_part = f" desc={desc!r}" if desc else ""
             errors.append(
-                f"Wire event #{idx} ({method}) failed: status={status} ok={ok} error={err}"
+                f"Wire event #{idx} ({method}) failed: status={status} ok={ok}{desc_part} error={err}"
             )
     summary = ", ".join(f"{k}={v}" for k, v in sorted(method_counts.items()))
     if errors:
@@ -419,8 +420,15 @@ def check_builtin_secret_patterns(artifact_dir: Path) -> Tuple[bool, List[str]]:
 
 
 def _find_campaign_yaml(artifact_dir: Path) -> Optional[Path]:
+    run_prefixed = artifact_dir / f"{artifact_dir.name}.yaml"
+    if run_prefixed.is_file():
+        return run_prefixed
     for cand in sorted(artifact_dir.glob("UAT_*.yaml")):
-        return cand
+        if cand.is_file():
+            return cand
+    for cand in sorted(artifact_dir.glob("*.yaml")):
+        if cand.is_file():
+            return cand
     return None
 
 
@@ -702,6 +710,12 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         import hashlib, yaml
         art_dir = Path(args.artifact_dir)
         camp_yaml = art_dir / f"{args.compact_campaign}.yaml"
+        if not camp_yaml.is_file():
+            for fallback_name in (f"{art_dir.name}.yaml", "UAT_decompose_pre_merge_v2.yaml"):
+                cand = art_dir / fallback_name
+                if cand.is_file():
+                    camp_yaml = cand
+                    break
         if camp_yaml.is_file():
             try:
                 from test.rehearsals.attest_playbook import _render_report
@@ -733,7 +747,8 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
                 fleet_log_tail=fleet_tail,
                 checksums=checksums,
             )
-            (art_dir / "UAT_REPORT.md").write_text(report_md, encoding="utf-8")
+            out_report_name = f"{art_dir.name}_REPORT.md" if camp_yaml.stem == art_dir.name else "UAT_REPORT.md"
+            (art_dir / out_report_name).write_text(report_md, encoding="utf-8")
             for clutter in (
                 "attestation_state.json",
                 "reconciliation_report.json",

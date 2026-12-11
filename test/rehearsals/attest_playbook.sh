@@ -75,18 +75,26 @@ FLEET_WAS_ACTIVE=0
 AROUTER_CFG="/root/.atools/arouter/config.json"
 AROUTER_CFG_SNAP=""
 
+_CLEANED_UP=0
 _cleanup() {
-    local rc=$?
+    local rc="${1:-$?}"
+    if [[ "$_CLEANED_UP" == "1" ]]; then
+        return 0
+    fi
+    _CLEANED_UP=1
+    trap '' INT TERM
     set +e
     echo "=== [Cleanup] Restoring production arouter-fleet.service & host state ==="
     if [[ "$DROPIN_APPLIED" == "1" ]]; then
         rm -f "$DROPIN_FILE"
+        [[ -f "$DROPIN_FILE" ]] && echo "[Cleanup][WARN] Failed to remove $DROPIN_FILE" >&2
         [[ "$CREATED_DROPIN_DIR" == "1" ]] && rmdir "$DROPIN_DIR" 2>/dev/null || true
-        systemctl --user daemon-reload
+        systemctl --user daemon-reload || echo "[Cleanup][WARN] daemon-reload failed" >&2
         if [[ "$FLEET_WAS_ACTIVE" == "1" ]]; then
-            systemctl --user restart arouter-fleet.service
+            systemctl --user restart arouter-fleet.service || echo "[Cleanup][WARN] restart arouter-fleet.service failed" >&2
             sleep 2
-            echo "[Cleanup] Restored arouter-fleet.service -> $(systemctl --user show -p WorkingDirectory --value arouter-fleet.service)"
+            RESTORED_WD="$(systemctl --user show -p WorkingDirectory --value arouter-fleet.service 2>/dev/null || echo unknown)"
+            echo "[Cleanup] Restored arouter-fleet.service -> ${RESTORED_WD}"
         fi
     fi
     if [[ -n "$AROUTER_CFG_SNAP" && -f "$AROUTER_CFG_SNAP" ]]; then
@@ -97,9 +105,9 @@ _cleanup() {
         git -C "$MAIN_REPO" worktree remove --force "$CAND_WT" 2>/dev/null || rm -rf "$CAND_WT"
         echo "[Cleanup] Removed disposable candidate worktree $CAND_WT"
     fi
-    exit "$rc"
+    return "$rc"
 }
-trap _cleanup EXIT INT TERM
+trap '_cleanup $?' EXIT
 
 if [[ "$CANDIDATE_MERGE" == "1" ]]; then
     CAND_WT="/tmp/atools-candidate-attest"
@@ -205,8 +213,13 @@ PY_ARGS=(
 [[ -n "$CARRY_FORWARD" ]] && PY_ARGS+=(--carry-forward "$CARRY_FORWARD")
 [[ "$SKIP_PREFLIGHT" == "1" ]] && PY_ARGS+=(--skip-preflight)
 
+RUN_ID="$(basename "$RUN_DIR")"
+
 ATTEST_RC=0
+# Let Python handle Ctrl+C cleanly (exiting 130) so log slicing, reconciliation, and cleanup always run
+trap '' INT
 python3 "$HARNESS_REPO/test/rehearsals/attest_playbook.py" "${PY_ARGS[@]}" || ATTEST_RC=$?
+trap - INT
 
 [[ -f "$FLEET_LOG" ]] && tail -c +"$((FLEET_LOG_OFFSET + 1))" "$FLEET_LOG" > "$RUN_DIR/arouter-fleet.log" || true
 
@@ -218,7 +231,7 @@ RECON_ARGS=(
     --commit-sha "$TARGET_SHA"
     --candidate-ref "$TARGET_REF"
     --attest-owner "${USER:-root}"
-    --compact-campaign "$CAMPAIGN_NAME"
+    --compact-campaign "$RUN_ID"
 )
 if [[ "$CANDIDATE_MERGE" == "1" && "$ALLOW_PARTIAL" != "1" ]]; then
     RECON_ARGS+=(--require-full-suite)
@@ -228,9 +241,13 @@ fi
 RECON_RC=0
 python3 "$HARNESS_REPO/test/rehearsals/reconcile_rehearsal.py" "${RECON_ARGS[@]}" || RECON_RC=$?
 
-echo "=== Campaign outputs (2 files): ==="
-echo "  1) $RUN_DIR/UAT_REPORT.md"
-echo "  2) $RUN_DIR/${CAMPAIGN_NAME}.yaml"
+_cleanup 0
+
+echo ""
+echo "=== Campaign outputs (3 files): ==="
+echo "  1) $RUN_DIR/${RUN_ID}_REPORT.md"
+echo "  2) $RUN_DIR/${RUN_ID}.yaml"
+echo "  3) $HARNESS_REPO/docs/architecture/rehearsals/UAT_SUPERVISOR_RUNBOOK.md"
 
 if [[ "$ATTEST_RC" != "0" ]]; then
     exit "$ATTEST_RC"
