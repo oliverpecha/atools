@@ -116,10 +116,12 @@ exec bash {_process_facade().shlex.quote(str(runner_path))}
     cmd_str = " ".join(_process_facade().shlex.quote(arg) for arg in cmd_parts)
 
     suppress_banner = "1" if _process_facade().os.environ.get("ATOOLS_SUPPRESS_RUNNER_BANNER") == "1" else "0"
+    _thinking_val = (_process_facade().os.environ.get("ATOOLS_THINKING") or "").strip()
+    _thinking_bit = f" | Thinking: {_thinking_val}" if _thinking_val else ""
     telemetry_msg = (
-        f"ℹ️  [arouter] Engine: {engine} | Model: {model} (tier: {tier}) | Watchdog: {watchdog_timeout} (kill grace: {kill_grace})"
+        f"ℹ️  [arouter] Engine: {engine} | Model: {model} (tier: {tier}){_thinking_bit} | Watchdog: {watchdog_timeout} (kill grace: {kill_grace})"
         if watchdog_timeout not in ("0", "off")
-        else f"ℹ️  [arouter] Engine: {engine} | Model: {model} (tier: {tier}) | Watchdog: off"
+        else f"ℹ️  [arouter] Engine: {engine} | Model: {model} (tier: {tier}){_thinking_bit} | Watchdog: off"
     )
 
     is_single_shot = _process_facade().os.environ.get("ATOOLS_SINGLE_SHOT") == "1"
@@ -159,8 +161,9 @@ exec bash {_process_facade().shlex.quote(str(runner_path))}
             env_exports += "export GOOSE_DISABLE_SESSION_NAMING=true\n"
     if str(engine or "").strip().lower() == "goose" and ":" in str(model or ""):
         _prov, _mod = str(model).split(":", 1)
-        if _prov.strip() and _mod.strip():
-            env_exports += f"export GOOSE_PROVIDER={_process_facade().shlex.quote(_prov.strip())}\n"
+        _prov_norm = "google" if _prov.strip().lower() == "gemini" else _prov.strip()
+        if _prov_norm and _mod.strip():
+            env_exports += f"export GOOSE_PROVIDER={_process_facade().shlex.quote(_prov_norm)}\n"
             env_exports += f"export GOOSE_MODEL={_process_facade().shlex.quote(_mod.strip())}\n"
 
     content = f"""#!/usr/bin/env bash
