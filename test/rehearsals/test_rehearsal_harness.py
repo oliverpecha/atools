@@ -377,3 +377,15 @@ def test_wire_http_400_notes_include_telegram_description(tmp_path: Path) -> Non
     assert report["pass"] is False
     notes = report["invariants"]["wire_http_200_parity"]["notes"]
     assert any("TOPIC_NOT_MODIFIED" in n for n in notes)
+
+
+def test_catalogue_preserves_shell_command_lines_unwrapped() -> None:
+    import sys as _sys
+    _rehearsals_dir = str(Path(__file__).resolve().parent)
+    if _rehearsals_dir not in _sys.path:
+        _sys.path.insert(0, _rehearsals_dir)
+    from uat_v2_catalogue import CATALOGUE_BY_SLUG
+
+    item = CATALOGUE_BY_SLUG["seed.daemon_restart_midflight"]
+    rendered = item.render_for_terminal(11, 29, ts_token="1229", width=80)
+    assert "&& sleep 5 && systemctl --user restart arouter-fleet.service" in rendered

@@ -71,16 +71,20 @@ class UatItem:
             out_lines: List[str] = []
             for i, ln in enumerate(lines):
                 p = prefix if i == 0 else indent
-                out_lines.append(
-                    textwrap.fill(
-                        ln,
-                        width=width,
-                        initial_indent=p,
-                        subsequent_indent=indent,
-                        break_long_words=False,
-                        break_on_hyphens=False,
+                is_cmd = ln.startswith("  ") or ln.lstrip().startswith(("arouter ", "export ", "systemctl ", "Run: arouter "))
+                if is_cmd:
+                    out_lines.append(f"{p}{ln}")
+                else:
+                    out_lines.append(
+                        textwrap.fill(
+                            ln,
+                            width=width,
+                            initial_indent=p,
+                            subsequent_indent=indent,
+                            break_long_words=False,
+                            break_on_hyphens=False,
+                        )
                     )
-                )
             return "\n".join(out_lines)
 
         parts = [
@@ -211,16 +215,29 @@ CATALOGUE: List[UatItem] = [
     UatItem(
         slug="seed.l1_to_l2_delegation",
         group="seed",
-        title="L1->L2 Natural Delegation & Silent Subsession Delivery",
+        title="Explicit L1->L2 Delegation & Silent Subsession Delivery",
         scope="CORE",
-        tests="Verifies an L1 session delegates a scoped sub-task to a silent -l2 worker without auto-opening a second forum topic.",
+        tests="Verifies an explicit -L1 session delegates a scoped sub-task to a silent -L2 worker without auto-opening a second forum topic.",
         do=(
             "Run:\n"
-            "  arouter --engine goose --detach --label uat-10_l1-{ts} balanced 'Act as an L1 coordinator. Delegate an isolated background sub-task to a detached worker labeled uat-10_l1-{ts}-l2 (cheap tier) that writes the product of 6*7 into /tmp/uat_l2_{ts}.txt. Wait for the worker to finish, verify the file contents, and summarize the verified result.'\n"
+            "  arouter --engine goose --detach --label uat-10_exp-L1-{ts} balanced 'Act as an L1 coordinator. Delegate an isolated background sub-task to a detached worker labeled uat-10_exp-L1-{ts}-L2 (cheap tier) that writes the product of 6*7 into /tmp/uat_l2_{ts}.txt. Wait for the worker to finish, verify the file contents, and summarize the verified result.'\n"
             "  (Verify via Telegram + `cat /tmp/uat_l2_{ts}.txt` once L1 posts Ready.)"
         ),
-        expect="L1 topic uat-10_l1-{ts} opens; L2 worker uat-10_l1-{ts}-l2 executes silently (no separate forum topic auto-opened); L1 reports verified result 42.",
+        expect="L1 topic uat-10_exp-L1-{ts} opens; L2 worker uat-10_exp-L1-{ts}-L2 executes silently (no separate forum topic auto-opened); L1 reports verified result 42.",
         pass_if="/tmp/uat_l2_{ts}.txt contains 42, L1 delivers Ready summary, and no unsolicited L2 topic appeared.",
+    ),
+    UatItem(
+        slug="seed.l1_to_l2_implicit",
+        group="seed",
+        title="Implicit L1->L2 Context Offload (-L1 Recipe Grounding)",
+        scope="FULL",
+        tests="Verifies a session labeled *-L1 loads L1 orchestrator grounding and autonomously offloads heavy multi-file inspection to a silent -L2 worker, returning only the concise conclusion.",
+        do=(
+            "Run:\n"
+            "  arouter --engine goose --detach --label uat-10b_imp-{ts}-L1 balanced 'Audit /root/atools/src/router/ and report the 3 largest Python files by line count in a 3-line summary without pasting file contents.'"
+        ),
+        expect="Session uat-10b_imp-{ts}-L1 opens in Telegram, spawns a silent -L2 worker to offload heavy inspection, and posts only the concise 3-line conclusion.",
+        pass_if="Concise 3-line summary delivered in L1 topic with no unsolicited L2 topic opened.",
     ),
     UatItem(
         slug="seed.daemon_restart_midflight",
@@ -262,7 +279,7 @@ CATALOGUE: List[UatItem] = [
         title="Guide '⚡ start' 3-Step Interactive Picker Launch (Pennies/Grok + Goose)",
         scope="CORE",
         tests="Verifies the 3-step #General picker shows progress while starting, resolves Pennies (Grok default) cleanly, cleans up picker clutter, and spawns a live forum topic.",
-        do="In #General, tap '⚡ start' -> pick Pennies (or Goose cheap) -> enter prompt 'Name the 3 colors of the Spanish flag.'",
+        do="In #General, tap '⚡ start' -> pick Pennies (or Goose cheap) -> label 'uat-14_picker-{ts}' -> enter prompt 'Name the 3 colors of the Spanish flag.'",
         expect="Picker edits to '⏳ Starting session...', cleans up after spawn, and opens a new forum topic with Params + Ready answer (or persistent closeable error card if a provider fails).",
         pass_if="New topic delivers the 3 colors cleanly and picker clutter is removed.",
     ),
@@ -359,26 +376,26 @@ CATALOGUE: List[UatItem] = [
     UatItem(
         slug="lifecycle.kill_abort",
         group="lifecycle",
-        title="Kill Countdown '✋ abort' Button Across Ticks (No Spurious Resumed Card)",
+        title="Kill Confirmation (Pattern C: ⚠️ confirm / ✖️ cancel, 15s Fail-Closed)",
         scope="CORE",
-        tests="Verifies tapping 🛑 kill keeps '✋ abort' across 2s countdown ticks (never overwritten with ▶️ resume) and aborting cancels removal cleanly.",
-        do="In Topic B (uat-07_B-madrid-{ts}), tap options -> '🛑 kill', wait ~4s (2 countdown ticks) verifying the button stays '✋ abort', then tap '✋ abort'.",
-        expect="Button remains '✋ abort' across ticks; tapping it stops the countdown and posts an Aborted notice with finished controls (no spurious 'Resumed' card).",
-        pass_if="Topic stays open, button never flips to ▶️ resume, and abort succeeds cleanly.",
+        tests="Verifies tapping 🛑 kill shows the unified 15s Pattern C confirmation card (⚠️ confirm kill / ✖️ cancel) and cancelling or timing out preserves the live session.",
+        do="In Topic B (uat-07_B-madrid-{ts}), tap options -> '🛑 kill', verify the 15s confirmation bar with [⚠️ confirm kill | ✖️ cancel], then tap '✖️ cancel' (or let 15s expire).",
+        expect="Confirmation card dismisses cleanly; session and topic remain intact with zero destructive action.",
+        pass_if="Topic stays open and live after cancel/timeout.",
     ),
     UatItem(
         slug="lifecycle.letgo_log_resume",
         group="lifecycle",
-        title="let go Abort Controls, #General Recap & log -> resume Chain",
+        title="Confirmed Kill/Let-Go, #General Recap & log -> resume Chain",
         scope="CORE",
-        tests="Verifies let go abort shows finished controls (star/let go, NOT active options), completion posts #General recap, 📜 log downloads .md, and ▶️ resume reopens cleanly.",
+        tests="Verifies Pattern C confirmed removal deletes the topic and posts a #General recap where 📜 log downloads .md and ▶️ resume reopens cleanly with params + recap + prompt-request card.",
         do=(
-            "1) On a finished topic (e.g. uat-07_B-madrid-{ts}), tap 'let go 💨' -> tap '✋ abort' and verify buttons are [star ⭐️ | let go 💨].\n"
-            "2) Tap 'let go 💨' again and let the 10s countdown finish.\n"
-            "3) In #General recap card, tap '📜 log', then tap '▶️ resume' and send a follow-up 'Ping after resume'."
+            "1) On a topic (e.g. uat-07_B-madrid-{ts}), tap options -> '🛑 kill' -> '⚠️ confirm kill' (or on a finished topic tap 'let go 💨' -> '⚠️ confirm let go').\n"
+            "2) In the #General recap card, tap '📜 log' and verify the .md download.\n"
+            "3) Tap '▶️ resume', verify topic opens labeled 🔄 Reopened with Params -> Recap -> Prompt-Request card, then send 'Ping after resume'."
         ),
-        expect="Abort shows finished-topic buttons; second let go deletes topic and posts #General recap; 📜 log sends .md; ▶️ resume reopens topic and answers follow-up.",
-        pass_if="All 4 steps complete cleanly with HTTP 200.",
+        expect="Confirmed removal posts #General recap; 📜 log sends .md; ▶️ resume reopens cleanly in order and answers follow-up.",
+        pass_if="All 3 steps complete cleanly with HTTP 200.",
     ),
     UatItem(
         slug="lifecycle.star_sweep_timeout_cancel",
@@ -415,8 +432,8 @@ CATALOGUE: List[UatItem] = [
             "Press [s] to skip unless actively testing spend caps. If testing:\n"
             "  Run `arouter --single-shot --model google:gemini-3.8-flash 'ping'` with a deliberately quota-exhausted key or low spend cap and inspect CLI + Telegram error cards."
         ),
-        expect="Quota/HTTP 429 error surfaces clearly without silent hang or daemon traceback (or skipped cleanly via [s]).",
-        pass_if="Skipped via [s], or quota error surfaced cleanly when tested.",
+        expect="Quota/HTTP 429 error surfaces clearly without silent hang or daemon traceback.",
+        pass_if="Quota error surfaced cleanly when tested.",
     ),
     UatItem(
         slug="cleanup.remove_all_cancel_timeout",

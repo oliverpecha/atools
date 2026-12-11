@@ -42,3 +42,21 @@ Timing history is appended to `/home/syncer/Sync/abash/rehearsals/uat_timing_his
 
 ## 5. Block 1 (`cli`) Automated CI Migration Plan
 Block 1 (`cli.*`) tests CLI single-shot, `--show`/`--set`, and model resolution. These are deterministic CLI contracts that can be promoted into automated CI (`test/router/`) while remaining skippable in Live UAT via the Block 1 heads-up prompt (`s`).
+
+## 6. Cross-Run Files & Post-Exit Health Check
+- **Shared cross-run files** live under `/home/syncer/Sync/abash/rehearsals/` and do **not** need to be attached per run:
+  - `rehearsals_ledger.jsonl` — append-only qualification audit log across all UAT campaigns.
+  - `uat_timing_history.jsonl` — append-only per-item duration log powering `(~Xm Ys avg)` ETA hints.
+- **Post-exit health check:** After `attest_playbook.sh` finishes, verify production service restoration:
+  - `systemctl --user show -p WorkingDirectory --value arouter-fleet.service` returns `/root/atools`.
+  - `/root/.config/systemd/user/arouter-fleet.service.d/99-atools-rehearsal-override.conf` is absent.
+
+## 7. Remediation, Carry-Forward & Merge Loop
+1. Fix each gap on its owning `wip/*` worktree with offline regression tests.
+2. Run a disposable 11-branch dry-run merge + full integrated pytest suite.
+3. Re-qualify failed/observed items via:
+   `bash /root/atools-wt-rehearsal-v2/test/rehearsals/attest_playbook.sh --candidate-merge --carry-forward <prev_run>/<prev_run>.yaml`
+4. Once strict reconciliation passes, merge all 11 `wip/*` branches into `main` and verify `arouter-fleet.service`.
+
+## 8. Multi-Agent Handoff Protocol
+For clean transitions across agent sessions, follow `abash` Guide Section 7 (`00_NEXT_AGENT_PROMPT.md` + `tier1_handoff_core.md` under `/home/syncer/Sync/abash/handoffs/`).
