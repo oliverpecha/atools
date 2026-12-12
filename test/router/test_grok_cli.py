@@ -99,7 +99,7 @@ echo "GROK_ARGS:$*"
 
     res_empty = subprocess.run([str(GROK_SH), "cursor-grok-4.6-medium"], env=env, capture_output=True, text=True, check=False)
     assert res_empty.returncode == 0
-    assert "--model grok-4.7-medium" in res_empty.stdout
+    assert "--model grok-4.7" in res_empty.stdout
 
     res_shim = subprocess.run([str(CURSOR_SH), "grok-4.7-medium", "hello"], env=env, capture_output=True, text=True, check=False)
     assert res_shim.returncode == 0
@@ -124,7 +124,7 @@ def test_scoped_config_migration_derives_grok_from_cursor(tmp_path, monkeypatch)
     assert loaded["default_engine"] == "grok"
     assert loaded["engines"]["grok"] == {
         "cheap": "default",
-        "balanced": "grok-4.7-medium",
+        "balanced": "grok-4.7",
         "smart": "grok-4.7-xhigh-fast",
     }
 

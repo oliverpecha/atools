@@ -9,12 +9,12 @@ CONFIG_PATH = Path(os.environ.get("ATOOLS_CONFIG", Path.home() / ".atools" / "ar
 DEFAULT_ENGINES: Dict[str, Dict[str, str]] = {
     "grok": {
         "smart": "grok-4.7-xhigh-fast",
-        "balanced": "grok-4.7-medium",
+        "balanced": "grok-4.7",
         "cheap": "default",
     },
     "cursor": {
         "smart": "grok-4.7-xhigh-fast",
-        "balanced": "grok-4.7-medium",
+        "balanced": "grok-4.7",
         "cheap": "default",
     },
     "goose": {
@@ -95,7 +95,7 @@ DEFAULT_MODES: Dict[str, Dict[str, str]] = {
         "label": "🥤 drink mode",
         "tier": "balanced",
         "engine": "grok",
-        "model": "grok-4.7-medium",
+        "model": "grok-4.7",
         "description": "Grok 4.7 balanced coding",
     },
     "lunch": {

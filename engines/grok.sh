@@ -100,7 +100,7 @@ shift || true
 
 case "$(printf '%s' "$RAW_MODEL" | tr '[:upper:]' '[:lower:]')" in
     ""|auto) MODEL="default" ;;
-    cursor-grok-4.6-medium) MODEL="grok-4.7-medium" ;;
+    cursor-grok-4.6-medium|grok-4.7-medium) MODEL="grok-4.7" ;;
     *) MODEL="$RAW_MODEL" ;;
 esac
 

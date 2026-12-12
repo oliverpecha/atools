@@ -156,3 +156,16 @@ def test_inject_live_reply_grok_tui_sends_keys(monkeypatch) -> None:
         ["tmux", "send-keys", "-t", "uat-08_grok", "-l", "Run rm -f /tmp/test"],
         ["tmux", "send-keys", "-t", "uat-08_grok", "C-m"],
     ]
+
+
+def test_grok_pane_adapter_promptless_welcome_is_idle() -> None:
+    from router.engines.pane import pane_looks_idle_at_followup
+
+    pane = (
+        "               Welcome to the new Grok Build!\n"
+        "  ╭──────────────────────────────────────────────────────────────────────────╮\n"
+        "  │ ❯                                                                        │\n"
+        "  ╰───────────────────────────────────────────────────── Auto · auto-review ─╯\n"
+        "                                                  Grok Build  2.0.15 [unified]\n"
+    )
+    assert pane_looks_idle_at_followup(pane, engine="grok") is True

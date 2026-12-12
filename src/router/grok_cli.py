@@ -15,7 +15,8 @@ ANSI_RE = re.compile(r"\x1b\[[0-9;]*[A-Za-z]")
 
 LEGACY_MODEL_MAP: Dict[str, str] = {
     "auto": "default",
-    "cursor-grok-4.6-medium": "grok-4.7-medium",
+    "cursor-grok-4.6-medium": "grok-4.7",
+    "grok-4.7-medium": "grok-4.7",
 }
 
 VALID_GROK_REASONING_EFFORTS: Tuple[str, ...] = (

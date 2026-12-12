@@ -130,7 +130,7 @@ def format_general_modes_card() -> str:
         modes = {
             "zero": {"label": "🆓 zero mode", "engine": "goose", "model": "nvidia:mistralai/mistral-large-4-1t-a52b", "description": "Free NVIDIA Mistral on Goose"},
             "pennies": {"label": "🪙 pennies mode", "engine": "grok", "model": "default", "description": "Grok CLI default low-cost routing"},
-            "drink": {"label": "🥤 drink mode", "engine": "grok", "model": "grok-4.7-medium", "description": "Grok 4.7 balanced coding"},
+            "drink": {"label": "🥤 drink mode", "engine": "grok", "model": "grok-4.7", "description": "Grok 4.7 balanced coding"},
             "lunch": {"label": "🌮 lunch mode", "engine": "goose", "model": "gemini-3.8-flash", "description": "Goose Gemini Neon smart reasoning"},
             "expert": {"label": "🎓 expert mode", "engine": "", "model": "", "description": "Manual engine & tier selection"},
         }

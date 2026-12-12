@@ -287,6 +287,24 @@ class GrokPaneAdapter(BasePaneAdapter):
 
     engine_name = "grok"
 
+    def is_idle(self, pane_text: str) -> bool:
+        if not pane_text:
+            return False
+        if _pane_facade()._approval_overlay_live(pane_text) or _pane_facade()._question_overlay_live(pane_text):
+            return False
+        nonempty = [ln.rstrip() for ln in pane_text.splitlines() if ln.strip()]
+        if not nonempty:
+            return False
+        tail = nonempty[-10:]
+        if _pane_facade()._hud_looks_busy("\n".join(tail)):
+            return False
+        for idx, ln in enumerate(tail):
+            if _pane_facade().re.match(r"^[│┃|]?\s*❯\s*[│┃|]?$", ln.strip()):
+                below = "\n".join(tail[idx + 1 :])
+                if not _pane_facade()._line_has_active_status_word(below) and not _pane_facade()._hud_looks_busy(below):
+                    return True
+        return super().is_idle(pane_text)
+
     def _is_bottom_footer_line(self, stripped: str) -> bool:
         if super()._is_bottom_footer_line(stripped):
             return True
