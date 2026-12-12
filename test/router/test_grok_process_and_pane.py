@@ -169,3 +169,22 @@ def test_grok_pane_adapter_promptless_welcome_is_idle() -> None:
         "                                                  Grok Build  2.0.15 [unified]\n"
     )
     assert pane_looks_idle_at_followup(pane, engine="grok") is True
+
+
+def test_grok_pane_adapter_extracts_clean_2_0_15_answer() -> None:
+    from router.engines.pane import extract_pane_answer
+
+    pane = (
+        "    ~                                                   15k / 256k │ [Dashboard]\n"
+        "       ❯ Reply with ONLY the word PINEAPPLE.                           3:49 PM\n"
+        "       ◆ Thought for 0.3s\n"
+        "       PINEAPPLE                                                       3:49 PM\n"
+        "       Worked for 3.0s\n"
+        "                                              Run /doctor for details and fixes\n"
+        "    ╭──────────────────────────────────────────────────────────────────────────╮\n"
+        "    │ ❯                                                                        │\n"
+        "    ╰───────────────────────────────────────────────────── Auto · auto-review ─╯\n"
+        "    Shift+Tab:mode  │  Ctrl+x:shortcuts                                [unified]\n"
+    )
+    ans = extract_pane_answer(pane, prompt="Reply with ONLY the word PINEAPPLE.", engine="grok")
+    assert ans == "PINEAPPLE"

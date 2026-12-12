@@ -313,12 +313,16 @@ class GrokPaneAdapter(BasePaneAdapter):
             return True
         if (
             "grok 4." in low
+            or "grok build" in low
             or "shift+tab:mode" in low
+            or "ctrl+x:shortcuts" in low
+            or "auto-review" in low
             or "run /doctor" in low
             or "worked for " in low
             or low == "[unified]"
             or "[dashboard]" in low
             or low.startswith("tip:")
+            or stripped.startswith(("╭", "╰"))
         ):
             return True
         if set(stripped) <= {"─", "━", "╌", "═", "-", "┌", "┐", "└", "┘", "│", "╭", "╮", "╰", "╯", " "}:
@@ -335,9 +339,31 @@ class GrokPaneAdapter(BasePaneAdapter):
             low.startswith(("◆ thought for ", "worked for ", "run /doctor", "clipboard may be unreachable", "tip:"))
             or "[dashboard]" in low
             or low == "[unified]"
+            or stripped.startswith(("╭", "╰"))
+            or "auto-review" in low
+            or "grok build" in low
         ):
             return True
         return False
+
+    def extract_answer(
+        self,
+        pane_text: str,
+        prompt: str = "",
+        extra_stops: Optional[List[str]] = None,
+    ) -> str:
+        # Strip Grok 2.0.15 right-aligned timestamps (e.g. '  3:49 PM') so prompt-stop matching
+        # and final answer text stay clean.
+        cleaned_lines = [
+            _pane_facade().re.sub(r"\s{2,}\d{1,2}:\d{2}\s*(?:AM|PM)\s*$", "", ln)
+            for ln in (pane_text or "").splitlines()
+        ]
+        raw = super().extract_answer("\n".join(cleaned_lines), prompt=prompt, extra_stops=extra_stops)
+        out_lines = [
+            ln for ln in raw.splitlines()
+            if not ln.lstrip().startswith("❯ ")
+        ]
+        return "\n".join(out_lines).strip()
 
 
 class GenericPaneAdapter(BasePaneAdapter):
