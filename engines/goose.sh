@@ -467,6 +467,12 @@ if [[ "$IS_SUBWORKER" != true ]]; then
   if [[ ! "$SESSION_LABEL" =~ -L0$ ]]; then
     SYS_PROMPT="$(load_recipe "$RECIPE_DIR/pacer.yaml" "$SESSION_LABEL" "$MAX_TURNS_VAL" 0 || true)"
   fi
+  _TG_ATTACH_HINT="Telegram file attachments: whenever the user asks to attach or send a file in Telegram, include a standalone line '.tg_attach /absolute/path/to/file' in your final reply."
+  if [[ -n "$SYS_PROMPT" ]]; then
+    SYS_PROMPT="${SYS_PROMPT}"$'\n\n'"${_TG_ATTACH_HINT}"
+  else
+    SYS_PROMPT="${_TG_ATTACH_HINT}"
+  fi
   SYS_FLAGS=(); [[ -n "$SYS_PROMPT" ]] && SYS_FLAGS+=(--system "$SYS_PROMPT")
   if [[ -n "$PROMPT" ]]; then
     # Prefer the pane in which this wrapper was launched. ATOOLS_SESSION_NAME
