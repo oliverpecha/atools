@@ -60,6 +60,8 @@ def load_ephemeral_messages(*, meta_dir_fn: Callable[[], Path]) -> List[Dict[str
                     item["bar_keyboard"] = row["bar_keyboard"]
                 if isinstance(row.get("bar_live_session"), str) and row.get("bar_live_session").strip():
                     item["bar_live_session"] = row["bar_live_session"].strip()
+                if isinstance(row.get("on_timeout_callback"), str) and row.get("on_timeout_callback").strip():
+                    item["on_timeout_callback"] = row["on_timeout_callback"].strip()
                 try:
                     item["bar_last_filled"] = int(row.get("bar_last_filled", 8))
                 except (TypeError, ValueError):
@@ -233,6 +235,7 @@ def register_ephemeral_bar(
     now: Optional[float] = None,
     live_session: str = "",
     preserve_deadline: bool = False,
+    on_timeout_callback: str = "",
     meta_dir_fn: Callable[[], Path],
 ) -> None:
     """Attach (or refresh) an animated auto-close progress bar on an ephemeral message."""
@@ -277,6 +280,10 @@ def register_ephemeral_bar(
             row["bar_live_session"] = str(live_session)
         else:
             row.pop("bar_live_session", None)
+        if on_timeout_callback:
+            row["on_timeout_callback"] = str(on_timeout_callback)
+        else:
+            row.pop("on_timeout_callback", None)
         break
     if not found:
         item: Dict[str, Any] = {
@@ -291,6 +298,8 @@ def register_ephemeral_bar(
             item["bar_keyboard"] = keyboard
         if live_session:
             item["bar_live_session"] = str(live_session)
+        if on_timeout_callback:
+            item["on_timeout_callback"] = str(on_timeout_callback)
         rows.append(item)
     save_ephemeral_messages(rows, meta_dir_fn=meta_dir_fn)
 
@@ -302,11 +311,13 @@ def finalize_ephemeral_messages(
     react_fn: Callable[..., Any],
     delete_fn: Callable[[int], Any],
     edit_fn: Optional[Callable[..., Any]] = None,
+    on_timeout_fn: Optional[Callable[[str, int], Any]] = None,
 ) -> List[int]:
     ts = time.time() if now is None else float(now)
     rows = load_ephemeral_messages(meta_dir_fn=meta_dir_fn)
     keep: List[Dict[str, Any]] = []
     gone: List[int] = []
+    expired_callbacks: List[tuple[str, int]] = []
     for row in rows:
         try:
             mid = int(row.get("id") or 0)
@@ -332,6 +343,9 @@ def finalize_ephemeral_messages(
                 succeeded = False
             if succeeded:
                 gone.append(mid)
+                timeout_cb = str(row.get("on_timeout_callback") or "").strip()
+                if timeout_cb and on_timeout_fn is not None:
+                    expired_callbacks.append((timeout_cb, mid))
             else:
                 attempts = int(row.get("attempts") or 0) + 1
                 if attempts < 3 and age_past_due <= 300.0:
@@ -380,6 +394,11 @@ def finalize_ephemeral_messages(
                             row["bar_next_edit_at"] = ts + 3.0
             keep.append(row)
     save_ephemeral_messages(keep, meta_dir_fn=meta_dir_fn)
+    for cb_data, cb_mid in expired_callbacks:
+        try:
+            on_timeout_fn(cb_data, cb_mid)
+        except Exception:
+            pass
     return gone
 
 

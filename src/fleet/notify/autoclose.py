@@ -358,6 +358,12 @@ def has_pending_autoclose(now: Optional[float] = None) -> bool:
             close_at = 0.0
         if close_at > ts:
             return True
+    try:
+        for row in _notify_facade()._load_ephemeral_messages() or []:
+            if row.get("on_timeout_callback") and float(row.get("delete_at") or 0.0) > ts:
+                return True
+    except Exception:
+        pass
     return False
 
 def finalize_killed_topics(now: Optional[float] = None) -> List[str]:
@@ -484,31 +490,37 @@ def notify_topic_purged(
 
 
 def execute_confirmed_kill(session_name: str, sha: str = "-") -> bool:
-    """Immediately finalize a Pattern C confirmed kill: delete topic and post #General recap."""
+    """Finalize a Pattern C confirmed kill: delete topic and post #General recap."""
     if not session_name:
         return False
     _notify_facade().mark_session_killed(session_name)
     rec = _notify_facade().get_topic_record(session_name) or {}
-    sha_s = str(sha or rec.get("sha") or "-")
+    _raw_sha = str(sha or "").strip()
+    sha_s = _raw_sha if _raw_sha not in ("", "-") else str(rec.get("sha") or "-")
     _notify_facade().delete_forum_topic(session_name)
+    posted = False
     try:
-        _send_killed_general_recap(session_name, sha_s)
+        posted = bool(notify_topic_closed_from_kill(session_name, sha_s))
     except Exception:
-        pass
-    _bump_general_guide_safe()
+        posted = False
+    if not posted:
+        _bump_general_guide_safe()
     return True
 
 
 def execute_confirmed_let_go(session_name: str, sha: str = "-") -> bool:
-    """Immediately finalize a Pattern C confirmed let-go: delete topic and post #General recap."""
+    """Finalize a Pattern C confirmed let-go: delete topic and post #General recap."""
     if not session_name:
         return False
     rec = _notify_facade().get_topic_record(session_name) or {}
-    sha_s = str(sha or rec.get("sha") or "-")
+    _raw_sha = str(sha or "").strip()
+    sha_s = _raw_sha if _raw_sha not in ("", "-") else str(rec.get("sha") or "-")
     _notify_facade().delete_forum_topic(session_name)
+    posted = False
     try:
-        _send_let_go_general_recap(session_name, sha_s)
+        posted = bool(notify_topic_closed_from_let_go(session_name, sha_s))
     except Exception:
-        pass
-    _bump_general_guide_safe()
+        posted = False
+    if not posted:
+        _bump_general_guide_safe()
     return True

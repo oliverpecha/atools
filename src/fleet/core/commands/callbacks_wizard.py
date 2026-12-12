@@ -79,21 +79,32 @@ def present_destructive_confirm(
             {"text": "✖️ cancel", "callback_data": cancel_callback[:64]},
         ]
     ]
-    c_body = f"⚠️ **{title}**\n{detail}\nTap confirm before timeout (auto-cancels if ignored)."
+    c_body = f"⚠️ **{title}**\n{detail}\nAuto-confirms in 15s unless you tap cancel."
     rendered = format_ephemeral_card_with_bar(c_body, ttl_s, ttl_s)
+    cb_confirm = confirm_callback[:64]
     if edit_message_id and int(edit_message_id) > 0:
         _commands_facade()._tg_hook("edit_telegram_message", edit_telegram_message)(
             int(edit_message_id),
             rendered,
             keyboard=kb,
         )
-        register_ephemeral_bar(
-            int(edit_message_id),
-            base_text=c_body,
-            total_s=ttl_s,
-            keyboard=kb,
-            kind="countdown",
-        )
+        try:
+            register_ephemeral_bar(
+                int(edit_message_id),
+                base_text=c_body,
+                total_s=ttl_s,
+                keyboard=kb,
+                kind="countdown",
+                on_timeout_callback=cb_confirm,
+            )
+        except TypeError:
+            register_ephemeral_bar(
+                int(edit_message_id),
+                base_text=c_body,
+                total_s=ttl_s,
+                keyboard=kb,
+                kind="countdown",
+            )
         return int(edit_message_id)
     dest = target_session or _commands_facade().FLEET_SESSION_NAME
     mid = _commands_facade()._tg_hook("_send_telegram", _commands_facade()._send_telegram)(
@@ -108,13 +119,23 @@ def present_destructive_confirm(
         },
     )
     if isinstance(mid, int) and not isinstance(mid, bool) and mid > 0:
-        register_ephemeral_bar(
-            mid,
-            base_text=c_body,
-            total_s=ttl_s,
-            keyboard=kb,
-            kind="countdown",
-        )
+        try:
+            register_ephemeral_bar(
+                mid,
+                base_text=c_body,
+                total_s=ttl_s,
+                keyboard=kb,
+                kind="countdown",
+                on_timeout_callback=cb_confirm,
+            )
+        except TypeError:
+            register_ephemeral_bar(
+                mid,
+                base_text=c_body,
+                total_s=ttl_s,
+                keyboard=kb,
+                kind="countdown",
+            )
         return mid
     return None
 

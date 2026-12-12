@@ -414,6 +414,7 @@ def register_ephemeral_bar(
     now: Optional[float] = None,
     live_session: str = "",
     preserve_deadline: bool = False,
+    on_timeout_callback: str = "",
 ) -> None:
     _tg_ephem.register_ephemeral_bar(
         message_id,
@@ -424,8 +425,15 @@ def register_ephemeral_bar(
         now=now,
         live_session=live_session,
         preserve_deadline=preserve_deadline,
+        on_timeout_callback=on_timeout_callback,
         meta_dir_fn=_notify_facade()._session_meta_dir,
     )
+
+def _dispatch_ephemeral_timeout(cb_data: str, _mid: int) -> None:
+    from fleet.core.commands import handle_callback
+
+    handle_callback(cb_data, message_id=None)
+
 
 def finalize_ephemeral_messages(now: Optional[float] = None) -> List[int]:
     return _tg_ephem.finalize_ephemeral_messages(
@@ -434,6 +442,7 @@ def finalize_ephemeral_messages(now: Optional[float] = None) -> List[int]:
         react_fn=_notify_facade().react_to_message,
         delete_fn=_notify_facade().delete_telegram_message,
         edit_fn=_notify_facade().edit_telegram_message,
+        on_timeout_fn=_dispatch_ephemeral_timeout,
     )
 
 def get_or_create_forum_topic(

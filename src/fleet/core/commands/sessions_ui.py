@@ -180,6 +180,7 @@ def _sessions_catalog() -> Dict[str, List[Dict[str, Any]]]:
             main.append(x)
 
     active_keys = set()
+    active_eng_ids = set()
     for x in live:
         sess_full = str(x.get("session") or "").strip().lower()
         if sess_full:
@@ -188,10 +189,15 @@ def _sessions_catalog() -> Dict[str, List[Dict[str, Any]]]:
         if sha and sha != "-":
             active_keys.add(sha[:8].lower())
         ent = x.get("entry") or {}
-        for k in ("id", "canonical_id", "uuid", "chat_id", "engine_session_id"):
+        for k in ("id", "canonical_id", "uuid"):
             val = str(ent.get(k) or "").strip()
             if val and val != "-":
                 active_keys.add(val[:8].lower())
+                active_keys.add(val.lower())
+        for k in ("chat_id", "engine_session_id"):
+            val = str(ent.get(k) or "").strip()
+            if val and val != "-":
+                active_eng_ids.add(val.lower())
 
     history: List[Dict[str, Any]] = []
     try:
@@ -208,12 +214,12 @@ def _sessions_catalog() -> Dict[str, List[Dict[str, Any]]]:
         uid_full = str(rec.get("full_id") or rec.get("uuid") or rec.get("id") or "").strip()
         uid8 = uid_full[:8].lower()
         cid8 = str(rec.get("canonical_id") or "")[:8].lower()
-        eng8 = str(rec.get("engine_session_id") or "")[:8].lower()
+        eng_full = str(rec.get("engine_session_id") or "").strip().lower()
         lbl_low = str(rec.get("label") or rec.get("session") or "").strip().lower()
         if (
             (uid8 and uid8 in active_keys)
             or (cid8 and cid8 in active_keys)
-            or (eng8 and eng8 in active_keys)
+            or (eng_full and eng_full in active_eng_ids)
             or (lbl_low and lbl_low in active_keys)
         ):
             continue
@@ -520,7 +526,7 @@ def format_sessions_panels(
                 "📜 **Inactive sessions** ·",
                 f"{total} history records. Tap below to explore",
             ])
-        a_kb = _num_rows(list(range(len(active_all), 0, -1)))
+        a_kb = _num_rows(list(range(1, len(active_all) + 1)))
         nav_a: List[Dict[str, str]] = []
         if total > 0:
             nav_a.append({"text": "📜 Inactive", "callback_data": "sessions:inactive"})
@@ -546,7 +552,7 @@ def format_sessions_panels(
     else:
         h_lines.append("")
         h_lines.append("_No history yet. Use_ `/cheap` _to start._")
-    h_kb = _num_rows(list(range(len(hist_slice), 0, -1)))
+    h_kb = _num_rows(list(range(1, len(hist_slice) + 1)))
     nav: List[Dict[str, str]] = []
     if active_all:
         nav.append({"text": "🟢 Active", "callback_data": "sessions:active"})

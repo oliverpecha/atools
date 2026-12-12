@@ -524,3 +524,90 @@ def test_sessions_callbacks_reset_timer(monkeypatch) -> None:
         commands.handle_callback(cb, message_id=55)
     assert len(recorded) == 4
     assert all(r.get("preserve_timer") is False for r in recorded)
+
+
+def test_pattern_c_auto_executes_on_timeout_and_cancel_stops_it(tmp_path: Path) -> None:
+    from fleet.transports.telegram import ephemeral
+
+    fired = []
+    deleted = []
+    now0 = 1_700_000_000.0
+    ephemeral.register_ephemeral_bar(
+        501,
+        base_text="Kill demo?",
+        total_s=15.0,
+        kind="countdown",
+        now=now0,
+        on_timeout_callback="kill_confirm:demo",
+        meta_dir_fn=lambda: tmp_path,
+    )
+    ephemeral.finalize_ephemeral_messages(
+        now=now0 + 16.0,
+        meta_dir_fn=lambda: tmp_path,
+        react_fn=lambda *a, **k: True,
+        delete_fn=lambda mid: deleted.append(mid) or True,
+        on_timeout_fn=lambda cb, mid: fired.append((cb, mid)),
+    )
+    assert deleted == [501]
+    assert fired == [("kill_confirm:demo", 501)]
+
+    # Cancelling unregisters before timeout -> callback never fires
+    fired.clear()
+    ephemeral.register_ephemeral_bar(
+        502,
+        base_text="Kill demo2?",
+        total_s=15.0,
+        kind="countdown",
+        now=now0,
+        on_timeout_callback="kill_confirm:demo2",
+        meta_dir_fn=lambda: tmp_path,
+    )
+    assert ephemeral.unregister_ephemeral_message(502, meta_dir_fn=lambda: tmp_path) is True
+    ephemeral.finalize_ephemeral_messages(
+        now=now0 + 16.0,
+        meta_dir_fn=lambda: tmp_path,
+        react_fn=lambda *a, **k: True,
+        delete_fn=lambda mid: True,
+        on_timeout_fn=lambda cb, mid: fired.append((cb, mid)),
+    )
+    assert fired == []
+
+
+def test_execute_confirmed_kill_posts_general_recap(monkeypatch) -> None:
+    from fleet import notify as notify_mod
+    from fleet.notify import autoclose
+
+    called = []
+    monkeypatch.setattr(notify_mod, "mark_session_killed", lambda s: called.append(("mark", s)))
+    monkeypatch.setattr(notify_mod, "get_topic_record", lambda s: {"sha": "abc12345"})
+    monkeypatch.setattr(notify_mod, "delete_forum_topic", lambda s: called.append(("del", s)))
+    monkeypatch.setattr(autoclose, "notify_topic_closed_from_kill", lambda s, sha="-": called.append(("recap", s, sha)) or True)
+    monkeypatch.setattr(autoclose, "_bump_general_guide_safe", lambda: called.append(("bump",)))
+
+    assert autoclose.execute_confirmed_kill("uat-06_dup-1106") is True
+    assert ("recap", "uat-06_dup-1106", "abc12345") in called
+    assert ("bump",) not in called
+
+
+def test_sessions_catalog_does_not_hide_same_day_goose_history_and_buttons_ascending(monkeypatch) -> None:
+    from fleet.core import commands
+
+    running = [
+        {"session": "uat-07_A", "id": "aaaa111122223333", "engine_session_id": "20261212_2", "tier": "cheap", "elapsed": "1m", "prompt": "p1"},
+        {"session": "uat-07_B", "id": "bbbb111122223333", "engine_session_id": "20261212_3", "tier": "cheap", "elapsed": "1m", "prompt": "p2"},
+    ]
+    hist = [
+        {"uuid": "398ed3eb2a37477a", "canonical_id": "398ed3eb2a37477a", "engine_session_id": "20261212_1", "label": "uat-06_dup-1106", "tier": "cheap", "query": "Count 1..15"},
+        {"uuid": "aaaa111122223333", "canonical_id": "aaaa111122223333", "engine_session_id": "20261212_2", "label": "uat-07_A", "tier": "cheap", "query": "p1"},
+    ]
+    monkeypatch.setattr("sessions.cli.get_all_history_records", lambda limit=None, strict=False: hist)
+    monkeypatch.setattr(commands, "_tg_hook", lambda name, default: (lambda: running) if name == "get_running_sessions" else default)
+    monkeypatch.setattr(commands, "_sessions_topic_meta", lambda s, sha="": {"thread_id": 0, "open": False, "sha": sha})
+
+    cat = commands._sessions_catalog()
+    hist_labels = [x["session"] for x in cat["history"]]
+    assert hist_labels == ["uat-06_dup-1106"]
+
+    panels = commands.format_sessions_panels(catalog=cat, view="active")
+    kb = panels[0][1]
+    assert [b["text"] for b in kb[0]] == ["1", "2"]
