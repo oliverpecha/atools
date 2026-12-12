@@ -611,3 +611,34 @@ def test_sessions_catalog_does_not_hide_same_day_goose_history_and_buttons_ascen
     panels = commands.format_sessions_panels(catalog=cat, view="active")
     kb = panels[0][1]
     assert [b["text"] for b in kb[0]] == ["1", "2"]
+
+
+def test_reopen_purged_topic_clears_stale_thread_id_before_create(monkeypatch) -> None:
+    from fleet import notify as notify_mod
+    from fleet.core import commands
+
+    upserts = []
+    monkeypatch.setattr(notify_mod, "cancel_kill_autoclose", lambda s: None)
+    monkeypatch.setattr(
+        notify_mod,
+        "get_topic_record",
+        lambda s: {"session": s, "thread_id": 11301, "state": "purged", "sha": "abc12345"},
+    )
+    monkeypatch.setattr(
+        notify_mod,
+        "upsert_topic_record",
+        lambda s, **kw: upserts.append((s, dict(kw))) or kw,
+    )
+    monkeypatch.setattr(notify_mod, "get_or_create_forum_topic", lambda s, **kw: 22402)
+    monkeypatch.setattr(notify_mod, "update_forum_topic_status", lambda *a, **k: True)
+    monkeypatch.setattr(notify_mod, "session_user_and_ready_excerpts", lambda s: ("hi", "hello"))
+    monkeypatch.setattr(commands, "_tg_hook", lambda name, default: (lambda *a, **k: True) if name == "_send_telegram" else default)
+    monkeypatch.setattr(commands, "_sessions_topic_meta", lambda s, sha="": {"session": s, "thread_id": 22402, "open": True, "sha": sha})
+    monkeypatch.setattr(commands, "_topic_deeplink", lambda tid: f"https://t.me/c/123/{tid}")
+
+    from fleet.core.commands import sessions_ui
+
+    tid = sessions_ui.reopen_session_topic("uat-06_dup-1423", sha="abc12345")
+    assert tid == 22402
+    assert upserts[0][1].get("thread_id") == 0
+    assert upserts[-1][1].get("thread_id") == 22402

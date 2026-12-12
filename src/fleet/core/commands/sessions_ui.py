@@ -775,6 +775,17 @@ def reopen_session_topic(session: str, *, sha: str = "-", full_id: str = "") -> 
         if full_id:
             pre_extra["full_id"] = full_id
             pre_extra["sha"] = full_id[:8]
+        if is_purged:
+            # Clear deleted/purged thread_id so get_or_create_forum_topic creates a fresh topic
+            pre_extra["thread_id"] = 0
+            try:
+                from fleet.notify import _topic_path
+
+                tp = _topic_path(session)
+                if tp.is_file():
+                    tp.unlink()
+            except Exception:
+                pass
         # Set manual_attach=True & state='reopened' BEFORE creating/reopening topic so -l2 passes gate
         upsert_topic_record(
             session,
