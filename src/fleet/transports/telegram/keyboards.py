@@ -29,12 +29,10 @@ def build_max_turns_keyboard(session_name: str, sha: str = "-") -> List[List[Dic
     return [
         [
             {"text": "▶️ Continue (Yes)", "callback_data": f"maxturns:yes:{session_name}"[:64]},
-            {"text": "🛠 Debrief", "callback_data": f"tools:{session_name}:{sha_s}"[:64]},
-            {"text": "🛑 Kill", "callback_data": f"kill:{session_name}"[:64]},
         ],
         [
             {"text": "📜 log", "callback_data": f"log:{session_name}:{sha_s}"[:64]},
-            {"text": "📺 live", "callback_data": f"screen:{session_name}:{sha_s}"[:64]},
+            {"text": "🛑 Kill", "callback_data": f"kill:{session_name}"[:64]},
         ],
     ]
 

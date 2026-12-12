@@ -70,16 +70,36 @@ def handle_approval_callback(session_name: str, action: str, message_id: Optiona
         return "approval:already_resolved"
 
     act = (action or "").strip().lower()
-    if act == "y":
-        _commands_facade()._tg_hook("_tmux_send_hex", _commands_facade()._tmux_send_hex)(session_name, ["79"])
+    low_pane = (pane or "").lower()
+    is_goose_radio = (
+        "goose would like to call the above tool" in low_pane
+        or "allow (allow the tool call once)" in low_pane
+    )
+    send_hex = _commands_facade()._tg_hook("_tmux_send_hex", _commands_facade()._tmux_send_hex)
+    if is_goose_radio:
+        # Goose 1.61 interactive radio menu: 0=Allow, 1=Always Allow, 2=Deny, 3=Cancel
+        if act == "y":
+            send_hex(session_name, ["0d"])
+        elif act == "tab":
+            send_hex(session_name, ["1b", "5b", "42"])
+            _commands_facade().time.sleep(0.06)
+            send_hex(session_name, ["0d"])
+        elif act == "n":
+            send_hex(session_name, ["1b", "5b", "42"])
+            _commands_facade().time.sleep(0.06)
+            send_hex(session_name, ["1b", "5b", "42"])
+            _commands_facade().time.sleep(0.06)
+            send_hex(session_name, ["0d"])
+    elif act == "y":
+        send_hex(session_name, ["79"])
     elif act == "tab":
-        _commands_facade()._tg_hook("_tmux_send_hex", _commands_facade()._tmux_send_hex)(session_name, ["09"])
+        send_hex(session_name, ["09"])
     elif act == "n":
-        _commands_facade()._tg_hook("_tmux_send_hex", _commands_facade()._tmux_send_hex)(session_name, ["6e"])
+        send_hex(session_name, ["6e"])
         _commands_facade().time.sleep(0.12)
         after_pane = _commands_facade()._tg_hook("capture_pane", _commands_facade().capture_pane)(session_name)
         if "tell the agent what to do instead" in (after_pane or "").lower():
-            _commands_facade()._tg_hook("_tmux_send_hex", _commands_facade()._tmux_send_hex)(session_name, ["0d"])
+            send_hex(session_name, ["0d"])
 
     if message_id:
         edit_telegram_reply_markup(message_id, keyboard=[])

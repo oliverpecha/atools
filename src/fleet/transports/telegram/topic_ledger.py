@@ -347,7 +347,7 @@ def delete_all_forum_topics(
                     topic_path_fn(alias).unlink(missing_ok=True)
                 except Exception:
                     pass
-                upsert_record_fn(alias, thread_id=tid, state="purged")
+                upsert_record_fn(alias, thread_id=0, state="purged", last_topic_name="", last_topic_icon="")
 
     return deleted_tids
 

@@ -487,8 +487,12 @@ def notify_session_finished(session_name: str, exit_code: Optional[int] = None) 
             f"Session {session_name} {status}.\nOpen with: asessions {target}"
         )
 
-    # Open/delete lifecycle: never close/collapse, and never mint a brand-new topic for an already-exited session.
-    has_existing_topic = bool(_notify_facade().dedicated_topic_id(session_name) or _notify_facade().get_topic_record(session_name))
+    # Open/delete lifecycle: never close/collapse, and never mint a brand-new topic for an already-exited or purged session.
+    _rec_exit = _notify_facade().get_topic_record(session_name)
+    has_existing_topic = bool(
+        _notify_facade().dedicated_topic_id(session_name)
+        or (isinstance(_rec_exit, dict) and str(_rec_exit.get("state") or "") != "purged" and int(_rec_exit.get("thread_id") or 0) > 0)
+    )
     if has_existing_topic:
         _notify_facade().update_forum_topic_status(session_name, icon=topic_icon, suffix=topic_suffix, cfg=cfg)
     ok = False

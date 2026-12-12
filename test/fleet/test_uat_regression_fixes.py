@@ -642,3 +642,36 @@ def test_reopen_purged_topic_clears_stale_thread_id_before_create(monkeypatch) -
     assert tid == 22402
     assert upserts[0][1].get("thread_id") == 0
     assert upserts[-1][1].get("thread_id") == 22402
+
+
+def test_handle_approval_callback_goose_radio_menu(monkeypatch) -> None:
+    from fleet.core import commands
+
+    sent = []
+    goose_pane = (
+        "Tool approval request\n"
+        "◆  Goose would like to call the above tool, do you allow?\n"
+        "│  ● Allow (Allow the tool call once)\n"
+        "│  ○ Always Allow\n"
+        "│  ○ Deny\n"
+    )
+    monkeypatch.setattr(commands, "capture_pane", lambda s: goose_pane)
+    monkeypatch.setattr(commands, "_followup_composer_visible", lambda p: False)
+    monkeypatch.setattr(commands, "_approval_overlay_live", lambda p: True)
+    monkeypatch.setattr(commands, "_tmux_send_hex", lambda s, h: sent.append(list(h)) or True)
+    monkeypatch.setattr(commands, "_tg_hook", lambda name, default: (lambda *a, **k: True) if name == "_send_telegram" else default)
+
+    assert commands.handle_approval_callback("sess-g", "y") == "approval:y"
+    assert sent == [["0d"]]
+    sent.clear()
+    assert commands.handle_approval_callback("sess-g", "n") == "approval:n"
+    assert sent == [["1b", "5b", "42"], ["1b", "5b", "42"], ["0d"]]
+
+
+def test_build_max_turns_keyboard_two_row_layout() -> None:
+    from fleet.transports.telegram.keyboards import build_max_turns_keyboard
+
+    kb = build_max_turns_keyboard("sess-cap", "deadbeef")
+    assert len(kb) == 2
+    assert len(kb[0]) == 1 and "Continue" in kb[0][0]["text"]
+    assert [b["callback_data"].split(":")[0] for b in kb[1]] == ["log", "kill"]

@@ -348,7 +348,7 @@ def test_max_turns_pause_card_respects_thought_toggle_and_log_button(tmp_path, m
         watcher._WATCH_STATE.pop("sess-mt", None)
 
     mkb = keyboards.build_max_turns_keyboard("sess-mt", "cafe1234")
-    assert len(mkb[0]) == 3
+    assert len(mkb[0]) == 1
     assert mkb[1][0]["callback_data"] == "log:sess-mt:cafe1234"
 
 

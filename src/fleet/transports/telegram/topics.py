@@ -333,6 +333,10 @@ def update_forum_topic_status(
         if exc.code == 400 and any(
             k in err_low for k in ("not found", "topic_id_invalid", "topic_deleted", "message_thread_not_found")
         ):
+            try:
+                topic_path_fn(session_name).unlink(missing_ok=True)
+            except Exception:
+                pass
             upsert_record_fn(
                 session_name,
                 thread_id=0,
@@ -419,7 +423,6 @@ def reopen_forum_topic(
         )
         return False
     now_ts = time.time()
-    sync_topic_file_fn(session_name, thread_id)
     upsert_record_fn(
         session_name,
         thread_id=thread_id,
@@ -434,6 +437,8 @@ def reopen_forum_topic(
         after_rec = get_record_fn(session_name) or {}
         if str(after_rec.get("state") or "") == "purged":
             return False
+    if ok or status_ok:
+        sync_topic_file_fn(session_name, thread_id)
     return bool(ok or status_ok)
 
 
@@ -506,7 +511,7 @@ def delete_forum_topic(
                     tpath.unlink()
             except Exception:
                 pass
-            upsert_record_fn(alias, thread_id=thread_id, state="purged", kill_close_at=None, close_kind=None)
+            upsert_record_fn(alias, thread_id=0, state="purged", kill_close_at=None, close_kind=None, last_topic_name="", last_topic_icon="")
     return confirmed_gone
 
 
