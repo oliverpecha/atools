@@ -93,7 +93,10 @@ _APPROVAL_WAIT_RE = re.compile(
     r"(?:write|read|delete) this file\?|"
     r"proceed with this edit\?|"
     r"switch to .* mode\?|"
-    r"sudo authentication required",
+    r"sudo authentication required|"
+    r"do you trust the contents of this directory\?|"
+    r"tool approval request|"
+    r"would like to call the above tool,\s*do you allow\?",
     re.I,
 )
 
@@ -102,7 +105,8 @@ _APPROVAL_ACTION_RE = re.compile(
     r"skip & tell the agent|run everything|"
     r"proceed\s+\(y\)|delete\s+\(y\)|fetch\s+\(y\)|"
     r"allow search\s+\(y\)|reject & propose changes|approve mode switch|"
-    r"\(y\)\s*run|\(n\)\s*skip|allow\s*\(y\)|always\s*\(tab\)|reject\s*\(n\)",
+    r"\(y\)\s*run|\(n\)\s*skip|allow\s*\(y\)|always\s*\(tab\)|reject\s*\(n\)|"
+    r"yes,\s*proceed|no,\s*quit|allow \(allow the tool call once\)|always allow",
     re.I,
 )
 

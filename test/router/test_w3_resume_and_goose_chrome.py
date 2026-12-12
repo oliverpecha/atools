@@ -67,3 +67,32 @@ def test_resume_uses_resolve_for_resume_when_storage_is_decomposed_package(monke
     assert "--session-id" in captured["spawn"]["dispatch_args"]
     sid_idx = captured["spawn"]["dispatch_args"].index("--session-id")
     assert captured["spawn"]["dispatch_args"][sid_idx + 1] == "20261210_7"
+
+
+def test_approval_overlay_detects_grok_trust_and_goose_tool_modal() -> None:
+    from router.engines.pane import _approval_overlay_live, _approval_snippet
+
+    grok_trust = (
+        "                  Do you trust the contents of this directory?\n"
+        "                                  /root/atools\n"
+        "            Grok Build may run or modify contents in this directory,\n"
+        "                             posing security risks.\n"
+        "                         Yes, proceed                 y\n"
+        "                         No, quit                     n\n"
+        "                                                  Grok Build  2.0.15 [unified]\n"
+    )
+    assert _approval_overlay_live(grok_trust) is True
+    assert "Do you trust the contents" in _approval_snippet(grok_trust)
+
+    goose_appr = (
+        "  Tool approval request\n"
+        "    {\"tool_name\": \"shell\", \"arguments\": {\"command\": \"rm -f /tmp/x\"}}\n"
+        "◆  Goose would like to call the above tool, do you allow?\n"
+        "│  ● Allow (Allow the tool call once)\n"
+        "│  ○ Always Allow\n"
+        "│  ○ Deny\n"
+        "│  ○ Cancel\n"
+        "└\n"
+    )
+    assert _approval_overlay_live(goose_appr) is True
+    assert "Tool approval request" in _approval_snippet(goose_appr)
