@@ -203,7 +203,7 @@ CATALOGUE: List[UatItem] = [
         title="Seed Interactive Grok CLI 2.0.15 Forum Topic",
         scope="CORE",
         tests="Verifies a detached Grok CLI 2.0.15 session binds its native agent-host session ID, detects completion from session.sqlite/pane, and reaches Ready.",
-        do="Run: arouter --engine grok --detach --label uat-08_grok-{ts} cheap 'Reply with one short sentence confirming Grok CLI is live.'",
+        do="Run: export PATH=\"/tmp/atools-candidate-attest/bin:$PATH\" && arouter --engine grok --detach --label uat-08_grok-{ts} cheap 'Reply with one short sentence confirming Grok CLI is live.'",
         expect="Forum topic uat-08_grok-{ts} opens in Telegram, transitions from vibing to Ready, and delivers the confirmation sentence.",
         pass_if="Topic uat-08_grok-{ts} reaches ✅ ready with the Grok reply (does not stay stuck in ⏳ vibing).",
     ),
@@ -225,11 +225,11 @@ CATALOGUE: List[UatItem] = [
         tests="Verifies an explicit -L1 session delegates a scoped sub-task to a silent -L2 worker without auto-opening a second forum topic.",
         do=(
             "Run:\n"
-            "  arouter --engine goose --detach --label uat-10_exp-L1-{ts} balanced 'Act as an L1 coordinator. Delegate an isolated background sub-task to a detached worker labeled uat-10_exp-L1-{ts}-L2 (cheap tier) that writes the product of 6*7 into /tmp/uat_l2_{ts}.txt. Wait for the worker to finish, verify the file contents, and summarize the verified result.'\n"
-            "  (Verify via Telegram + `cat /tmp/uat_l2_{ts}.txt` once L1 posts Ready.)"
+            "  mkdir -p /tmp/uat_exp_{ts} && (cd /tmp/uat_exp_{ts} && arouter --engine goose --detach --label uat-10_exp-L1-{ts} balanced 'Act as an L1 coordinator. Delegate an isolated background sub-task to a detached worker labeled uat-10_exp-L1-{ts}-L2 (cheap tier) that writes the product of 6*7 into uat_l2_{ts}.txt in the current working directory. Wait for the worker to finish, verify the file contents, and summarize the verified result.')\n"
+            "  (Verify via Telegram + `cat /tmp/uat_exp_{ts}/uat_l2_{ts}.txt` once L1 posts Ready.)"
         ),
-        expect="L1 topic uat-10_exp-L1-{ts} opens; L2 worker uat-10_exp-L1-{ts}-L2 executes silently (no separate forum topic auto-opened); L1 reports verified result 42.",
-        pass_if="/tmp/uat_l2_{ts}.txt contains 42, L1 delivers Ready summary, and no unsolicited L2 topic appeared.",
+        expect="L1 topic uat-10_exp-L1-{ts} opens; L2 worker uat-10_exp-L1-{ts}-L2 succeeds on first attempt silently (no separate forum topic auto-opened); L1 reports verified result 42.",
+        pass_if="/tmp/uat_exp_{ts}/uat_l2_{ts}.txt contains 42, L1 delivers Ready summary, and no unsolicited L2 topic appeared.",
     ),
     UatItem(
         slug="seed.l1_to_l2_implicit",
@@ -240,7 +240,7 @@ CATALOGUE: List[UatItem] = [
         do=(
             "Run:\n"
             "  mkdir -p /tmp/uat_imp_{ts} && printf 'def add(a, b):\\n    return a - b\\n' > /tmp/uat_imp_{ts}/calc.py && \\\n"
-            "  printf 'python3 -c \"import sys; sys.path.insert(0, \\\x27/tmp/uat_imp_{ts}\\\x27); import calc; assert calc.add(2, 3) == 5\"\\n' > /tmp/uat_imp_verify_{ts}.sh && \\\n"
+            "  printf 'python3 -c \"import sys; sys.path.insert(0, '\''/tmp/uat_imp_{ts}'\''); import calc; assert calc.add(2, 3) == 5\"\\n' > /tmp/uat_imp_verify_{ts}.sh && \\\n"
             "  (cd /tmp/uat_imp_{ts} && arouter --engine goose --detach --label uat-10b_imp-{ts}-L1 balanced 'Fix the bug in calc.py so add(2, 3) returns 5 and verify with bash /tmp/uat_imp_verify_{ts}.sh.')"
         ),
         expect="Pacer L1 (uat-10b_imp-{ts}-L1) autonomously delegates the calc.py fix to a silent -L2 worker pod, waits for the verified digest, and posts a concise summary.",
@@ -286,9 +286,9 @@ CATALOGUE: List[UatItem] = [
         title="Guide '⚡ start' 3-Step Interactive Picker Launch (Pennies/Grok + Goose)",
         scope="CORE",
         tests="Verifies the 3-step #General picker shows progress while starting, resolves Pennies (Grok default) cleanly, cleans up picker clutter, and spawns a live forum topic.",
-        do="In #General, tap '⚡ start' -> pick Pennies (or Goose cheap) -> label 'uat-14-picker-{ts}' -> enter prompt 'Name the 3 colors of the Spanish flag.'",
-        expect="Picker edits to '⏳ Starting session...', cleans up after spawn, and opens a new forum topic with Params + Ready answer (or persistent closeable error card if a provider fails).",
-        pass_if="New topic delivers the 3 colors cleanly and picker clutter is removed.",
+        do="In #General, tap '⚡ start' -> pick Pennies (Grok) -> label 'uat-14-picker-{ts}' -> enter prompt 'Name the 3 colors of the Spanish flag.' If Grok asks to trust /root/atools, tap 'allow (y)' on the Telegram approval card.",
+        expect="Picker edits to '⏳ Starting session...', cleans up clutter, surfaces the Workspace Trust approval card (if untrusted), and after tapping 'allow (y)' delivers the 3 colors cleanly.",
+        pass_if="Workspace trust approval unblocks Grok cleanly (when prompted) and the new topic delivers the 3 colors.",
     ),
     # --- Block 4: /sessions Browser & Reopen ---
     UatItem(
@@ -345,9 +345,9 @@ CATALOGUE: List[UatItem] = [
         scope="CORE",
         tests="Verifies approval buttons handle double-taps idempotently, post a concise Approved/Denied notice, and Reject cancels cleanly.",
         do=(
-            "In Topic uat-08_grok-{ts} (auto-review mode), send a shell-mutation request that triggers an approval prompt, e.g.:\n"
-            "  Run `rm -f /tmp/uat_nonexistent_approval_probe_{ts}` and confirm.\n"
-            "Then double-tap Approve (or tap Reject on a second probe) and observe the buttons + status notice."
+            "Spawn a guarded Goose session with approval prompts enabled:\n"
+            "  GOOSE_MODE=approve arouter --engine goose --detach --label uat-20_appr-{ts} cheap 'Run rm -f /tmp/uat_nonexistent_approval_probe_{ts} and confirm.'\n"
+            "When the Tool Approval card appears in Telegram, double-tap 'allow (y)' (or tap 'reject (n)' on a second probe) and verify the buttons clear + status notice posts."
         ),
         expect="Approval card renders cleanly; tapping strips buttons immediately, posts a concise '✅ Approved' or '❌ Denied' notice, and double-tap does not duplicate execution.",
         pass_if="Approval/Reject flow completes cleanly with status notice and HTTP 200 wire parity.",
@@ -375,6 +375,19 @@ CATALOGUE: List[UatItem] = [
         ),
         expect="Telegram delivers /tmp/uat_attach_{ts}.txt as a document attachment and does NOT attach /etc/hostname.",
         pass_if="Only uat_attach_{ts}.txt arrives as a Telegram file.",
+    ),
+    UatItem(
+        slug="delivery.tg_attach_implicit",
+        group="delivery",
+        title="Implicit Natural-Language File Attachment (.tg_attach Autonomy)",
+        scope="FULL",
+        tests="Verifies a Goose topic autonomously uses .tg_attach when asked in plain English to attach a file without mentioning the directive.",
+        do=(
+            "In Topic B (uat-07_B-madrid-{ts}), send:\n"
+            "  Attach /tmp/uat_attach_{ts}.txt as a file in Telegram."
+        ),
+        expect="Agent emits '.tg_attach /tmp/uat_attach_{ts}.txt' on its own and Telegram delivers the file attachment instead of pasting file contents.",
+        pass_if="uat_attach_{ts}.txt arrives as a Telegram file attachment without explicitly naming .tg_attach.",
     ),
     UatItem(
         slug="delivery.long_markdown_code_fences",
