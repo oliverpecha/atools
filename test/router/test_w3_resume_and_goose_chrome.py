@@ -96,3 +96,29 @@ def test_approval_overlay_detects_grok_trust_and_goose_tool_modal() -> None:
     )
     assert _approval_overlay_live(goose_appr) is True
     assert "Tool approval request" in _approval_snippet(goose_appr)
+
+
+def test_spawn_exports_goose_mode(tmp_path, monkeypatch) -> None:
+    from router.process import spawn
+
+    monkeypatch.setenv("GOOSE_MODE", "approve")
+    monkeypatch.setenv("ATOOLS_SESSIONS_ROOT", str(tmp_path))
+    monkeypatch.setenv("ATOOLS_TEST_MODE", "1")
+    monkeypatch.setattr(spawn._process_facade(), "is_legacy_flat_test_mode", lambda: False)
+    monkeypatch.setattr(spawn._process_facade(), "resolve_goose_auto_compact_threshold", lambda *a, **k: "0.8")
+
+    spawn.create_runner_script(
+        session_name="uat-appr-test",
+        engine_script="/bin/true",
+        dispatch_args=["google:gemini-3.8-flash", "hi"],
+        watchdog_timeout="1h",
+        kill_grace="3s",
+        tier="cheap",
+        model="google:gemini-3.8-flash",
+        engine="goose",
+        log_file=tmp_path / "console.log",
+        canonical_dir=tmp_path,
+        canonical_id="test-cid",
+    )
+    txt = (tmp_path / "uat-appr-test.run.sh").read_text(encoding="utf-8")
+    assert "export GOOSE_MODE=approve" in txt

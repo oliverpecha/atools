@@ -148,6 +148,7 @@ exec bash {_process_facade().shlex.quote(str(runner_path))}
         "PYTHONPATH",
         "ATOOLS_THINKING",
         "GOOSE_THINKING_EFFORT",
+        "GOOSE_MODE",
         "GOOSE_AUTO_COMPACT_TOKEN_LIMIT",
         "GOOSE_DISABLE_SESSION_NAMING",
         "ATOOLS_FORCE_SINGLE_SHOT_COMPACT",
