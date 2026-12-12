@@ -48,40 +48,21 @@ def _utc_now() -> str:
 
 
 def _read_result_key(prompt: str) -> str:
-    """Read a single valid decision key (p/f/o/s/q) without Enter on a TTY; flush stale stdin first."""
-    valid = {"p": "PASS", "f": "FAIL", "o": "OBSERVED", "s": "SKIP", "q": "QUIT"}
+    """Read an exact decision token (p/f/o/s/q + Enter) after flushing stale TTY input."""
+    exact = {
+        "p": "p", "pass": "p",
+        "f": "f", "fail": "f",
+        "o": "o", "obs": "o", "observed": "o",
+        "s": "s", "skip": "s",
+        "q": "q", "quit": "q",
+    }
+    labels = {"p": "PASS", "f": "FAIL", "o": "OBSERVED", "s": "SKIP", "q": "QUIT"}
     if sys.stdin.isatty():
-        import termios
-        import tty
-
-        fd = sys.stdin.fileno()
         try:
-            termios.tcflush(fd, termios.TCIFLUSH)
+            import termios
+            termios.tcflush(sys.stdin.fileno(), termios.TCIFLUSH)
         except Exception:
             pass
-        sys.stdout.write(prompt)
-        sys.stdout.flush()
-        old_settings = termios.tcgetattr(fd)
-        try:
-            tty.setcbreak(fd)
-            while True:
-                ch = sys.stdin.read(1)
-                if not ch or ch == "\x04":
-                    sys.stdout.write("QUIT\n")
-                    sys.stdout.flush()
-                    return "q"
-                if ch == "\x03":
-                    sys.stdout.write("^C\n")
-                    sys.stdout.flush()
-                    raise KeyboardInterrupt
-                key = ch.lower()
-                if key in valid:
-                    sys.stdout.write(f"{key} ({valid[key]})\n")
-                    sys.stdout.flush()
-                    return key
-        finally:
-            termios.tcsetattr(fd, termios.TCSADRAIN, old_settings)
-
     while True:
         try:
             raw = input(prompt).strip().lower()
@@ -89,9 +70,12 @@ def _read_result_key(prompt: str) -> str:
             return "q"
         if not raw:
             continue
-        key = raw[0]
-        if key in valid:
+        if raw in exact:
+            key = exact[raw]
+            if sys.stdin.isatty():
+                print(f"  -> {labels[key]}")
             return key
+        print("  (Enter one of: p, f, o, s, q)")
 
 
 TIMING_HISTORY_PATH = Path(
@@ -183,8 +167,10 @@ def _read_block_action(prompt: str) -> str:
         return "q"
     if not raw:
         return ""
-    if raw[0] in ("s", "q"):
-        return raw[0]
+    if raw in ("s", "skip"):
+        return "s"
+    if raw in ("q", "quit"):
+        return "q"
     return ""
 
 
@@ -211,7 +197,7 @@ def _read_note(prompt_label: str, required: bool = False) -> str:
         # Submit 1-line comments on a single Enter; drain any buffered multiline paste seamlessly.
         while True:
             try:
-                ready, _, _ = select.select([sys.stdin], [], [], 0.08)
+                ready, _, _ = select.select([sys.stdin], [], [], 0.15)
             except Exception:
                 ready = []
             if not ready:

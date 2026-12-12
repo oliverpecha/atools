@@ -239,8 +239,8 @@ CATALOGUE: List[UatItem] = [
         tests="Verifies a session labeled *-L1 loads pacer.yaml grounding and autonomously delegates a bounded code + verify task to a silent -L2 worker without being explicitly asked to delegate.",
         do=(
             "Run:\n"
-            "  mkdir -p /tmp/uat_imp_{ts} && printf 'def add(a, b):\n    return a - b\n' > /tmp/uat_imp_{ts}/calc.py && \\\n"
-            "  printf 'python3 -c \"import sys; sys.path.insert(0, %r); import calc; assert calc.add(2, 3) == 5\"\n' '/tmp/uat_imp_{ts}' > /tmp/uat_imp_verify_{ts}.sh && \\\n"
+            "  mkdir -p /tmp/uat_imp_{ts} && printf 'def add(a, b):\\n    return a - b\\n' > /tmp/uat_imp_{ts}/calc.py && \\\n"
+            "  printf 'python3 -c \"import sys; sys.path.insert(0, \\\x27/tmp/uat_imp_{ts}\\\x27); import calc; assert calc.add(2, 3) == 5\"\\n' > /tmp/uat_imp_verify_{ts}.sh && \\\n"
             "  (cd /tmp/uat_imp_{ts} && arouter --engine goose --detach --label uat-10b_imp-{ts}-L1 balanced 'Fix the bug in calc.py so add(2, 3) returns 5 and verify with bash /tmp/uat_imp_verify_{ts}.sh.')"
         ),
         expect="Pacer L1 (uat-10b_imp-{ts}-L1) autonomously delegates the calc.py fix to a silent -L2 worker pod, waits for the verified digest, and posts a concise summary.",
@@ -266,7 +266,7 @@ CATALOGUE: List[UatItem] = [
         title="#General Global Thinking Cards Toggle (ON <-> OFF)",
         scope="FULL",
         tests="Verifies toggling global silent thinking cards in #General Options updates button state cleanly in place.",
-        do="In #General, tap '⚙️ options' -> tap the thinking toggle button twice (OFF -> ON or ON -> OFF -> restore).",
+        do="In #General, tap '⚙️ options' -> toggle thinking OFF -> send a quick prompt in any topic to confirm thinking cards stay silent -> toggle thinking back ON.",
         expect="The options card updates in place reflecting the toggled thinking state with zero HTTP 400 errors.",
         pass_if="Global thinking toggle flips cleanly in place and restores.",
     ),
@@ -286,7 +286,7 @@ CATALOGUE: List[UatItem] = [
         title="Guide '⚡ start' 3-Step Interactive Picker Launch (Pennies/Grok + Goose)",
         scope="CORE",
         tests="Verifies the 3-step #General picker shows progress while starting, resolves Pennies (Grok default) cleanly, cleans up picker clutter, and spawns a live forum topic.",
-        do="In #General, tap '⚡ start' -> pick Pennies (or Goose cheap) -> label 'uat-14_picker-{ts}' -> enter prompt 'Name the 3 colors of the Spanish flag.'",
+        do="In #General, tap '⚡ start' -> pick Pennies (or Goose cheap) -> label 'uat-14-picker-{ts}' -> enter prompt 'Name the 3 colors of the Spanish flag.'",
         expect="Picker edits to '⏳ Starting session...', cleans up after spawn, and opens a new forum topic with Params + Ready answer (or persistent closeable error card if a provider fails).",
         pass_if="New topic delivers the 3 colors cleanly and picker clutter is removed.",
     ),
@@ -358,7 +358,7 @@ CATALOGUE: List[UatItem] = [
         title="Per-Topic Thinking Cards Mute / Unmute Toggle",
         scope="FULL",
         tests="Verifies muting/unmuting thinking cards inside a single topic updates the button and posts a concise status notice without affecting global settings.",
-        do="In an active topic (e.g. uat-09_turns1-{ts}), tap '⚙️ options' -> toggle thinking OFF -> toggle thinking ON.",
+        do="In an active topic (e.g. uat-09_turns1-{ts}), tap '⚙️ options' -> toggle thinking OFF -> send 'Explain 17*23 in 1 line' (verify no thinking card) -> toggle thinking back ON.",
         expect="Options button updates cleanly and confirms silent thinking state changes with HTTP 200.",
         pass_if="Per-topic thinking toggle switches cleanly both ways.",
     ),
@@ -420,7 +420,11 @@ CATALOGUE: List[UatItem] = [
         title="Inactive Sweep Pattern C Cancel Preservation (15s Auto-Confirm)",
         scope="FULL",
         tests="Verifies '🧹 remove inactive topics' uses Pattern C (⚠️ confirm / ✖️ cancel, 15s auto-confirm) and tapping ✖️ cancel aborts without deleting any topic.",
-        do="In #General Options -> '🧹 remove inactive topics' -> tap '✖️ cancel' within 15s.",
+        do=(
+            "First exit two open Goose topics cleanly so they become 🏁 Finished (wait ~10s for reconciler):\n"
+            "  tmux send-keys -t uat-09_turns1-{ts} /exit C-m && tmux send-keys -t uat-11_restart-{ts} /exit C-m\n"
+            "Then in #General Options -> '🧹 remove inactive topics' -> tap '✖️ cancel' within 15s."
+        ),
         expect="Confirmation card dismisses cleanly and zero inactive topics are deleted.",
         pass_if="All existing inactive topics remain intact after tapping cancel.",
     ),

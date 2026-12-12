@@ -389,3 +389,12 @@ def test_catalogue_preserves_shell_command_lines_unwrapped() -> None:
     item = CATALOGUE_BY_SLUG["seed.daemon_restart_midflight"]
     rendered = item.render_for_terminal(11, 29, ts_token="1229", width=80)
     assert "&& sleep 2 && systemctl --user restart arouter-fleet.service" in rendered
+
+
+def test_read_result_key_rejects_pasted_sentences(monkeypatch) -> None:
+    import attest_playbook as ap
+
+    seq = iter(["some pasted line starting with s", "failed to run", "p"])
+    monkeypatch.setattr("builtins.input", lambda _p="": next(seq))
+    monkeypatch.setattr(ap.sys.stdin, "isatty", lambda: False)
+    assert ap._read_result_key("Result: ") == "p"
