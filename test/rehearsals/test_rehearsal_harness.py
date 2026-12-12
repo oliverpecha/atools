@@ -388,4 +388,4 @@ def test_catalogue_preserves_shell_command_lines_unwrapped() -> None:
 
     item = CATALOGUE_BY_SLUG["seed.daemon_restart_midflight"]
     rendered = item.render_for_terminal(11, 29, ts_token="1229", width=80)
-    assert "&& sleep 5 && systemctl --user restart arouter-fleet.service" in rendered
+    assert "&& sleep 2 && systemctl --user restart arouter-fleet.service" in rendered

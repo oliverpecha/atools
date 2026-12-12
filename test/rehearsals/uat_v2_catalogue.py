@@ -116,6 +116,7 @@ CATALOGUE: List[UatItem] = [
             "In your second terminal, run:\n"
             "  export PATH=\"/tmp/atools-candidate-attest/bin:$PATH\" && \\\n"
             "  arouter --show && arouter --engine grok --show && \\\n"
+            "  arouter --set cheap google:gemini-4-hydrogen && arouter --show && \\\n"
             "  arouter --set cheap google:gemini-3.8-flash && \\\n"
             "  arouter --engine grok --set cheap default && \\\n"
             "  arouter --show && arouter --engine grok --show"
@@ -136,12 +137,16 @@ CATALOGUE: List[UatItem] = [
     UatItem(
         slug="cli.single_shot_thinking",
         group="cli",
-        title="Direct CLI --thinking Flag on Multi-Step Reasoning Prompt",
+        title="Direct CLI --thinking Flag & Wire Propagation Proof",
         scope="CORE",
-        tests="Verifies --thinking level is forwarded cleanly on a non-trivial reasoning task without flag rejection.",
-        do="Run: arouter --single-shot --thinking low cheap 'A train travels 90 km at 60 km/h and then 120 km at 80 km/h. Show the 2 leg times and average speed in 3 concise lines.'",
-        expect="Returns the 2 leg times (1.5 h each) and average speed (70 km/h) cleanly with no flag rejection or provider error.",
-        pass_if="Correct calculation returned in 3 lines and exits 0.",
+        tests="Verifies --thinking resolves to GOOSE_THINKING_EFFORT on the wire, surfaces '| Thinking: high |' in the banner, and completes a reasoning task cleanly.",
+        do=(
+            "Run:\n"
+            "  PYTHONPATH=/tmp/atools-candidate-attest/src python3 -m router.model_resolver thinking google:gemini-3.8-flash cheap high '' goose && \\\n"
+            "  arouter --single-shot --thinking high cheap 'A train travels 90 km at 60 km/h and then 120 km at 80 km/h. Show the 2 leg times and average speed in 3 concise lines.'"
+        ),
+        expect="Resolver prints wire_supported: true with GOOSE_THINKING_EFFORT: high; banner shows '| Thinking: high |'; answer gives 1.5 h each and 70 km/h.",
+        pass_if="Wire env confirmed high, banner shows Thinking: high, and calculation is correct with exit 0.",
     ),
     UatItem(
         slug="cli.invalid_model_failfast",
@@ -229,15 +234,17 @@ CATALOGUE: List[UatItem] = [
     UatItem(
         slug="seed.l1_to_l2_implicit",
         group="seed",
-        title="Implicit L1->L2 Context Offload (-L1 Recipe Grounding)",
+        title="Implicit L1->L2 Code-Task Offload (-L1 Pacer Grounding)",
         scope="FULL",
-        tests="Verifies a session labeled *-L1 loads L1 orchestrator grounding and autonomously offloads heavy multi-file inspection to a silent -L2 worker, returning only the concise conclusion.",
+        tests="Verifies a session labeled *-L1 loads pacer.yaml grounding and autonomously delegates a bounded code + verify task to a silent -L2 worker without being explicitly asked to delegate.",
         do=(
             "Run:\n"
-            "  arouter --engine goose --detach --label uat-10b_imp-{ts}-L1 balanced 'Audit /root/atools/src/router/ and report the 3 largest Python files by line count in a 3-line summary without pasting file contents.'"
+            "  mkdir -p /tmp/uat_imp_{ts} && printf 'def add(a, b):\n    return a - b\n' > /tmp/uat_imp_{ts}/calc.py && \\\n"
+            "  printf 'python3 -c \"import sys; sys.path.insert(0, %r); import calc; assert calc.add(2, 3) == 5\"\n' '/tmp/uat_imp_{ts}' > /tmp/uat_imp_verify_{ts}.sh && \\\n"
+            "  (cd /tmp/uat_imp_{ts} && arouter --engine goose --detach --label uat-10b_imp-{ts}-L1 balanced 'Fix the bug in calc.py so add(2, 3) returns 5 and verify with bash /tmp/uat_imp_verify_{ts}.sh.')"
         ),
-        expect="Session uat-10b_imp-{ts}-L1 opens in Telegram, spawns a silent -L2 worker to offload heavy inspection, and posts only the concise 3-line conclusion.",
-        pass_if="Concise 3-line summary delivered in L1 topic with no unsolicited L2 topic opened.",
+        expect="Pacer L1 (uat-10b_imp-{ts}-L1) autonomously delegates the calc.py fix to a silent -L2 worker pod, waits for the verified digest, and posts a concise summary.",
+        pass_if="A silent -L2 worker executes the fix, calc.py passes verification, and no unsolicited L2 topic opens.",
     ),
     UatItem(
         slug="seed.daemon_restart_midflight",
@@ -247,21 +254,21 @@ CATALOGUE: List[UatItem] = [
         tests="Verifies restarting arouter-fleet.service during an active turn delivers the reply intact AND leaves already-Ready idle topics at ✅ ready (no ⏳ vibing drift).",
         do=(
             "Run chained command:\n"
-            "  arouter --engine goose --detach --label uat-11_restart-{ts} cheap 'Write a 12-line numbered explanation of how a TCP 3-way handshake works.' && sleep 5 && systemctl --user restart arouter-fleet.service"
+            "  arouter --engine goose --detach --label uat-11_restart-{ts} cheap 'Write a detailed 18-line numbered explanation of how a TCP 3-way handshake works.' && sleep 2 && systemctl --user restart arouter-fleet.service && echo \"✅ Restarted arouter-fleet.service (PID $(systemctl --user show -p MainPID --value arouter-fleet.service))\""
         ),
         expect="Daemon restarts cleanly, delivers the 12-line explanation to uat-11_restart-{ts}, and keeps earlier Ready topics (uat-07_A, uat-07_B, uat-08_grok) at ✅ ready.",
         pass_if="Reply delivered intact after restart, idle Ready topics do NOT flip to vibing, and zero daemon tracebacks.",
     ),
     # --- Block 3: #General Onboarding & Picker ---
     UatItem(
-        slug="general.clear_and_guide",
+        slug="general.thinking_toggle_global",
         group="general",
-        title="#General /clear Sweep & Reposted Guide Card",
-        scope="CORE",
-        tests="Verifies /clear sweeps tracked bot clutter in #General and reposts the #General Guide.",
-        do="In Telegram #General, send /clear.",
-        expect="Tracked bot messages are swept cleanly and #General Guide is reposted at the bottom.",
-        pass_if="Guide card is visible in #General with its 4 action buttons.",
+        title="#General Global Thinking Cards Toggle (ON <-> OFF)",
+        scope="FULL",
+        tests="Verifies toggling global silent thinking cards in #General Options updates button state cleanly in place.",
+        do="In #General, tap '⚙️ options' -> tap the thinking toggle button twice (OFF -> ON or ON -> OFF -> restore).",
+        expect="The options card updates in place reflecting the toggled thinking state with zero HTTP 400 errors.",
+        pass_if="Global thinking toggle flips cleanly in place and restores.",
     ),
     UatItem(
         slug="general.show_sessions_preserves_guide",
@@ -301,7 +308,7 @@ CATALOGUE: List[UatItem] = [
         scope="FULL",
         tests="Verifies selecting a finished/killed history item from Inactive opens a live reopened topic with recap and responds cleanly on follow-up.",
         do=(
-            "1) Ensure a clean finished session exists (e.g. kill uat-06_dup-{ts} via options -> '🛑 kill' and let the 10s countdown finish, or pick a finished seeded session).\n"
+            "1) Ensure a clean finished session exists (e.g. kill uat-06_dup-{ts} via options -> '🛑 kill' -> '⚠️ confirm kill' or let the 15s Pattern C timer auto-confirm).\n"
             "2) In /sessions -> '📜 Inactive', tap its numbered button to reopen."
         ),
         expect="A live reopened forum topic opens with last-request / last-ready recap and clickable deep link (zero HTTP 400 reopenForumTopic wire errors).",
@@ -313,7 +320,7 @@ CATALOGUE: List[UatItem] = [
         title="Manual Attach to Silent -l2 Subsession via /sessions Inactive (🧩 Badge)",
         scope="FULL",
         tests="Verifies an exited silent -l2 subsession appears in /sessions Inactive with a 🧩 badge and can be opened on demand.",
-        do="In #General, open /sessions -> '📜 Inactive' (or run /sessions uat-10_l1-{ts}-l2), confirm 🧩 uat-10_l1-{ts}-l2 is listed, and tap its button to open it.",
+        do="In #General, open /sessions -> '📜 Inactive' (or run /sessions uat-10_exp-L1-{ts}-L2), confirm 🧩 uat-10_exp-L1-{ts}-L2 is listed, and tap its button to open it.",
         expect="Silent -l2 worker appears in Inactive with 🧩 badge and opens a dedicated forum topic showing its recap/history.",
         pass_if="-l2 record is visible in Inactive and opens cleanly on manual selection.",
     ),
@@ -344,6 +351,16 @@ CATALOGUE: List[UatItem] = [
         ),
         expect="Approval card renders cleanly; tapping strips buttons immediately, posts a concise '✅ Approved' or '❌ Denied' notice, and double-tap does not duplicate execution.",
         pass_if="Approval/Reject flow completes cleanly with status notice and HTTP 200 wire parity.",
+    ),
+    UatItem(
+        slug="reply.thinking_toggle_topic",
+        group="reply",
+        title="Per-Topic Thinking Cards Mute / Unmute Toggle",
+        scope="FULL",
+        tests="Verifies muting/unmuting thinking cards inside a single topic updates the button and posts a concise status notice without affecting global settings.",
+        do="In an active topic (e.g. uat-09_turns1-{ts}), tap '⚙️ options' -> toggle thinking OFF -> toggle thinking ON.",
+        expect="Options button updates cleanly and confirms silent thinking state changes with HTTP 200.",
+        pass_if="Per-topic thinking toggle switches cleanly both ways.",
     ),
     # --- Block 6: Attachments & Long Markdown Delivery ---
     UatItem(
@@ -376,12 +393,12 @@ CATALOGUE: List[UatItem] = [
     UatItem(
         slug="lifecycle.kill_abort",
         group="lifecycle",
-        title="Kill Confirmation (Pattern C: ⚠️ confirm / ✖️ cancel, 15s Fail-Closed)",
+        title="Kill Confirmation Cancel (Pattern C: ⚠️ confirm / ✖️ cancel, 15s Auto-Confirm)",
         scope="CORE",
-        tests="Verifies tapping 🛑 kill shows the unified 15s Pattern C confirmation card (⚠️ confirm kill / ✖️ cancel) and cancelling or timing out preserves the live session.",
-        do="In Topic B (uat-07_B-madrid-{ts}), tap options -> '🛑 kill', verify the 15s confirmation bar with [⚠️ confirm kill | ✖️ cancel], then tap '✖️ cancel' (or let 15s expire).",
-        expect="Confirmation card dismisses cleanly; session and topic remain intact with zero destructive action.",
-        pass_if="Topic stays open and live after cancel/timeout.",
+        tests="Verifies tapping 🛑 kill shows the unified 15s Pattern C card (⚠️ confirm kill / ✖️ cancel) and tapping ✖️ cancel aborts removal while leaving the session alive.",
+        do="In Topic B (uat-07_B-madrid-{ts}), tap options -> '🛑 kill', verify the 15s confirmation bar with [⚠️ confirm kill | ✖️ cancel], then tap '✖️ cancel' before 15s expires.",
+        expect="Confirmation card dismisses cleanly; session and topic remain intact (auto-confirms only if not cancelled).",
+        pass_if="Topic stays open and live after tapping cancel.",
     ),
     UatItem(
         slug="lifecycle.letgo_log_resume",
@@ -400,12 +417,12 @@ CATALOGUE: List[UatItem] = [
     UatItem(
         slug="lifecycle.star_sweep_timeout_cancel",
         group="lifecycle",
-        title="Inactive Sweep Fail-Closed Cancel / Timeout Preservation",
+        title="Inactive Sweep Pattern C Cancel Preservation (15s Auto-Confirm)",
         scope="FULL",
-        tests="Verifies '🧹 remove inactive topics' auto-cancels safely if cancelled or left to expire (15s TTL) without deleting any topic.",
-        do="In #General Options -> '🧹 remove inactive topics' -> tap '✖️ cancel' (or let the 15s confirmation timer expire without tapping Confirm).",
-        expect="Confirmation card cancels/expires cleanly and zero inactive topics are deleted.",
-        pass_if="All existing inactive topics remain intact after cancel/timeout.",
+        tests="Verifies '🧹 remove inactive topics' uses Pattern C (⚠️ confirm / ✖️ cancel, 15s auto-confirm) and tapping ✖️ cancel aborts without deleting any topic.",
+        do="In #General Options -> '🧹 remove inactive topics' -> tap '✖️ cancel' within 15s.",
+        expect="Confirmation card dismisses cleanly and zero inactive topics are deleted.",
+        pass_if="All existing inactive topics remain intact after tapping cancel.",
     ),
     UatItem(
         slug="lifecycle.star_and_sweep_confirm",
@@ -438,22 +455,32 @@ CATALOGUE: List[UatItem] = [
     UatItem(
         slug="cleanup.remove_all_cancel_timeout",
         group="cleanup",
-        title="Two-Step '🗑 remove all topics' — Cancel / 15s Timeout Non-Destructive",
+        title="Pattern C '🗑 remove all topics' — Cancel Preserves All Topics",
         scope="FULL",
-        tests="Verifies '🗑 remove all topics' is fail-closed when cancelled or allowed to expire after 15s.",
-        do="In #General, tap '⚙️ options' -> '🗑 remove all topics' -> tap '✖️ cancel' (or wait 15s for auto-cancel).",
-        expect="Confirmation cancels/expires without deleting any active, idle, or starred topic.",
-        pass_if="Zero topics are deleted on cancel/timeout.",
+        tests="Verifies '🗑 remove all topics' uses Pattern C (15s auto-confirm) and tapping ✖️ cancel aborts without deleting any topic.",
+        do="In #General, tap '⚙️ options' -> '🗑 remove all topics' -> tap '✖️ cancel' within 15s.",
+        expect="Confirmation dismisses cleanly without deleting any active, idle, or starred topic.",
+        pass_if="Zero topics are deleted on cancel.",
     ),
     UatItem(
         slug="cleanup.remove_all_confirm",
         group="cleanup",
-        title="Two-Step '🗑 remove all topics' — Confirmed Full Wipe Across Topic States",
+        title="Pattern C '🗑 remove all topics' — Confirm / Timeout Full Wipe",
         scope="FULL",
-        tests="Verifies confirming '🗑 remove all topics' wipes remaining test topics cleanly (active, idle, finished, and starred) and posts a summary in #General.",
-        do="In #General, tap '⚙️ options' -> '🗑 remove all topics' -> tap '⚠️ confirm remove all' within 15s.",
+        tests="Verifies confirming (or letting the 15s timer expire on) '🗑 remove all topics' wipes remaining test topics cleanly and posts a summary in #General.",
+        do="In #General, tap '⚙️ options' -> '🗑 remove all topics' -> tap '⚠️ confirm remove all' (or let the 15s Pattern C timer auto-confirm).",
         expect="All remaining session topics are deleted cleanly and a summary card posts in #General with zero HTTP 400 errors.",
         pass_if="All test topics wiped cleanly and summary card delivered with HTTP 200 wire parity.",
+    ),
+    UatItem(
+        slug="general.clear_and_guide",
+        group="cleanup",
+        title="#General /clear Sweep & Reposted Guide Card",
+        scope="CORE",
+        tests="Verifies /clear sweeps accumulated bot recaps/summaries in #General and reposts the #General Guide cleanly.",
+        do="In Telegram #General (now containing recaps/summary clutter from earlier steps), send /clear.",
+        expect="Tracked bot clutter is swept cleanly and #General Guide is reposted at the bottom.",
+        pass_if="Clutter cleared and Guide card is visible in #General with its 4 action buttons.",
     ),
 ]
 CATALOGUE_BY_SLUG: Dict[str, UatItem] = {item.slug: item for item in CATALOGUE}

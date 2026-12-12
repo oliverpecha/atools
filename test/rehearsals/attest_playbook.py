@@ -194,7 +194,7 @@ def _read_note(prompt_label: str, required: bool = False) -> str:
     so buffered paste lines never spill into subsequent decision prompts.
     """
     clean_lbl = prompt_label.replace("(optional)", "").strip()
-    prompt = f"{clean_lbl} (optional — Enter to skip, or type/paste and press Enter on blank line to submit): "
+    prompt = f"{clean_lbl} (optional — Enter to skip, or type/paste + Enter): "
     is_tty = False
     try:
         is_tty = sys.stdin.isatty()
@@ -207,20 +207,27 @@ def _read_note(prompt_label: str, required: bool = False) -> str:
     if not first.strip():
         return ""
     lines: List[str] = [first]
+    if is_tty:
+        # Submit 1-line comments on a single Enter; drain any buffered multiline paste seamlessly.
+        while True:
+            try:
+                ready, _, _ = select.select([sys.stdin], [], [], 0.08)
+            except Exception:
+                ready = []
+            if not ready:
+                break
+            try:
+                nxt = input()
+            except EOFError:
+                break
+            lines.append(nxt)
+        return "\n".join(lines).strip()
     while True:
         try:
             nxt = input()
         except EOFError:
             break
         if not nxt.strip():
-            if is_tty:
-                try:
-                    ready, _, _ = select.select([sys.stdin], [], [], 0.15)
-                    if ready:
-                        lines.append("")
-                        continue
-                except Exception:
-                    pass
             break
         lines.append(nxt)
     return "\n".join(lines).strip()
@@ -511,11 +518,11 @@ def main(argv: Sequence[str] | None = None) -> int:
                 avg_group_s = sum(timing_avgs.get(g_it.slug, 0.0) for g_it in pending_in_group)
                 avg_tag = f"  (~{_fmt_duration(avg_group_s)} avg)" if avg_group_s > 0 else ""
                 print(f"\n{'=' * 78}\n  {GROUP_TITLES.get(current_group, current_group)}  [{len(pending_in_group)} pending]{avg_tag}\n{'=' * 78}")
-                for g_it in group_items:
+                for g_pos, g_it in enumerate(group_items, start=1):
                     g_st = str(state["items"][g_it.slug].get("status") or "PENDING").upper()
                     g_avg = timing_avgs.get(g_it.slug, 0.0)
                     g_eta = f" (~{_fmt_duration(g_avg)})" if g_avg > 0 else ""
-                    print(f"  - [{g_st:<8}] {g_it.slug}: {g_it.title}{g_eta}")
+                    print(f"  {g_pos}. [{g_st:<8}] {g_it.title}{g_eta}")
                 if pending_in_group:
                     blk_act = _read_block_action("[Enter = start block / s = skip entire block / q = quit]: ")
                     if blk_act == "q":
