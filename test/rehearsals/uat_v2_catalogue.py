@@ -130,7 +130,7 @@ CATALOGUE: List[UatItem] = [
         title="Direct CLI Single-Shot on Goose Cheap (Non-Flex Latency)",
         scope="CORE",
         tests="Verifies fast non-flex single-shot execution via Goose CLI.",
-        do="Run: arouter --single-shot cheap 'Write a 2-line haiku about Barcelona.'",
+        do="Run: arouter --one-shot cheap 'Write a 2-line haiku about Barcelona.'",
         expect="Returns a 2-line haiku promptly (typically under 30s) and exits 0 cleanly.",
         pass_if="Haiku printed without hanging or error; exit code 0.",
     ),
@@ -143,7 +143,7 @@ CATALOGUE: List[UatItem] = [
         do=(
             "Run:\n"
             "  PYTHONPATH=/tmp/atools-candidate-attest/src python3 -m router.model_resolver thinking google:gemini-3.8-flash cheap high '' goose && \\\n"
-            "  arouter --single-shot --thinking high cheap 'A train travels 90 km at 60 km/h and then 120 km at 80 km/h. Show the 2 leg times and average speed in 3 concise lines.'"
+            "  arouter --one-shot --thinking high cheap 'A train travels 90 km at 60 km/h and then 120 km at 80 km/h. Show the 2 leg times and average speed in 3 concise lines.'"
         ),
         expect="Resolver prints wire_supported: true with GOOSE_THINKING_EFFORT: high; banner shows '| Thinking: high |'; answer gives 1.5 h each and 70 km/h.",
         pass_if="Wire env confirmed high, banner shows Thinking: high, and calculation is correct with exit 0.",
@@ -154,7 +154,7 @@ CATALOGUE: List[UatItem] = [
         title="Invalid --model Fail-Fast Hint",
         scope="CORE",
         tests="Verifies unknown model specs fail fast with an actionable error.",
-        do="Run: arouter --single-shot --model nonexistent:foo 'hi'",
+        do="Run: arouter --one-shot --model nonexistent:foo 'hi'",
         expect="Fails quickly (<5s) with a clear error/hint rather than hanging.",
         pass_if="Non-zero exit with readable error message.",
     ),
@@ -164,7 +164,7 @@ CATALOGUE: List[UatItem] = [
         title="Grok CLI Native Single-Shot Headless Mode (-p)",
         scope="CORE",
         tests="Verifies engines/grok.sh runs headlessly (-p --no-memory) via agent-host without dropping into the interactive TUI.",
-        do="Run: arouter --engine grok --single-shot cheap 'Reply with ONLY GROK_OK.'",
+        do="Run: arouter --engine grok --one-shot cheap 'Reply with ONLY GROK_OK.'",
         expect="Returns GROK_OK promptly in stdout and exits 0 without opening the Grok TUI.",
         pass_if="Output contains GROK_OK, zero TUI screen capture, and exit code 0.",
     ),
@@ -236,15 +236,15 @@ CATALOGUE: List[UatItem] = [
         group="seed",
         title="Implicit L1->L2 Code-Task Offload (-L1 Pacer Grounding)",
         scope="FULL",
-        tests="Verifies a session labeled *-L1 loads pacer.yaml grounding and autonomously delegates a bounded code + verify task to a silent -L2 worker without being explicitly asked to delegate.",
+        tests="Verifies that a -L1 pacer session implicitly delegates a self-contained code fix to a silent L2 worker without being explicitly told to spawn a sub-worker.",
         do=(
             "Run:\n"
             "  mkdir -p /tmp/uat_imp_{ts} && printf 'def add(a, b):\\n    return a - b\\n' > /tmp/uat_imp_{ts}/calc.py && \\\n"
-            "  printf 'python3 -c \"import sys; sys.path.insert(0, '\''/tmp/uat_imp_{ts}'\''); import calc; assert calc.add(2, 3) == 5\"\\n' > /tmp/uat_imp_verify_{ts}.sh && \\\n"
-            "  (cd /tmp/uat_imp_{ts} && arouter --engine goose --detach --label uat-10b_imp-{ts}-L1 balanced 'Fix the bug in calc.py so add(2, 3) returns 5 and verify with bash /tmp/uat_imp_verify_{ts}.sh.')"
+            "  printf 'python3 -c \"import calc; assert calc.add(2, 3) == 5\"\\n' > /tmp/uat_imp_{ts}/verify.sh && \\\n"
+            "  (cd /tmp/uat_imp_{ts} && arouter --engine goose --detach --label uat-10b_imp-{ts}-L1 balanced 'Fix the bug in calc.py so add(2, 3) returns 5 and verify with bash verify.sh.')"
         ),
-        expect="Pacer L1 (uat-10b_imp-{ts}-L1) autonomously delegates the calc.py fix to a silent -L2 worker pod, waits for the verified digest, and posts a concise summary.",
-        pass_if="A silent -L2 worker executes the fix, calc.py passes verification, and no unsolicited L2 topic opens.",
+        expect="L1 delegates the code fix to an L2 worker on first try (no L2 resume needed), verifies bash verify.sh exits 0, and posts Ready without opening an L2 topic.",
+        pass_if="calc.py is fixed, bash /tmp/uat_imp_{ts}/verify.sh exits 0, and no unsolicited L2 topic appeared.",
     ),
     UatItem(
         slug="seed.daemon_restart_midflight",
@@ -437,14 +437,16 @@ CATALOGUE: List[UatItem] = [
         group="lifecycle",
         title="Inactive Sweep Pattern C Cancel Preservation (15s Auto-Confirm)",
         scope="FULL",
-        tests="Verifies '🧹 remove inactive topics' uses Pattern C (⚠️ confirm / ✖️ cancel, 15s auto-confirm) and tapping ✖️ cancel aborts without deleting any topic.",
+        tests="Verifies --one-shot --detach topics reach natural 🏁 Finished status and '🧹 remove inactive topics' -> ✖️ cancel preserves them.",
         do=(
-            "First exit two open Goose topics cleanly so they become 🏁 Finished (wait ~10s for reconciler):\n"
-            "  tmux send-keys -t uat-09_turns1-{ts} /exit C-m && tmux send-keys -t uat-11_restart-{ts} /exit C-m\n"
-            "Then in #General Options -> '🧹 remove inactive topics' -> tap '✖️ cancel' within 15s."
+            "1) Spawn two one-shot detached Goose topics that exit 0 naturally into 🏁 Finished (~10s):\n"
+            "  arouter --engine goose --one-shot --detach --label uat-27_finA-{ts} cheap 'Reply with ONLY OK.' && \\\n"
+            "  arouter --engine goose --one-shot --detach --label uat-27_finB-{ts} cheap 'Reply with ONLY OK.'\n"
+            "2) Verify both topics transition cleanly to 🏁 Finished.\n"
+            "3) In #General Options -> '🧹 remove inactive topics' -> tap '✖️ cancel' within 15s."
         ),
-        expect="Confirmation card dismisses cleanly and zero inactive topics are deleted.",
-        pass_if="All existing inactive topics remain intact after tapping cancel.",
+        expect="Both one-shot topics reach 🏁 Finished naturally without manual /exit; Pattern C cancel dismisses cleanly and deletes zero topics.",
+        pass_if="Both topics reached natural 🏁 Finished and remained intact after tapping cancel.",
     ),
     UatItem(
         slug="lifecycle.star_and_sweep_confirm",
@@ -469,7 +471,7 @@ CATALOGUE: List[UatItem] = [
         tests="Optional verification of provider spend-cap/quota failure surfacing (press [s] to skip during standard release runs).",
         do=(
             "Press [s] to skip unless actively testing spend caps. If testing:\n"
-            "  Run `arouter --single-shot --model google:gemini-3.8-flash 'ping'` with a deliberately quota-exhausted key or low spend cap and inspect CLI + Telegram error cards."
+            "  Run `arouter --one-shot --model google:gemini-3.8-flash 'ping'` with a deliberately quota-exhausted key or low spend cap and inspect CLI + Telegram error cards."
         ),
         expect="Quota/HTTP 429 error surfaces clearly without silent hang or daemon traceback.",
         pass_if="Quota error surfaced cleanly when tested.",
