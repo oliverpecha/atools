@@ -265,10 +265,25 @@ CATALOGUE: List[UatItem] = [
         group="general",
         title="#General Global Thinking Cards Toggle (ON <-> OFF)",
         scope="FULL",
-        tests="Verifies toggling global silent thinking cards in #General Options updates button state cleanly in place.",
-        do="In #General, tap '⚙️ options' -> toggle thinking OFF -> send a quick prompt in any topic to confirm thinking cards stay silent -> toggle thinking back ON.",
-        expect="The options card updates in place reflecting the toggled thinking state with zero HTTP 400 errors.",
-        pass_if="Global thinking toggle flips cleanly in place and restores.",
+        tests="Verifies native 💭 Thought cards appear on a --thinking high Goose topic and stop/resume cleanly when toggled globally in #General.",
+        do=(
+            "1) Spawn a thinking-enabled Goose session:\n"
+            "  arouter --engine goose --detach --thinking high --label uat-13_think-{ts} cheap 'Compute 37 * 43 step by step and explain why.'\n"
+            "2) Verify at least one 💭 Thought card appears in uat-13_think-{ts}.\n"
+            "3) In #General, tap '⚙️ options' -> toggle thinking OFF -> send 'Now compute 29 * 31 step by step' in uat-13_think-{ts} (verify NO 💭 card) -> toggle thinking back ON."
+        ),
+        expect="Initial high-thinking turn posts a 💭 Thought card; after global OFF the next turn posts only Ready with no 💭 card; toggling back ON restores the button cleanly.",
+        pass_if="💭 Thought card verified when ON, suppressed when global OFF, and toggled back ON cleanly.",
+    ),
+    UatItem(
+        slug="reply.thinking_toggle_topic",
+        group="general",
+        title="Per-Topic Thinking Cards Mute / Unmute Toggle",
+        scope="FULL",
+        tests="Verifies muting/unmuting thinking cards inside uat-13_think-{ts} suppresses 💭 Thought cards locally without affecting global settings.",
+        do="In uat-13_think-{ts}, tap '⚙️ options' -> toggle thinking OFF -> send 'Compute 19 * 27 step by step' (verify NO 💭 card) -> toggle thinking back ON.",
+        expect="Options button updates cleanly, suppresses 💭 card while muted, and re-enables cleanly without changing global default.",
+        pass_if="Topic thinking toggle suppresses 💭 card when OFF and flips back ON cleanly.",
     ),
     UatItem(
         slug="general.show_sessions_preserves_guide",
@@ -352,16 +367,6 @@ CATALOGUE: List[UatItem] = [
         expect="Approval card renders cleanly; tapping strips buttons immediately, posts a concise '✅ Approved' or '❌ Denied' notice, and double-tap does not duplicate execution.",
         pass_if="Approval/Reject flow completes cleanly with status notice and HTTP 200 wire parity.",
     ),
-    UatItem(
-        slug="reply.thinking_toggle_topic",
-        group="reply",
-        title="Per-Topic Thinking Cards Mute / Unmute Toggle",
-        scope="FULL",
-        tests="Verifies muting/unmuting thinking cards inside a single topic updates the button and posts a concise status notice without affecting global settings.",
-        do="In an active topic (e.g. uat-09_turns1-{ts}), tap '⚙️ options' -> toggle thinking OFF -> send 'Explain 17*23 in 1 line' (verify no thinking card) -> toggle thinking back ON.",
-        expect="Options button updates cleanly and confirms silent thinking state changes with HTTP 200.",
-        pass_if="Per-topic thinking toggle switches cleanly both ways.",
-    ),
     # --- Block 6: Attachments & Long Markdown Delivery ---
     UatItem(
         slug="delivery.tg_attach_explicit",
@@ -381,13 +386,13 @@ CATALOGUE: List[UatItem] = [
         group="delivery",
         title="Implicit Natural-Language File Attachment (.tg_attach Autonomy)",
         scope="FULL",
-        tests="Verifies a Goose topic autonomously uses .tg_attach when asked in plain English to attach a file without mentioning the directive.",
+        tests="Verifies a Goose topic autonomously uses .tg_attach when asked in plain English for a file without mentioning attach or .tg_attach.",
         do=(
-            "In Topic B (uat-07_B-madrid-{ts}), send:\n"
-            "  Attach /tmp/uat_attach_{ts}.txt as a file in Telegram."
+            "In Topic B (uat-07_B-madrid-{ts}), send a plain natural-language file request with NO mention of attach or .tg_attach:\n"
+            "  I want /tmp/uat_attach_{ts}.txt"
         ),
         expect="Agent emits '.tg_attach /tmp/uat_attach_{ts}.txt' on its own and Telegram delivers the file attachment instead of pasting file contents.",
-        pass_if="uat_attach_{ts}.txt arrives as a Telegram file attachment without explicitly naming .tg_attach.",
+        pass_if="uat_attach_{ts}.txt arrives as a Telegram file attachment without explicitly naming attach or .tg_attach.",
     ),
     UatItem(
         slug="delivery.long_markdown_code_fences",
