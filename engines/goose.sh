@@ -467,7 +467,7 @@ if [[ "$IS_SUBWORKER" != true ]]; then
   if [[ ! "$SESSION_LABEL" =~ -L0$ ]]; then
     SYS_PROMPT="$(load_recipe "$RECIPE_DIR/pacer.yaml" "$SESSION_LABEL" "$MAX_TURNS_VAL" 0 || true)"
   fi
-  _TG_ATTACH_HINT="Telegram file attachments: whenever the user asks to attach or send a file in Telegram, include a standalone line '.tg_attach /absolute/path/to/file' in your final reply."
+  _TG_ATTACH_HINT="Telegram file delivery: whenever the user asks for, wants, or requests a file (e.g. 'I want foo.md', 'give me bar.txt', 'attach baz.pdf'), do NOT paste the file contents into your message — locate the file and emit a standalone line '.tg_attach /absolute/path/to/file' in your final reply so Telegram delivers it as a file attachment."
   if [[ -n "$SYS_PROMPT" ]]; then
     SYS_PROMPT="${SYS_PROMPT}"$'\n\n'"${_TG_ATTACH_HINT}"
   else
