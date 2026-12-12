@@ -223,7 +223,8 @@ def _sessions_catalog() -> Dict[str, List[Dict[str, Any]]]:
             or (lbl_low and lbl_low in active_keys)
         ):
             continue
-        dedup_key = uid_full.lower() if uid_full else f"lbl:{lbl_low}:{rec.get('finished') or ''}"
+        cid_full = str(rec.get("canonical_id") or rec.get("uuid") or "").strip().lower()
+        dedup_key = cid_full or uid_full.lower() or f"lbl:{lbl_low}:{rec.get('finished') or ''}"
         if dedup_key in seen_hist_keys:
             continue
         seen_hist_keys.add(dedup_key)

@@ -309,13 +309,13 @@ def extract_attachment_paths(text: str, cwd: Optional[str] = None) -> List[Path]
 def extract_explicit_attach_directives(text: str, cwd: Optional[str] = None) -> List[Path]:
     """Extract paths explicitly requested via `.tg_attach <path>` directive lines."""
     blob = str(text or "")
-    if ".tg_attach" not in blob:
+    if "tg_attach" not in blob:
         return []
     base = Path(cwd) if cwd and os.path.isdir(cwd) else Path.cwd()
     out: List[Path] = []
     seen: Set[str] = set()
     for line in blob.splitlines():
-        m = re.match(r"^\s*\.tg_attach\s+(.+?)\s*$", line)
+        m = re.match(r"^\s*\.?tg_attach\s+(.+?)\s*$", line)
         if not m:
             continue
         raw = m.group(1).strip().strip("\x60\x22\x27")

@@ -177,7 +177,7 @@ def post_general_readme_card(*, pin: bool = False) -> int:
         _commands_facade().FLEET_SESSION_NAME,
         "-",
         text,
-        extra={"mode": "system", "category": "lifecycle_controls", "keyboard": kb},
+        extra={"mode": "system", "category": "lifecycle_controls", "keyboard": kb, "disable_notification": True},
     )
     mid_i = mid if isinstance(mid, int) and not isinstance(mid, bool) else 0
     if mid_i > 0:

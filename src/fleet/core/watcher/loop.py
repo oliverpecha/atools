@@ -78,7 +78,14 @@ def _busy_tick(
         posted = _watcher_facade()._emit_native_thoughts(session, sess_state, telemetry) or posted
         posted = _watcher_facade()._emit_plan_status(session, sess_state, telemetry, user_prompt) or posted
     kind = str(sess_state.get("last_status_kind") or "")
+    overlay_live = bool(
+        _watcher_facade()._approval_overlay_live(live_pane)
+        or _watcher_facade()._question_overlay_live(live_pane)
+        or _watcher_facade()._question_overlay_live(pane_txt)
+    )
     if posted and kind in _watcher_facade()._STATUS_PHASE and kind != "thought":
+        _watcher_facade()._emit_kind_feedback(session, sess_state, ts, kind)
+    elif overlay_live and kind in ("approval", "question"):
         _watcher_facade()._emit_kind_feedback(session, sess_state, ts, kind)
     else:
         _watcher_facade()._emit_processing_feedback(session, sess_state, ts)
@@ -371,6 +378,10 @@ def watch_turns_once(
             _watcher_facade()._emit_processing_feedback(session, sess_state, ts)
             continue
 
+        try:
+            _watcher_facade()._emit_native_thoughts(session, sess_state, telemetry)
+        except Exception:
+            pass
         try:
             _watcher_facade()._flush_unposted_milestones_before_ready(session, sess_state, telemetry, user_prompt)
         except Exception:

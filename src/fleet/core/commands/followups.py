@@ -333,8 +333,9 @@ def handle_swipe_reply(session_name: str, sha: str, text: str, message_id: Optio
     resume_key = full_id or target
     if _commands_facade()._tg_hook("spawn_resume_reply", _commands_facade().spawn_resume_reply)(target, text, full_id=full_id or None):
         try:
-            from fleet.notify import bind_resumed_topic, react_to_message, reopen_forum_topic
+            from fleet.notify import bind_resumed_topic, claim_user_prompt, react_to_message, reopen_forum_topic
 
+            claim_user_prompt(session_name, text)
             if message_id:
                 react_to_message(message_id, emoji="🔥")
             bound = bind_resumed_topic(session_name, resume_key)

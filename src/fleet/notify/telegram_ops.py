@@ -551,7 +551,11 @@ def announce_session_started(
     clean = str(prompt or "").strip()
     tg_origin = origin_s == "telegram"
     if rf:
-        icon, suffix = ("🔄", "Reopened")
+        _prev_rf = _notify_facade().get_topic_record(session_name) or {}
+        if _prev_rf.get("manual_attach") or _prev_rf.get("reopened_at"):
+            icon, suffix = ("⏳", "vibing")
+        else:
+            icon, suffix = ("🔄", "Reopened")
         source = "vps"
     elif clean:
         icon, suffix = _notify_facade().launch_forum_icon_and_suffix(origin_s)

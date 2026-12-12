@@ -700,3 +700,31 @@ def test_update_forum_topic_status_preserves_reopened_state(tmp_path) -> None:
     assert ok is True
     rec = topic_store.get_topic_record("sess-reopen", meta_dir_fn=meta_dir) or {}
     assert rec.get("state") == "reopened"
+
+
+def test_extract_explicit_attach_accepts_missing_leading_dot(tmp_path) -> None:
+    from fleet.transports.telegram.attachments import extract_explicit_attach_directives
+
+    f = tmp_path / "sample.txt"
+    f.write_text("hello", encoding="utf-8")
+    assert extract_explicit_attach_directives(f"tg_attach {f}") == [f]
+    assert extract_explicit_attach_directives(f".tg_attach {f}") == [f]
+
+
+def test_busy_tick_preserves_approval_status_while_overlay_live(monkeypatch) -> None:
+    from fleet.core import watcher
+
+    calls = []
+    monkeypatch.setattr(watcher, "_pane_since_prompt", lambda p, u: p)
+    monkeypatch.setattr(watcher, "_emit_approval_status", lambda *a, **k: False)
+    monkeypatch.setattr(watcher, "_emit_question_status", lambda *a, **k: False)
+    monkeypatch.setattr(watcher, "_emit_native_thoughts", lambda *a, **k: False)
+    monkeypatch.setattr(watcher, "_emit_plan_status", lambda *a, **k: False)
+    monkeypatch.setattr(watcher, "_approval_overlay_live", lambda p: True)
+    monkeypatch.setattr(watcher, "_question_overlay_live", lambda p: False)
+    monkeypatch.setattr(watcher, "_emit_kind_feedback", lambda s, st, ts, k: calls.append(("kind", k)))
+    monkeypatch.setattr(watcher, "_emit_processing_feedback", lambda s, st, ts: calls.append(("proc", "vibing")))
+
+    st = {"topic_ready": True, "last_status_kind": "approval"}
+    watcher._busy_tick("sess-appr", st, {}, "Tool approval request", "hi", 100.0)
+    assert calls == [("kind", "approval")]
