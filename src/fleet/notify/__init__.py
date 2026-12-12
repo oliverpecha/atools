@@ -162,6 +162,7 @@ from fleet.notify.telegram_ops import (
     delete_telegram_messages,
     _topic_owned_message_ids,
     clear_forum_topic_messages,
+    consolidate_expiring_general_messages,
     _safe_attach_file,
     extract_attachment_paths,
     _encode_multipart,
