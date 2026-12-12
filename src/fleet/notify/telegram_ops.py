@@ -570,12 +570,15 @@ def announce_session_started(
     _params_sha = str(_params_meta.get("id") or "-")[:8] if _params_meta else "-"
     _params_card = _fleet_cards.format_params_card(session_name, _params_meta, sha=_params_sha)
     if rf:
-        _notify_facade().send_telegram(
-            session_name,
-            _params_sha,
-            _params_card,
-            extra={"mode": "spawn"},
-        )
+        prev_rec = _notify_facade().get_topic_record(session_name) or {}
+        already_reopened = bool(prev_rec.get("manual_attach") or prev_rec.get("reopened_at"))
+        if not already_reopened:
+            _notify_facade().send_telegram(
+                session_name,
+                _params_sha,
+                _params_card,
+                extra={"mode": "spawn"},
+            )
         return True
     if not clean:
         _notify_facade().send_telegram(session_name, _params_sha, _params_card, extra={"mode": "spawn"})

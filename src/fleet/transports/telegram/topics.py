@@ -290,6 +290,8 @@ def update_forum_topic_status(
         state = rec.get("state") or "working"
         if icon in ("✅", "🟢"):
             state = "ready"
+        elif icon == "🔄" and str(suffix or "").strip().lower() == "reopened":
+            state = "reopened" if state != "purged" else state
         elif icon in ("⏳", "⚡️", "🧠", "✍️", "💻", "🔐", "💡", "👤", "📱", "🔄", "💭", "🖥", "🚀"):
             state = "working"
         elif icon in ("⚠️", "❗️") or str(suffix or "").strip().lower() == "error":

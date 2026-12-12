@@ -856,8 +856,7 @@ def reopen_session_topic(session: str, *, sha: str = "-", full_id: str = "") -> 
         except Exception:
             pass
 
-        # 3. Topic status Reopened + prompt-request card
-        update_forum_topic_status(session, icon="🔄", suffix="Reopened")
+        # 3. Prompt-request card (topic status already set to 🔄 Reopened above)
         _commands_facade()._tg_hook("_send_telegram", _commands_facade()._send_telegram)(
             session,
             sha,

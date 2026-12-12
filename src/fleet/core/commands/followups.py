@@ -346,12 +346,6 @@ def handle_swipe_reply(session_name: str, sha: str, text: str, message_id: Optio
         sess_state.pop("notified_fp", None)
         _commands_facade()._arm_live_followup(sess_state, text)
         _commands_facade()._tg_hook("_set_topic_phase", _commands_facade()._set_topic_phase)(session_name, sess_state, "⏳", "vibing")
-        _commands_facade()._tg_hook("_send_telegram", _commands_facade()._send_telegram)(
-            session_name,
-            sha,
-            f"▶️ Resumed `{str(resume_key)[:8]}` with your follow-up.",
-            extra={"mode": "spawn"},
-        )
         return "resume"
     _commands_facade()._tg_hook("_send_telegram", _commands_facade()._send_telegram)(
         session_name,

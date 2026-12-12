@@ -675,3 +675,28 @@ def test_build_max_turns_keyboard_two_row_layout() -> None:
     assert len(kb) == 2
     assert len(kb[0]) == 1 and "Continue" in kb[0][0]["text"]
     assert [b["callback_data"].split(":")[0] for b in kb[1]] == ["log", "kill"]
+
+
+def test_update_forum_topic_status_preserves_reopened_state(tmp_path) -> None:
+    from fleet.transports.telegram import topic_store, topics
+
+    meta_dir = lambda: tmp_path
+    topic_store.upsert_topic_record("sess-reopen", meta_dir_fn=meta_dir, thread_id=555, state="reopened")
+    ok = topics.update_forum_topic_status(
+        "sess-reopen",
+        icon="🔄",
+        suffix="Reopened",
+        cfg={"telegram": {"bot_token": "T", "chat_id": "-1001"}},
+        dedicated_topic_id_fn=lambda s: 555,
+        topic_path_fn=lambda s: tmp_path / f"{s}.tg_topic",
+        cfg_loader=lambda: {"telegram": {"bot_token": "T", "chat_id": "-1001"}},
+        creds_fn=lambda c: ("T", "-1001"),
+        topic_title_fn=lambda s, i, suf: f"{s} · {suf}",
+        custom_emoji_id_fn=lambda i, c: "emoji-reopen",
+        get_record_fn=lambda s: topic_store.get_topic_record(s, meta_dir_fn=meta_dir),
+        upsert_record_fn=lambda s, **kw: topic_store.upsert_topic_record(s, meta_dir_fn=meta_dir, **kw),
+        post_fn=lambda *a, **k: b'{"ok":true}',
+    )
+    assert ok is True
+    rec = topic_store.get_topic_record("sess-reopen", meta_dir_fn=meta_dir) or {}
+    assert rec.get("state") == "reopened"
