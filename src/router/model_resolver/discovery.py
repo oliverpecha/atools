@@ -21,7 +21,7 @@ def _mr_facade():
 DEFAULT_ROUTE_PRIORITY: List[str] = [
     "goose/nvidia",
     "goose/google",
-    "cursor/native",
+    "grok/native",
     "goose/openrouter",
     "claude/native",
     "codex/native",
@@ -30,8 +30,10 @@ DEFAULT_ROUTE_PRIORITY: List[str] = [
 DEFAULT_CATALOG_TTL_SECONDS = 3600
 
 ENGINE_ALIASES: Dict[str, str] = {
-    "cursor": "cursor",
-    "cursor-agent": "cursor",
+    "grok": "grok",
+    "grok-cli": "grok",
+    "cursor": "grok",
+    "cursor-agent": "grok",
     "claude": "claude",
     "claude-code": "claude",
     "codex": "codex",
@@ -49,10 +51,11 @@ PROVIDER_ENV_KEYS: Dict[str, Tuple[str, ...]] = {
     "openrouter": ("OPENROUTER_API_KEY",),
     "anthropic": ("ANTHROPIC_API_KEY",),
     "openai": ("OPENAI_API_KEY",),
+    "xai": ("XAI_API_KEY",),
 }
 
 CLI_BINARIES: Dict[str, Tuple[str, ...]] = {
-    "cursor": ("cursor-agent", "cursor", "agent"),
+    "grok": ("grok",),
     "claude": ("claude",),
     "codex": ("codex",),
     "agy": ("agy",),
@@ -60,9 +63,13 @@ CLI_BINARIES: Dict[str, Tuple[str, ...]] = {
 }
 
 def get_config_path() -> Path:
-    return Path(
-        _mr_facade().os.environ.get("ATOOLS_CONFIG", str(Path.home() / ".atools" / "arouter-config.json"))
-    ).expanduser()
+    explicit = _mr_facade().os.environ.get("ATOOLS_CONFIG")
+    if explicit:
+        return Path(explicit).expanduser()
+    primary = Path.home() / ".atools" / "arouter" / "config.json"
+    if primary.is_file():
+        return primary
+    return Path.home() / ".atools" / "arouter-config.json"
 
 def get_catalog_path() -> Path:
     return Path(
@@ -104,7 +111,12 @@ def load_route_priority(config_path: Optional[Path] = None) -> List[str]:
             if isinstance(data, dict):
                 rp = data.get("route_priority")
                 if isinstance(rp, list) and all(isinstance(x, str) and "/" in x for x in rp):
-                    return list(rp)
+                    out: List[str] = []
+                    for item in rp:
+                        norm = "grok/native" if item.strip().lower() in ("cursor/native", "cursor-agent/native") else item
+                        if norm not in out:
+                            out.append(norm)
+                    return out
         except Exception:
             pass
     return list(_mr_facade().DEFAULT_ROUTE_PRIORITY)
@@ -123,6 +135,13 @@ def _has_provider_key(provider: str, env_map: Dict[str, str]) -> Optional[str]:
     return None
 
 def _find_cli_binary(engine: str) -> Optional[str]:
+    if engine == "grok":
+        from router.grok_cli import resolve_grok_binary
+        binary, _err = resolve_grok_binary(
+            env=_mr_facade().os.environ,
+            which_fn=_mr_facade().shutil.which,
+        )
+        return binary
     for candidate in _mr_facade().CLI_BINARIES.get(engine, (engine,)):
         found = _mr_facade().shutil.which(candidate)
         if found:
@@ -224,30 +243,30 @@ def _discover_openai_models(api_key: str) -> List[str]:
     items = data.get("data", []) if isinstance(data, dict) else []
     return sorted({str(m["id"]).strip() for m in items if isinstance(m, dict) and m.get("id")})
 
-def _discover_cursor_cli_models(binary: str) -> List[str]:
+def _discover_grok_cli_models(binary: str, env_map: Optional[Dict[str, str]] = None) -> List[str]:
+    from router.grok_cli import parse_grok_models_output
+    run_env = dict(_mr_facade().os.environ)
+    if env_map:
+        run_env.update(env_map)
     try:
         res = _mr_facade().subprocess.run(
-            [binary, "--list-models"],
+            [binary, "models"],
             capture_output=True,
             text=True,
             timeout=10,
             check=False,
+            env=run_env,
         )
     except Exception:
         return []
     if res.returncode != 0:
         return []
-    models = set()
-    ansi_re = _mr_facade().re.compile(r"\[[0-9;]*[A-Za-z]")
-    for raw_line in res.stdout.splitlines():
-        line = ansi_re.sub("", raw_line).strip()
-        if not line or line.lower().startswith(("available", "models", "tip:", "usage:")):
-            continue
-        # Lines typically look like: "gpt-5 - GPT-5 ..." or "auto - Auto"
-        token = line.split()[0].strip(",:")
-        if _mr_facade().re.match(r"^[A-Za-z0-9][A-Za-z0-9._:/-]{0,127}$", token):
-            models.add(token)
-    return sorted(models)
+    return parse_grok_models_output(res.stdout, res.stderr)
+
+
+def _discover_cursor_cli_models(binary: str) -> List[str]:
+    """Deprecated compatibility alias forwarding to _discover_grok_cli_models."""
+    return _mr_facade()._discover_grok_cli_models(binary)
 
 def _custom_goose_provider_path(provider: str) -> Path:
     cand = _mr_facade().Path.home() / ".config" / "goose" / "custom_providers" / f"{provider}.json"
@@ -321,8 +340,8 @@ def discover_route_models(route: str, env_map: Dict[str, str]) -> Optional[List[
     binary = _mr_facade()._find_cli_binary(engine)
     if not binary:
         return None
-    if engine == "cursor":
-        return _mr_facade()._discover_cursor_cli_models(binary)
+    if engine == "grok":
+        return _mr_facade()._discover_grok_cli_models(binary, env_map=env_map)
     if engine == "claude":
         api_key = _mr_facade()._has_provider_key("anthropic", env_map)
         if api_key:
@@ -359,6 +378,7 @@ def load_or_refresh_catalog(
                 isinstance(cached, dict)
                 and isinstance(cached.get("routes"), dict)
                 and (now - float(cached.get("fetched_at", 0))) < ttl_seconds
+                and not ("grok/native" in route_list and "grok/native" not in cached["routes"] and "cursor/native" in cached["routes"])
             ):
                 return cached
         except Exception:

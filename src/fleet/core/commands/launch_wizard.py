@@ -136,7 +136,7 @@ def _load_router_engines_cfg() -> Dict[str, Dict[str, str]]:
         pass
     return {
         "goose": {"cheap": "cheap", "balanced": "balanced", "smart": "smart"},
-        "cursor": {"cheap": "auto", "balanced": "balanced", "smart": "smart"},
+        "grok": {"cheap": "default", "balanced": "balanced", "smart": "smart"},
     }
 
 def _guide_msg_id_path() -> Path:
@@ -203,8 +203,8 @@ def _load_router_modes_cfg() -> Dict[str, Dict[str, str]]:
     except Exception:
         return {
             "zero": {"label": "🆓 zero mode", "tier": "cheap", "engine": "goose", "model": "nvidia:mistralai/mistral-large-4-1t-a52b", "description": "Free NVIDIA Mistral on Goose"},
-            "pennies": {"label": "🪙 pennies mode", "tier": "cheap", "engine": "cursor", "model": "auto", "description": "Cursor auto low-cost routing"},
-            "drink": {"label": "🥤 drink mode", "tier": "balanced", "engine": "cursor", "model": "cursor-grok-4.6-medium", "description": "Cursor Grok 4.6 balanced coding"},
+            "pennies": {"label": "🪙 pennies mode", "tier": "cheap", "engine": "grok", "model": "default", "description": "Grok CLI default low-cost routing"},
+            "drink": {"label": "🥤 drink mode", "tier": "balanced", "engine": "grok", "model": "grok-4.7", "description": "Grok 4.7 balanced coding"},
             "lunch": {"label": "🌮 lunch mode", "tier": "smart", "engine": "goose", "model": "gemini-3.8-flash", "description": "Goose Gemini Neon smart reasoning"},
             "expert": {"label": "🎓 expert mode", "tier": "manual", "engine": "", "model": "", "description": "Manual engine & tier selection"},
         }

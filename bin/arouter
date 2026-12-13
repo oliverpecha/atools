@@ -25,8 +25,14 @@ while [ -L "$SOURCE" ]; do
 done
 REPO_DIR="$(cd -P "$(dirname "$SOURCE")/.." >/dev/null 2>&1 && pwd)"
 ENGINES_DIR="$REPO_DIR/engines"
-CONFIG_FILE="${ATOOLS_CONFIG:-$HOME/.atools/arouter-config.json}"
-ENGINE="${ATOOLS_ENGINE:-cursor}"
+if [[ -n "${ATOOLS_CONFIG:-}" ]]; then
+    CONFIG_FILE="$ATOOLS_CONFIG"
+elif [[ -f "$HOME/.atools/arouter/config.json" ]]; then
+    CONFIG_FILE="$HOME/.atools/arouter/config.json"
+else
+    CONFIG_FILE="$HOME/.atools/arouter-config.json"
+fi
+ENGINE="${ATOOLS_ENGINE:-grok}"
 export ATOOLS_CONFIG="$CONFIG_FILE"
 export PYTHONPATH="$REPO_DIR/src:${PYTHONPATH:-}"
 export ATOOLS_TELEGRAM_AUDIT_LOG="${ATOOLS_TELEGRAM_AUDIT_LOG-/var/log/atools/telegram_wiretap.jsonl}"
@@ -61,7 +67,7 @@ Execution Options:
   --label <tag>         arouter label (tmux/metadata; default: arun-<tier>-<timestamp>)
                         Alias: --name. Cursor title is NAME, not the label.
   --timeout <dur>       Watchdog timeout (e.g. 5s, 30m, 1h, 8h, off; new runs default 30m, resume default 8h)
-  --engine <adapter>    Engine adapter (cursor, codex, claude, agy, aider, vibe, goose)
+  --engine <adapter>    Engine adapter (grok, goose, codex, claude, agy, aider, vibe)
   --tier <name>         cheap|balanced|smart|auto (alias for positional tier)
   --model <spec>        Target a specific model or <provider>:<model> directly (no tier required)
   --thinking <level>    Thinking level (none, minimal, low, medium, high; clamped per model)
@@ -414,8 +420,21 @@ if [[ -z "${ATOOLS_MAX_TURNS:-}" && -n "${CFG_DEF_TURNS:-}" ]]; then
 fi
 
 if [[ -z "$ENGINE" ]]; then
-    echo "🚨 [ERROR] No engine specified. Pass --engine (e.g. arouter --engine goose cheap 'prompt' or arouter --engine cursor cheap 'prompt')." >&2
+    echo "🚨 [ERROR] No engine specified. Pass --engine (e.g. arouter --engine goose cheap 'prompt' or arouter --engine grok cheap 'prompt')." >&2
     exit 1
+fi
+
+case "$ENGINE" in
+    grok|grok-cli)
+        ENGINE="grok"
+        ;;
+    cursor|cursor-agent)
+        echo "⚠️  [DEPRECATED] --engine $ENGINE is retired; routing launch to --engine grok." >&2
+        ENGINE="grok"
+        ;;
+esac
+if [[ "${EXPLICIT_ENGINE:-}" == "cursor" || "${EXPLICIT_ENGINE:-}" == "cursor-agent" || "${EXPLICIT_ENGINE:-}" == "grok-cli" ]]; then
+    EXPLICIT_ENGINE="grok"
 fi
 
 if [[ ${#FILTERED_ARGS[@]} -gt 0 && "${FILTERED_ARGS[0]}" == "run" ]]; then
@@ -587,7 +606,7 @@ else
 fi
 
 case "$ENGINE" in
-    cursor|cursor-agent) ENGINE_SCRIPT="$ENGINES_DIR/cursor-agent.sh" ;;
+    grok|grok-cli|cursor|cursor-agent) ENGINE_SCRIPT="$ENGINES_DIR/grok.sh" ;;
     openai-codex|codex)   ENGINE_SCRIPT="$ENGINES_DIR/openai-codex.sh" ;;
     claude-code|claude)   ENGINE_SCRIPT="$ENGINES_DIR/claude-code.sh" ;;
     google-agy|agy)       ENGINE_SCRIPT="$ENGINES_DIR/google-agy.sh" ;;
@@ -659,10 +678,14 @@ run_supervised() {
         _price_tag="$(PYTHONPATH="${REPO_DIR}/src${PYTHONPATH:+:$PYTHONPATH}" python3 -m router.session_cost_report header --model "$MODEL" 2>/dev/null || true)"
         [[ -n "$_price_tag" ]] && _price_tag=" | Pricing: $_price_tag"
     fi
+    local _thinking_tag=""
+    if [[ -n "${ATOOLS_THINKING:-}" ]]; then
+        _thinking_tag=" | Thinking: ${ATOOLS_THINKING}"
+    fi
     if [[ "$WATCHDOG_TIMEOUT" != "0" && "$WATCHDOG_TIMEOUT" != "off" ]]; then
-        echo >&2 "ℹ️  [arouter] Engine: $ENGINE | Model: $MODEL (tier: $TARGET)${_price_tag} | Watchdog: $WATCHDOG_TIMEOUT (kill grace: $KILL_GRACE)"
+        echo >&2 "ℹ️  [arouter] Engine: $ENGINE | Model: $MODEL (tier: $TARGET)${_thinking_tag}${_price_tag} | Watchdog: $WATCHDOG_TIMEOUT (kill grace: $KILL_GRACE)"
     else
-        echo >&2 "ℹ️  [arouter] Engine: $ENGINE | Model: $MODEL (tier: $TARGET)${_price_tag} | Watchdog: off"
+        echo >&2 "ℹ️  [arouter] Engine: $ENGINE | Model: $MODEL (tier: $TARGET)${_thinking_tag}${_price_tag} | Watchdog: off"
     fi
 
     local sup_label="${SESSION_LABEL:-}"

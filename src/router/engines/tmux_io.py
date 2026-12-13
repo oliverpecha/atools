@@ -331,6 +331,30 @@ def inject_live_reply(session_name: str, text: str) -> bool:
             )
             return r2.returncode == 0
         eng = str(_tg_hook("_session_engine", lambda s: "")(session_name) or "").strip().lower()
+        if eng in ("grok", "grok-cli"):
+            if not pane_looks_idle_at_followup(pane_before, engine="grok"):
+                return False
+            flat_payload = " ".join(ln.strip() for ln in payload.splitlines() if ln.strip())
+            if not flat_payload:
+                return False
+            r1 = subprocess.run(
+                ["tmux", "send-keys", "-t", session_name, "-l", flat_payload],
+                capture_output=True,
+                text=True,
+                check=False,
+                timeout=10,
+            )
+            if r1.returncode != 0:
+                return False
+            time.sleep(0.08)
+            r2 = subprocess.run(
+                ["tmux", "send-keys", "-t", session_name, "C-m"],
+                capture_output=True,
+                text=True,
+                check=False,
+                timeout=10,
+            )
+            return r2.returncode == 0
         # Mid-turn / soft tool-gap inject becomes Cursor "follow-ups" chaining.
         if not composer_ready_for_inject(pane_before, engine=eng):
             _dismiss_followups_panel(session_name)

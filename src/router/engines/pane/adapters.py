@@ -282,10 +282,96 @@ class GoosePaneAdapter(BasePaneAdapter):
             return True
         return bool(_pane_facade()._GOOSE_CHROME_DROP_RE.match(stripped))
 
+class GrokPaneAdapter(BasePaneAdapter):
+    """Grok CLI 2.0+ TUI adapter (handles status-line ctx bar, boxed prompt, and 2.0.15 chrome)."""
+
+    engine_name = "grok"
+
+    def is_idle(self, pane_text: str) -> bool:
+        if not pane_text:
+            return False
+        if _pane_facade()._approval_overlay_live(pane_text) or _pane_facade()._question_overlay_live(pane_text):
+            return False
+        nonempty = [ln.rstrip() for ln in pane_text.splitlines() if ln.strip()]
+        if not nonempty:
+            return False
+        tail = nonempty[-10:]
+        if _pane_facade()._hud_looks_busy("\n".join(tail)):
+            return False
+        for idx, ln in enumerate(tail):
+            if _pane_facade().re.match(r"^[│┃|]?\s*❯\s*[│┃|]?$", ln.strip()):
+                below = "\n".join(tail[idx + 1 :])
+                if not _pane_facade()._line_has_active_status_word(below) and not _pane_facade()._hud_looks_busy(below):
+                    return True
+        return super().is_idle(pane_text)
+
+    def _is_bottom_footer_line(self, stripped: str) -> bool:
+        if super()._is_bottom_footer_line(stripped):
+            return True
+        low = stripped.lower()
+        if "│" in stripped and ("% ctx" in low or "grok" in low or "shift+tab:mode" in low or "❯" in stripped):
+            return True
+        if (
+            "grok 4." in low
+            or "grok build" in low
+            or "shift+tab:mode" in low
+            or "ctrl+x:shortcuts" in low
+            or "auto-review" in low
+            or "run /doctor" in low
+            or "worked for " in low
+            or low == "[unified]"
+            or "[dashboard]" in low
+            or low.startswith("tip:")
+            or stripped.startswith(("╭", "╰"))
+        ):
+            return True
+        if set(stripped) <= {"─", "━", "╌", "═", "-", "┌", "┐", "└", "┘", "│", "╭", "╮", "╰", "╯", " "}:
+            return True
+        return False
+
+    def _drop_chrome_line(self, stripped: str) -> bool:
+        if super()._drop_chrome_line(stripped):
+            return True
+        low = stripped.lower()
+        if "│" in stripped and ("% ctx" in low or "shift+tab:mode" in low):
+            return True
+        if (
+            low.startswith(("◆ thought for ", "worked for ", "run /doctor", "clipboard may be unreachable", "tip:"))
+            or "[dashboard]" in low
+            or low == "[unified]"
+            or stripped.startswith(("╭", "╰"))
+            or "auto-review" in low
+            or "grok build" in low
+        ):
+            return True
+        return False
+
+    def extract_answer(
+        self,
+        pane_text: str,
+        prompt: str = "",
+        extra_stops: Optional[List[str]] = None,
+    ) -> str:
+        # Strip Grok 2.0.15 right-aligned timestamps (e.g. '  3:49 PM') so prompt-stop matching
+        # and final answer text stay clean.
+        cleaned_lines = [
+            _pane_facade().re.sub(r"\s{2,}\d{1,2}:\d{2}\s*(?:AM|PM)\s*$", "", ln)
+            for ln in (pane_text or "").splitlines()
+        ]
+        raw = super().extract_answer("\n".join(cleaned_lines), prompt=prompt, extra_stops=extra_stops)
+        out_lines = [
+            ln for ln in raw.splitlines()
+            if not ln.lstrip().startswith("❯ ")
+        ]
+        return "\n".join(out_lines).strip()
+
+
 class GenericPaneAdapter(BasePaneAdapter):
     """Fallback adapter for unknown engines."""
 
     engine_name = "generic"
+
+_GROK_ADAPTER = GrokPaneAdapter()
 
 _CURSOR_ADAPTER = CursorPaneAdapter()
 
@@ -296,6 +382,8 @@ _GENERIC_ADAPTER = GenericPaneAdapter()
 def get_pane_adapter(engine: str = "", pane_text: str = "") -> BasePaneAdapter:
     """Dispatch strictly by explicit engine name; only inspect pane_text if engine is empty."""
     eng = str(engine or "").strip().lower()
+    if eng in ("grok", "grok-cli"):
+        return _pane_facade()._GROK_ADAPTER
     if eng in ("cursor", "cursor-agent"):
         return _pane_facade()._CURSOR_ADAPTER
     if eng == "goose":

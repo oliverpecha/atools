@@ -33,7 +33,7 @@ def _find_chat_dir(uuid_str: str) -> Optional[str]:
 
 def get_session_meta(uuid_str: str) -> Dict[str, Any]:
     meta = {
-        "model": "gemini-3.8-flash",
+        "model": "",
         "title": "N/A",
         "duration": "N/A",
         "created_ms": None,
@@ -45,6 +45,13 @@ def get_session_meta(uuid_str: str) -> Dict[str, Any]:
     }
     cdir = _find_chat_dir(uuid_str)
     if not cdir:
+        try:
+            from sessions.storage.grok import load_grok_summary_meta
+            gmeta = load_grok_summary_meta(uuid_str)
+            if gmeta:
+                meta.update(gmeta)
+        except Exception:
+            pass
         return meta
 
     meta_json = os.path.join(cdir, "meta.json")
@@ -95,13 +102,36 @@ def enrich_meta_from_transcript(meta: dict, fpath: str) -> dict:
         return meta
     try:
         timestamps = []
+        init_model = ""
+        init_session_id = ""
         with open(fpath, "r", encoding="utf-8") as f:
-            for line in f:
+            for idx, line in enumerate(f):
+                if idx < 30 and (not init_model or not init_session_id):
+                    sline = line.lstrip()
+                    if sline.startswith("{"):
+                        try:
+                            ev = json.loads(sline)
+                            if isinstance(ev, dict):
+                                if ev.get("type") == "system" and ev.get("subtype") == "init":
+                                    if not init_model and ev.get("model"):
+                                        init_model = str(ev["model"]).strip()
+                                    if not init_session_id and ev.get("session_id"):
+                                        init_session_id = str(ev["session_id"]).strip()
+                        except Exception:
+                            pass
                 m = re.search(r"<timestamp>(.*?)</timestamp>", line)
                 if m:
                     dt = parse_embedded_timestamp(m.group(1))
                     if dt:
                         timestamps.append(dt)
+
+        if init_model:
+            meta.setdefault("resolved_model_label", init_model)
+            cur_model = str(meta.get("model") or "").strip()
+            if not cur_model or cur_model in ("-", "unknown", "gemini-3.8-flash"):
+                meta["model"] = init_model
+        if init_session_id and not meta.get("session_id"):
+            meta["session_id"] = init_session_id
         stat = os.stat(fpath)
         file_mtime = datetime.datetime.fromtimestamp(stat.st_mtime, tz=datetime.timezone.utc)
         file_ctime = datetime.datetime.fromtimestamp(stat.st_ctime, tz=datetime.timezone.utc)

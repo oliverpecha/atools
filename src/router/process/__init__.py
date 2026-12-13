@@ -53,6 +53,7 @@ from router.process.metadata import (
 from router.process.discovery import (
     _UUID_RE,
     _proc_cmdline,
+    is_grok_agent_argv,
     is_cursor_agent_argv,
     chat_id_from_agent_argv,
     chat_id_from_fd_path,

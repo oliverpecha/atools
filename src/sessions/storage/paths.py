@@ -116,6 +116,31 @@ def resolve_for_resume(
                 "meta": c_match,
             }
 
+        if engine in ("grok", "grok-cli"):
+            if not native_id:
+                raise StorageContractError(
+                    f"Canonical Grok session '{cid}' (label '{label}') has no bound native engine_session_id; refusing to pass canonical UUID to Grok CLI."
+                )
+            from sessions.storage.grok import find_grok_transcript_file
+            tfile = sdir / "transcript.jsonl"
+            native_tfile = find_grok_transcript_file(native_id)
+            if not (tfile.is_file() or native_tfile is not None):
+                raise StorageContractError(
+                    f"Canonical Grok session '{cid}' (native '{native_id}') has no verified transcript."
+                )
+            fpath = str(tfile) if tfile.is_file() else str(native_tfile)
+            return {
+                "canonical_id": cid,
+                "canonical_dir": str(sdir),
+                "label": label,
+                "engine": "grok",
+                "engine_session_id": native_id,
+                "execution_class": exec_class,
+                "db_path": None,
+                "fpath": fpath,
+                "meta": c_match,
+            }
+
         if engine in ("cursor", "cursor-agent"):
             if not native_id:
                 raise StorageContractError(
@@ -148,7 +173,12 @@ def resolve_for_resume(
     fpath, full_id = _storage_facade().resolve_session_path(clean, name_only=name_only, for_resume=True)
     if not full_id:
         raise StorageContractError(f"Session '{clean}' not found.")
-    eng = "goose" if (fpath and str(fpath).startswith("goose:")) or _GOOSE_ID_RE.fullmatch(full_id) else "cursor"
+    if (fpath and str(fpath).startswith("goose:")) or _GOOSE_ID_RE.fullmatch(full_id):
+        eng = "goose"
+    elif fpath and ("/.grok/sessions/" in str(fpath).replace("\\", "/") or "/.grok/agent-host/sessions/" in str(fpath).replace("\\", "/")):
+        eng = "grok"
+    else:
+        eng = "cursor"
     return {
         "canonical_id": None,
         "canonical_dir": None,
@@ -214,6 +244,8 @@ def _prompt_from_run_script(session_name: str) -> str:
     except Exception:
         return ""
     patterns = (
+        r"grok\.sh\s+\S+\s+'((?:\\'|[^'])*)'",
+        r"grok\.sh\s+\S+\s+\"((?:\\\"|[^\"])*)\"",
         r"cursor-agent\.sh\s+\S+\s+'((?:\\'|[^'])*)'",
         r"cursor-agent\.sh\s+\S+\s+\"((?:\\\"|[^\"])*)\"",
         r"agent(?:\.sh)?\s+\S+\s+'((?:\\'|[^'])*)'",
@@ -454,6 +486,12 @@ def resolve_session_path(
     res = _storage_facade()._base_resolve_session_path(target, name_only=name_only, for_resume=for_resume)
     if res and res[0] is not None:
         return res
+
+    if not name_only:
+        from sessions.storage.grok import find_grok_transcript_file
+        gf = find_grok_transcript_file(target)
+        if gf is not None and gf.is_file():
+            return str(gf), gf.parent.name
 
     legacy_hits: List[Tuple[str, str]] = []
     seen_stems = set()

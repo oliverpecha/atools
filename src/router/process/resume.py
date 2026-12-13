@@ -196,11 +196,24 @@ def resume_tracked_session(
     if not canonical_id and old.get("id"):
         canonical_id = str(old["id"])
 
-    default_engine = (
-        "goose"
-        if (fpath and str(fpath).startswith("goose:")) or (full_id and _process_facade().re.fullmatch(r"\d{8}_\d+", full_id))
-        else str(old.get("engine") or "cursor")
+    if (fpath and str(fpath).startswith("goose:")) or (full_id and _process_facade().re.fullmatch(r"\d{8}_\d+", full_id)):
+        default_engine = "goose"
+    elif fpath and ("/.grok/sessions/" in str(fpath).replace("\\", "/") or "/.grok/agent-host/sessions/" in str(fpath).replace("\\", "/")):
+        default_engine = str(old.get("engine") or "grok")
+    else:
+        default_engine = str(old.get("engine") or "cursor")
+    recorded_engine = str(old.get("engine") or "").strip().lower()
+    fpath_norm = str(fpath or "").replace("\\", "/")
+    is_historical_cursor = (
+        recorded_engine in ("cursor", "cursor-agent")
+        or "/.cursor/" in fpath_norm
+        or (not recorded_engine and default_engine in ("cursor", "cursor-agent"))
     )
+    if is_historical_cursor:
+        _process_facade().sys.stderr.write(
+            "🚨 [ERROR] Historical Cursor Agent session cannot be resumed under Grok CLI (incompatible native store and CLI flags).\n"
+        )
+        return 1
     resolved_engine = (engine or default_engine).strip().lower()
 
     if resolved_engine == "goose":
@@ -216,11 +229,32 @@ def resume_tracked_session(
         if not executable:
             _process_facade().sys.stderr.write("🚨 [ERROR] Aider CLI ('aider') not found in PATH.\n")
             return 1
-    else:
-        executable = _process_facade().shutil.which("agent")
+    elif resolved_engine in ("grok", "grok-cli"):
+        from router.grok_cli import check_grok_auth, resolve_grok_binary
+        resolved_engine = "grok"
+        executable, bin_err = resolve_grok_binary(
+            env=_process_facade().os.environ,
+            which_fn=_process_facade().shutil.which,
+        )
         if not executable:
-            _process_facade().sys.stderr.write("🚨 [ERROR] Cursor Agent CLI ('agent') not found in PATH.\n")
+            _process_facade().sys.stderr.write(f"🚨 [ERROR] {bin_err}\n")
             return 1
+        auth_ok, auth_msg = check_grok_auth(
+            executable,
+            env=_process_facade().os.environ,
+            run_fn=_process_facade().subprocess.run,
+        )
+        if not auth_ok:
+            _process_facade().sys.stderr.write(f"🚨 [ERROR] {auth_msg}\n")
+            return 1
+    elif resolved_engine in ("cursor", "cursor-agent"):
+        _process_facade().sys.stderr.write(
+            "🚨 [ERROR] Historical Cursor Agent session cannot be resumed under Grok CLI (incompatible native store and CLI flags).\n"
+        )
+        return 1
+    else:
+        _process_facade().sys.stderr.write(f"🚨 [ERROR] Unsupported resume engine '{resolved_engine}'.\n")
+        return 1
 
     tier, model, pass_model = _process_facade().resume_tier_and_model(old)
     if not model and resolved_engine == "goose" and full_id:
@@ -278,9 +312,14 @@ def resume_tracked_session(
         if follow:
             dispatch_args += ["--message", follow]
     else:
-        dispatch_args = ["--auto-review", "--trust"]
+        from router.grok_cli import normalize_grok_model
+        dispatch_args = ["--no-auto-update"]
+        if _process_facade().os.environ.get("ATOOLS_GROK_ALWAYS_APPROVE") == "1":
+            dispatch_args.append("--always-approve")
+        else:
+            dispatch_args += ["--permission-mode", "auto"]
         if pass_model and model:
-            dispatch_args += ["--model", model]
+            dispatch_args += ["--model", normalize_grok_model(model)]
         dispatch_args += ["--resume", full_id]
         if follow:
             dispatch_args.append(follow)

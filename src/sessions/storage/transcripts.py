@@ -240,6 +240,47 @@ def sync_session_transcript_artifact(canonical_id: str) -> Optional[Path]:
         _storage_facade().write_canonical_metadata(canonical_id, meta)
         return tpath if tpath.is_file() else None
 
+    if engine in ("grok", "grok-cli"):
+        from sessions.storage.grok import (
+            discover_proven_grok_native_id_from_proc,
+            find_grok_transcript_file,
+        )
+        if not native_id:
+            proven_uid = discover_proven_grok_native_id_from_proc(label)
+            if proven_uid:
+                native_id = proven_uid
+                meta["engine_session_id"] = native_id
+                meta["chat_id"] = native_id
+                meta["session_id"] = native_id
+
+        if native_id:
+            gf = find_grok_transcript_file(native_id)
+            if gf is not None and gf.is_file():
+                try:
+                    if gf.suffix == ".sqlite":
+                        from sessions.storage.grok import export_grok_sqlite_to_jsonl
+                        raw_text = export_grok_sqlite_to_jsonl(gf)
+                    else:
+                        raw_text = gf.read_text(encoding="utf-8", errors="replace")
+                    if not raw_text.strip():
+                        raise OSError("empty grok transcript")
+                    atomic_write_text(tpath, _scrub_sensitive_text(raw_text), mode=0o600)
+                    artifacts["transcript_state"] = "exported"
+                    artifacts["transcript_source"] = str(gf)
+                    artifacts["transcript_jsonl"] = str(tpath)
+                    meta["artifacts"] = artifacts
+                    meta["updated_at"] = utc_now_iso()
+                    _storage_facade().write_canonical_metadata(canonical_id, meta)
+                    return tpath
+                except OSError:
+                    pass
+
+        artifacts["transcript_state"] = "exported" if tpath.is_file() else "unavailable_unverified_native_id"
+        artifacts["transcript_source"] = artifacts.get("transcript_source") or "grok_session_store"
+        meta["artifacts"] = artifacts
+        _storage_facade().write_canonical_metadata(canonical_id, meta)
+        return tpath if tpath.is_file() else None
+
     if engine in ("cursor", "cursor-agent"):
         if not native_id:
             proven_uid = _storage_facade().discover_proven_cursor_native_id_from_proc(label)

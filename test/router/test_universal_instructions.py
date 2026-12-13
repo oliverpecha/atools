@@ -39,6 +39,7 @@ with open(os.environ["CAPTURE_FILE"], "w", encoding="utf-8") as fh:
 STUBPY
 """
     for name in (
+        "grok.sh",
         "cursor-agent.sh",
         "openai-codex.sh",
         "claude-code.sh",
@@ -81,7 +82,8 @@ STUBPY
 @pytest.mark.parametrize(
     ("engine", "expected_script"),
     [
-        ("cursor", "cursor-agent.sh"),
+        ("grok", "grok.sh"),
+        ("cursor", "grok.sh"),
         ("codex", "openai-codex.sh"),
         ("claude", "claude-code.sh"),
         ("aider", "aider.sh"),

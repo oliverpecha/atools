@@ -23,11 +23,14 @@ def test_eligibility_gating_keys_and_binaries(tmp_path, monkeypatch):
     for k in ("NVIDIA_API_KEY", "GOOGLE_API_KEY", "GEMINI_API_KEY", "OPENROUTER_API_KEY", "ANTHROPIC_API_KEY", "OPENAI_API_KEY"):
         monkeypatch.delenv(k, raising=False)
 
-    monkeypatch.setattr(mr.shutil, "which", lambda b: f"/usr/bin/{b}" if b in ("goose", "cursor-agent") else None)
+    monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.delenv("GROK_HOME", raising=False)
+    monkeypatch.delenv("ATOOLS_GROK_BIN", raising=False)
+    monkeypatch.setattr(mr.shutil, "which", lambda b: f"/usr/bin/{b}" if b in ("goose", "grok") else None)
     called = []
     monkeypatch.setattr(mr, "_discover_nvidia_models", lambda k: (called.append("nvidia") or ["nvidia/nemotron-test"]))
     monkeypatch.setattr(mr, "_discover_google_models", lambda k: (called.append("google") or ["gemini-2.5-flash"]))
-    monkeypatch.setattr(mr, "_discover_cursor_cli_models", lambda b: (called.append("cursor") or ["auto", "gpt-5"]))
+    monkeypatch.setattr(mr, "_discover_grok_cli_models", lambda b, env_map=None: (called.append("grok") or ["default", "grok-4.7-medium"]))
 
     cat_path = tmp_path / "model_catalog.json"
     cat = mr.load_or_refresh_catalog(
@@ -36,9 +39,9 @@ def test_eligibility_gating_keys_and_binaries(tmp_path, monkeypatch):
         catalog_path=cat_path,
         env_file=env_file,
     )
-    assert set(cat["routes"].keys()) == {"goose/nvidia", "cursor/native"}
+    assert set(cat["routes"].keys()) == {"goose/nvidia", "grok/native"}
     assert "google" not in called
-    assert "nvidia" in called and "cursor" in called
+    assert "nvidia" in called and "grok" in called
 
 
 def test_route_priority_disambiguation_and_reordering(tmp_path):
@@ -50,7 +53,7 @@ def test_route_priority_disambiguation_and_reordering(tmp_path):
         "ttl_seconds": 3600,
         "routes": {
             "goose/google": ["gemini-2.5-flash"],
-            "cursor/native": ["gemini-2.5-flash", "gpt-5"],
+            "grok/native": ["gemini-2.5-flash", "gpt-5"],
             "goose/openrouter": ["gemini-2.5-flash"],
         },
     })
@@ -62,8 +65,8 @@ def test_route_priority_disambiguation_and_reordering(tmp_path):
 
     _write_json(cfg_path, {"route_priority": ["cursor/native", "goose/google"]})
     res2 = mr.resolve_model("gemini-2.5-flash", config_path=cfg_path, catalog_path=cat_path)
-    assert res2["route"] == "cursor/native"
-    assert res2["engine"] == "cursor"
+    assert res2["route"] == "grok/native"
+    assert res2["engine"] == "grok"
     assert res2["dispatch_model"] == "gemini-2.5-flash"
 
 
@@ -77,13 +80,13 @@ def test_explicit_engine_and_provider_prefix(tmp_path):
         "routes": {
             "goose/nvidia": ["meta/llama-3.3-70b-instruct"],
             "goose/google": ["gemini-2.5-flash"],
-            "cursor/native": ["gemini-2.5-flash", "gpt-5"],
+            "grok/native": ["gemini-2.5-flash", "gpt-5"],
         },
     })
 
     res_eng = mr.resolve_model("gemini-2.5-flash", explicit_engine="cursor", config_path=cfg_path, catalog_path=cat_path)
-    assert res_eng["route"] == "cursor/native"
-    assert res_eng["engine"] == "cursor"
+    assert res_eng["route"] == "grok/native"
+    assert res_eng["engine"] == "grok"
 
     res_prov = mr.resolve_model("nvidia:meta/llama-3.3-70b-instruct", config_path=cfg_path, catalog_path=cat_path)
     assert res_prov["route"] == "goose/nvidia"

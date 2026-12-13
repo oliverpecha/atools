@@ -29,6 +29,57 @@ def _reader_facade():
     return mod
 
 
+def _iter_transcript_entries(target_file: str) -> List[Dict[str, Any]]:
+    tp = Path(target_file)
+    if tp.suffix == ".sqlite":
+        try:
+            from sessions.storage.grok import read_grok_sqlite_messages
+            return read_grok_sqlite_messages(tp)
+        except Exception:
+            return []
+    entries: List[Dict[str, Any]] = []
+    with open(target_file, "r", encoding="utf-8") as fp:
+        for line in fp:
+            try:
+                entry = json.loads(line)
+            except Exception:
+                continue
+            if isinstance(entry, dict):
+                entries.append(entry)
+    return entries
+
+
+def _live_grok_transcript(meta_path: Path) -> Optional[tuple[str, str]]:
+    """Prefer the live native Grok jsonl over a frozen arouter export snapshot."""
+    if not meta_path.is_file():
+        return None
+    try:
+        cm = json.loads(meta_path.read_text(encoding="utf-8"))
+    except Exception:
+        return None
+    if not isinstance(cm, dict):
+        return None
+    eng = str(cm.get("engine") or "").strip().lower()
+    if eng not in ("grok", "grok-cli"):
+        return None
+    bound = str(
+        cm.get("engine_session_id") or cm.get("chat_id") or cm.get("session_id") or ""
+    ).strip()
+    src = str((cm.get("artifacts") or {}).get("transcript_source") or "").strip()
+    if src and Path(src).is_file():
+        return src, bound or Path(src).parent.name
+    if not bound:
+        return None
+    try:
+        from sessions.storage.grok import find_grok_transcript_file
+        gf = find_grok_transcript_file(bound)
+        if gf is not None and gf.is_file():
+            return str(gf), bound
+    except Exception:
+        pass
+    return None
+
+
 def _live_cursor_transcript(meta_path: Path) -> Optional[tuple[str, str]]:
     """Prefer the live Cursor jsonl over a frozen arouter export snapshot."""
     if not meta_path.is_file():
@@ -94,7 +145,7 @@ def _resolve_session_transcript(session_name: str) -> tuple[Optional[str], Optio
             return None, None
         candidate = Path(resolved_path)
         if candidate.is_file() and candidate.name == "transcript.jsonl":
-            live = _live_cursor_transcript(candidate.parent / "meta.json")
+            live = _live_grok_transcript(candidate.parent / "meta.json") or _live_cursor_transcript(candidate.parent / "meta.json")
             if live:
                 return live
             return str(candidate), str(resolved_id or candidate.parent.name)
@@ -107,6 +158,22 @@ def _resolve_session_transcript(session_name: str) -> tuple[Optional[str], Optio
             except Exception:
                 cm = None
             if (
+                isinstance(cm, dict)
+                and str(cm.get("engine") or "").strip().lower() in ("grok", "grok-cli")
+            ):
+                from sessions.storage.grok import (
+                    discover_proven_grok_native_id_from_proc,
+                    find_grok_transcript_file,
+                )
+                bound_native = str(cm.get("engine_session_id") or cm.get("chat_id") or "").strip()
+                if not bound_native:
+                    lbl = str(cm.get("label") or cm.get("session") or "").strip()
+                    bound_native = discover_proven_grok_native_id_from_proc(lbl) or ""
+                if bound_native:
+                    gf = find_grok_transcript_file(bound_native)
+                    if gf is not None and gf.is_file():
+                        return str(gf), bound_native
+            elif (
                 isinstance(cm, dict)
                 and str(cm.get("engine") or "").strip().lower() in ("cursor", "cursor-agent")
             ):
@@ -243,20 +310,18 @@ def get_session_completion_and_sha(session_name: str) -> tuple[Optional[str], Op
     last_assistant_msg = ""
     if target_file:
         try:
-            with open(target_file, "r", encoding="utf-8") as fp:
-                turn_parts: List[str] = []
-                for line in fp:
-                    entry = json.loads(line)
-                    role = str(entry.get("role") or "").lower()
-                    if role in ("user", "human"):
-                        q = clean_text(entry.get("message", entry.get("content", "")))
-                        if q:
-                            turn_parts = []
-                    elif role in ("assistant", "model", "agent"):
-                        txt = _extract_assistant_prose(entry)
-                        if txt and not _looks_like_tool_payload(txt):
-                            turn_parts.append(txt)
-                            last_assistant_msg = turn_parts[-1]
+            turn_parts: List[str] = []
+            for entry in _iter_transcript_entries(target_file):
+                role = str(entry.get("role") or "").lower()
+                if role in ("user", "human"):
+                    q = clean_text(entry.get("message", entry.get("content", "")))
+                    if q:
+                        turn_parts = []
+                elif role in ("assistant", "model", "agent"):
+                    txt = _extract_assistant_prose(entry)
+                    if txt and not _looks_like_tool_payload(txt):
+                        turn_parts.append(txt)
+                        last_assistant_msg = turn_parts[-1]
         except Exception:
             pass
 
@@ -370,7 +435,9 @@ def get_session_turn_telemetry(session_name: str, engine: str = "") -> Dict[str,
             return empty
 
     sha = full_id[:8]
-    meta = _reader_facade().get_session_meta(sha)
+    meta = _reader_facade().get_session_meta(full_id)
+    if not meta.get("model") and target_file:
+        meta = _reader_facade().enrich_meta_from_transcript(meta, target_file)
     last_role = ""
     assistant_turns = 0
     user_turns = 0
@@ -388,14 +455,8 @@ def get_session_turn_telemetry(session_name: str, engine: str = "") -> Dict[str,
     tool_idx = 0
 
     try:
-        with open(target_file, "r", encoding="utf-8") as fp:
-            for line in fp:
-                try:
-                    entry = json.loads(line)
-                except Exception:
-                    continue
-                if not isinstance(entry, dict):
-                    continue
+        for entry in _iter_transcript_entries(target_file):
+            if True:
                 role = entry.get("role")
                 norm_role = _normalize_turn_role(role)
                 if norm_role in ("user", "assistant"):
