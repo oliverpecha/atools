@@ -298,12 +298,17 @@ CATALOGUE: List[UatItem] = [
     UatItem(
         slug="general.picker_launch_topic",
         group="general",
-        title="Guide '⚡ start' 3-Step Interactive Picker Launch (Pennies/Grok + Goose)",
+        title="Guide '⚡ start' 3-Step Interactive Picker Launch + Grok Permission Gate",
         scope="CORE",
-        tests="Verifies the 3-step #General picker shows progress while starting, resolves Pennies (Grok default) cleanly, cleans up picker clutter, and spawns a live forum topic.",
-        do="In #General, tap '⚡ start' -> pick Pennies (Grok) -> label 'uat-14-picker-{ts}' -> enter prompt 'Name the 3 colors of the Spanish flag.' If Grok asks to trust /root/atools, tap 'allow (y)' on the Telegram approval card.",
-        expect="Picker edits to '⏳ Starting session...', cleans up clutter, surfaces the Workspace Trust approval card (if untrusted), and after tapping 'allow (y)' delivers the 3 colors cleanly.",
-        pass_if="Workspace trust approval unblocks Grok cleanly (when prompted) and the new topic delivers the 3 colors.",
+        tests="Verifies the 3-step #General picker resolves Pennies (Grok) cleanly AND verifies a guarded Grok session in a fresh untrusted directory surfaces a Telegram approval card and unblocks on allow (y).",
+        do=(
+            "1) In #General, tap '⚡ start' -> pick Pennies (Grok) -> send 'Name the 3 colors of the Spanish flag.' in the spawned topic and confirm clean delivery.\n"
+            "2) In terminal (forcing Grok permission prompt in a fresh untrusted dir):\n"
+            "   TMPD=$(mktemp -d /tmp/uat-grok-perm-XXXXXX) && (cd \"$TMPD\" && ATOOLS_GROK_PERMISSION_MODE=default arouter --engine grok --detach --label uat-16-gperm-{ts} cheap 'Run shell command: echo grok_perm_ok > probe.txt && cat probe.txt')\n"
+            "   When the Telegram approval/trust card appears, tap 'allow (y)' and confirm Grok finishes with grok_perm_ok."
+        ),
+        expect="Picker cleans up clutter and delivers the 3 colors; the guarded Grok session in the fresh untrusted directory surfaces a Telegram approval card and completes after tapping 'allow (y)'.",
+        pass_if="Both the picker launch and the Grok permission-card approval flow complete cleanly.",
     ),
     # --- Block 4: /sessions Browser & Reopen ---
     UatItem(
@@ -323,11 +328,12 @@ CATALOGUE: List[UatItem] = [
         scope="FULL",
         tests="Verifies selecting a finished/killed history item from Inactive opens a live reopened topic with recap and responds cleanly on follow-up.",
         do=(
-            "1) Ensure a clean finished session exists (e.g. kill uat-06_dup-{ts} via options -> '🛑 kill' -> '⚠️ confirm kill' or let the 15s Pattern C timer auto-confirm).\n"
-            "2) In /sessions -> '📜 Inactive', tap its numbered button to reopen."
+            "1) Ensure a clean finished session exists (e.g. kill a completed topic via options -> '🛑 kill' -> '⚠️ confirm kill' or let the 15s Pattern C timer auto-confirm).\n"
+            "2) In /sessions -> '📜 Inactive', tap its numbered button to reopen and check the '👤 last request' recap card.\n"
+            "3) In the reopened topic, send: What was my last prompt?"
         ),
-        expect="A live reopened forum topic opens with last-request / last-ready recap and clickable deep link (zero HTTP 400 reopenForumTopic wire errors).",
-        pass_if="Reopened topic opens cleanly in Telegram with recap card.",
+        expect="Reopened topic opens with populated '👤 last request' / '✅ last ready' recap (never empty '—'); after sending the follow-up, status transitions cleanly 🔄 Reopened -> ⏳ vibing -> ✅ ready (no misplaced 🔄 Reopened flip or bogus VPS card) and the agent accurately recalls the prior prompt.",
+        pass_if="Recap card shows prior prompt, no misplaced Reopened flip occurs on follow-up, and the resumed agent recalls the prior prompt accurately.",
     ),
     UatItem(
         slug="sessions.reopen_l2_subsession",

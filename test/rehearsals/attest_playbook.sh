@@ -144,7 +144,7 @@ if [[ "$CANDIDATE_MERGE" == "1" ]]; then
         fi
     done
     TARGET_WT="$CAND_WT"
-    TARGET_REF="11-branch-candidate"
+    TARGET_REF="12-branch-candidate"
 elif [[ -n "$WORKTREE_DIR" ]]; then
     TARGET_WT="$WORKTREE_DIR"
     TARGET_REF="$(git -C "$TARGET_WT" rev-parse --abbrev-ref HEAD 2>/dev/null || echo detached)"

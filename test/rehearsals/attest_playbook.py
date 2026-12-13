@@ -48,7 +48,7 @@ def _utc_now() -> str:
 
 
 def _read_result_key(prompt: str) -> str:
-    """Read an exact decision token (p/f/o/s/q + Enter) after flushing stale TTY input."""
+    """Read a verdict key (p/f/o/s/q). Instant single-keypress on TTY; exact token on non-TTY."""
     exact = {
         "p": "p", "pass": "p",
         "f": "f", "fail": "f",
@@ -60,7 +60,43 @@ def _read_result_key(prompt: str) -> str:
     if sys.stdin.isatty():
         try:
             import termios
-            termios.tcflush(sys.stdin.fileno(), termios.TCIFLUSH)
+            import tty
+
+            fd = sys.stdin.fileno()
+            termios.tcflush(fd, termios.TCIFLUSH)
+            old_attrs = termios.tcgetattr(fd)
+            sys.stdout.write(prompt)
+            sys.stdout.flush()
+            try:
+                tty.setcbreak(fd)
+                while True:
+                    ch = sys.stdin.read(1)
+                    if not ch or ch == "\x04":
+                        sys.stdout.write("\n")
+                        sys.stdout.flush()
+                        return "q"
+                    if ch == "\x03":
+                        sys.stdout.write("\n")
+                        sys.stdout.flush()
+                        raise KeyboardInterrupt
+                    if ch == "\x1b":
+                        # Drain ANSI escape sequences (e.g. arrow keys) so trailing letters are ignored.
+                        while select.select([sys.stdin], [], [], 0.02)[0]:
+                            sys.stdin.read(1)
+                        continue
+                    if ch in ("\r", "\n", " ", "\t"):
+                        continue
+                    low = ch.lower()
+                    if low in labels:
+                        sys.stdout.write(f"{low}\n  -> {labels[low]}\n")
+                        sys.stdout.flush()
+                        return low
+                    sys.stdout.write(f"\n  (Press one of: p, f, o, s, q)\n{prompt}")
+                    sys.stdout.flush()
+            finally:
+                termios.tcsetattr(fd, termios.TCSADRAIN, old_attrs)
+        except KeyboardInterrupt:
+            raise
         except Exception:
             pass
     while True:
@@ -481,6 +517,7 @@ def main(argv: Sequence[str] | None = None) -> int:
 
     ts_token = datetime.now(timezone.utc).strftime("%H%M")
     items_ordered = ordered_catalogue()
+    global_index = {it.slug: pos for pos, it in enumerate(items_ordered, start=1)}
     selected_set = set(selected_slugs)
     active_items = [it for it in items_ordered if it.slug in selected_set]
     total = len(active_items)
@@ -504,11 +541,12 @@ def main(argv: Sequence[str] | None = None) -> int:
                 avg_group_s = sum(timing_avgs.get(g_it.slug, 0.0) for g_it in pending_in_group)
                 avg_tag = f"  (~{_fmt_duration(avg_group_s)} avg)" if avg_group_s > 0 else ""
                 print(f"\n{'=' * 78}\n  {GROUP_TITLES.get(current_group, current_group)}  [{len(pending_in_group)} pending]{avg_tag}\n{'=' * 78}")
-                for g_pos, g_it in enumerate(group_items, start=1):
+                for g_it in group_items:
+                    g_num = global_index.get(g_it.slug, 0)
                     g_st = str(state["items"][g_it.slug].get("status") or "PENDING").upper()
                     g_avg = timing_avgs.get(g_it.slug, 0.0)
                     g_eta = f" (~{_fmt_duration(g_avg)})" if g_avg > 0 else ""
-                    print(f"  {g_pos}. [{g_st:<8}] {g_it.title}{g_eta}")
+                    print(f"  {g_num:>2}. [{g_st:<8}] {g_it.title}{g_eta}")
                 if pending_in_group:
                     blk_act = _read_block_action("[Enter = start block / s = skip entire block / q = quit]: ")
                     if blk_act == "q":

@@ -1,14 +1,14 @@
 # UAT Supervisor Runbook (Zero-Context Agent Handoff)
 
 ## Purpose
-This runbook lets any fresh agent or operator launch, supervise, resume, and verify the 11-branch pre-merge Live UAT campaign (`UAT_decompose_pre_merge_v2`) without prior conversation history.
+This runbook lets any fresh agent or operator launch, supervise, resume, and verify the 12-branch pre-merge Live UAT campaign (`UAT_decompose_pre_merge_v2`) without prior conversation history.
 
 ## 1. Launching a Candidate Qualification Run
 Run **outside abash** in an interactive terminal:
 ```bash
 bash /root/atools-wt-rehearsal-v2/test/rehearsals/attest_playbook.sh --candidate-merge
 ```
-- Creates a disposable 11-branch candidate worktree at `/tmp/atools-candidate-attest`.
+- Creates a disposable 12-branch candidate worktree at `/tmp/atools-candidate-attest`.
 - Applies a temporary systemd user drop-in pointing `arouter-fleet.service` at the candidate worktree with `ATOOLS_TELEGRAM_AUDIT_LOG` enabled.
 - Snapshots `/root/.atools/arouter/config.json` and restores both the config and production `arouter-fleet.service` on exit.
 
@@ -53,7 +53,7 @@ Block 1 (`cli.*`) tests CLI single-shot, `--show`/`--set`, and model resolution.
 
 ## 7. Remediation, Carry-Forward & Merge Loop
 1. Fix each gap on its owning `wip/*` worktree with offline regression tests.
-2. Run a disposable 11-branch dry-run merge + full integrated pytest suite.
+2. Run a disposable 12-branch dry-run merge + full integrated pytest suite.
 3. Re-qualify failed/observed items via:
    `bash /root/atools-wt-rehearsal-v2/test/rehearsals/attest_playbook.sh --candidate-merge --carry-forward <prev_run>/<prev_run>.yaml`
 4. Once strict reconciliation passes, merge all 11 `wip/*` branches into `main` and verify `arouter-fleet.service`.

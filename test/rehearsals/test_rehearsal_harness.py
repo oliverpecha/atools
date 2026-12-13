@@ -398,3 +398,31 @@ def test_read_result_key_rejects_pasted_sentences(monkeypatch) -> None:
     monkeypatch.setattr("builtins.input", lambda _p="": next(seq))
     monkeypatch.setattr(ap.sys.stdin, "isatty", lambda: False)
     assert ap._read_result_key("Result: ") == "p"
+
+
+def test_read_result_key_instant_single_keypress_on_tty(monkeypatch) -> None:
+    import io
+    import termios
+    import tty
+    import attest_playbook as ap
+
+    chars = iter(["x", "p"])
+
+    class FakeStdin:
+        def isatty(self) -> bool:
+            return True
+        def fileno(self) -> int:
+            return 0
+        def read(self, n: int = 1) -> str:
+            return next(chars, "")
+
+    out_buf = io.StringIO()
+    monkeypatch.setattr(ap.sys, "stdin", FakeStdin())
+    monkeypatch.setattr(ap.sys, "stdout", out_buf)
+    monkeypatch.setattr(termios, "tcflush", lambda *a, **k: None)
+    monkeypatch.setattr(termios, "tcgetattr", lambda _fd: [0])
+    monkeypatch.setattr(termios, "tcsetattr", lambda *a, **k: None)
+    monkeypatch.setattr(tty, "setcbreak", lambda _fd: None)
+
+    assert ap._read_result_key("Result: ") == "p"
+    assert "-> PASS" in out_buf.getvalue()
