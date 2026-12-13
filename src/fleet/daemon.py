@@ -68,12 +68,26 @@ def _on_empty_turn_exhausted(payload: dict) -> None:
     if tid:
         body["message_thread_id"] = int(tid)
     url = f"https://api.telegram.org/bot{token}/sendMessage"
-    notify._post(
+    raw = notify._post(
         url,
         json.dumps(body).encode("utf-8"),
         {"Content-Type": "application/json; charset=utf-8"},
         timeout=8.0,
     )
+    if not tid:
+        try:
+            from fleet.transports.telegram.api import telegram_message_id
+            from fleet.transports.telegram.general_consolidator import compact_general_summary
+            mid = telegram_message_id(raw)
+            if mid:
+                notify.remember_topic_message(
+                    "arouter-fleet",
+                    mid,
+                    thread_id=0,
+                    meta={"group": "ops_error", "summary": compact_general_summary(body["text"], group="ops_error")},
+                )
+        except Exception:
+            pass
 
 
 def register_fleet_hooks() -> None:
@@ -116,6 +130,7 @@ def run_fleet(
 
     last_reconcile = 0.0
     last_watch = 0.0
+    last_general_consolidate = 0.0
     ticks = 0
     while True:
         t_cfg = load_fleet_timeouts()
@@ -179,6 +194,17 @@ def run_fleet(
             if dt_r >= 5.0:
                 log(f"slow daemon phase=reconcile duration={dt_r:.2f}s")
             last_reconcile = now
+            from fleet.transports.telegram.general_consolidator import general_consolidate_interval_s
+            if now - last_general_consolidate >= general_consolidate_interval_s():
+                try:
+                    from fleet.notify import consolidate_expiring_general_messages
+                    _tg_hook(
+                        "consolidate_expiring_general_messages",
+                        consolidate_expiring_general_messages,
+                    )(now=now)
+                except Exception as exc:
+                    log(f"consolidate_expiring_general_messages error: {exc}")
+                last_general_consolidate = now
 
         ticks += 1
         if max_ticks is not None and ticks >= max_ticks:

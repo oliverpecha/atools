@@ -168,7 +168,15 @@ def post_general_readme_card(*, pin: bool = False) -> int:
         try:
             from fleet.notify import delete_telegram_message
 
-            delete_telegram_message(old_mid)
+            if delete_telegram_message(old_mid):
+                from fleet.transports.telegram.topic_store import prune_topic_message_id
+                from fleet.state import session_meta_dir
+
+                prune_topic_message_id(
+                    _commands_facade().FLEET_SESSION_NAME,
+                    old_mid,
+                    meta_dir_fn=session_meta_dir,
+                )
         except Exception:
             pass
     text = format_general_readme_card()
@@ -177,7 +185,7 @@ def post_general_readme_card(*, pin: bool = False) -> int:
         _commands_facade().FLEET_SESSION_NAME,
         "-",
         text,
-        extra={"mode": "system", "category": "lifecycle_controls", "keyboard": kb, "disable_notification": True},
+        extra={"mode": "system", "category": "lifecycle_controls", "general_group": "guide", "keyboard": kb, "disable_notification": True},
     )
     mid_i = mid if isinstance(mid, int) and not isinstance(mid, bool) else 0
     if mid_i > 0:

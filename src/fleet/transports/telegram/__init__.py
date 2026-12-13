@@ -116,13 +116,18 @@ def route_telegram_update(update: dict) -> str:
             _tg_hook("reconcile_inbound_topic", reconcile_inbound_topic)(message, chat_id)
         except Exception:
             pass
+    text = message.get("text") or message.get("caption") or ""
     if isinstance(msg_id, int) and msg_id > 0 and (thread_id is None or int(thread_id or 0) <= 1):
         try:
             from fleet.notify import remember_topic_message
-            remember_topic_message(FLEET_SESSION_NAME, msg_id, thread_id=0)
+            from fleet.transports.telegram.general_consolidator import compact_general_summary
+            _u_meta = {"group": "user", "summary": compact_general_summary(str(text), group="user")}
+            try:
+                remember_topic_message(FLEET_SESSION_NAME, msg_id, thread_id=0, meta=_u_meta)
+            except TypeError:
+                remember_topic_message(FLEET_SESSION_NAME, msg_id, thread_id=0)
         except Exception:
             pass
-    text = message.get("text") or message.get("caption") or ""
     if isinstance(text, str) and text.startswith("/"):
         parts = text.split(maxsplit=1)
         command = parts[0]

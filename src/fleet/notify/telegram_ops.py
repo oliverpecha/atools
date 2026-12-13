@@ -234,9 +234,92 @@ def remember_topic_message(
     session_name: str,
     message_id: int,
     thread_id: Optional[int] = None,
+    meta: Optional[Dict[str, Any]] = None,
 ) -> None:
     _tg_topic_store.remember_topic_message(
-        session_name, message_id, thread_id=thread_id, meta_dir_fn=_notify_facade()._session_meta_dir
+        session_name,
+        message_id,
+        thread_id=thread_id,
+        meta_dir_fn=_notify_facade()._session_meta_dir,
+        meta=meta,
+    )
+
+
+def consolidate_expiring_general_messages(
+    now: Optional[float] = None,
+    cfg: Optional[Dict[str, Any]] = None,
+) -> Dict[str, Any]:
+    from fleet.transports.telegram import general_consolidator as _gc
+    from fleet.supervisor import _fleet_log
+
+    def _send_digest(group: str, text: str, kept_items: List[str]) -> Optional[int]:
+        res = _notify_facade().send_telegram(
+            "arouter-fleet",
+            "-",
+            text,
+            extra={
+                "mode": "system",
+                "category": "lifecycle_controls",
+                "general_group": group,
+                "general_is_digest": True,
+                "general_digest_items": kept_items,
+                "disable_notification": True,
+            },
+        )
+        return res if isinstance(res, int) and not isinstance(res, bool) and res > 0 else None
+
+    def _send_archived(group: str, text: str, archived_items: List[str]) -> Optional[int]:
+        res = _notify_facade().send_telegram(
+            "arouter-fleet",
+            "-",
+            text,
+            extra={
+                "mode": "system",
+                "category": "lifecycle_controls",
+                "general_group": "archived_digest",
+                "general_is_digest": True,
+                "general_is_archived": True,
+                "general_digest_items": archived_items,
+                "disable_notification": True,
+            },
+        )
+        return res if isinstance(res, int) and not isinstance(res, bool) and res > 0 else None
+
+    def _load_guide_mid() -> int:
+        try:
+            from fleet.core.commands import _load_guide_msg_id
+            return int(_load_guide_msg_id() or 0)
+        except Exception:
+            return 0
+
+    def _bump_guide() -> int:
+        try:
+            from fleet.core.commands import bump_general_guide
+            return int(bump_general_guide() or 0)
+        except Exception:
+            return 0
+
+    return _gc.consolidate_expiring_general_messages(
+        now=now,
+        consolidate_age_s=_gc.general_consolidate_age_s(),
+        cfg=cfg,
+        meta_dir_fn=_notify_facade()._session_meta_dir,
+        dedicated_topic_id_fn=_notify_facade().dedicated_topic_id,
+        send_digest_fn=_send_digest,
+        send_archived_fn=_send_archived,
+        delete_messages_fn=lambda ids, cfg=None: _tg_api.delete_telegram_messages_ids(
+            ids,
+            cfg=cfg,
+            cfg_loader=_notify_facade()._load_notify_cfg,
+            creds_fn=_notify_facade()._telegram_creds,
+            post_fn=_notify_facade()._post,
+            delete_single_fn=_notify_facade().delete_telegram_message,
+        ),
+        load_ephemeral_fn=_notify_facade()._load_ephemeral_messages,
+        save_ephemeral_fn=_notify_facade()._save_ephemeral_messages,
+        load_guide_msg_id_fn=_load_guide_mid,
+        bump_guide_fn=_bump_guide,
+        log_fn=_fleet_log,
     )
 
 def delete_telegram_messages(

@@ -422,6 +422,32 @@ def pin_telegram_message(
         return False
 
 
+def _remember_with_general_meta(
+    remember_topic_message_fn: Callable[..., None],
+    session_name: str,
+    mid: int,
+    thread_id: Any,
+    body_text: str,
+    extra: Dict[str, Any],
+    *,
+    is_ephemeral: bool,
+) -> None:
+    is_general = not thread_id or (isinstance(thread_id, int) and thread_id <= 1)
+    if is_general:
+        try:
+            from fleet.transports.telegram.general_consolidator import classify_general_message
+            meta = classify_general_message(
+                session_name, body_text, extra=extra, is_ephemeral=is_ephemeral
+            )
+            remember_topic_message_fn(session_name, mid, thread_id=thread_id, meta=meta)
+            return
+        except TypeError:
+            pass
+        except Exception:
+            pass
+    remember_topic_message_fn(session_name, mid, thread_id=thread_id)
+
+
 def send_telegram(
     session_name: str,
     sha: str,
@@ -529,7 +555,15 @@ def send_telegram(
             if mid:
                 last_mid = mid
                 if cat_policy.track_in_tg_msgs:
-                    remember_topic_message_fn(session_name, mid, thread_id=thread_id)
+                    _remember_with_general_meta(
+                        remember_topic_message_fn,
+                        session_name,
+                        mid,
+                        thread_id,
+                        plain,
+                        extra,
+                        is_ephemeral=(cat_policy.persistence == "ephemeral" or extra.get("ttl_s") is not None),
+                    )
         except (urllib.error.HTTPError, urllib.error.URLError, TimeoutError, OSError, ValueError) as exc:
             err = str(getattr(exc, "reason", "") or exc)
             err_body = ""
@@ -562,7 +596,15 @@ def send_telegram(
                 if mid:
                     last_mid = mid
                     if cat_policy.track_in_tg_msgs:
-                        remember_topic_message_fn(session_name, mid, thread_id=thread_id)
+                        _remember_with_general_meta(
+                            remember_topic_message_fn,
+                            session_name,
+                            mid,
+                            thread_id,
+                            plain,
+                            extra,
+                            is_ephemeral=(cat_policy.persistence == "ephemeral" or extra.get("ttl_s") is not None),
+                        )
                 continue
             except (urllib.error.URLError, urllib.error.HTTPError, TimeoutError, OSError, ValueError) as exc2:
                 notify_fail_fn(
