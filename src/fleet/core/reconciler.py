@@ -179,6 +179,8 @@ def reconcile_forum_topics(
             result["reopened"].append(session)
         elif prev_state not in ("working", "ready", "error"):
             fields["state"] = "working"
+            if prev_state == "reopened":
+                fields["reopened_at"] = None
         upsert_topic_record(session, **fields)
 
     live_tids: set[int] = set()

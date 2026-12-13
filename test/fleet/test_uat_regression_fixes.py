@@ -788,3 +788,115 @@ def test_remove_all_topics_kills_active_sessions(monkeypatch) -> None:
     res = commands.handle_slash("remove_all_topics", "")
     assert res == "remove_all_topics: 1"
     assert killed == ["sess-live"]
+
+
+def test_e2e_reopen_followup_never_flips_back_to_reopened(tmp_path, monkeypatch) -> None:
+    """End-to-end sequence invariant: manual reopen -> follow-up -> resume -> announce -> bind -> reconcile -> idle restart."""
+    from fleet.core import commands as cmd_mod
+    from fleet.core import reconciler
+    from fleet.core.commands import followups, sessions_ui
+    from fleet.notify import telegram_ops
+    from fleet.transports.telegram import topic_store
+    import fleet.notify as notify_mod
+
+    meta_dir = tmp_path / "meta"
+    meta_dir.mkdir(parents=True, exist_ok=True)
+    monkeypatch.setattr(notify_mod, "_session_meta_dir", lambda: meta_dir)
+    monkeypatch.setattr("fleet.state.session_meta_dir", lambda: meta_dir)
+
+    phase_edits: list[tuple[str, str, str]] = []
+    sent_cards: list[tuple[str, str, dict]] = []
+
+    def fake_get_or_create(sess, icon="", suffix=""):
+        topic_store.upsert_topic_record(sess, meta_dir_fn=lambda: meta_dir, thread_id=9001)
+        (meta_dir / f"{sess}.tg_topic").write_text("9001\n", encoding="utf-8")
+        phase_edits.append(("create", icon, suffix))
+        return 9001
+
+    def fake_update_status(sess, icon="", suffix="", cfg=None):
+        phase_edits.append(("edit", icon, suffix))
+        return True
+
+    monkeypatch.setattr(notify_mod, "telegram_transmit_allowed", lambda _s: True)
+    monkeypatch.setattr(notify_mod, "get_or_create_forum_topic", fake_get_or_create)
+    monkeypatch.setattr(notify_mod, "update_forum_topic_status", fake_update_status)
+    monkeypatch.setattr(notify_mod, "dedicated_topic_id", lambda s: 9001 if (meta_dir / f"{s}.tg_topic").is_file() else None)
+    monkeypatch.setattr(notify_mod, "session_user_and_ready_excerpts", lambda s: ("Name the 3 colors", "Red, yellow, red."))
+    monkeypatch.setattr(notify_mod, "cancel_kill_autoclose", lambda _s: None)
+    monkeypatch.setattr(notify_mod, "react_to_message", lambda *a, **k: True)
+    monkeypatch.setattr(notify_mod, "send_chat_action", lambda *a, **k: True)
+    monkeypatch.setattr(notify_mod, "_load_params_meta_for_card", lambda _s: {"id": "bed4b46d503342ae9865d9de2b032a27"})
+    monkeypatch.setattr(notify_mod, "send_telegram", lambda s, sha, txt, extra=None: sent_cards.append((s, txt, dict(extra or {}))) or 101)
+    monkeypatch.setattr(cmd_mod, "_send_telegram", lambda s, sha, txt, extra=None: sent_cards.append((s, txt, dict(extra or {}))) or 101)
+    monkeypatch.setattr(cmd_mod, "_send_open_topic_banner", lambda *a, **k: True)
+    monkeypatch.setattr(cmd_mod, "bump_general_guide", lambda *a, **k: True)
+    monkeypatch.setattr(cmd_mod, "_session_alive_for_inject", lambda _s: False)
+    monkeypatch.setattr(cmd_mod, "list_active_tmux_sessions", lambda: [])
+
+    sess = "tg-pennies-1797165885"
+    full_id = "bed4b46d503342ae9865d9de2b032a27"
+
+    # 1. Manual reopen from /sessions Inactive -> should show Reopened
+    tid = sessions_ui.reopen_session_topic(sess, sha=full_id[:8], full_id=full_id)
+    assert tid == 9001
+    assert any(suf == "Reopened" for _, _, suf in phase_edits)
+    rec_reopened = notify_mod.get_topic_record(sess) or {}
+    assert rec_reopened.get("state") == "reopened"
+
+    phase_edits.clear()
+    sent_cards.clear()
+
+    # 2. User sends follow-up -> spawn_resume_reply triggers announce_session_started inside child
+    def fake_spawn(target, text, full_id=None, resume_label=""):
+        assert resume_label == sess
+        telegram_ops.announce_session_started(sess, text, resumed_from=full_id or "")
+        return True
+
+    monkeypatch.setattr(cmd_mod, "spawn_resume_reply", fake_spawn)
+    import router.fleet as rf_mod
+    monkeypatch.setattr(rf_mod, "spawn_resume_reply", fake_spawn)
+    res = followups.handle_swipe_reply(sess, full_id[:8], "What was my last prompt?", message_id=555)
+    assert res == "resume"
+
+    # 3. Reconciler tick while live -> must not emit Reopened
+    monkeypatch.setattr(reconciler, "get_running_sessions", lambda: [{"session": sess, "sha": full_id[:8], "full_id": full_id, "resumed_from": full_id}])
+    reconciler.reconcile_forum_topics(now=1000.0, state={})
+
+    # Invariant: ZERO Reopened edits after follow-up; vibing transition present; no bogus VPS card
+    assert all(suf != "Reopened" for _, _, suf in phase_edits), f"Unexpected Reopened flip: {phase_edits}"
+    assert any(suf == "vibing" for _, _, suf in phase_edits), f"Missing vibing transition: {phase_edits}"
+    assert not any("VPS" in txt for _, txt, _ in sent_cards), f"Unexpected VPS card: {sent_cards}"
+
+    # Verify non-hex session label does not corrupt sha/full_id on bind_resumed_topic
+    rec_after = notify_mod.get_topic_record(sess) or {}
+    assert rec_after.get("sha") == full_id[:8]
+    assert rec_after.get("full_id") == full_id
+    assert rec_after.get("last_user_prompt") == "What was my last prompt?"
+    notify_mod.bind_resumed_topic(sess, sess)
+    rec_after2 = notify_mod.get_topic_record(sess) or {}
+    assert rec_after2.get("sha") == full_id[:8], f"sha corrupted by session label: {rec_after2}"
+    assert rec_after2.get("full_id") == full_id, f"full_id corrupted by session label: {rec_after2}"
+
+
+def test_edit_message_text_retries_once_on_timeout() -> None:
+    from fleet.transports.telegram import api
+
+    calls: list[float] = []
+
+    def flaky_post(url, body, headers, timeout=5.0):
+        calls.append(timeout)
+        if len(calls) == 1:
+            raise TimeoutError("The read operation timed out")
+        return b"{\"ok\":true}"
+
+    ok = api.edit_telegram_message(
+        12345,
+        "hello",
+        cfg={"telegram": {"bot_token": "T", "chat_id": "-1001"}},
+        cfg_loader=lambda: {"telegram": {"bot_token": "T", "chat_id": "-1001"}},
+        creds_fn=lambda _c: ("T", "-1001"),
+        md_to_html_fn=lambda s: s,
+        post_fn=flaky_post,
+    )
+    assert ok is True
+    assert calls == [10.0, 10.0]

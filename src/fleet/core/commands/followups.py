@@ -92,7 +92,7 @@ def parse_session_sha_header(text: str) -> tuple[Optional[str], Optional[str]]:
         return m2.group(1).strip(), m2.group(2).strip()
     return None, None
 
-def spawn_resume_reply(sha: str, text: str, full_id: str | None = None) -> bool:
+def spawn_resume_reply(sha: str, text: str, full_id: str | None = None, resume_label: str = "") -> bool:
     if not text:
         return False
     resolved = full_id
@@ -132,13 +132,23 @@ def spawn_resume_reply(sha: str, text: str, full_id: str | None = None) -> bool:
     try:
         from router.process import RESUME_WATCHDOG_DEFAULT, resume_tracked_session
 
-        rc = resume_tracked_session(
-            str(resolved),
-            followup=text,
-            watchdog=RESUME_WATCHDOG_DEFAULT,
-            detach=True,
-            cwd=work_dir,
-        )
+        try:
+            rc = resume_tracked_session(
+                str(resolved),
+                followup=text,
+                watchdog=RESUME_WATCHDOG_DEFAULT,
+                detach=True,
+                cwd=work_dir,
+                resume_label=resume_label,
+            )
+        except TypeError:
+            rc = resume_tracked_session(
+                str(resolved),
+                followup=text,
+                watchdog=RESUME_WATCHDOG_DEFAULT,
+                detach=True,
+                cwd=work_dir,
+            )
         return rc == 0
     except Exception:
         return False
@@ -251,8 +261,12 @@ def handle_swipe_reply(session_name: str, sha: str, text: str, message_id: Optio
         sess_state["last_tg_user_prompt"] = text.strip()
         try:
             from fleet.state import remember_user_prompt
+            from fleet.notify import upsert_topic_record
 
             remember_user_prompt(session_name, text)
+            _clean_live = str(text or "").strip()
+            if _clean_live:
+                upsert_topic_record(session_name, last_user_prompt=_clean_live[:1200])
         except Exception:
             pass
         try:
@@ -330,26 +344,59 @@ def handle_swipe_reply(session_name: str, sha: str, text: str, message_id: Optio
         full_id = str(rec.get("full_id") or "").strip()
     except Exception:
         full_id = ""
-    resume_key = full_id or target
-    _prev_resume_lbl = _commands_facade().os.environ.get("ATOOLS_RESUME_LABEL")
-    _commands_facade().os.environ["ATOOLS_RESUME_LABEL"] = session_name
+    # L2 pods require the FILES/VERIFY contract and are read-only when attached from Telegram.
     try:
-        _resumed_ok = _commands_facade()._tg_hook("spawn_resume_reply", _commands_facade().spawn_resume_reply)(target, text, full_id=full_id or None)
-    finally:
-        if _prev_resume_lbl is None:
-            _commands_facade().os.environ.pop("ATOOLS_RESUME_LABEL", None)
-        else:
-            _commands_facade().os.environ["ATOOLS_RESUME_LABEL"] = _prev_resume_lbl
+        from router.process import load_session_metadata
+
+        _l2_meta = load_session_metadata(session_name) or (load_session_metadata(full_id) if full_id else None) or {}
+        if str(_l2_meta.get("execution_class") or "").strip().upper() == "L2":
+            _commands_facade()._tg_hook("_send_telegram", _commands_facade()._send_telegram)(
+                session_name,
+                sha,
+                f"ℹ️ `{session_name}` is an L2 pod subsession (FILES/VERIFY contract) and cannot be resumed interactively from Telegram.",
+                extra={"mode": "status"},
+            )
+            return "l2-readonly"
+    except Exception:
+        pass
+    resume_key = full_id or target
+    _claimed_pre = False
+    try:
+        from fleet.notify import claim_user_prompt, set_session_origin, upsert_topic_record
+
+        set_session_origin(session_name, "telegram")
+        _claimed_pre = bool(claim_user_prompt(session_name, text))
+        _clean_res = str(text or "").strip()
+        if _clean_res:
+            upsert_topic_record(session_name, last_user_prompt=_clean_res[:1200])
+    except Exception:
+        pass
+    _spawn_fn = _commands_facade()._tg_hook("spawn_resume_reply", _commands_facade().spawn_resume_reply)
+    try:
+        _resumed_ok = _spawn_fn(target, text, full_id=full_id or None, resume_label=session_name)
+    except TypeError:
+        _resumed_ok = _spawn_fn(target, text, full_id=full_id or None)
+    if not _resumed_ok and _claimed_pre:
+        try:
+            from fleet.notify import release_user_prompt
+
+            release_user_prompt(session_name, text)
+        except Exception:
+            pass
     if _resumed_ok:
         try:
             from fleet.notify import bind_resumed_topic, claim_user_prompt, react_to_message, reopen_forum_topic
 
-            claim_user_prompt(session_name, text)
+            if not _claimed_pre:
+                claim_user_prompt(session_name, text)
             if message_id:
                 react_to_message(message_id, emoji="🔥")
             bound = bind_resumed_topic(session_name, resume_key)
             if not bound:
-                reopen_forum_topic(session_name, icon="⏳", suffix="vibing")
+                try:
+                    reopen_forum_topic(session_name, icon="⏳", suffix="vibing", state="working")
+                except TypeError:
+                    reopen_forum_topic(session_name, icon="⏳", suffix="vibing")
         except Exception:
             pass
         sess_state = _commands_facade()._WATCH_STATE.setdefault(session_name, {})

@@ -338,11 +338,11 @@ def watch_turns_once(
             sess_state.pop("await_change_from", None)
 
         from fleet.cards import is_usable_turn_text as _usable_turn
-        from fleet.state import outbox_has, ready_outbox_id
+        from fleet.state import outbox_has, ready_outbox_id, turn_already_notified
 
         still_writing = _watcher_facade()._transcript_still_writing(telemetry, ts)
         ready_id = ready_outbox_id(telemetry)
-        if (not still_writing) and outbox_has(session, ready_id):
+        if (not still_writing) and (outbox_has(session, ready_id) or turn_already_notified(session, telemetry)):
             sess_state["fp"] = fp
             sess_state["notified_fp"] = fp
             sess_state["topic_phase"] = "✅|ready"

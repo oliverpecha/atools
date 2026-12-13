@@ -632,14 +632,17 @@ def edit_telegram_message(
         payload["parse_mode"] = "HTML"
     if keyboard is not None:
         payload["reply_markup"] = {"inline_keyboard": keyboard}
+    _encoded = json.dumps(payload).encode("utf-8")
+    _headers = {"Content-Type": "application/json; charset=utf-8"}
     try:
-        post_fn(
-            url,
-            json.dumps(payload).encode("utf-8"),
-            {"Content-Type": "application/json; charset=utf-8"},
-            timeout=5.0,
-        )
-        return True
+        try:
+            post_fn(url, _encoded, _headers, timeout=10.0)
+            return True
+        except Exception as exc_first:
+            if isinstance(exc_first, TimeoutError) or "timed out" in str(exc_first).lower():
+                post_fn(url, _encoded, _headers, timeout=10.0)
+                return True
+            raise
     except Exception as exc:
         err_body = ""
         if isinstance(exc, urllib.error.HTTPError):
@@ -666,7 +669,7 @@ def edit_telegram_message(
                     url,
                     json.dumps(plain_payload).encode("utf-8"),
                     {"Content-Type": "application/json; charset=utf-8"},
-                    timeout=5.0,
+                    timeout=10.0,
                 )
                 return True
             except Exception as exc2:

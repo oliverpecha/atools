@@ -540,6 +540,12 @@ def announce_session_started(
     if not _notify_facade().telegram_transmit_allowed(session_name):
         return False
     rf = str(resumed_from or "").strip()
+    _prev_before_bind = _notify_facade().get_topic_record(session_name) or {}
+    _was_reopened_before_bind = bool(
+        str(_prev_before_bind.get("state") or "") == "reopened"
+        or _prev_before_bind.get("manual_attach")
+        or _prev_before_bind.get("reopened_at")
+    )
     if rf:
         try:
             _notify_facade().bind_resumed_topic(session_name, rf)
@@ -551,12 +557,11 @@ def announce_session_started(
     clean = str(prompt or "").strip()
     tg_origin = origin_s == "telegram"
     if rf:
-        _prev_rf = _notify_facade().get_topic_record(session_name) or {}
-        if _prev_rf.get("manual_attach") or _prev_rf.get("reopened_at"):
+        if _was_reopened_before_bind or clean:
             icon, suffix = ("⏳", "vibing")
         else:
             icon, suffix = ("🔄", "Reopened")
-        source = "vps"
+        source = "phone" if tg_origin else "vps"
     elif clean:
         icon, suffix = _notify_facade().launch_forum_icon_and_suffix(origin_s)
         source = "phone" if tg_origin else "vps"
@@ -574,9 +579,7 @@ def announce_session_started(
     _params_sha = str(_params_meta.get("id") or "-")[:8] if _params_meta else "-"
     _params_card = _fleet_cards.format_params_card(session_name, _params_meta, sha=_params_sha)
     if rf:
-        prev_rec = _notify_facade().get_topic_record(session_name) or {}
-        already_reopened = bool(prev_rec.get("manual_attach") or prev_rec.get("reopened_at"))
-        if not already_reopened:
+        if not _was_reopened_before_bind:
             _notify_facade().send_telegram(
                 session_name,
                 _params_sha,
@@ -689,12 +692,14 @@ def reopen_forum_topic(
     icon: str = "🔄",
     suffix: str = "Reopened",
     cfg: Optional[Dict[str, Any]] = None,
+    state: str = "working",
 ) -> bool:
     return _tg_topics.reopen_forum_topic(
         session_name,
         icon=icon,
         suffix=suffix,
         cfg=cfg,
+        state=state,
         transmit_allowed_fn=_notify_facade().telegram_transmit_allowed,
         dedicated_topic_id_fn=_notify_facade().dedicated_topic_id,
         get_record_fn=_notify_facade().get_topic_record,

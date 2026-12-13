@@ -778,6 +778,8 @@ def reopen_session_topic(session: str, *, sha: str = "-", full_id: str = "") -> 
         if full_id:
             pre_extra["full_id"] = full_id
             pre_extra["sha"] = full_id[:8]
+        elif sha and sha != "-":
+            pre_extra["sha"] = sha[:8]
         if is_purged:
             # Clear deleted/purged thread_id so get_or_create_forum_topic creates a fresh topic
             pre_extra["thread_id"] = 0
@@ -803,7 +805,10 @@ def reopen_session_topic(session: str, *, sha: str = "-", full_id: str = "") -> 
         reopened_live = False
         if not is_purged:
             try:
-                reopened_live = bool(reopen_forum_topic(session, icon="🔄", suffix="Reopened"))
+                try:
+                    reopened_live = bool(reopen_forum_topic(session, icon="🔄", suffix="Reopened", state="reopened"))
+                except TypeError:
+                    reopened_live = bool(reopen_forum_topic(session, icon="🔄", suffix="Reopened"))
             except Exception:
                 reopened_live = False
         if not reopened_live:

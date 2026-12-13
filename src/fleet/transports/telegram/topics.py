@@ -364,6 +364,7 @@ def reopen_forum_topic(
     icon: str = "🔄",
     suffix: str = "Reopened",
     cfg: Optional[Dict[str, Any]] = None,
+    state: str = "working",
     *,
     transmit_allowed_fn: Callable[[str], bool],
     dedicated_topic_id_fn: Callable[[str], Optional[int]],
@@ -428,10 +429,10 @@ def reopen_forum_topic(
     upsert_record_fn(
         session_name,
         thread_id=thread_id,
-        state="working",
+        state=state,
         closed_at=None,
         last_active_at=now_ts,
-        reopened_at=now_ts,
+        reopened_at=now_ts if state == "reopened" else None,
         tg_closed=False,
     )
     status_ok = bool(update_status_fn(session_name, icon=icon, suffix=suffix, cfg=cfg))
@@ -663,21 +664,34 @@ def bind_resumed_topic(
         return None
     if not transmit_allowed_fn(new_session):
         return None
+    def _is_id_token(val: str) -> bool:
+        s = (val or "").strip()
+        return bool(s) and 8 <= len(s) <= 64 and all(c in "0123456789abcdefABCDEF-_" for c in s) and any(c in "0123456789abcdefABCDEF" for c in s) and ("-" not in s or len(s) >= 32)
+
     found_tid: Optional[int] = None
+    matched_rec: Optional[Dict[str, Any]] = None
     data = load_registry_fn()
-    best_ts = -1.0
+    best_rank = (-1, -1.0)
     for name, rec in (data.get("topics") or {}).items():
         if not isinstance(rec, dict) or rec.get("state") == "purged":
             continue
         session = str(rec.get("session") or name)
-        sha = str(rec.get("sha") or "")
-        full_id = str(rec.get("full_id") or "")
-        matched = (
+        sha = str(rec.get("sha") or "").strip()
+        full_id = str(rec.get("full_id") or "").strip()
+        sha_valid = len(sha) >= 6 and sha != "-"
+        fid_valid = len(full_id) >= 8 and full_id != "-"
+        exact = (
             session == rf
-            or (sha and (sha == rf or sha == rf[:8] or rf.startswith(sha)))
-            or (full_id and (full_id == rf or full_id.startswith(rf) or rf.startswith(full_id)))
+            or (fid_valid and full_id == rf)
+            or (sha_valid and sha == rf)
         )
-        if not matched:
+        prefix = False
+        if not exact:
+            prefix = (
+                (sha_valid and _is_id_token(rf) and (sha == rf[:8] or rf.startswith(sha)))
+                or (fid_valid and _is_id_token(rf) and (full_id.startswith(rf) or rf.startswith(full_id)))
+            )
+        if not (exact or prefix):
             continue
         try:
             tid = int(rec.get("thread_id") or 0)
@@ -686,9 +700,11 @@ def bind_resumed_topic(
         if tid <= 0:
             continue
         ts = float(rec.get("last_active_at") or rec.get("created_at") or 0.0)
-        if ts >= best_ts:
+        rank = (2 if exact else 1, ts)
+        if rank >= best_rank:
             found_tid = tid
-            best_ts = ts
+            matched_rec = rec
+            best_rank = rank
     if found_tid is None:
         tpath = topic_path_fn(rf)
         if tpath.is_file():
@@ -705,16 +721,35 @@ def bind_resumed_topic(
     if not found_tid:
         return None
     sync_topic_file_fn(new_session, found_tid)
-    upsert_record_fn(
-        new_session,
-        thread_id=found_tid,
-        state="working",
-        closed_at=None,
-        last_active_at=time.time(),
-        sha=rf[:8],
-        full_id=rf if len(rf) > 8 else "",
-    )
-    reopen_topic_fn(new_session, cfg=cfg)
+    was_tg_closed = bool(isinstance(matched_rec, dict) and matched_rec.get("tg_closed") is True)
+    upsert_kw: Dict[str, Any] = {
+        "thread_id": found_tid,
+        "state": "working",
+        "closed_at": None,
+        "last_active_at": time.time(),
+        "reopened_at": None,
+    }
+    if was_tg_closed:
+        upsert_kw["tg_closed"] = True
+    if _is_id_token(rf) and rf != new_session:
+        upsert_kw["sha"] = rf[:8]
+        if len(rf) > 8:
+            upsert_kw["full_id"] = rf
+    elif isinstance(matched_rec, dict):
+        m_sha = str(matched_rec.get("sha") or "").strip()
+        m_fid = str(matched_rec.get("full_id") or "").strip()
+        if m_sha and m_sha != "-":
+            upsert_kw["sha"] = m_sha
+        if m_fid and m_fid != "-":
+            upsert_kw["full_id"] = m_fid
+    upsert_record_fn(new_session, **upsert_kw)
+    # Keep topic binding presentation-neutral: never emit a 🔄 Reopened title edit
+    # on an already-open topic. Only invoke reopen_topic_fn if Telegram had closed it.
+    if was_tg_closed:
+        try:
+            reopen_topic_fn(new_session, icon="⏳", suffix="vibing", cfg=cfg)
+        except TypeError:
+            reopen_topic_fn(new_session, cfg=cfg)
     return found_tid
 
 
