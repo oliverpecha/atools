@@ -233,13 +233,13 @@ def test_discover_repo_root_fallback_uses_parents_2(
 
     class _NoOverlayPath(real_path):  # type: ignore[misc]
         def resolve(self, strict: bool = False):  # type: ignore[override]
-            if real_path(str(self)).name == "verify.py":
+            if real_path(str(self)).name in ("verify.py", "sanitization.py", "__init__.py"):
                 return real_path(str(self)).resolve()
             raise OSError("skip sys.path overlay")
 
     monkeypatch.setattr(verify_mod, "Path", _NoOverlayPath)
     found = verify_mod._discover_repo_root()
-    expected = real_path(verify_mod.__file__).resolve().parents[2]
+    expected = real_path(verify_mod.__file__).resolve().parents[3]
     assert found == expected
     assert (found / "config" / "secrets.toml").is_file()
     results = verify_mod.run_selftests()
