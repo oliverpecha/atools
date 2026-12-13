@@ -271,7 +271,7 @@ def test_interactive_v2_single_enter_carry_forward_and_two_file_compaction(tmp_p
 
     run2 = tmp_path / "20261211T1305Z_UAT_decompose_pre_merge_v2_def5678"
     # Block 1 has 0 pending (no block prompt), Block 6 has 1 pending (start ''), 'p', note, blank, closing blank
-    answers2 = iter(["", "p", "fixed now", "", ""])
+    answers2 = iter(["", "p", "fixed now", "", "s", ""])
     monkeypatch.setattr("builtins.input", lambda _p="": next(answers2))
     rc2 = ap.main(
         [
@@ -307,7 +307,7 @@ def test_interactive_v2_single_enter_carry_forward_and_two_file_compaction(tmp_p
     assert remaining == [f"{run2.name}.yaml", f"{run2.name}_REPORT.md"]
     rep_txt = (run2 / f"{run2.name}_REPORT.md").read_text(encoding="utf-8")
     assert "UAT_decompose_pre_merge_v2" in rep_txt
-    assert "deferred manually" in rep_txt
+    assert "skipped by operator" in rep_txt
 
 
 def test_block_skip_only_touches_pending_and_ctrl_c_exits_130(tmp_path: Path, monkeypatch) -> None:
