@@ -250,7 +250,7 @@ case "$PROVIDER" in
   google)     CRED_ENV_KEY="GOOGLE_API_KEY";     CRED_ENV_FALLBACKS="GOOGLE_API_KEY,GEMINI_API_KEY" ;;
   nvidia)     CRED_ENV_KEY="NVIDIA_API_KEY";     CRED_ENV_FALLBACKS="NVIDIA_API_KEY,NGC_API_KEY" ;;
   openrouter) CRED_ENV_KEY="OPENROUTER_API_KEY"; CRED_ENV_FALLBACKS="OPENROUTER_API_KEY" ;;
-  gemini_flex) CRED_ENV_KEY="LITELLM_MASTER_KEY"; CRED_ENV_FALLBACKS="LITELLM_MASTER_KEY" ;;
+  google_flex|gemini_flex) CRED_ENV_KEY="GOOGLE_API_KEY"; CRED_ENV_FALLBACKS="GOOGLE_API_KEY,GEMINI_API_KEY" ;;
   anthropic)  CRED_ENV_KEY="ANTHROPIC_API_KEY";  CRED_ENV_FALLBACKS="ANTHROPIC_API_KEY" ;;
   openai)     CRED_ENV_KEY="OPENAI_API_KEY";     CRED_ENV_FALLBACKS="OPENAI_API_KEY" ;;
   *)          CRED_ENV_KEY="${PROVIDER^^}_API_KEY"; CRED_ENV_FALLBACKS="$CRED_ENV_KEY" ;;
@@ -286,7 +286,27 @@ export GOOSE_MAX_TOKENS="${GOOSE_MAX_TOKENS:-65536}"
 GOOSE_WIRE_PROVIDER="$PROVIDER"
 _LLM_PROXY_ENABLED="${ATOOLS_LLM_PROXY:-${ATOOLS_NIM_PROXY:-1}}"
 _LLM_PROXY_PORT="${LLM_PROXY_PORT:-${NIM_PROXY_PORT:-18432}}"
-if [[ "${ATOOLS_TEST_MODE:-0}" != "1" && "${_LLM_PROXY_ENABLED}" != "0" ]]; then
+if [[ "$PROVIDER" == "google_flex" || "$PROVIDER" == "gemini_flex" ]]; then
+  MODEL="${MODEL%-flex}"
+  PROVIDER="google"
+  GOOSE_WIRE_PROVIDER="google"
+  export GOOSE_PROVIDER="google"
+  export GOOSE_MODEL="$MODEL"
+  if [[ "${ATOOLS_TEST_MODE:-0}" != "1" ]]; then
+    if ! (exec 3<>/dev/tcp/127.0.0.1/"${_LLM_PROXY_PORT}") 2>/dev/null; then
+      echo "google_flex requires active atools-llm-proxy on 127.0.0.1:${_LLM_PROXY_PORT}; failing closed to prevent un-discounted billing" >&2
+      exit 78
+    fi
+    _FLEX_EFF="${ATOOLS_THINKING:-${GOOSE_THINKING_EFFORT:-}}"
+    _FLEX_EFF="${_FLEX_EFF,,}"
+    [[ "$_FLEX_EFF" == "off" ]] && _FLEX_EFF="none"
+    if [[ -n "$_FLEX_EFF" && "$_FLEX_EFF" =~ ^(none|minimal|low|medium|high|xhigh|max)$ ]]; then
+      export GOOGLE_HOST="http://127.0.0.1:${_LLM_PROXY_PORT}/google_flex/effort/${_FLEX_EFF}"
+    else
+      export GOOGLE_HOST="http://127.0.0.1:${_LLM_PROXY_PORT}/google_flex"
+    fi
+  fi
+elif [[ "${ATOOLS_TEST_MODE:-0}" != "1" && "${_LLM_PROXY_ENABLED}" != "0" ]]; then
   _PROXY_CFG="/root/.config/goose/custom_providers/${PROVIDER}_proxy.json"
   if [[ -f "${_PROXY_CFG}" ]] && (exec 3<>/dev/tcp/127.0.0.1/"${_LLM_PROXY_PORT}") 2>/dev/null; then
     _EFF_RAW="${ATOOLS_THINKING:-${GOOSE_THINKING_EFFORT:-}}"
@@ -305,8 +325,7 @@ data["display_name"] = f"{data.get('display_name', name)} [{name.rsplit('_', 1)[
 tmp = f"{dst_p}.tmp.{os.getpid()}"
 with open(tmp, "w", encoding="utf-8") as fp:
     json.dump(data, fp, indent=2)
-    fp.write("
-")
+    fp.write("\n")
 os.replace(tmp, dst_p)
 PYEOF
       GOOSE_WIRE_PROVIDER="${_EFF_NAME}"
@@ -376,7 +395,7 @@ if [[ "$SINGLE_SHOT_MODE" == true ]]; then
   mkdir -p "$SS_ISOLATED_HOME/.config/goose" "$SS_ISOLATED_HOME/.local/share"
   [[ -d /root/.config/goose/custom_providers ]] && cp -a /root/.config/goose/custom_providers "$SS_ISOLATED_HOME/.config/goose/"
   SS_CMD=("$GOOSE_BIN" run --no-session --no-profile --max-turns "${ATOOLS_SINGLE_SHOT_MAX_TURNS:-1}" --provider "$PROVIDER" --model "$MODEL" "${SYS_FLAGS[@]}" --instructions "$EFFECTIVE_INSTR_FILE" -q)
-  SS_ENV=(env "HOME=$SS_ISOLATED_HOME" "XDG_CONFIG_HOME=$SS_ISOLATED_HOME/.config" "XDG_DATA_HOME=$SS_ISOLATED_HOME/.local/share")
+  SS_ENV=(env "HOME=$SS_ISOLATED_HOME" "XDG_CONFIG_HOME=$SS_ISOLATED_HOME/.config" "XDG_DATA_HOME=$SS_ISOLATED_HOME/.local/share" ${GOOGLE_HOST:+"GOOGLE_HOST=$GOOGLE_HOST"})
   set +e
   if [[ -n "$CONSOLE_LOG" && ! -s "$CONSOLE_LOG" ]]; then
     "${SS_ENV[@]}" "${SS_CMD[@]}" 2>&1 | tee -a "$CONSOLE_LOG"

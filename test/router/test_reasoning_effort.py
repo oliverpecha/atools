@@ -228,3 +228,17 @@ def test_cli_arouter_fails_fast_for_nvidia_thinking_medium(tmp_path):
     assert res.returncode == 2
     assert "omitting provider param" not in res.stderr
     assert "OpenAiCompatibleProvider" in res.stderr
+
+
+def test_gemini_flex_requires_proxy_for_thinking_wire(monkeypatch):
+    from router.model_resolver import check_engine_thinking_wire, resolve_thinking
+
+    spec = resolve_thinking("gemini_flex", "gemini-4-hydrogen-flex", requested="medium")
+    monkeypatch.setenv("ATOOLS_LLM_PROXY_ACTIVE", "0")
+    ok_off, msg_off = check_engine_thinking_wire("goose", "gemini_flex", "google", "gemini-4-hydrogen-flex", spec)
+    assert not ok_off
+    assert "atools-llm-proxy" in msg_off
+
+    monkeypatch.setenv("ATOOLS_LLM_PROXY_ACTIVE", "1")
+    ok_on, msg_on = check_engine_thinking_wire("goose", "gemini_flex", "google", "gemini-4-hydrogen-flex", spec)
+    assert ok_on, msg_on

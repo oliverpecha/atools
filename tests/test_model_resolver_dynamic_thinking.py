@@ -101,3 +101,17 @@ def test_proxy_unlocks_wire_forwarding_and_clamps_mandatory(tmp_path, monkeypatc
     )
     assert non_r["supported"] is False
     assert non_r["fail_fast"] is True
+
+
+def test_google_flex_native_thinking_resolution(monkeypatch):
+    from router import model_resolver
+    monkeypatch.setenv("ATOOLS_LLM_PROXY_ACTIVE", "1")
+    res = model_resolver.resolve_thinking("google_flex", "gemini-4-hydrogen", requested="medium")
+    assert res["supported"] is True
+    assert res["wire_supported"] is True
+    assert res["fail_fast"] is False
+    assert res["env"]["GOOSE_THINKING_EFFORT"] == "medium"
+    monkeypatch.setenv("ATOOLS_LLM_PROXY_ACTIVE", "0")
+    res_off = model_resolver.resolve_thinking("google_flex", "gemini-4-hydrogen", requested="medium")
+    assert res_off["wire_supported"] is False
+    assert res_off["fail_fast"] is True

@@ -23,7 +23,7 @@ def _parse_model_spec(model_spec: str) -> Tuple[Optional[str], str]:
     if ":" in raw:
         prefix, rest = raw.split(":", 1)
         pref_low = prefix.strip().lower()
-        if pref_low in ("nvidia", "google", "openrouter", "anthropic", "openai", "native"):
+        if pref_low in ("nvidia", "google", "google_flex", "gemini_flex", "openrouter", "anthropic", "openai", "native") or _mr_facade()._custom_goose_provider_path(pref_low).is_file():
             return pref_low, rest.strip()
     return None, raw
 
@@ -60,7 +60,15 @@ def resolve_model(
     route_models: Dict[str, List[str]] = catalog.get("routes", {})
 
     eligible_routes: List[str] = []
-    for route in route_priority:
+    effective_priority = list(route_priority)
+    if explicit_provider in ("google_flex", "gemini_flex") and f"goose/{explicit_provider}" not in effective_priority:
+        effective_priority.append(f"goose/{explicit_provider}")
+        if f"goose/{explicit_provider}" not in route_models:
+            env_map = _mr_facade().load_env_keys(env_file=env_file)
+            dm = _mr_facade().discover_route_models(f"goose/{explicit_provider}", env_map)
+            if dm is not None:
+                route_models[f"goose/{explicit_provider}"] = dm
+    for route in effective_priority:
         if route not in route_models:
             continue
         r_eng, r_prov = route.split("/", 1)
