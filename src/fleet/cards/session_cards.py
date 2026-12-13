@@ -248,6 +248,7 @@ def format_params_card(
     groups = [
         [
             ("class", _na(m.get("execution_class") or "L0")),
+            ("type", "one-shot run" if m.get("single_shot") else "session"),
             ("label", _na(m.get("label") or m.get("session") or session_name)),
         ],
         [
