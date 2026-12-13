@@ -312,8 +312,8 @@ CATALOGUE: List[UatItem] = [
         scope="FULL",
         tests="Verifies ATOOLS_GROK_PERMISSION_MODE=default propagates into detached Grok sessions, surfaces a Telegram approval card for shell execution in a fresh directory, and unblocks on allow (y).",
         do=(
-            "In a second terminal (with PATH=\"/tmp/atools-candidate-attest/bin:$PATH\"):\n"
-            "  TMPD=$(mktemp -d /tmp/uat-grok-perm-XXXXXX) && (cd \"$TMPD\" && ATOOLS_GROK_PERMISSION_MODE=default arouter --engine grok --detach --label uat-17-gperm-{ts} cheap 'Run shell command: echo grok_perm_ok > probe.txt && cat probe.txt')\n"
+            "In a second terminal, run:\n"
+            "  export PATH=\"/tmp/atools-candidate-attest/bin:$PATH\" && TMPD=$(mktemp -d /tmp/uat-grok-perm-XXXXXX) && (cd \"$TMPD\" && ATOOLS_GROK_PERMISSION_MODE=default arouter --engine grok --detach --label uat-17-gperm-{ts} cheap 'Run shell command: echo grok_perm_ok > probe.txt && cat probe.txt')\n"
             "When the Telegram approval card appears, tap 'allow (y)' and confirm Grok finishes with grok_perm_ok."
         ),
         expect="Grok pauses for tool approval, Fleet posts the Telegram approval card, and tapping 'allow (y)' unblocks execution to Ready ✅ with grok_perm_ok.",

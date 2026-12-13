@@ -298,7 +298,7 @@ def _build_initial_state(
     for it in items_ordered:
         prev = prev_items.get(it.slug)
         prev_st_cf = str(prev.get("status") or "").upper() if isinstance(prev, dict) else ""
-        if isinstance(prev, dict) and (prev_st_cf == "PASS" or (prev_st_cf == "SKIP" and it.slug in SKIPPABLE_SLUGS)):
+        if isinstance(prev, dict) and prev_st_cf == "PASS":
             entry = dict(prev)
             entry["group"] = it.group
             entry["title"] = it.title

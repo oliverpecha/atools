@@ -447,6 +447,6 @@ def test_carry_forward_resets_non_skippable_skip_to_pending() -> None:
         selected_slugs=[it.slug for it in ap.ordered_catalogue()],
         carry_from=carry,
     )
-    assert st["items"]["cleanup.quota_gate_optional"]["status"] == "SKIP"
+    assert st["items"]["cleanup.quota_gate_optional"]["status"] == "PENDING"
     assert st["items"]["cleanup.remove_all_cancel_timeout"]["status"] == "PENDING"
     assert st["items"]["general.clear_and_guide"]["status"] == "PASS"
