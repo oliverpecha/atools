@@ -139,3 +139,74 @@ def test_session_excerpts_cache_hit_and_mtime_invalidation(tmp_path, monkeypatch
     debrief.session_user_and_ready_excerpts("cache-sess", full_id="deadbeef", engine="goose")
     assert calls["n"] == 3
     assert Path(transcript).is_file()
+
+def test_sessions_catalog_batches_topics_registry_load(monkeypatch) -> None:
+    loads = {'n': 0}
+
+    def fake_load_registry():
+        loads['n'] += 1
+        return {
+            'topics': {
+                'sess-2': {'session': 'sess-2', 'thread_id': 4242, 'state': 'ready', 'sha': '00000002'},
+            }
+        }
+
+    def hist(limit=None, strict=False):
+        return [
+            {
+                'uuid': f'{i:08x}ffff',
+                'full_id': f'{i:08x}ffffffffffffffffffffffff',
+                'label': f'sess-{i}',
+                'tier': 'cheap',
+                'query': f'q-{i}',
+                'engine': 'goose',
+                'finished': '1m',
+            }
+            for i in range(50)
+        ]
+
+    monkeypatch.setattr('fleet.notify.load_topics_registry', fake_load_registry)
+    monkeypatch.setattr('sessions.cli.get_all_history_records', hist)
+    monkeypatch.setattr(commands, '_tg_hook', lambda name, default: (lambda: []) if name == 'get_running_sessions' else default)
+    sessions_ui.invalidate_sessions_cache()
+
+    cat = commands._sessions_catalog(refresh=True)
+    assert len(cat['history']) == 50
+    assert loads['n'] == 1
+    row2 = next(r for r in cat['history'] if r['session'] == 'sess-2')
+    assert row2['thread_id'] == 4242
+    assert row2['open'] is True
+
+
+def test_session_excerpts_disambiguates_duplicate_labels_via_full_id(tmp_path, monkeypatch) -> None:
+    from fleet import debrief
+    from sessions.storage import AmbiguousSessionError
+
+    by_id = {
+        'cid-alpha-1111': ('alpha ask', 'alpha ready'),
+        'cid-alpha-2222': ('beta ask', 'beta ready'),
+    }
+
+    def tel(selector, engine=''):
+        if selector == 'dup-sub-L2':
+            raise AmbiguousSessionError('duplicate label dup-sub-L2')
+        u, r = by_id[selector]
+        return {
+            'last_user_msg': u,
+            'last_role': 'assistant',
+            'last_msg': r,
+            'target_file': '',
+            'full_id': selector,
+        }
+
+    (tmp_path / 'dup-sub-L2.turn').write_text('ok', encoding='utf-8')
+    monkeypatch.setattr('sessions.reader.get_session_turn_telemetry', tel)
+    monkeypatch.setattr('fleet.state.session_meta_dir', lambda: tmp_path)
+    monkeypatch.setattr('fleet.state.turn_stamp_path', lambda s, meta_dir_fn=None: tmp_path / f'{s}.turn')
+    monkeypatch.setattr('fleet.notify.is_session_killed', lambda s: False)
+    debrief.invalidate_excerpt_cache()
+
+    u1, r1 = debrief.session_user_and_ready_excerpts('dup-sub-L2', full_id='cid-alpha-1111', engine='goose')
+    u2, r2 = debrief.session_user_and_ready_excerpts('dup-sub-L2', full_id='cid-alpha-2222', engine='goose')
+    assert (u1, r1) == ('alpha ask', 'alpha ready')
+    assert (u2, r2) == ('beta ask', 'beta ready')

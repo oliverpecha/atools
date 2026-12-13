@@ -132,7 +132,12 @@ def _session_excerpt_fingerprint(
     return tuple(parts)
 
 
-def _compute_user_and_ready(session_name: str) -> Tuple[str, str, str]:
+def _compute_user_and_ready(
+    session_name: str,
+    *,
+    full_id: str = "",
+    engine: str = "",
+) -> Tuple[str, str, str]:
     user = ""
     ready = ""
     target = ""
@@ -141,7 +146,21 @@ def _compute_user_and_ready(session_name: str) -> Tuple[str, str, str]:
         from sessions.reader import get_session_turn_telemetry
         from fleet.state import session_meta_dir, turn_stamp_path
 
-        tel = get_session_turn_telemetry(session_name) or {}
+        def _call_tel(selector: str) -> Dict[str, Any]:
+            if engine:
+                try:
+                    return get_session_turn_telemetry(selector, engine=engine) or {}
+                except TypeError:
+                    return get_session_turn_telemetry(selector) or {}
+            return get_session_turn_telemetry(selector) or {}
+
+        fid_clean = str(full_id or "").strip()
+        if fid_clean and fid_clean != session_name:
+            tel = _call_tel(fid_clean)
+            if not (tel.get("last_user_msg") or tel.get("last_msg") or tel.get("target_file")):
+                tel = _call_tel(session_name) or tel
+        else:
+            tel = _call_tel(session_name)
         target = str(tel.get("target_file") or "").strip()
         fid = str(tel.get("full_id") or "").strip()
         if fid:
@@ -195,7 +214,7 @@ def session_user_and_ready_excerpts(
             if fp == stored_fp:
                 _EXCERPT_CACHE.move_to_end(key)
                 return excerpts
-    user, ready, target = _compute_user_and_ready(session_name)
+    user, ready, target = _compute_user_and_ready(session_name, full_id=full_id, engine=engine)
     if use_cache:
         fp = _session_excerpt_fingerprint(
             session_name,

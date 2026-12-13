@@ -125,6 +125,106 @@ def _topic_deeplink(thread_id: int) -> str:
         return ""
     return f"https://t.me/c/{internal}/{int(thread_id)}"
 
+def _build_topics_index() -> Tuple[Dict[str, Dict[str, Any]], Dict[str, Tuple[str, Dict[str, Any]]]]:
+    from fleet.notify import load_topics_registry
+
+    raw_topics = (load_topics_registry().get("topics") or {})
+    by_name: Dict[str, Dict[str, Any]] = {}
+    by_sha: Dict[str, Tuple[str, Dict[str, Any]]] = {}
+    for name, item in raw_topics.items():
+        if not isinstance(item, dict):
+            continue
+        by_name[str(name)] = item
+        item_sha8 = str(item.get("sha") or "")[:8]
+        if item_sha8 and item_sha8 not in by_sha:
+            by_sha[item_sha8] = (str(item.get("session") or name), item)
+        name_s = str(name)
+        if name_s and name_s not in by_sha:
+            by_sha[name_s] = (str(item.get("session") or name), item)
+    return by_name, by_sha
+
+
+def _sessions_topic_meta_indexed(
+    session: str,
+    sha: str,
+    by_name: Dict[str, Dict[str, Any]],
+    by_sha: Dict[str, Tuple[str, Dict[str, Any]]],
+) -> Dict[str, Any]:
+    rec = by_name.get(session) or {}
+    if not rec and sha:
+        hit = by_sha.get(str(sha)[:8]) or by_sha.get(str(sha))
+        if hit is not None:
+            session, rec = hit
+    try:
+        tid = int(rec.get("thread_id") or 0)
+    except (TypeError, ValueError):
+        tid = 0
+    if not tid and session in by_name:
+        try:
+            tid = int((by_name.get(session) or {}).get("thread_id") or 0)
+        except (TypeError, ValueError):
+            tid = 0
+    state = str(rec.get("state") or "")
+    open_topic = bool(tid) and state in ("working", "ready")
+    return {
+        "session": session,
+        "thread_id": int(tid or 0),
+        "state": state,
+        "open": open_topic,
+        "sha": str(rec.get("sha") or sha or "-")[:8],
+    }
+
+
+def _build_topics_index() -> Tuple[Dict[str, Dict[str, Any]], Dict[str, Tuple[str, Dict[str, Any]]]]:
+    from fleet.notify import load_topics_registry
+
+    raw_topics = (load_topics_registry().get("topics") or {})
+    by_name: Dict[str, Dict[str, Any]] = {}
+    by_sha: Dict[str, Tuple[str, Dict[str, Any]]] = {}
+    for name, item in raw_topics.items():
+        if not isinstance(item, dict):
+            continue
+        by_name[str(name)] = item
+        item_sha8 = str(item.get("sha") or "")[:8]
+        if item_sha8 and item_sha8 not in by_sha:
+            by_sha[item_sha8] = (str(item.get("session") or name), item)
+        name_s = str(name)
+        if name_s and name_s not in by_sha:
+            by_sha[name_s] = (str(item.get("session") or name), item)
+    return by_name, by_sha
+
+
+def _sessions_topic_meta_indexed(
+    session: str,
+    sha: str,
+    by_name: Dict[str, Dict[str, Any]],
+    by_sha: Dict[str, Tuple[str, Dict[str, Any]]],
+) -> Dict[str, Any]:
+    rec = by_name.get(session) or {}
+    if not rec and sha:
+        hit = by_sha.get(str(sha)[:8]) or by_sha.get(str(sha))
+        if hit is not None:
+            session, rec = hit
+    try:
+        tid = int(rec.get("thread_id") or 0)
+    except (TypeError, ValueError):
+        tid = 0
+    if not tid and session in by_name:
+        try:
+            tid = int((by_name.get(session) or {}).get("thread_id") or 0)
+        except (TypeError, ValueError):
+            tid = 0
+    state = str(rec.get("state") or "")
+    open_topic = bool(tid) and state in ("working", "ready")
+    return {
+        "session": session,
+        "thread_id": int(tid or 0),
+        "state": state,
+        "open": open_topic,
+        "sha": str(rec.get("sha") or sha or "-")[:8],
+    }
+
+
 def _sessions_topic_meta(session: str, sha: str = "") -> Dict[str, Any]:
     from fleet.notify import get_topic_record, load_topics_registry, dedicated_topic_id
 
@@ -196,13 +296,28 @@ def _sessions_catalog(*, refresh: bool = False) -> Dict[str, List[Dict[str, Any]
         ]
     except Exception:
         running = []
+    topic_meta_fn = _commands_facade()._sessions_topic_meta
+    use_indexed_topics = topic_meta_fn is _sessions_topic_meta
+    topics_by_name: Dict[str, Dict[str, Any]] = {}
+    topics_by_sha: Dict[str, Tuple[str, Dict[str, Any]]] = {}
+    if use_indexed_topics:
+        try:
+            topics_by_name, topics_by_sha = _build_topics_index()
+        except Exception:
+            use_indexed_topics = False
+
+    def _lookup_topic_meta(sess_name: str, sess_sha: str) -> Dict[str, Any]:
+        if use_indexed_topics:
+            return _sessions_topic_meta_indexed(sess_name, sess_sha, topics_by_name, topics_by_sha)
+        return topic_meta_fn(sess_name, sess_sha)
+
     live: List[Dict[str, Any]] = []
     for entry in running:
         name = str(entry.get("session") or entry.get("name") or "").strip()
         if not name or name == _commands_facade().FLEET_SESSION_NAME:
             continue
         sha = str(entry.get("chat_id") or entry.get("sha") or "")[:8]
-        meta = _commands_facade()._sessions_topic_meta(name, sha)
+        meta = _lookup_topic_meta(name, sha)
         query = str(entry.get("followup") or entry.get("prompt") or "")
         live.append(
             {
@@ -277,7 +392,7 @@ def _sessions_catalog(*, refresh: bool = False) -> Dict[str, List[Dict[str, Any]
         if not name or name in ("—", "-", "N/A"):
             name = str(rec.get("uuid") or "")
         sha = uid_full[:8] if uid_full else ""
-        meta = _commands_facade()._sessions_topic_meta(name, sha)
+        meta = _lookup_topic_meta(name, sha)
         is_sub = bool(explorer_is_sub_depth(rec))
         history.append(
             {
