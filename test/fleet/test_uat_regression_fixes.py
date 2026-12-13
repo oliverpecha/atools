@@ -930,7 +930,10 @@ def test_reopen_l2_subsession_posts_general_recap_without_opening_topic(tmp_path
     monkeypatch.setattr(notify_mod, "cancel_kill_autoclose", lambda _s: None)
     monkeypatch.setattr(notify_mod, "session_user_and_ready_excerpts", lambda _s, **_k: ("FILES: calc.py", "STATUS: COMPLETED"))
     monkeypatch.setattr(notify_mod, "get_or_create_forum_topic", lambda *a, **k: created.append(a) or 999)
-    monkeypatch.setattr(cmd_mod, "_send_telegram", lambda s, sha, txt, extra=None: sent.append((s, txt, dict(extra or {}))) or 1)
+    import router.fleet as rf_mod
+    _fake_send = lambda s, sha, txt, extra=None: sent.append((s, txt, dict(extra or {}))) or 1
+    monkeypatch.setattr(cmd_mod, "_send_telegram", _fake_send)
+    monkeypatch.setattr(rf_mod, "_send_telegram", _fake_send)
     monkeypatch.setattr(cmd_mod, "bump_general_guide", lambda *a, **k: True)
 
     tid = sessions_ui.reopen_session_topic("uat1234-calc-pod-L2", sha="105d6bb9", full_id="105d6bb9c60748549860e6f00961acb7")
