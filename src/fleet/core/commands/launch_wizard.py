@@ -358,6 +358,10 @@ def _spawn_pending_general_session(label_override: str = "", message_id: Optiona
     try:
         res = _commands_facade().subprocess.run(argv, capture_output=True, text=True, check=False, timeout=_commands_facade().load_fleet_timeouts().spawn_cmd_timeout_s)
         if res.returncode == 0:
+            try:
+                _commands_facade().invalidate_sessions_cache()
+            except Exception:
+                pass
             _commands_facade()._WATCH_STATE.setdefault(name, {})
             stdout_txt = str(getattr(res, "stdout", "") or "")
             m_cid = _commands_facade().re.search(r"canonical ID:\s*([A-Za-z0-9_-]+)", stdout_txt)

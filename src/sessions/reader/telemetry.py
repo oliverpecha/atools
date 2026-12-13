@@ -365,6 +365,7 @@ def get_session_turn_telemetry(session_name: str, engine: str = "") -> Dict[str,
         "question_events": [],
         "latest_pending_tool_id": None,
         "mtime": 0.0,
+        "target_file": "",
     }
     from sessions.storage import AmbiguousSessionError
     try:
@@ -430,6 +431,7 @@ def get_session_turn_telemetry(session_name: str, engine: str = "") -> Dict[str,
                 "question_events": [],
                 "latest_pending_tool_id": None,
                 "mtime": (g.get("updated_ms") or 0) / 1000.0,
+                "target_file": str(target_file or ""),
             }
         if not target_file or not full_id:
             return empty
@@ -558,4 +560,5 @@ def get_session_turn_telemetry(session_name: str, engine: str = "") -> Dict[str,
         "question_events": list(question_events),
         "latest_pending_tool_id": latest_pending,
         "mtime": mtime,
+        "target_file": str(target_file or ""),
     }

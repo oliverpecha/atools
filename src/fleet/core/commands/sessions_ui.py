@@ -70,6 +70,28 @@ _SESSIONS_PAGE = 0
 
 _SESSIONS_NEEDLE = ""
 
+_SESSIONS_CATALOG_TTL_S: float = 8.0
+
+_CATALOG_CACHE: Dict[str, Any] = {"ts": 0.0, "hook_sig": None, "data": None}
+
+
+def invalidate_sessions_cache(*, clear_excerpts: bool = False) -> None:
+    """Drop the short-lived /sessions catalog. Optionally drop excerpt previews."""
+    _CATALOG_CACHE["ts"] = 0.0
+    _CATALOG_CACHE["hook_sig"] = None
+    _CATALOG_CACHE["data"] = None
+    if clear_excerpts:
+        try:
+            from fleet.debrief import invalidate_excerpt_cache
+
+            invalidate_excerpt_cache()
+        except Exception:
+            pass
+
+
+def _copy_sessions_catalog(data: Dict[str, List[Dict[str, Any]]]) -> Dict[str, List[Dict[str, Any]]]:
+    return {k: [dict(row) for row in (rows or [])] for k, rows in (data or {}).items()}
+
 _KEYCAP = {
     1: "1️⃣",
     2: "2️⃣",
@@ -103,6 +125,106 @@ def _topic_deeplink(thread_id: int) -> str:
         return ""
     return f"https://t.me/c/{internal}/{int(thread_id)}"
 
+def _build_topics_index() -> Tuple[Dict[str, Dict[str, Any]], Dict[str, Tuple[str, Dict[str, Any]]]]:
+    from fleet.notify import load_topics_registry
+
+    raw_topics = (load_topics_registry().get("topics") or {})
+    by_name: Dict[str, Dict[str, Any]] = {}
+    by_sha: Dict[str, Tuple[str, Dict[str, Any]]] = {}
+    for name, item in raw_topics.items():
+        if not isinstance(item, dict):
+            continue
+        by_name[str(name)] = item
+        item_sha8 = str(item.get("sha") or "")[:8]
+        if item_sha8 and item_sha8 not in by_sha:
+            by_sha[item_sha8] = (str(item.get("session") or name), item)
+        name_s = str(name)
+        if name_s and name_s not in by_sha:
+            by_sha[name_s] = (str(item.get("session") or name), item)
+    return by_name, by_sha
+
+
+def _sessions_topic_meta_indexed(
+    session: str,
+    sha: str,
+    by_name: Dict[str, Dict[str, Any]],
+    by_sha: Dict[str, Tuple[str, Dict[str, Any]]],
+) -> Dict[str, Any]:
+    rec = by_name.get(session) or {}
+    if not rec and sha:
+        hit = by_sha.get(str(sha)[:8]) or by_sha.get(str(sha))
+        if hit is not None:
+            session, rec = hit
+    try:
+        tid = int(rec.get("thread_id") or 0)
+    except (TypeError, ValueError):
+        tid = 0
+    if not tid and session in by_name:
+        try:
+            tid = int((by_name.get(session) or {}).get("thread_id") or 0)
+        except (TypeError, ValueError):
+            tid = 0
+    state = str(rec.get("state") or "")
+    open_topic = bool(tid) and state in ("working", "ready")
+    return {
+        "session": session,
+        "thread_id": int(tid or 0),
+        "state": state,
+        "open": open_topic,
+        "sha": str(rec.get("sha") or sha or "-")[:8],
+    }
+
+
+def _build_topics_index() -> Tuple[Dict[str, Dict[str, Any]], Dict[str, Tuple[str, Dict[str, Any]]]]:
+    from fleet.notify import load_topics_registry
+
+    raw_topics = (load_topics_registry().get("topics") or {})
+    by_name: Dict[str, Dict[str, Any]] = {}
+    by_sha: Dict[str, Tuple[str, Dict[str, Any]]] = {}
+    for name, item in raw_topics.items():
+        if not isinstance(item, dict):
+            continue
+        by_name[str(name)] = item
+        item_sha8 = str(item.get("sha") or "")[:8]
+        if item_sha8 and item_sha8 not in by_sha:
+            by_sha[item_sha8] = (str(item.get("session") or name), item)
+        name_s = str(name)
+        if name_s and name_s not in by_sha:
+            by_sha[name_s] = (str(item.get("session") or name), item)
+    return by_name, by_sha
+
+
+def _sessions_topic_meta_indexed(
+    session: str,
+    sha: str,
+    by_name: Dict[str, Dict[str, Any]],
+    by_sha: Dict[str, Tuple[str, Dict[str, Any]]],
+) -> Dict[str, Any]:
+    rec = by_name.get(session) or {}
+    if not rec and sha:
+        hit = by_sha.get(str(sha)[:8]) or by_sha.get(str(sha))
+        if hit is not None:
+            session, rec = hit
+    try:
+        tid = int(rec.get("thread_id") or 0)
+    except (TypeError, ValueError):
+        tid = 0
+    if not tid and session in by_name:
+        try:
+            tid = int((by_name.get(session) or {}).get("thread_id") or 0)
+        except (TypeError, ValueError):
+            tid = 0
+    state = str(rec.get("state") or "")
+    open_topic = bool(tid) and state in ("working", "ready")
+    return {
+        "session": session,
+        "thread_id": int(tid or 0),
+        "state": state,
+        "open": open_topic,
+        "sha": str(rec.get("sha") or sha or "-")[:8],
+    }
+
+
 def _sessions_topic_meta(session: str, sha: str = "") -> Dict[str, Any]:
     from fleet.notify import get_topic_record, load_topics_registry, dedicated_topic_id
 
@@ -135,7 +257,7 @@ def _sessions_query_of(raw: str) -> str:
 
     return _commands_facade()._clip_tg(_strip_wrapping_quotes(raw), _commands_facade()._SESSIONS_QUERY_W)
 
-def _sessions_catalog() -> Dict[str, List[Dict[str, Any]]]:
+def _sessions_catalog(*, refresh: bool = False) -> Dict[str, List[Dict[str, Any]]]:
     from sessions.cli import (
         explorer_is_main_depth,
         explorer_is_sub_depth,
@@ -143,21 +265,59 @@ def _sessions_catalog() -> Dict[str, List[Dict[str, Any]]]:
         take_recent_main_history,
     )
 
+    running_fn = _commands_facade()._tg_hook(
+        "get_running_sessions", _commands_facade().get_running_sessions
+    )
+    hook_sig = (
+        id(running_fn),
+        id(get_all_history_records),
+        os.environ.get("ATOOLS_SESSION_DIR", ""),
+        os.environ.get("ATOOLS_SESSIONS_ROOT", ""),
+    )
+    now = _commands_facade().time.monotonic()
+    try:
+        ttl_s = float(_commands_facade()._SESSIONS_CATALOG_TTL_S)
+    except Exception:
+        ttl_s = _SESSIONS_CATALOG_TTL_S
+    cached = _CATALOG_CACHE.get("data")
+    if (
+        not refresh
+        and isinstance(cached, dict)
+        and _CATALOG_CACHE.get("hook_sig") == hook_sig
+        and (now - float(_CATALOG_CACHE.get("ts") or 0.0)) < ttl_s
+    ):
+        return _copy_sessions_catalog(cached)
+
     try:
         running = [
             e
-            for e in (_commands_facade()._tg_hook("get_running_sessions", _commands_facade().get_running_sessions)() or [])
+            for e in (running_fn() or [])
             if isinstance(e, dict)
         ]
     except Exception:
         running = []
+    topic_meta_fn = _commands_facade()._sessions_topic_meta
+    use_indexed_topics = topic_meta_fn is _sessions_topic_meta
+    topics_by_name: Dict[str, Dict[str, Any]] = {}
+    topics_by_sha: Dict[str, Tuple[str, Dict[str, Any]]] = {}
+    if use_indexed_topics:
+        try:
+            topics_by_name, topics_by_sha = _build_topics_index()
+        except Exception:
+            use_indexed_topics = False
+
+    def _lookup_topic_meta(sess_name: str, sess_sha: str) -> Dict[str, Any]:
+        if use_indexed_topics:
+            return _sessions_topic_meta_indexed(sess_name, sess_sha, topics_by_name, topics_by_sha)
+        return topic_meta_fn(sess_name, sess_sha)
+
     live: List[Dict[str, Any]] = []
     for entry in running:
         name = str(entry.get("session") or entry.get("name") or "").strip()
         if not name or name == _commands_facade().FLEET_SESSION_NAME:
             continue
         sha = str(entry.get("chat_id") or entry.get("sha") or "")[:8]
-        meta = _commands_facade()._sessions_topic_meta(name, sha)
+        meta = _lookup_topic_meta(name, sha)
         query = str(entry.get("followup") or entry.get("prompt") or "")
         live.append(
             {
@@ -234,7 +394,7 @@ def _sessions_catalog() -> Dict[str, List[Dict[str, Any]]]:
         if not name or name in ("—", "-", "N/A"):
             name = str(rec.get("uuid") or "")
         sha = uid_full[:8] if uid_full else ""
-        meta = _commands_facade()._sessions_topic_meta(name, sha)
+        meta = _lookup_topic_meta(name, sha)
         is_sub = bool(explorer_is_sub_depth(rec))
         history.append(
             {
@@ -250,9 +410,15 @@ def _sessions_catalog() -> Dict[str, List[Dict[str, Any]]]:
                 "thread_id": meta.get("thread_id") or 0,
                 "open": bool(meta.get("open")),
                 "live": False,
+                "engine": str(rec.get("engine") or ""),
             }
         )
-    return {"main": main, "sub": sub, "history": history}
+    built = {"main": main, "sub": sub, "history": history}
+    # Stamp after the scan so a multi-second rebuild stays warm for a full TTL.
+    _CATALOG_CACHE["ts"] = _commands_facade().time.monotonic()
+    _CATALOG_CACHE["hook_sig"] = hook_sig
+    _CATALOG_CACHE["data"] = built
+    return _copy_sessions_catalog(built)
 
 def _sessions_item_blob(item: Dict[str, Any]) -> str:
     return " ".join(
@@ -305,12 +471,18 @@ def format_sessions_card(
     catalog: Optional[Dict[str, List[Dict[str, Any]]]] = None,
     page: Optional[int] = None,
     needle: Optional[str] = None,
+    *,
+    refresh: bool = False,
 ) -> Tuple[str, List[List[Dict[str, str]]]]:
     """asessions-style General card + numbered pick buttons (Telegram width)."""
     pass
     if needle is not None:
         _commands_facade()._SESSIONS_NEEDLE = str(needle or "")
-    catalog = catalog or _commands_facade()._sessions_catalog()
+    if catalog is None:
+        try:
+            catalog = _commands_facade()._sessions_catalog(refresh=refresh)
+        except TypeError:
+            catalog = _commands_facade()._sessions_catalog()
     catalog = _commands_facade()._filter_sessions_catalog(catalog, _commands_facade()._SESSIONS_NEEDLE)
     hist_page = _commands_facade()._SESSIONS_PAGE if page is None else int(page)
     picks, hist_page, hist_total, hist_from, hist_to, hist_more = _commands_facade()._sessions_pick_rows(
@@ -391,12 +563,19 @@ def format_sessions_panels(
     page: Optional[int] = None,
     needle: Optional[str] = None,
     view: str = "auto",
+    *,
+    refresh: bool = False,
 ) -> List[Tuple[str, List[List[Dict[str, str]]]]]:
     """Active-first /sessions: shows Active (+ Inactive button) if any active, else Inactive only."""
     pass
     if needle is not None:
         _commands_facade()._SESSIONS_NEEDLE = str(needle or "")
-    cat = _commands_facade()._filter_sessions_catalog(catalog or _commands_facade()._sessions_catalog(), _commands_facade()._SESSIONS_NEEDLE)
+    if catalog is None:
+        try:
+            catalog = _commands_facade()._sessions_catalog(refresh=refresh)
+        except TypeError:
+            catalog = _commands_facade()._sessions_catalog()
+    cat = _commands_facade()._filter_sessions_catalog(catalog, _commands_facade()._SESSIONS_NEEDLE)
     main = [dict(item, section="main") for item in (cat.get("main") or [])]
     sub = [dict(item, section="sub") for item in (cat.get("sub") or [])]
     active_all = (main + sub)[:_commands_facade()._SESSIONS_PICK_CAP]
@@ -476,7 +655,14 @@ def format_sessions_panels(
                 out.append("⚡️ start prompt")
                 out.append(f"> {_balance_md_code(start_q)}")
             try:
-                last_u, last_r = session_user_and_ready_excerpts(sess)
+                try:
+                    last_u, last_r = session_user_and_ready_excerpts(
+                        sess,
+                        full_id=str(item.get("full_id") or ""),
+                        engine=str(item.get("engine") or ""),
+                    )
+                except TypeError:
+                    last_u, last_r = session_user_and_ready_excerpts(sess)
             except Exception:
                 last_u, last_r = "", ""
             last_u_clean = _commands_facade()._clip_tg(_strip_wrapping_quotes(last_u), 160) if last_u else ""
@@ -561,7 +747,7 @@ def format_sessions_panels(
         nav.append({"text": "🟢 Active", "callback_data": "sessions:active"})
     if hist_page > 0:
         nav.append({"text": "◀️ prev", "callback_data": "sessions:prev"})
-    nav.append({"text": "🔄 refresh", "callback_data": "sessions:inactive"})
+    nav.append({"text": "🔄 refresh", "callback_data": "sessions:refresh:inactive"})
     if hist_more:
         nav.append({"text": "next ➡️", "callback_data": "sessions:next"})
     h_kb.append(nav)
@@ -575,8 +761,14 @@ def send_sessions_card(
     *,
     edit_message_id: Optional[int] = None,
     preserve_timer: bool = False,
+    refresh: bool = False,
 ) -> str:
-    panels = _commands_facade().format_sessions_panels(page=page, needle=needle, view=view)
+    try:
+        panels = _commands_facade().format_sessions_panels(
+            page=page, needle=needle, view=view, refresh=refresh
+        )
+    except TypeError:
+        panels = _commands_facade().format_sessions_panels(page=page, needle=needle, view=view)
     from fleet.cards import format_ephemeral_card_with_bar
     from fleet.notify import edit_telegram_message, register_ephemeral_bar
     from fleet.state import session_meta_dir as _session_meta_dir
@@ -912,7 +1104,10 @@ def reopen_session_topic(session: str, *, sha: str = "-", full_id: str = "") -> 
 
         # 2. Resumed recap card (last request + last ready)
         try:
-            user_ex, ready_ex = session_user_and_ready_excerpts(session)
+            try:
+                user_ex, ready_ex = session_user_and_ready_excerpts(session, full_id=full_id)
+            except TypeError:
+                user_ex, ready_ex = session_user_and_ready_excerpts(session)
             user_bit = _balance_md_code(_strip_wrapping_quotes(user_ex[:800])) if user_ex else ""
             recap_parts = [
                 "👤 last request",
@@ -949,6 +1144,10 @@ def reopen_session_topic(session: str, *, sha: str = "-", full_id: str = "") -> 
         )
     except Exception:
         pass
+    try:
+        _commands_facade().invalidate_sessions_cache()
+    except Exception:
+        invalidate_sessions_cache()
     _commands_facade().bump_general_guide()
     return tid_new
 

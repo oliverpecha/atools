@@ -396,6 +396,10 @@ def handle_slash(
                 extra=extra_rem,
             )
         _commands_facade().bump_general_guide()
+        try:
+            _commands_facade().invalidate_sessions_cache()
+        except Exception:
+            pass
         return f"remove_inactive_topics: {len(removed_entries)}"
 
     if cmd in ("ps", "sessions", "topics"):
@@ -417,6 +421,10 @@ def handle_slash(
                 timeout=30,
             )
             if res.returncode == 0:
+                try:
+                    _commands_facade().invalidate_sessions_cache()
+                except Exception:
+                    pass
                 stdout_txt = str(getattr(res, "stdout", "") or "")
                 m_sess = _commands_facade().re.search(r"Detached session '([^']+)' spawned", stdout_txt)
                 resolved_name = m_sess.group(1).strip() if m_sess else name
@@ -504,6 +512,10 @@ def handle_slash(
             f"reopened {len(summary.get('reopened') or [])}"
         )
         _commands_facade()._tg_hook("_send_telegram", _commands_facade()._send_telegram)(_commands_facade().FLEET_SESSION_NAME, "-", text, extra={"mode": "system"})
+        try:
+            _commands_facade().invalidate_sessions_cache()
+        except Exception:
+            pass
         return "garbage-collector"
 
     if cmd == "kill":
@@ -520,6 +532,10 @@ def handle_slash(
             try:
                 from fleet.notify import begin_telegram_kill
                 begin_telegram_kill(session)
+            except Exception:
+                pass
+            try:
+                _commands_facade().invalidate_sessions_cache()
             except Exception:
                 pass
         msg = f"🛑 `{session}` was killed." if code == 0 else f"⚠️ Kill status {code}: `{session}`"
