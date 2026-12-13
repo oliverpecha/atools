@@ -90,6 +90,24 @@ def handle_approval_callback(session_name: str, action: str, message_id: Optiona
             send_hex(session_name, ["1b", "5b", "42"])
             _commands_facade().time.sleep(0.06)
             send_hex(session_name, ["0d"])
+    elif (
+        "no, reject (type to add feedback)" in low_pane
+        or "yes, and don't ask again for anything" in low_pane
+        or ("tab:next option" in low_pane and "yes, proceed" in low_pane)
+    ):
+        # Grok 2.0.21 [unified] radio menu: (●) Yes, proceed | No, reject | Never allow | Yes, always
+        is_grok_radio = True
+        if is_grok_radio and act == "y":
+            send_hex(session_name, ["0d"])
+        elif is_grok_radio and act == "tab":
+            for _ in range(3):
+                send_hex(session_name, ["09"])
+                _commands_facade().time.sleep(0.06)
+            send_hex(session_name, ["0d"])
+        elif is_grok_radio and act == "n":
+            send_hex(session_name, ["1b", "5b", "42"])
+            _commands_facade().time.sleep(0.06)
+            send_hex(session_name, ["0d"])
     elif act == "y":
         send_hex(session_name, ["79"])
     elif act == "tab":

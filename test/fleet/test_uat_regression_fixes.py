@@ -942,3 +942,43 @@ def test_reopen_l2_subsession_posts_general_recap_without_opening_topic(tmp_path
     assert len(sent) == 1
     assert sent[0][0] == cmd_mod.FLEET_SESSION_NAME
     assert "FILES:" in sent[0][1] and "*-L1" in sent[0][1]
+
+
+def test_handle_approval_callback_grok_2021_unified_radio(monkeypatch) -> None:
+    from fleet.core import commands as cmd_mod
+    from fleet.core.commands import callbacks
+    import fleet.notify as notify_mod
+    import router.fleet as rf_mod
+
+    grok_pane = (
+        "  ┃  ›  Write probe.txt and print contents\n"
+        "  ┃  │ echo grok_perm_ok > probe.txt && cat probe.txt\n"
+        "  ┃  2 (●) Yes, proceed\n"
+        "  ┃  3 (○) No, reject (type to add feedback)\n"
+        "  ┃  4 (○) Never allow: echo\n"
+        "  ┃    (○) Yes, and don't ask again for anything (always-approve mode)\n"
+        "  2/4:select  │  Tab:next option  │  →:scope  │  Ctrl+c:cancel  │  Esc:scrollback        [unified]\n"
+    )
+    hex_calls: list[list[str]] = []
+    sent: list[str] = []
+    monkeypatch.setattr(cmd_mod, "capture_pane", lambda _s: grok_pane)
+    monkeypatch.setattr(rf_mod, "capture_pane", lambda _s: grok_pane)
+    monkeypatch.setattr(cmd_mod, "_followup_composer_visible", lambda _p: False)
+    monkeypatch.setattr(cmd_mod, "_approval_overlay_live", lambda _p: True)
+    monkeypatch.setattr(cmd_mod, "_tmux_send_hex", lambda _s, hx: hex_calls.append(list(hx)) or True)
+    monkeypatch.setattr(rf_mod, "_tmux_send_hex", lambda _s, hx: hex_calls.append(list(hx)) or True)
+    monkeypatch.setattr(cmd_mod, "_send_telegram", lambda _s, _sha, txt, extra=None: sent.append(txt) or True)
+    monkeypatch.setattr(rf_mod, "_send_telegram", lambda _s, _sha, txt, extra=None: sent.append(txt) or True)
+    monkeypatch.setattr(notify_mod, "edit_telegram_reply_markup", lambda *a, **k: True)
+    monkeypatch.setattr(cmd_mod.time, "sleep", lambda _s: None)
+
+    assert callbacks.handle_approval_callback("uat-17-gperm", "y", message_id=10) == "approval:y"
+    assert hex_calls == [["0d"]]
+
+    hex_calls.clear()
+    assert callbacks.handle_approval_callback("uat-17-gperm", "n", message_id=11) == "approval:n"
+    assert hex_calls == [["1b", "5b", "42"], ["0d"]]
+
+    hex_calls.clear()
+    assert callbacks.handle_approval_callback("uat-17-gperm", "tab", message_id=12) == "approval:tab"
+    assert hex_calls == [["09"], ["09"], ["09"], ["0d"]]
