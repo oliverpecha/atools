@@ -115,9 +115,13 @@ def test_router_hooks_has_no_notify_or_fleet_dependency():
 
 
 def test_router_process_has_no_notify_or_fleet_imports():
-    mods = _imported_modules(SRC / "router/process.py", resolve_aliases=True)
-    bad = [m for m in mods if "notify" in m or m == "fleet" or m.startswith("fleet.")]
-    assert not bad, f"router/process.py must not import notify or fleet: {bad}"
+    proc_dir = SRC / "router/process"
+    proc_files = sorted(proc_dir.glob("*.py")) if proc_dir.is_dir() else [SRC / "router/process.py"]
+    assert proc_files, "Expected router.process source files"
+    for p in proc_files:
+        mods = _imported_modules(p, resolve_aliases=True)
+        bad = [m for m in mods if "notify" in m or m == "fleet" or m.startswith("fleet.")]
+        assert not bad, f"{p.relative_to(SRC)} must not import notify or fleet: {bad}"
 
 
 def test_router_empty_turn_guard_has_no_notify_or_fleet_imports():

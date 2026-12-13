@@ -1,5 +1,6 @@
 import sys
 import os
+from pathlib import Path
 from router.config import load_tier_config, TIER_MAP
 from router.menu import display_interactive_menu
 from router.process import (
@@ -88,8 +89,31 @@ SHELL WRAPPERS & STDIN PIPING:
 """
     print(help_text.strip())
 
-def print_active_tiers(tier_filter: str = None, raw: bool = False) -> None:
-    cfg = load_tier_config()
+def _load_router_config_dict() -> tuple[Path, dict]:
+    import json as _json
+    cfg_path = Path(os.path.expanduser(os.environ.get("ATOOLS_ROUTER_CONFIG") or "~/.atools/arouter/config.json"))
+    data = {}
+    if cfg_path.is_file():
+        try:
+            loaded = _json.loads(cfg_path.read_text(encoding="utf-8"))
+            if isinstance(loaded, dict):
+                data = loaded
+        except Exception:
+            data = {}
+    return cfg_path, data
+
+
+def print_active_tiers(tier_filter: str = None, raw: bool = False, engine: str = None) -> None:
+    _, full_cfg = _load_router_config_dict()
+    active_eng = (engine or full_cfg.get("default_engine") or "goose").strip().lower()
+    engines_map = full_cfg.get("engines") if isinstance(full_cfg.get("engines"), dict) else {}
+    eng_map = engines_map.get(active_eng) if isinstance(engines_map, dict) else None
+    if isinstance(eng_map, dict) and eng_map:
+        cfg = dict(eng_map)
+    elif engine:
+        cfg = {}
+    else:
+        cfg = load_tier_config()
     if tier_filter:
         norm = TIER_MAP.get(tier_filter.lower())
         if not norm:
@@ -104,13 +128,40 @@ def print_active_tiers(tier_filter: str = None, raw: bool = False) -> None:
 
     print()
     print("======================================================================")
-    print("  CURRENT ACTIVE CURSOR TIERS")
+    print(f"  CURRENT ACTIVE {active_eng.upper()} TIERS")
     print("======================================================================")
     for t in ('cheap', 'balanced', 'smart'):
         model = cfg.get(t, 'auto')
         print(f"  [a{t:<8}] -> {model:<28}")
     print("======================================================================")
     print()
+
+
+def set_active_tier(tier_name: str, model: str, engine: str = None) -> None:
+    norm = TIER_MAP.get((tier_name or "").strip().lower())
+    if not norm:
+        print(f"⚠️ Invalid tier '{tier_name}'. Available: cheap, balanced, smart", file=sys.stderr)
+        sys.exit(1)
+    import json as _json
+    cfg_path, data = _load_router_config_dict()
+    cfg_path.parent.mkdir(parents=True, exist_ok=True)
+    if not isinstance(data, dict):
+        data = {}
+    default_eng = str(data.get("default_engine") or "goose").strip().lower()
+    target_eng = (engine or default_eng).strip().lower()
+    engines = data.setdefault("engines", {})
+    if not isinstance(engines, dict):
+        engines = {}
+        data["engines"] = engines
+    eng_cfg = engines.setdefault(target_eng, {})
+    if not isinstance(eng_cfg, dict):
+        eng_cfg = {}
+        engines[target_eng] = eng_cfg
+    eng_cfg[norm] = model
+    if target_eng == default_eng:
+        data[norm] = model
+    cfg_path.write_text(_json.dumps(data, indent=2) + "\n", encoding="utf-8")
+    print(f"✅ [{target_eng}] Tier '{norm}' mapped to '{model}'")
 
 def _reject_short_flag(flag: str, long_flag: str) -> int:
     print(f"🚨 [ERROR] Short flag '{flag}' is not supported. Use {long_flag} instead of {flag}.", file=sys.stderr)
@@ -207,12 +258,47 @@ def main() -> None:
             sys.exit(0)
         elif arg in ('--show', 'show'):
             tier_target = None
+            eng_target = None
             is_raw = '--raw' in sys.argv
-            for token in sys.argv[2:]:
-                if token != '--raw':
-                    tier_target = token
-                    break
-            print_active_tiers(tier_target, raw=is_raw)
+            rest = sys.argv[2:]
+            i = 0
+            while i < len(rest):
+                tok = rest[i]
+                if tok == '--raw':
+                    i += 1
+                elif tok == '--engine' and i + 1 < len(rest):
+                    eng_target = rest[i + 1]
+                    i += 2
+                elif tok.startswith('--engine='):
+                    eng_target = tok.split('=', 1)[1]
+                    i += 1
+                elif not tok.startswith('-') and tier_target is None:
+                    tier_target = tok
+                    i += 1
+                else:
+                    i += 1
+            print_active_tiers(tier_target, raw=is_raw, engine=eng_target)
+            sys.exit(0)
+        elif arg == '--set':
+            eng_target = None
+            pos = []
+            rest = sys.argv[2:]
+            i = 0
+            while i < len(rest):
+                tok = rest[i]
+                if tok == '--engine' and i + 1 < len(rest):
+                    eng_target = rest[i + 1]
+                    i += 2
+                elif tok.startswith('--engine='):
+                    eng_target = tok.split('=', 1)[1]
+                    i += 1
+                else:
+                    pos.append(tok)
+                    i += 1
+            if len(pos) < 2:
+                print("Usage: arouter [--engine <adapter>] --set <tier> <model>", file=sys.stderr)
+                sys.exit(1)
+            set_active_tier(pos[0], pos[1], engine=eng_target)
             sys.exit(0)
         elif arg == '--get' and len(sys.argv) > 2:
             print_active_tiers(sys.argv[2].lower(), raw=True)

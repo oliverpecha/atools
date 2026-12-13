@@ -172,22 +172,16 @@ except Exception:
         exit 0
         ;;
     --set)
-        TIER="${2:-}"
-        MODEL="${3:-}"
-        if [[ -z "$TIER" || -z "$MODEL" ]]; then
-            echo "Usage: arouter --set <tier> <model>" >&2
-            exit 1
+        shift
+        exec python3 -m router.cli --set "$@"
+        ;;
+    --engine)
+        if [[ "${3:-}" == "--show" || "${3:-}" == "show" || "${3:-}" == "--set" ]]; then
+            ENG_ARG="${2:-}"
+            SUB_CMD="${3:-}"
+            shift 3
+            exec python3 -m router.cli "$SUB_CMD" --engine "$ENG_ARG" "$@"
         fi
-        python3 -c "import json, os
-path = os.path.expanduser('$CONFIG_FILE')
-os.makedirs(os.path.dirname(path), exist_ok=True)
-try:
-    with open(path) as f: cfg = json.load(f)
-except Exception: cfg = {}
-cfg['$TIER'] = '$MODEL'
-with open(path, 'w') as f: json.dump(cfg, f, indent=2)"
-        echo "✅ Tier '$TIER' mapped to '$MODEL'"
-        exit 0
         ;;
 esac
 
@@ -305,7 +299,7 @@ while [[ $# -gt 0 ]]; do
             export ATOOLS_MAX_ACTIONS="$ACTIONS"
             shift
             ;;
-        --single-shot)
+        --one-shot|--single-shot)
             SINGLE_SHOT=1
             export ATOOLS_SINGLE_SHOT=1
             shift
