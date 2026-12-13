@@ -426,3 +426,27 @@ def test_read_result_key_instant_single_keypress_on_tty(monkeypatch) -> None:
 
     assert ap._read_result_key("Result: ") == "p"
     assert "-> PASS" in out_buf.getvalue()
+
+
+def test_carry_forward_resets_non_skippable_skip_to_pending() -> None:
+    import attest_playbook as ap
+
+    carry = {
+        "items": {
+            "cleanup.quota_gate_optional": {"status": "SKIP", "skip_reason": "opt"},
+            "cleanup.remove_all_cancel_timeout": {"status": "SKIP", "skip_reason": "skipped"},
+            "general.clear_and_guide": {"status": "PASS", "note": ""},
+        }
+    }
+    st = ap._build_initial_state(
+        campaign="UAT_decompose_pre_merge_v2",
+        candidate_ref="12-branch-candidate",
+        candidate_sha="abc1234",
+        owner="root",
+        only_raw="",
+        selected_slugs=[it.slug for it in ap.ordered_catalogue()],
+        carry_from=carry,
+    )
+    assert st["items"]["cleanup.quota_gate_optional"]["status"] == "SKIP"
+    assert st["items"]["cleanup.remove_all_cancel_timeout"]["status"] == "PENDING"
+    assert st["items"]["general.clear_and_guide"]["status"] == "PASS"

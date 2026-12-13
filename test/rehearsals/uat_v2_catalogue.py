@@ -298,17 +298,26 @@ CATALOGUE: List[UatItem] = [
     UatItem(
         slug="general.picker_launch_topic",
         group="general",
-        title="Guide '⚡ start' 3-Step Interactive Picker Launch + Grok Permission Gate",
+        title="Guide '⚡ start' 3-Step Interactive Picker Launch (Pennies/Grok)",
         scope="CORE",
-        tests="Verifies the 3-step #General picker resolves Pennies (Grok) cleanly AND verifies a guarded Grok session in a fresh untrusted directory surfaces a Telegram approval card and unblocks on allow (y).",
+        tests="Verifies the 3-step #General picker shows progress while starting, resolves Pennies (Grok default) cleanly, cleans up picker clutter, and spawns a live forum topic.",
+        do="In #General, tap '⚡ start' -> pick Pennies (Grok) -> send 'Name the 3 colors of the Spanish flag.' in the spawned topic.",
+        expect="Picker edits to '⏳ Starting session...', cleans up clutter, and the new topic delivers the 3 colors cleanly.",
+        pass_if="Picker launches Pennies/Grok cleanly and delivers the 3 colors.",
+    ),
+    UatItem(
+        slug="general.grok_permission_gate",
+        group="general",
+        title="Guarded Grok CLI Permission Prompt & Telegram Approval Card",
+        scope="FULL",
+        tests="Verifies ATOOLS_GROK_PERMISSION_MODE=default propagates into detached Grok sessions, surfaces a Telegram approval card for shell execution in a fresh directory, and unblocks on allow (y).",
         do=(
-            "1) In #General, tap '⚡ start' -> pick Pennies (Grok) -> send 'Name the 3 colors of the Spanish flag.' in the spawned topic and confirm clean delivery.\n"
-            "2) In terminal (forcing Grok permission prompt in a fresh untrusted dir):\n"
-            "   TMPD=$(mktemp -d /tmp/uat-grok-perm-XXXXXX) && (cd \"$TMPD\" && ATOOLS_GROK_PERMISSION_MODE=default arouter --engine grok --detach --label uat-16-gperm-{ts} cheap 'Run shell command: echo grok_perm_ok > probe.txt && cat probe.txt')\n"
-            "   When the Telegram approval/trust card appears, tap 'allow (y)' and confirm Grok finishes with grok_perm_ok."
+            "In a second terminal (with PATH=\"/tmp/atools-candidate-attest/bin:$PATH\"):\n"
+            "  TMPD=$(mktemp -d /tmp/uat-grok-perm-XXXXXX) && (cd \"$TMPD\" && ATOOLS_GROK_PERMISSION_MODE=default arouter --engine grok --detach --label uat-17-gperm-{ts} cheap 'Run shell command: echo grok_perm_ok > probe.txt && cat probe.txt')\n"
+            "When the Telegram approval card appears, tap 'allow (y)' and confirm Grok finishes with grok_perm_ok."
         ),
-        expect="Picker cleans up clutter and delivers the 3 colors; the guarded Grok session in the fresh untrusted directory surfaces a Telegram approval card and completes after tapping 'allow (y)'.",
-        pass_if="Both the picker launch and the Grok permission-card approval flow complete cleanly.",
+        expect="Grok pauses for tool approval, Fleet posts the Telegram approval card, and tapping 'allow (y)' unblocks execution to Ready ✅ with grok_perm_ok.",
+        pass_if="Approval card surfaces and unblocks Grok cleanly to Ready ✅.",
     ),
     # --- Block 4: /sessions Browser & Reopen ---
     UatItem(
@@ -338,12 +347,12 @@ CATALOGUE: List[UatItem] = [
     UatItem(
         slug="sessions.reopen_l2_subsession",
         group="sessions",
-        title="Manual Attach to Silent -l2 Subsession via /sessions Inactive (🧩 Badge)",
+        title="Inspect Silent -l2 Subsession via /sessions Inactive (🧩 Badge -> #General Recap)",
         scope="FULL",
-        tests="Verifies an exited silent -l2 subsession appears in /sessions Inactive with a 🧩 badge and can be opened on demand.",
-        do="In #General, open /sessions -> '📜 Inactive' (or run /sessions uat-10_exp-L1-{ts}-L2), confirm 🧩 uat-10_exp-L1-{ts}-L2 is listed, and tap its button to open it.",
-        expect="Silent -l2 worker appears in Inactive with 🧩 badge and opens a dedicated forum topic showing its recap/history.",
-        pass_if="-l2 record is visible in Inactive and opens cleanly on manual selection.",
+        tests="Verifies an exited silent -l2 subsession appears in /sessions Inactive with a 🧩 badge and posts a read-only inspection recap in #General without opening a forum topic.",
+        do="In #General, open /sessions -> '📜 Inactive' (or run /sessions uat-10_exp-L1-{ts}-L2), confirm 🧩 L2 subsession is listed, and tap its numbered button.",
+        expect="No forum topic is created; a #General recap card posts showing the L2 prompt + digest and explaining that L2 pods require FILES:/TASK:/VERIFY: (start a *-L1 session for L2 delegation).",
+        pass_if="L2 record is visible in Inactive and posts its read-only recap directly in #General with zero HTTP 400 errors.",
     ),
     # --- Block 5: Bidirectional Replies & Approvals ---
     UatItem(
@@ -433,10 +442,11 @@ CATALOGUE: List[UatItem] = [
         do=(
             "1) On a topic (e.g. uat-07_B-madrid-{ts}), tap options -> '🛑 kill' -> '⚠️ confirm kill' (or on a finished topic tap 'let go 💨' -> '⚠️ confirm let go').\n"
             "2) In the #General recap card, tap '📜 log' and verify the .md download.\n"
-            "3) Tap '▶️ resume', verify topic opens labeled 🔄 Reopened with Params -> Recap -> Prompt-Request card, then send 'Ping after resume'."
+            "3) Tap '▶️ resume', verify topic opens labeled 🔄 Reopened with Params -> Recap (populated last request + last ready) -> Prompt-Request card, then send 'Ping after resume'.\n"
+            "4) In a terminal (with PATH=\"/tmp/atools-candidate-attest/bin:$PATH\"), attach to that same live session via `arouter attach <session>` (or `tmux attach -t <session>`), send a short prompt from tmux, and confirm it mirrors cleanly as a VPS turn and replies in Telegram."
         ),
-        expect="Confirmed removal posts #General recap; 📜 log sends .md; ▶️ resume reopens cleanly in order and answers follow-up.",
-        pass_if="All 3 steps complete cleanly with HTTP 200.",
+        expect="Confirmed removal posts #General recap (with last ready); 📜 log sends .md; ▶️ resume reopens cleanly without Reopened flip or <system_reminder> VPS spam; terminal attach prompt mirrors cleanly to Telegram.",
+        pass_if="All 4 steps complete cleanly with HTTP 200.",
     ),
     UatItem(
         slug="lifecycle.star_sweep_timeout_cancel",

@@ -222,6 +222,13 @@ def _read_note(prompt_label: str, required: bool = False) -> str:
         is_tty = sys.stdin.isatty()
     except Exception:
         is_tty = False
+    if is_tty:
+        try:
+            import termios
+
+            termios.tcflush(sys.stdin.fileno(), termios.TCIFLUSH)
+        except Exception:
+            pass
     try:
         first = input(prompt)
     except EOFError:
@@ -290,7 +297,8 @@ def _build_initial_state(
 
     for it in items_ordered:
         prev = prev_items.get(it.slug)
-        if isinstance(prev, dict) and str(prev.get("status") or "").upper() in ("PASS", "SKIP"):
+        prev_st_cf = str(prev.get("status") or "").upper() if isinstance(prev, dict) else ""
+        if isinstance(prev, dict) and (prev_st_cf == "PASS" or (prev_st_cf == "SKIP" and it.slug in SKIPPABLE_SLUGS)):
             entry = dict(prev)
             entry["group"] = it.group
             entry["title"] = it.title
