@@ -6,6 +6,8 @@ import os
 import re
 import subprocess
 import time
+from collections import OrderedDict
+from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
 
 from fleet.cards import (
@@ -45,18 +47,107 @@ def _git_dirty_count(cwd: Optional[str] = None) -> int:
         return 0
 
 
-def session_user_and_ready_excerpts(session_name: str) -> Tuple[str, str]:
+_EXCERPT_CACHE_MAX = 2048
+_EXCERPT_CACHE: "OrderedDict[Tuple[str, str], Tuple[Tuple[Any, ...], Tuple[str, str], str]]" = OrderedDict()
+_LABEL_CANONICAL: Dict[str, str] = {}
+
+
+def invalidate_excerpt_cache(session_name: Optional[str] = None) -> None:
+    """Drop cached turn excerpts. None clears every session."""
+    if session_name is None:
+        _EXCERPT_CACHE.clear()
+        _LABEL_CANONICAL.clear()
+        return
+    name = str(session_name)
+    for key in [k for k in _EXCERPT_CACHE if k[0] == name]:
+        _EXCERPT_CACHE.pop(key, None)
+    _LABEL_CANONICAL.pop(name, None)
+
+
+def _stat_sig(path: Path) -> Tuple[int, int]:
+    try:
+        st = path.stat()
+        return (int(st.st_mtime_ns), int(st.st_size))
+    except OSError:
+        return (0, 0)
+
+
+def _session_excerpt_fingerprint(
+    session_name: str,
+    *,
+    full_id: str = "",
+    engine: str = "",
+    cached_target: str = "",
+) -> Tuple[Any, ...]:
+    """O(1) stat fingerprint. Never opens transcripts or SQLite."""
+    sroot = Path(os.environ.get("ATOOLS_SESSIONS_ROOT") or "/var/log/atools/sessions")
+    fid = str(full_id or _LABEL_CANONICAL.get(session_name) or "").strip()
+    cdir = (sroot / fid) if fid else None
+    parts: List[Any] = []
+    transcript_nonempty = False
+    if cdir is not None:
+        t_sig = _stat_sig(cdir / "transcript.jsonl")
+        transcript_nonempty = t_sig[1] > 0
+        parts.extend((t_sig, _stat_sig(cdir / "meta.json"), _stat_sig(cdir / "exit.code")))
+    try:
+        from fleet.state import session_meta_dir, turn_stamp_path
+
+        meta_dir = Path(session_meta_dir())
+        parts.append(bool(turn_stamp_path(session_name, meta_dir_fn=session_meta_dir).exists()))
+        parts.append(_stat_sig(meta_dir / f"{session_name}.json"))
+    except Exception:
+        parts.append(False)
+        parts.append((0, 0))
+    killed = False
+    try:
+        from fleet.notify import is_session_killed
+
+        killed = bool(is_session_killed(session_name))
+    except Exception:
+        killed = False
+    parts.append(killed)
+    eng = str(engine or "").strip().lower()
+    if eng in ("", "goose") or not transcript_nonempty:
+        try:
+            from sessions.reader.goose import _goose_db_path
+
+            db = _goose_db_path()
+            parts.append(_stat_sig(db))
+            parts.append(_stat_sig(Path(str(db) + "-wal")))
+        except Exception:
+            parts.append((0, 0))
+            parts.append((0, 0))
+        pods = Path(os.environ.get("ATOOLS_PODS_ROOT", "/var/lib/atools/pods"))
+        pdb = pods / session_name / "home/.local/share/goose/sessions/sessions.db"
+        parts.append(_stat_sig(pdb))
+        parts.append(_stat_sig(Path(str(pdb) + "-wal")))
+    if cached_target:
+        parts.append(_stat_sig(Path(cached_target)))
+    try:
+        from sessions.reader import get_session_turn_telemetry
+
+        parts.append(id(get_session_turn_telemetry))
+    except Exception:
+        parts.append(0)
+    return tuple(parts)
+
+
+def _compute_user_and_ready(session_name: str) -> Tuple[str, str, str]:
     user = ""
     ready = ""
+    target = ""
+    tel: Dict[str, Any] = {}
     try:
         from sessions.reader import get_session_turn_telemetry
         from fleet.state import session_meta_dir, turn_stamp_path
 
         tel = get_session_turn_telemetry(session_name) or {}
+        target = str(tel.get("target_file") or "").strip()
+        fid = str(tel.get("full_id") or "").strip()
+        if fid:
+            _LABEL_CANONICAL.setdefault(session_name, fid)
         user = str(tel.get("last_user_msg") or "").strip()
         if str(tel.get("last_role") or "").strip() == "assistant":
-            # Only treat last_msg as "last ready" if a turn actually completed
-            # (or if the session wasn't killed mid-turn before any ready stamp).
             has_ready_stamp = turn_stamp_path(session_name, meta_dir_fn=session_meta_dir).exists()
             killed_before_ready = False
             try:
@@ -78,6 +169,44 @@ def session_user_and_ready_excerpts(session_name: str) -> Tuple[str, str]:
             user = str(meta.get("prompt") or meta.get("followup") or "").strip()
         except Exception:
             pass
+    return user, ready, target
+
+
+def session_user_and_ready_excerpts(
+    session_name: str,
+    *,
+    full_id: str = "",
+    engine: str = "",
+    use_cache: bool = True,
+) -> Tuple[str, str]:
+    key = (str(session_name or ""), str(full_id or ""))
+    if full_id:
+        _LABEL_CANONICAL[str(session_name or "")] = str(full_id)
+    if use_cache:
+        ent = _EXCERPT_CACHE.get(key)
+        if ent is not None:
+            stored_fp, excerpts, cached_target = ent
+            fp = _session_excerpt_fingerprint(
+                session_name,
+                full_id=full_id,
+                engine=engine,
+                cached_target=cached_target,
+            )
+            if fp == stored_fp:
+                _EXCERPT_CACHE.move_to_end(key)
+                return excerpts
+    user, ready, target = _compute_user_and_ready(session_name)
+    if use_cache:
+        fp = _session_excerpt_fingerprint(
+            session_name,
+            full_id=full_id,
+            engine=engine,
+            cached_target=target,
+        )
+        _EXCERPT_CACHE[key] = (fp, (user, ready), target)
+        _EXCERPT_CACHE.move_to_end(key)
+        while len(_EXCERPT_CACHE) > _EXCERPT_CACHE_MAX:
+            _EXCERPT_CACHE.popitem(last=False)
     return user, ready
 
 

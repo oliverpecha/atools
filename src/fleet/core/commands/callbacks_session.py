@@ -97,21 +97,36 @@ def _handle_session_callback(data: str, message_id: Optional[int] = None, thread
                 except TypeError:
                     pass
             kw.pop("preserve_timer", None)
-            _commands_facade().send_sessions_card(**kw)
+            try:
+                _commands_facade().send_sessions_card(**kw)
+            except TypeError:
+                kw.pop("refresh", None)
+                _commands_facade().send_sessions_card(**kw)
 
         if raw == "sessions:active":
-            _call_sessions(page=0, needle="", view="active", preserve_timer=False)
+            _call_sessions(page=0, needle="", view="active", preserve_timer=False, refresh=False)
             return "sessions"
         if raw == "sessions:inactive":
-            _call_sessions(page=0, needle="", view="inactive", preserve_timer=False)
+            _call_sessions(page=0, needle="", view="inactive", preserve_timer=False, refresh=False)
+            return "sessions"
+        if raw == "sessions:refresh:inactive":
+            _call_sessions(
+                page=_commands_facade()._SESSIONS_PAGE,
+                view="inactive",
+                preserve_timer=False,
+                refresh=True,
+            )
             return "sessions"
         if raw in ("sessions:next", "sessions:page:next"):
-            _call_sessions(page=_commands_facade()._SESSIONS_PAGE + 1, view="inactive", preserve_timer=False)
+            _call_sessions(page=_commands_facade()._SESSIONS_PAGE + 1, view="inactive", preserve_timer=False, refresh=False)
             return "sessions"
         if raw in ("sessions:prev", "sessions:page:prev"):
-            _call_sessions(page=max(0, _commands_facade()._SESSIONS_PAGE - 1), view="inactive", preserve_timer=False)
+            _call_sessions(page=max(0, _commands_facade()._SESSIONS_PAGE - 1), view="inactive", preserve_timer=False, refresh=False)
             return "sessions"
-        _call_sessions(page=0, needle="", view="auto", preserve_timer=False)
+        if raw == "sessions:all":
+            _call_sessions(page=0, needle="", view="auto", preserve_timer=False, refresh=True)
+            return "sessions"
+        _call_sessions(page=0, needle="", view="auto", preserve_timer=False, refresh=False)
         return "sessions"
 
     if raw.startswith("go:"):
@@ -217,7 +232,10 @@ def _handle_session_callback(data: str, message_id: Optional[int] = None, thread
         return "log"
 
     if raw == "ps:refresh":
-        _commands_facade().send_sessions_card()
+        try:
+            _commands_facade().send_sessions_card(refresh=True)
+        except TypeError:
+            _commands_facade().send_sessions_card()
         return "sessions"
 
     if raw.startswith("screen:") or raw.startswith("screen_refresh:"):
@@ -345,6 +363,10 @@ def _handle_session_callback(data: str, message_id: Optional[int] = None, thread
                         pass
                 _commands_facade()._tg_hook("kill_session", _commands_facade().kill_session)(session)
                 execute_confirmed_kill(session)
+                try:
+                    _commands_facade().invalidate_sessions_cache()
+                except Exception:
+                    pass
             except Exception:
                 pass
         return "kill"

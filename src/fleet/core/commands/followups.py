@@ -319,6 +319,10 @@ def handle_swipe_reply(session_name: str, sha: str, text: str, message_id: Optio
     if session_name in _commands_facade()._tg_hook("list_active_tmux_sessions", _commands_facade().list_active_tmux_sessions)():
         try:
             _commands_facade()._tg_hook("kill_session", _commands_facade().kill_session)(session_name)
+            try:
+                _commands_facade().invalidate_sessions_cache()
+            except Exception:
+                pass
         except Exception:
             pass
     target = sha if (sha and sha != "-") else session_name

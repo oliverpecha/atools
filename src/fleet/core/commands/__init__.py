@@ -78,6 +78,8 @@ from fleet.core.commands.sessions_ui import (
     _SESSIONS_HISTORY_PAGE,
     _SESSIONS_PAGE,
     _SESSIONS_NEEDLE,
+    _SESSIONS_CATALOG_TTL_S,
+    invalidate_sessions_cache,
     _KEYCAP,
     _clip_tg,
     _topic_deeplink,
