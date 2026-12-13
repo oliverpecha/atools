@@ -158,8 +158,11 @@ def resume_tracked_session(
         return 1
 
     query = _first_user_query(fpath) if fpath else ""
+    env_resume_label = (_process_facade().os.environ.get("ATOOLS_RESUME_LABEL") or "").strip()
     if c_meta.get("label"):
         session_name = str(c_meta["label"])
+    elif env_resume_label:
+        session_name = env_resume_label
     else:
         session_name = _process_facade().resolve_resume_session_name(full_id or target, query)
         named_meta = _process_facade().load_session_metadata(target)
