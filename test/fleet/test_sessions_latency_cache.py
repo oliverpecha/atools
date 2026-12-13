@@ -227,3 +227,20 @@ def test_excerpt_falls_back_to_topic_last_user_prompt_and_followup(monkeypatch) 
     monkeypatch.setattr("router.process.load_session_metadata", lambda *a, **k: {"prompt": "old turn 1", "followup": "latest resumed prompt"})
     u2, _ = debrief.session_user_and_ready_excerpts("tg-pennies-test", use_cache=False)
     assert u2 == "latest resumed prompt"
+
+
+def test_excerpt_falls_back_to_topic_last_ready_msg(monkeypatch) -> None:
+    from fleet import debrief
+    import fleet.notify as notify_mod
+
+    debrief.invalidate_excerpt_cache()
+    monkeypatch.setattr("sessions.reader.get_session_turn_telemetry", lambda *a, **k: {})
+    monkeypatch.setattr("router.process.load_session_metadata", lambda *a, **k: {"prompt": "hi", "engine": "grok"})
+    monkeypatch.setattr(
+        notify_mod,
+        "get_topic_record",
+        lambda _s: {"last_user_prompt": "hi", "last_ready_msg": "grok_perm_ok — wrote probe.txt"},
+    )
+    u, r = debrief.session_user_and_ready_excerpts("tg-grok-ready-fallback", use_cache=False)
+    assert u == "hi"
+    assert r == "grok_perm_ok — wrote probe.txt"

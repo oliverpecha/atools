@@ -111,7 +111,9 @@ def _session_excerpt_fingerprint(
 
         _trec = get_topic_record(session_name) or {}
         parts.append(str(_trec.get("last_user_prompt") or "")[:120])
+        parts.append(str(_trec.get("last_ready_msg") or "")[:120])
     except Exception:
+        parts.append("")
         parts.append("")
     eng = str(engine or "").strip().lower()
     if eng in ("", "goose") or not transcript_nonempty:
@@ -215,6 +217,13 @@ def _compute_user_and_ready(
             except Exception:
                 topic_prompt = ""
             user = str(meta.get("followup") or topic_prompt or meta.get("prompt") or "").strip()
+    if not ready:
+        try:
+            from fleet.notify import get_topic_record
+
+            ready = str((get_topic_record(session_name) or {}).get("last_ready_msg") or "").strip()
+        except Exception:
+            pass
     return user, ready, target
 
 
