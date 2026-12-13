@@ -802,6 +802,39 @@ def reopen_session_topic(session: str, *, sha: str = "-", full_id: str = "") -> 
                 return 0
         except Exception:
             pass
+        # L2 pods use a strict FILES:/TASK:/VERIFY: contract and are inspection-only from Telegram:
+        # post their recap directly in #General without opening/reopening a forum topic.
+        try:
+            from router.process import load_session_metadata
+
+            _l2_meta = load_session_metadata(session) or (load_session_metadata(full_id) if full_id else None) or {}
+            if str(_l2_meta.get("execution_class") or "").strip().upper() == "L2":
+                shown_l2 = _commands_facade()._display_session(session)
+                try:
+                    user_ex, ready_ex = session_user_and_ready_excerpts(session, full_id=full_id)
+                except TypeError:
+                    user_ex, ready_ex = session_user_and_ready_excerpts(session)
+                user_bit = _balance_md_code(_strip_wrapping_quotes(user_ex[:800])) if user_ex else ""
+                l2_parts = [
+                    f"🧩 **`{shown_l2}`** (L2 pod — read-only inspection)",
+                    "──────",
+                    "👤 last request",
+                    _md_quote_block(user_bit or "—"),
+                    "",
+                    *_ready_summary_lines(ready_ex),
+                    "",
+                    "ℹ️ L2 pods require a strict `FILES:` / `TASK:` / `VERIFY:` contract and cannot be resumed interactively from Telegram. Start a `*-L1` session if you want L2 delegation.",
+                ]
+                _commands_facade()._tg_hook("_send_telegram", _commands_facade()._send_telegram)(
+                    _commands_facade().FLEET_SESSION_NAME,
+                    sha or "-",
+                    "\n".join(l2_parts).strip(),
+                    extra={"mode": "system", "footer": f"🧩 L2 Recap · {shown_l2}"},
+                )
+                _commands_facade().bump_general_guide()
+                return 0
+        except Exception:
+            pass
         now_ts = _commands_facade().time.time()
         prev_rec = get_topic_record(session) or {}
         prev_tid = int(prev_rec.get("thread_id") or 0)

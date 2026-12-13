@@ -198,6 +198,8 @@ def mirror_user_turn_if_needed(
         return False
     if clean_u.lstrip().startswith(("<system_reminder>", "<user_info>")):
         return False
+    if clean_u.lstrip().startswith(("<system_reminder>", "<user_info>")):
+        return False
     _notify_facade().clear_awaiting_prompt_card(session_name)
     # If the user typed this prompt inside Telegram, don't echo it back at them.
     if skip_text and _notify_facade()._prompts_match(clean_u, skip_text):
@@ -325,6 +327,10 @@ def notify_turn_ready(session_name: str, telemetry: Dict[str, Any]) -> bool:
             turns = telemetry.get("assistant_turns") or 1
         footer = f"Ready ✅ · turn {turns}"
         tab_icon, tab_suffix = "✅", "ready"
+        try:
+            _notify_facade().upsert_topic_record(session_name, last_ready_msg=raw_msg[:1500])
+        except Exception:
+            pass
         try:
             _notify_facade().upsert_topic_record(session_name, last_ready_msg=raw_msg[:1500])
         except Exception:
