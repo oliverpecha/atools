@@ -235,6 +235,27 @@ def handle_slash(
                     "sha": str(rec.get("sha") or "-")[:8],
                 }
         removed_tids = delete_all_forum_topics(include_kept=True)
+        try:
+            facade = _commands_facade()
+            list_fn = facade._tg_hook(
+                "list_active_tmux_sessions",
+                getattr(facade, "list_active_tmux_sessions", None),
+            )
+            kill_fn = facade._tg_hook(
+                "kill_session",
+                getattr(facade, "kill_session", None),
+            )
+            if callable(list_fn) and callable(kill_fn):
+                active_now = set(list_fn() or [])
+                for _tid in (removed_tids or []):
+                    _sess = str((tid_meta.get(int(_tid)) or {}).get("session") or "").strip()
+                    if _sess and _sess in active_now:
+                        try:
+                            kill_fn(_sess)
+                        except Exception:
+                            pass
+        except Exception:
+            pass
         if not removed_tids:
             _commands_facade()._tg_hook("_send_telegram", _commands_facade()._send_telegram)(
                 _commands_facade().FLEET_SESSION_NAME,

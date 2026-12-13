@@ -236,7 +236,7 @@ def test_silent_thought_card_uses_disable_notification_and_skips_topic_rename(tm
     ok = watcher._emit_native_thoughts("sess-1", sess_state, telemetry)
     assert ok is True
     assert len(posted_payloads) == 1
-    assert topic_renames == []
+    assert len(topic_renames) == 1 and topic_renames[0][-1] == "thought"
     url, payload = posted_payloads[0]
     assert url.endswith("/sendMessage")
     assert payload.get("disable_notification") is True

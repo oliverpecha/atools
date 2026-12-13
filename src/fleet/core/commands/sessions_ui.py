@@ -216,10 +216,12 @@ def _sessions_catalog() -> Dict[str, List[Dict[str, Any]]]:
         cid8 = str(rec.get("canonical_id") or "")[:8].lower()
         eng_full = str(rec.get("engine_session_id") or "").strip().lower()
         lbl_low = str(rec.get("label") or rec.get("session") or "").strip().lower()
+        is_sub_rec = bool(explorer_is_sub_depth(rec))
+        eng_active_hit = bool(eng_full and eng_full in active_eng_ids and not cid8 and not is_sub_rec)
         if (
             (uid8 and uid8 in active_keys)
             or (cid8 and cid8 in active_keys)
-            or (eng_full and eng_full in active_eng_ids)
+            or eng_active_hit
             or (lbl_low and lbl_low in active_keys)
         ):
             continue

@@ -331,7 +331,16 @@ def handle_swipe_reply(session_name: str, sha: str, text: str, message_id: Optio
     except Exception:
         full_id = ""
     resume_key = full_id or target
-    if _commands_facade()._tg_hook("spawn_resume_reply", _commands_facade().spawn_resume_reply)(target, text, full_id=full_id or None):
+    _prev_resume_lbl = _commands_facade().os.environ.get("ATOOLS_RESUME_LABEL")
+    _commands_facade().os.environ["ATOOLS_RESUME_LABEL"] = session_name
+    try:
+        _resumed_ok = _commands_facade()._tg_hook("spawn_resume_reply", _commands_facade().spawn_resume_reply)(target, text, full_id=full_id or None)
+    finally:
+        if _prev_resume_lbl is None:
+            _commands_facade().os.environ.pop("ATOOLS_RESUME_LABEL", None)
+        else:
+            _commands_facade().os.environ["ATOOLS_RESUME_LABEL"] = _prev_resume_lbl
+    if _resumed_ok:
         try:
             from fleet.notify import bind_resumed_topic, claim_user_prompt, react_to_message, reopen_forum_topic
 
@@ -340,7 +349,7 @@ def handle_swipe_reply(session_name: str, sha: str, text: str, message_id: Optio
                 react_to_message(message_id, emoji="🔥")
             bound = bind_resumed_topic(session_name, resume_key)
             if not bound:
-                reopen_forum_topic(session_name)
+                reopen_forum_topic(session_name, icon="⏳", suffix="vibing")
         except Exception:
             pass
         sess_state = _commands_facade()._WATCH_STATE.setdefault(session_name, {})

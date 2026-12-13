@@ -455,12 +455,14 @@ def notify_session_finished(session_name: str, exit_code: Optional[int] = None) 
         message_first_body = _notify_facade().format_hijacked_card(session_name, elapsed)
     elif exit_code not in (None, 0):
         status = f"exited {exit_code}"
-        footer = f"Exited ({exit_code}) · {shown} · {sha_s or target}"
+        _ftail = sha_s or (target if target not in (shown, session_name) else "")
+        footer = f"Exited ({exit_code}) · {shown}" + (f" · {_ftail}" if _ftail else "")
         topic_icon, topic_suffix = "🏁", "Finished"
         message_first_body = ""
     else:
         status = "finished"
-        footer = f"Finished 🏁 · {shown} · {sha_s or target}"
+        _ftail = sha_s or (target if target not in (shown, session_name) else "")
+        footer = f"Finished 🏁 · {shown}" + (f" · {_ftail}" if _ftail else "")
         topic_icon, topic_suffix = "🏁", "Finished"
         message_first_body = ""
     if is_starred:

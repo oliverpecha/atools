@@ -53,7 +53,7 @@ def _watcher_facade():
 
 _STATUS_PHASE = {
     "pretool": ("💭", "Thinking"),
-    "thought": ("💭", "Thought"),
+    "thought": ("💭", "Thinking"),
     "draft": ("✍️", "Draft"),
     "milestone": ("📍", "Milestone"),
     "pane": ("🖥", "Pane"),
@@ -177,7 +177,7 @@ def _emit_status_card(
         return False
     if turn_already_notified(session, tel_fp):
         return False
-    if kind in _watcher_facade()._STATUS_PHASE and kind != "thought":
+    if kind in _watcher_facade()._STATUS_PHASE:
         try:
             _watcher_facade()._emit_kind_feedback(session, sess_state, _watcher_facade().time.time(), kind)
         except Exception:

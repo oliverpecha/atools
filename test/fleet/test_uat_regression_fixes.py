@@ -728,3 +728,63 @@ def test_busy_tick_preserves_approval_status_while_overlay_live(monkeypatch) -> 
     st = {"topic_ready": True, "last_status_kind": "approval"}
     watcher._busy_tick("sess-appr", st, {}, "Tool approval request", "hi", 100.0)
     assert calls == [("kind", "approval")]
+
+
+def test_sessions_catalog_keeps_l2_pod_on_shared_engine_session_id(monkeypatch) -> None:
+    from fleet.core import commands
+
+    monkeypatch.setattr(
+        commands,
+        "get_running_sessions",
+        lambda: [{"session": "uat-07_A", "chat_id": "20261213_1", "canonical_id": "aaaa1111aaaa1111"}],
+    )
+    monkeypatch.setattr(
+        commands,
+        "_sessions_topic_meta",
+        lambda name, sha: {"sha": sha or "-", "thread_id": 0, "open": False},
+    )
+    import importlib
+    _hist_mod = importlib.import_module("sessions.cli")
+
+    monkeypatch.setattr(
+        _hist_mod,
+        "get_all_history_records",
+        lambda **k: [
+            {
+                "label": "uat-10-L2",
+                "uuid": "bbbb2222",
+                "canonical_id": "bbbb2222bbbb2222",
+                "engine_session_id": "20261213_1",
+                "execution_class": "L2",
+                "status": "completed",
+            }
+        ],
+    )
+    cat = commands._sessions_catalog()
+    hist_labels = [x["session"] for x in cat["history"]]
+    assert "uat-10-L2" in hist_labels
+
+
+def test_remove_all_topics_kills_active_sessions(monkeypatch) -> None:
+    from fleet.core import commands
+    import fleet.notify as notify_mod
+
+    killed = []
+    monkeypatch.setattr(
+        notify_mod,
+        "load_topics_registry",
+        lambda: {"topics": {"sess-live": {"thread_id": 42, "session": "sess-live", "sha": "abcd1234"}}},
+    )
+    monkeypatch.setattr(notify_mod, "delete_all_forum_topics", lambda include_kept=True: [42])
+    monkeypatch.setattr(notify_mod, "session_user_and_ready_excerpts", lambda s: ("u", "r"))
+    import fleet as fleet_mod
+    monkeypatch.setattr(commands, "list_active_tmux_sessions", lambda: ["sess-live"])
+    monkeypatch.setattr(commands, "kill_session", lambda s: killed.append(s) or True)
+    monkeypatch.setattr(fleet_mod, "list_active_tmux_sessions", lambda: ["sess-live"], raising=False)
+    monkeypatch.setattr(fleet_mod, "kill_session", lambda s: killed.append(s) or True, raising=False)
+    monkeypatch.setattr(commands, "_send_telegram", lambda *a, **k: 1)
+    monkeypatch.setattr(commands, "bump_general_guide", lambda: 1)
+
+    res = commands.handle_slash("remove_all_topics", "")
+    assert res == "remove_all_topics: 1"
+    assert killed == ["sess-live"]
