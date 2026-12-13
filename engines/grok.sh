@@ -125,7 +125,7 @@ CMD=("$GROK_BIN" "--no-auto-update")
 if [[ "${ATOOLS_GROK_ALWAYS_APPROVE:-0}" == "1" ]]; then
     CMD+=("--always-approve")
 else
-    CMD+=("--permission-mode" "auto")
+    CMD+=("--permission-mode" "${ATOOLS_GROK_PERMISSION_MODE:-auto}")
 fi
 CMD+=("--model" "$MODEL")
 
