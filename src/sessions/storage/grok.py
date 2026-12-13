@@ -130,7 +130,7 @@ def read_grok_sqlite_messages(sqlite_path: Path) -> List[Dict[str, Any]]:
         if role == "user":
             # Skip synthetic <user_info> environment preamble
             if isinstance(content, str):
-                if content.lstrip().startswith("<user_info>"):
+                if content.lstrip().startswith(("<user_info>", "<system_reminder>")):
                     continue
                 m = _USER_QUERY_TAG_RE.search(content)
                 clean_u = m.group(1).strip() if m else content.strip()
@@ -142,7 +142,7 @@ def read_grok_sqlite_messages(sqlite_path: Path) -> List[Dict[str, Any]]:
                 for blk in content:
                     if isinstance(blk, dict) and blk.get("type") == "text" and blk.get("text"):
                         raw_t = str(blk["text"])
-                        if raw_t.lstrip().startswith("<user_info>"):
+                        if raw_t.lstrip().startswith(("<user_info>", "<system_reminder>")):
                             continue
                         m = _USER_QUERY_TAG_RE.search(raw_t)
                         t = m.group(1).strip() if m else raw_t.strip()
