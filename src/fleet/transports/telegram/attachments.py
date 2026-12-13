@@ -306,6 +306,34 @@ def extract_attachment_paths(text: str, cwd: Optional[str] = None) -> List[Path]
     return out
 
 
+def extract_explicit_attach_directives(text: str, cwd: Optional[str] = None) -> List[Path]:
+    """Extract paths explicitly requested via `.tg_attach <path>` directive lines."""
+    blob = str(text or "")
+    if "tg_attach" not in blob:
+        return []
+    base = Path(cwd) if cwd and os.path.isdir(cwd) else Path.cwd()
+    out: List[Path] = []
+    seen: Set[str] = set()
+    for line in blob.splitlines():
+        m = re.match(r"^\s*\.?tg_attach\s+(.+?)\s*$", line)
+        if not m:
+            continue
+        raw = m.group(1).strip().strip("\x60\x22\x27")
+        if not raw:
+            continue
+        path = Path(raw)
+        if not path.is_absolute():
+            path = base / raw
+        found = safe_attach_file(path, allowed_roots=None if attach_allow_any_path() else (base, telegram_inbound_dir()))
+        if not found:
+            continue
+        key = str(found)
+        if key not in seen:
+            seen.add(key)
+            out.append(found)
+    return out
+
+
 def collect_turn_attachments(
     session_name: str,
     text: str,
@@ -313,6 +341,13 @@ def collect_turn_attachments(
     meta_dir_fn: Callable[[], Path],
 ) -> List[Path]:
     files = consume_attach_sidecar(session_name, meta_dir_fn=meta_dir_fn)
+    seen = {str(p) for p in files}
+    cwd = session_cwd(session_name, meta_dir_fn=meta_dir_fn)
+    for path in extract_explicit_attach_directives(text, cwd=cwd):
+        key = str(path)
+        if key not in seen:
+            seen.add(key)
+            files.append(path)
     if os.environ.get("ATOOLS_TG_AUTO_ATTACH_PATHS", "").strip().lower() not in ("1", "true", "yes", "on"):
         return files[:_MAX_TG_ATTACH_COUNT]
     seen = {str(p) for p in files}

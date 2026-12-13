@@ -10,7 +10,7 @@ from fleet.transports.telegram.taxonomy import (
 
 
 def test_all_seven_categories_have_policies():
-    assert len(MessageCategory) == 7
+    assert len(MessageCategory) == 8
     assert set(CATEGORY_POLICIES.keys()) == set(MessageCategory)
     assert policy_for(MessageCategory.TRANSCRIPT).track_in_tg_msgs is True
     assert policy_for(MessageCategory.COGNITION).track_in_tg_msgs is True

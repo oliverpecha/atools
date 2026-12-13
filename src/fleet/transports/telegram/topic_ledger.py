@@ -244,27 +244,35 @@ def delete_all_forum_topics(
         return []
 
     tid_to_sess: Dict[int, str] = {}
+    purged_tids: Set[int] = set()
     reg = load_registry_fn()
     topics = reg.get("topics") if isinstance(reg.get("topics"), dict) else {}
     keep_sessions: Set[str] = set()
+    active_tmux: Set[str] = set()
+    try:
+        from router.process import list_active_tmux_sessions
+        active_tmux = set(list_active_tmux_sessions() or [])
+    except Exception:
+        active_tmux = set()
+
     for name, rec in list(topics.items()):
         if not isinstance(rec, dict):
             continue
         sess = str(rec.get("session") or name)
-        if not include_kept and rec.get("keep"):
-            keep_sessions.add(sess)
-            continue
-        try:
-            from router.process import list_active_tmux_sessions
-            if sess in list_active_tmux_sessions():
-                keep_sessions.add(sess)
-                continue
-        except Exception:
-            pass
         try:
             tid = int(rec.get("thread_id") or 0)
         except (TypeError, ValueError):
             tid = 0
+        if str(rec.get("state") or "") == "purged":
+            if tid > 1:
+                purged_tids.add(tid)
+            continue
+        if not include_kept and rec.get("keep"):
+            keep_sessions.add(sess)
+            continue
+        if sess in active_tmux:
+            keep_sessions.add(sess)
+            continue
         if tid > 1:
             tid_to_sess[tid] = sess
 
@@ -278,14 +286,14 @@ def delete_all_forum_topics(
                 tid = int(p.read_text(encoding="utf-8").strip())
             except Exception:
                 tid = 0
-            if tid > 1:
+            if tid > 1 and tid not in purged_tids:
                 tid_to_sess.setdefault(tid, sess)
 
     for tid, lrec in load_unclosed_fn(chat_id=chat_id).items():
         sess = str(lrec.get("session") or "")
         if not include_kept and sess in keep_sessions:
             continue
-        if tid > 1:
+        if tid > 1 and tid not in purged_tids:
             tid_to_sess.setdefault(tid, sess)
 
     url = f"https://api.telegram.org/bot{token}/deleteForumTopic"
@@ -339,7 +347,7 @@ def delete_all_forum_topics(
                     topic_path_fn(alias).unlink(missing_ok=True)
                 except Exception:
                     pass
-                upsert_record_fn(alias, thread_id=tid, state="purged")
+                upsert_record_fn(alias, thread_id=0, state="purged", last_topic_name="", last_topic_icon="")
 
     return deleted_tids
 

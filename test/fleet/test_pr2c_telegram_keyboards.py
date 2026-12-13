@@ -14,4 +14,6 @@ def test_keyboards_and_notify_reexports():
     assert keyboards.build_context_keyboard("s1", "abc", mode="system") == []
     assert keyboards.build_context_keyboard("arouter-fleet", "-", mode="ps")[0][0]["callback_data"] == "sessions:all"
     assert len(keyboards.build_ready_options_menu("s1", "abc")[0]) == 3
-    assert len(keyboards.build_max_turns_keyboard("s1", "abc")[0]) == 3
+    mkb = keyboards.build_max_turns_keyboard("s1", "abc")
+    assert len(mkb[0]) == 1
+    assert len(mkb[1]) == 2

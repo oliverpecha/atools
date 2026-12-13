@@ -45,7 +45,7 @@ def split_utf16(text: str, max_chars: int) -> List[str]:
 
 
 def chunk_text(text: str, max_chars: int = 3600) -> List[str]:
-    """Split long text on line boundaries so full tables/logs arrive intact across 1-3 messages."""
+    """Split long text on line boundaries while keeping fenced code blocks balanced across chunks."""
     raw = (text or "").strip()
     if not raw:
         return [""]
@@ -54,30 +54,51 @@ def chunk_text(text: str, max_chars: int = 3600) -> List[str]:
     chunks: List[str] = []
     current: List[str] = []
     cur_len = 0
-    for line in raw.splitlines():
-        line_len = utf16_len(line)
-        if line_len > max_chars:
-            if current:
-                chunks.append("\n".join(current))
-                current = []
-                cur_len = 0
-            chunks.extend(split_utf16(line, max_chars))
-            continue
-        if current and cur_len + 1 + line_len > max_chars:
-            chunks.append("\n".join(current))
-            current = [line]
-            cur_len = line_len
-        else:
-            if current:
-                cur_len += 1 + line_len
-            else:
-                cur_len = line_len
-            current.append(line)
-    if current:
+    open_fence: str = ""
+
+    def _flush() -> None:
+        nonlocal current, cur_len
+        if not current:
+            return
+        if open_fence:
+            current.append("```")
         chunks.append("\n".join(current))
-    if len(chunks) > 4:
-        return chunks[:1] + ["… [middle chunks omitted] …"] + chunks[-2:]
-    return chunks
+        current = [open_fence] if open_fence else []
+        cur_len = utf16_len(open_fence) if open_fence else 0
+
+    for line in raw.splitlines():
+        stripped = line.lstrip()
+        is_fence = stripped.startswith("```")
+        line_len = utf16_len(line)
+        reserve = 4 if open_fence else 0
+        if line_len > max_chars - reserve:
+            if current and not (len(current) == 1 and open_fence and current[0] == open_fence):
+                _flush()
+            for part in split_utf16(line, max_chars - reserve):
+                if open_fence:
+                    chunks.append(f"{open_fence}\n{part}\n```")
+                else:
+                    chunks.append(part)
+            continue
+        if current and cur_len + 1 + line_len + reserve > max_chars:
+            _flush()
+        if current:
+            cur_len += 1 + line_len
+        else:
+            cur_len = line_len
+        current.append(line)
+        if is_fence:
+            if open_fence:
+                open_fence = ""
+            else:
+                open_fence = stripped
+    if current and not (len(current) == 1 and open_fence and current[0] == open_fence):
+        if open_fence:
+            current.append("```")
+        chunks.append("\n".join(current))
+    if len(chunks) > 8:
+        return chunks[:2] + ["… [middle chunks omitted] …"] + chunks[-2:]
+    return chunks or [""]
 
 
 def html_esc(text: str) -> str:
@@ -121,18 +142,18 @@ def markdown_to_telegram_html(text: str) -> str:
 
     def bold_sub(match: re.Match[str]) -> str:
         inner = match.group(1) if match.group(1) is not None else match.group(2)
-        return stash(f"<b>{inner}</b>")
+        return stash(f"<b>{html_esc(inner)}</b>")
 
     s = re.sub(r"\*\*(.+?)\*\*|__(.+?)__", bold_sub, s)
-    s = re.sub(r"~~(.+?)~~", lambda m: stash(f"<s>{m.group(1)}</s>"), s)
+    s = re.sub(r"~~(.+?)~~", lambda m: stash(f"<s>{html_esc(m.group(1))}</s>"), s)
     s = re.sub(
         r"(?<!\*)\*(?!\s)(.+?)(?<!\s)\*(?!\*)",
-        lambda m: stash(f"<i>{m.group(1)}</i>"),
+        lambda m: stash(f"<i>{html_esc(m.group(1))}</i>"),
         s,
     )
     s = re.sub(
         r"(?<![A-Za-z0-9_])_(?!_)(.+?)(?<!_)_(?![A-Za-z0-9_])",
-        lambda m: stash(f"<i>{m.group(1)}</i>"),
+        lambda m: stash(f"<i>{html_esc(m.group(1))}</i>"),
         s,
     )
 
@@ -140,9 +161,9 @@ def markdown_to_telegram_html(text: str) -> str:
         inner_lines = [
             re.sub(r"^>\s?", "", ln) for ln in match.group(0).rstrip("\n").splitlines()
         ]
-        inner = "\n".join(inner_lines)
-        tag = "blockquote expandable" if len(inner) > 280 else "blockquote"
-        return stash(f"<{tag}>{inner}</{tag.split()[0]}>")
+        raw_inner = "\n".join(inner_lines)
+        tag = "blockquote expandable" if len(raw_inner) > 280 else "blockquote"
+        return stash(f"<{tag}>{html_esc(raw_inner)}</{tag.split()[0]}>")
 
     s = re.sub(r"(?:^>\s?.*(?:\n|$))+", blockquote_sub, s, flags=re.M)
     s = html_esc(s)

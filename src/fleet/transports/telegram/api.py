@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import io
 import json
 import os
 import re
@@ -54,6 +55,15 @@ def post(
         err_raw = b""
         try:
             err_raw = exc.read()
+        except Exception:
+            pass
+        # Rewind HTTPError stream (CPython HTTPError caches self.read = fp.read on init)
+        try:
+            _buf = io.BytesIO(err_raw)
+            exc.fp = _buf
+            exc.read = _buf.read  # type: ignore[method-assign]
+            exc.readline = _buf.readline  # type: ignore[method-assign]
+            exc.readlines = _buf.readlines  # type: ignore[method-assign]
         except Exception:
             pass
         _audit_telegram_wire(
@@ -170,12 +180,20 @@ def delete_telegram_message(
         except Exception:
             pass
         err_s = f"{exc} {body}".lower()
-        if "message to delete not found" in err_s or "message_id_invalid" in err_s:
+        if (
+            "message to delete not found" in err_s
+            or "message_id_invalid" in err_s
+            or "message can't be deleted" in err_s
+        ):
             return True
         return False
     except Exception as exc:
         err_s = str(exc).lower()
-        if "message to delete not found" in err_s or "message_id_invalid" in err_s:
+        if (
+            "message to delete not found" in err_s
+            or "message_id_invalid" in err_s
+            or "message can't be deleted" in err_s
+        ):
             return True
         return False
 
@@ -530,11 +548,12 @@ def send_telegram(
                     time.sleep(min(max(retry_after, 0.5), 35.0))
                 else:
                     payload.pop("parse_mode", None)
-                    payload.pop("reply_markup", None)
+                    err_low = f"{err} {err_body}".lower()
+                    if any(k in err_low for k in ("reply_markup", "inline_keyboard", "button_")):
+                        payload.pop("reply_markup", None)
                     payload["text"] = plain
             else:
                 payload.pop("parse_mode", None)
-                payload.pop("reply_markup", None)
                 payload["text"] = plain
             try:
                 raw = post_fn(url, json.dumps(payload).encode("utf-8"), headers)
@@ -613,15 +632,29 @@ def edit_telegram_message(
         payload["parse_mode"] = "HTML"
     if keyboard is not None:
         payload["reply_markup"] = {"inline_keyboard": keyboard}
+    _encoded = json.dumps(payload).encode("utf-8")
+    _headers = {"Content-Type": "application/json; charset=utf-8"}
     try:
-        post_fn(
-            url,
-            json.dumps(payload).encode("utf-8"),
-            {"Content-Type": "application/json; charset=utf-8"},
-            timeout=5.0,
-        )
-        return True
-    except Exception:
+        try:
+            post_fn(url, _encoded, _headers, timeout=10.0)
+            return True
+        except Exception as exc_first:
+            if isinstance(exc_first, TimeoutError) or "timed out" in str(exc_first).lower():
+                post_fn(url, _encoded, _headers, timeout=10.0)
+                return True
+            raise
+    except Exception as exc:
+        err_body = ""
+        if isinstance(exc, urllib.error.HTTPError):
+            try:
+                err_body = exc.read().decode("utf-8", errors="replace")
+            except Exception:
+                pass
+        err_l = f"{exc} {err_body}".lower()
+        if "message is not modified" in err_l:
+            return True
+        if "message to edit not found" in err_l or "message_id_invalid" in err_l:
+            return False
         if payload.get("parse_mode") == "HTML":
             plain_payload: Dict[str, Any] = {
                 "chat_id": chat_id,
@@ -636,10 +669,16 @@ def edit_telegram_message(
                     url,
                     json.dumps(plain_payload).encode("utf-8"),
                     {"Content-Type": "application/json; charset=utf-8"},
-                    timeout=5.0,
+                    timeout=10.0,
                 )
                 return True
             except Exception as exc2:
-                if "message is not modified" in str(exc2).lower():
+                err2_body = ""
+                if isinstance(exc2, urllib.error.HTTPError):
+                    try:
+                        err2_body = exc2.read().decode("utf-8", errors="replace")
+                    except Exception:
+                        pass
+                if "message is not modified" in f"{exc2} {err2_body}".lower():
                     return True
         return False
