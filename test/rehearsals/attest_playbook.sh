@@ -27,7 +27,18 @@ while [[ $# -gt 0 ]]; do
         --candidate-merge) CANDIDATE_MERGE=1; shift ;;
         --worktree) WORKTREE_DIR="$(readlink -f "$2")"; shift 2 ;;
         --resume) RESUME_DIR="$(readlink -f "$2")"; shift 2 ;;
-        --carry-forward|--campaign-file) CARRY_FORWARD="$(readlink -f "$2")"; shift 2 ;;
+        --carry-forward|--campaign-file)
+            if [[ $# -lt 2 || -z "${2:-}" || "${2:-}" == -* ]]; then
+                echo "ERROR: $1 requires an explicit <campaign.yaml> file path." >&2
+                exit 2
+            fi
+            CARRY_FORWARD="$(readlink -f "$2")"
+            if [[ ! -f "$CARRY_FORWARD" ]]; then
+                echo "ERROR: $1 file not found: $2" >&2
+                exit 2
+            fi
+            shift 2
+            ;;
         --only) ONLY_ARG="$2"; shift 2 ;;
         --only=*) ONLY_ARG="${1#*=}"; shift ;;
         --skip-preflight) SKIP_PREFLIGHT=1; shift ;;
@@ -124,7 +135,8 @@ if [[ "$CANDIDATE_MERGE" == "1" ]]; then
         wip/uat-v1 \
         wip/arouter-universal-instructions \
         wip/flex-thinking-fix \
-        wip/grok-cli-migration; do
+        wip/grok-cli-migration \
+        wip/sessions-latency-cache; do
         if ! MERGE_OUT="$(git -C "$CAND_WT" merge --no-ff --no-edit "$b" 2>&1)"; then
             echo "ERROR: Merge failed on branch $b against $(git -C "$CAND_WT" rev-parse --short HEAD):" >&2
             echo "$MERGE_OUT" >&2

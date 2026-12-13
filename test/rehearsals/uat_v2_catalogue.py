@@ -240,11 +240,11 @@ CATALOGUE: List[UatItem] = [
         do=(
             "Run:\n"
             "  mkdir -p /tmp/uat_imp_{ts} && printf 'def add(a, b):\\n    return a - b\\n' > /tmp/uat_imp_{ts}/calc.py && \\\n"
-            "  printf 'python3 -c \"import calc; assert calc.add(2, 3) == 5\"\\n' > /tmp/uat_imp_{ts}/verify.sh && \\\n"
-            "  (cd /tmp/uat_imp_{ts} && arouter --engine goose --detach --label uat-10b_imp-{ts}-L1 balanced 'Fix the bug in calc.py so add(2, 3) returns 5 and verify with bash verify.sh.')"
+            "  (cd /tmp/uat_imp_{ts} && arouter --engine goose --detach --label uat-10b_imp-{ts}-L1 balanced \\\n"
+            "    'Fix the bug in calc.py so add(2, 3) returns 5 and verify with: python3 -c \"import calc; assert calc.add(2, 3) == 5\"')"
         ),
-        expect="L1 delegates the code fix to an L2 worker on first try (no L2 resume needed), verifies bash verify.sh exits 0, and posts Ready without opening an L2 topic.",
-        pass_if="calc.py is fixed, bash /tmp/uat_imp_{ts}/verify.sh exits 0, and no unsolicited L2 topic appeared.",
+        expect="L1 delegates the code fix to an L2 worker on first try (no L2 resume needed), verifies python3 -c exits 0, and posts Ready without opening an L2 topic.",
+        pass_if="calc.py is fixed, python3 -c 'import calc; assert calc.add(2, 3) == 5' exits 0, and no unsolicited L2 topic appeared.",
     ),
     UatItem(
         slug="seed.daemon_restart_midflight",
@@ -358,7 +358,7 @@ CATALOGUE: List[UatItem] = [
         group="reply",
         title="Guarded Approval Gate (appr:) Idempotency, Notice & Reject",
         scope="CORE",
-        tests="Verifies approval buttons handle double-taps idempotently, post a concise Approved/Denied notice, and Reject cancels cleanly.",
+        tests="(GOOSE_MODE=approve forces Goose to pause for explicit human confirmation before executing any tool call.) Verifies approval buttons handle double-taps idempotently, post a concise Approved/Denied notice, and Reject cancels cleanly.",
         do=(
             "Spawn a guarded Goose session with approval prompts enabled:\n"
             "  GOOSE_MODE=approve arouter --engine goose --detach --label uat-20_appr-{ts} cheap 'Run rm -f /tmp/uat_nonexistent_approval_probe_{ts} and confirm.'\n"
@@ -494,7 +494,7 @@ CATALOGUE: List[UatItem] = [
         tests="Verifies confirming (or letting the 15s timer expire on) '🗑 remove all topics' wipes remaining test topics cleanly and posts a summary in #General.",
         do="In #General, tap '⚙️ options' -> '🗑 remove all topics' -> tap '⚠️ confirm remove all' (or let the 15s Pattern C timer auto-confirm).",
         expect="All remaining session topics are deleted cleanly and a summary card posts in #General with zero HTTP 400 errors.",
-        pass_if="All test topics wiped cleanly and summary card delivered with HTTP 200 wire parity.",
+        pass_if="All topics deleted, tap /sessions shows zero active sessions remaining (removed topics had their live tmux sessions killed), and All test topics wiped cleanly and summary card delivered with HTTP 200 wire parity.",
     ),
     UatItem(
         slug="general.clear_and_guide",
