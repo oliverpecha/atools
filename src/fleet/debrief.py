@@ -106,6 +106,13 @@ def _session_excerpt_fingerprint(
     except Exception:
         killed = False
     parts.append(killed)
+    try:
+        from fleet.notify import get_topic_record
+
+        _trec = get_topic_record(session_name) or {}
+        parts.append(str(_trec.get("last_user_prompt") or "")[:120])
+    except Exception:
+        parts.append("")
     eng = str(engine or "").strip().lower()
     if eng in ("", "goose") or not transcript_nonempty:
         try:
@@ -181,13 +188,33 @@ def _compute_user_and_ready(
     except Exception:
         tel = {}
     if not user:
+        meta: Dict[str, Any] = {}
         try:
             from router.process import load_session_metadata
 
-            meta = load_session_metadata(session_name) or {}
-            user = str(meta.get("prompt") or meta.get("followup") or "").strip()
+            meta = load_session_metadata(session_name) or (load_session_metadata(full_id) if full_id else None) or {}
         except Exception:
-            pass
+            meta = {}
+        eng_sid = str(meta.get("engine_session_id") or "").strip()
+        if eng_sid and eng_sid not in (session_name, str(full_id or "").strip()):
+            try:
+                from sessions.reader import get_session_turn_telemetry
+
+                tel2 = get_session_turn_telemetry(eng_sid) or {}
+                user = str(tel2.get("last_user_msg") or "").strip()
+                if not ready and str(tel2.get("last_role") or "").strip() == "assistant":
+                    ready = _strip_legacy_turn_chrome(str(tel2.get("last_msg") or "")).strip()
+            except Exception:
+                pass
+        if not user:
+            topic_prompt = ""
+            try:
+                from fleet.notify import get_topic_record
+
+                topic_prompt = str((get_topic_record(session_name) or {}).get("last_user_prompt") or "").strip()
+            except Exception:
+                topic_prompt = ""
+            user = str(meta.get("followup") or topic_prompt or meta.get("prompt") or "").strip()
     return user, ready, target
 
 

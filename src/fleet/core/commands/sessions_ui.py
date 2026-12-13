@@ -1031,7 +1031,10 @@ def reopen_session_topic(session: str, *, sha: str = "-", full_id: str = "") -> 
 
         # 2. Resumed recap card (last request + last ready)
         try:
-            user_ex, ready_ex = session_user_and_ready_excerpts(session)
+            try:
+                user_ex, ready_ex = session_user_and_ready_excerpts(session, full_id=full_id)
+            except TypeError:
+                user_ex, ready_ex = session_user_and_ready_excerpts(session)
             user_bit = _balance_md_code(_strip_wrapping_quotes(user_ex[:800])) if user_ex else ""
             recap_parts = [
                 "👤 last request",

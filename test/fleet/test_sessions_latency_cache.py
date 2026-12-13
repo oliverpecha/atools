@@ -210,3 +210,20 @@ def test_session_excerpts_disambiguates_duplicate_labels_via_full_id(tmp_path, m
     u2, r2 = debrief.session_user_and_ready_excerpts('dup-sub-L2', full_id='cid-alpha-2222', engine='goose')
     assert (u1, r1) == ('alpha ask', 'alpha ready')
     assert (u2, r2) == ('beta ask', 'beta ready')
+
+
+def test_excerpt_falls_back_to_topic_last_user_prompt_and_followup(monkeypatch) -> None:
+    from fleet import debrief
+    import fleet.notify as notify_mod
+
+    debrief.invalidate_excerpt_cache()
+    monkeypatch.setattr("sessions.reader.get_session_turn_telemetry", lambda *a, **k: {})
+    monkeypatch.setattr("router.process.load_session_metadata", lambda *a, **k: {"prompt": "", "engine": "grok"})
+    monkeypatch.setattr(notify_mod, "get_topic_record", lambda _s: {"last_user_prompt": "Name the 3 colors of the Spanish flag."})
+    u, r = debrief.session_user_and_ready_excerpts("tg-pennies-test", use_cache=False)
+    assert u == "Name the 3 colors of the Spanish flag."
+    assert r == ""
+
+    monkeypatch.setattr("router.process.load_session_metadata", lambda *a, **k: {"prompt": "old turn 1", "followup": "latest resumed prompt"})
+    u2, _ = debrief.session_user_and_ready_excerpts("tg-pennies-test", use_cache=False)
+    assert u2 == "latest resumed prompt"
