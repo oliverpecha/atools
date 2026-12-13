@@ -147,7 +147,7 @@ def test_remove_inactive_topics_keeps_running_and_posts_rich_recap(tmp_path, mon
     assert len(sent) == 2
     assert "#General Guide" in sent[1][0][2]
     body = sent[0][0][2]
-    assert "Removed 1 inactive forum topic(s)." in body
+    assert "Removed 1 inactive forum topic." in body
     assert "`dead-1` •" in body
     assert "👤 last request" in body
     assert "Sagrada Familia" in body
@@ -314,7 +314,7 @@ def test_removed_inactive_summary_chunks_split_cleanly_on_topic_boundaries():
         max_chars=900,
     )
     assert len(chunks) >= 2
-    assert chunks[0].startswith("🧹 Removed 5 inactive forum topic(s).")
+    assert chunks[0].startswith("🧹 Removed 5 inactive forum topics.")
     joined = "\n".join(chunks)
     for i in range(5):
         assert f"`topic-{i}` •" in joined
