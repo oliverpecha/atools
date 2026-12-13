@@ -1,174 +1,128 @@
-# atools End-to-End Rehearsal Playbook (Living Document)
+# atools Release Qualification & Live UAT Protocol (v1.0)
 
-**Status:** Active Blueprint (v2.0)  
-**Scope:** Full-stack verification across `arouter` (L0 → L1 → L2), `goose` (`gemini`, `nvidia`) and `cursor` (free-tier) engines, `afleet` daemon, and Telegram transport.  
-**Core Rule:** **Zero screenshots.** Every rehearsal must automatically reconcile 4 independent streams (Router, L0/L1/L2 Pods, Fleet Daemon, and Exact Telegram Wire) before it can pass.
-
----
-
-## 1. 4-Stream Reconciliation Architecture
-
-Each rehearsal run writes a timestamped artifact folder (`<YYYYMMDD>T<HHMM>Z_<rehearsal_id>/`) attested by `SHA256SUMS.txt` containing four correlated streams:
-
-| Stream | Source | Required Evidence |
-| :--- | :--- | :--- |
-| **1. Router Stream** | `arouter` / `router.process` / `router.hooks` | Active `/root/.atools/arouter/config.json` snapshot, spawn command, `ATOOLS_CANONICAL_ID` + `parent_id` chain (`L0 -> L1 -> L2`), lifecycle hook emissions (`session_started`, `user_turn`, `session_finished`, `empty_turn_exhausted`), exit codes. |
-| **2. Agent / Pod Stream** | L0, L1, L2 runner & verifier logs | Pod allowlists, `snapshot.json` SHA-256 baselines, Gate 1 / Gate 2 digests, turn counts, token usage, `VERIFIER_EXIT_CODE`. |
-| **3. Fleet Daemon Stream** | `arouter-fleet.log` + state files | Hook receipts, `topics.json` mutations, `.tg_msgs` snapshots, ephemeral schedule snapshots, attachment validation outcomes, `afleet` tracking state. |
-| **4. Exact Telegram Wire Stream** | `ATOOLS_TELEGRAM_AUDIT_LOG` (`tg_wire.jsonl`) + `telegram_transcript.md` | Every outbound HTTP call (`sendMessage`, `editMessageText`, `sendDocument`, `deleteMessage`, `createForumTopic`, `deleteForumTopic`, `answerCallbackQuery`) with exact JSON payload, `chat_id`, `message_thread_id`, inline keyboard `callback_data`, and Telegram's exact HTTP status/response. |
-
-### Automated Reconciliation Invariants (`reconcile_rehearsal.py`)
-A rehearsal passes **only** if all invariants hold:
-1. **Lineage Integrity:** Every L2 `parent_id` traces to an L1, and every L1 `parent_id` traces to the L0 spawned by `arouter`.
-2. **Event-to-Wire Parity:** Every Router lifecycle emission maps 1:1 to a Fleet log entry and an exact Telegram API call in `tg_wire.jsonl` (or is explicitly suppressed when `ATOOLS_NOTIFY_DISABLE=1`).
-3. **Topic & Message State Parity:** Every `message_id` returned by Telegram is tracked in `.tg_msgs` (and ephemeral schedule if ephemeral); after `/clear` or topic purge, **only** individually confirmed IDs are removed.
-4. **Zero Secret Leakage:** Canary secrets injected into L2 stdout/stderr must not appear in digests, canonical transcripts, Fleet logs, or `tg_wire.jsonl`.
+**Plan Version:** `uat-v1.0-int12`  
+**Scope:** 3-Layer Qualification across `pytest` offline contracts (Layer 1), `abench` multi-engine live smoke (Layer 2), and Human-in-the-Loop Telegram/CLI UAT Journeys `1`–`12` (Layer 3).  
+**Core Rule:** Deterministic mechanics live in `pytest`; live provider connectivity runs via `abench`; Human UAT covers **only** journeys where an operator initiates an action, verifies delivered content, or confirms a gate.
 
 ---
 
-## 2. Mandatory Pre-Flight Gates
+## 1. Three-Layer Release Qualification Architecture
 
-No rehearsal block starts until all applicable gates pass and are recorded in `preflight_manifest.json`:
+| Layer | Runner | Scope & Evidence |
+| :--- | :--- | :--- |
+| **Layer 1 — CI Contracts** | `pytest` (`test/router`, `test/fleet`, `test/rehearsals`, `test/bench`) | Pod mechanics, `flock` 73/75, TOCTOU SHA-256 drift, secret scrubbing, config-switch isolation, thinking role defaults/clamping, Telegram 429 backoff, partial batch-delete retention, 7-category taxonomy AST, and 4-stream reconciler invariants. |
+| **Layer 2 — Live Multi-Engine Smoke** | `run_r46_abench_rehearsal.sh` (`suites/rehearsal_r46_smoke.yaml`) | Opt-in via `attest_playbook.sh --smoke` and mandatory on `attest_playbook.sh --candidate-merge`. Verifies live `direct_openai_sse`, `litellm`, `arouter_goose`, `cursor_cli`, auto-404 pre-filter, instant auto-resume, and token normalization (`preflight_smoke.json`). |
+| **Layer 3 — Human Live UAT (`1`–`12`)** | `attest_playbook.sh` -> `attest_playbook.py` + `reconcile_rehearsal.py --strict-live` | Interactive operator journeys (`--only 1,3,5` or `--only core` for `1..5`), 4-stream wiretap reconciliation (`tg_wire.jsonl` HTTP 200 parity, 0 daemon tracebacks, 0 secret leaks), and `PLAYBOOK_ATTESTATION_REPORT.md` with `## Open UX Observations`. |
 
-1. **Cursor Free-Tier Probe (Required before Cursor runs):**  
-   Cursor subscription is inactive; `agent models` lists all catalog models regardless of billing status. Before running any Cursor rehearsal, execute a 1-turn probe (`agent --trust --model <model> "reply ok"`) against candidate free-tier models (e.g., `auto`, `composer-2.5`, `cursor-grok-4.6-*`, `gemini-3.8-flash-low`) and record which models succeed. Paid-only models are explicitly marked `SKIP (subscription inactive)`.
-2. **`arouter` Config Sync & Snapshot:**  
-   Always update `/root/.atools/arouter/config.json` *before* switching engines (`goose` ↔ `cursor`) or providers (`gemini` ↔ `nvidia`), then dump and archive the active config in the rehearsal folder.
-3. **Goose Quick-Model Check:**  
-   Verify fast/low-latency models respond cleanly for both:
-   - **`goose/gemini`:** `gemini-3.8-flash` (or current fast Gemini model in `config.json`)
-   - **`goose/nvidia`:** `nvidia:mistralai/mistral-large-4-1t-a52b` (or fastest verified `nvidia:` model via `NVIDIA_API_KEY`)
-4. **Manual Quota-Limit Gate (Required before `R19`):**  
-   The harness **must pause and prompt the operator** to manually set a low spend/quota cap on the target provider key before running `R19` (API Limit Spent), and resume only after explicit confirmation.
+### Automated 4-Stream Reconciliation Invariants (`reconcile_rehearsal.py --strict-live`)
+1. **Lineage Integrity:** Every child `L2` `parent_id` traces to `L1`, and `L1` traces to `L0`.
+2. **Event-to-Wire & HTTP 200 Parity:** Every outbound Telegram API call returns HTTP 200 `ok=true` (allowing only raced `message to delete not found` on `deleteMessage`/`deleteMessages` and already-deleted topic 400s on `deleteForumTopic`).
+3. **Per-ID Delete & Ephemeral Retention:** Unconfirmed deletes in singular `deleteMessage` or batch `deleteMessages` remain tracked in `.tg_msgs` and `tg_ephemeral.json`.
+4. **Zero Tracebacks & Zero Secret Leakage:** Sliced `arouter-fleet.log` contains zero Python tracebacks and zero leaked API keys (`nvapi-`, `AIzaSy`, `sk-ant-`, `sk-proj-`, or Telegram bot tokens).
+5. **Release-Gate Completeness (`--require-full-suite`):** Candidate merges reject partial `--only` filters, `FAIL` or `PENDING` items, and unapproved `SKIP`s (only Journey `11` Manual Quota Gate is skippable).
 
 ---
 
-### Operational Quirks (Confirmed)
-* **Long-flags-only CLI:** Always use `--label`, `--timeout`, `--follow`, `--engine`, `--model`, `--thinking` (short flags `-l`, `-t`, `-f` exit `2`).
-* **Daemon Wiretap Propagation:** `arouter-fleet.service` does not inherit shell env. Enable via `systemctl --user set-environment ATOOLS_TELEGRAM_AUDIT_LOG=<path>` + `systemctl --user restart arouter-fleet.service`, and always `unset ATOOLS_TELEGRAM_AUDIT_LOG` before running `pytest`.
-* **NVIDIA Mistral Thinking Floor:** `goose/nvidia` (`mistralai/mistral-large-4-1t-a52b`) rejects `reasoning_effort=none`; `--thinking off` must clamp cleanly to `low` without HTTP 400.
+## 2. Launching Live UAT
 
-## 3. Engine × Provider × Tier Coverage Matrix
-
-Core lifecycle rehearsals run across all three engine/provider blocks. Note: `src/router/config.py` (`supports_auto_tier`) supports `auto` natively on `cursor`; on `goose`, verify that `auto` either resolves cleanly when configured or fails fast with the expected `ValueError`.
-
-| Engine | Provider | Tiers Tested | Config Switch Required Before Block |
-| :--- | :--- | :--- | :--- |
-| **`goose`** | **`gemini`** (quick) | `cheap`, `balanced`, `smart`, `direct`, `auto` | Set `default_engine="goose"`, map tiers to `gemini-3.8-flash` |
-| **`goose`** | **`nvidia`** (quick) | `cheap`, `balanced`, `smart`, `direct`, `auto` | Set `default_engine="goose"`, map tiers to `nvidia:<quick_model>` |
-| **`cursor`** | **Free tier** (probed) | `cheap`, `balanced`, `smart`, `direct`, `auto` | Set `default_engine="cursor"`, map tiers to verified free-tier models |
+- **Full Candidate Merge Qualification (10-branch merge + Layer 2 smoke + Journeys `1`–`12`):**
+  `bash test/rehearsals/attest_playbook.sh --candidate-merge`
+- **Core Subset (`1`–`5`: 4 Telegram Core + 1 CLI Core):**
+  `bash test/rehearsals/attest_playbook.sh --only core`
+- **Targeted Integer Journeys (plain integers only; legacy `R*` / `UAT-*` rejected):**
+  `bash test/rehearsals/attest_playbook.sh --only 1,4,8`
 
 ---
 
-## 4. Rehearsal Catalog (`R10`–`R33`)
+## 3. Human Live UAT Catalogue (Journeys `1`–`12`)
 
-*(Baseline pod mechanics `R1`–`R9` remain archived in `docs/architecture/l1-l2-orchestration-rehearsals/REHEARSAL_INVENTORY.md`.)*
+### Journey 1 `[CORE]` — #General /clear, Pinned Guide & Interactive Picker Launch
+- **Suite:** Telegram Core
+- **What This Tests:** Verifies operator onboarding in #General: /clear pins the Fleet Guide, non-destructive buttons preserve the pin, and the 3-step picker launches a live topic.
+- **Operator Action:** In Telegram #General, send `/clear`. Tap `📋 show sessions` on the pinned `🧭 Fleet Guide`, then tap `⚡ new session` -> pick Engine -> pick Tier -> send a colorful trivia prompt in #General.
+- **Expected Delivery:** `/clear` sweeps old #General clutter and pins the Guide card; `📋 show sessions` does NOT delete the pinned Guide; completing the 3-step prompt cleans up picker messages and spawns a dedicated forum topic.
+- **Pass Criteria:** Pinned Guide remains intact in #General; new forum topic opens with Params + Ready answer and HTTP 200 wire parity.
 
-### Suite A — Engine, Provider & Tier Routing (`R10`–`R12`)
-| ID | Scenario | Verification & Reconciliation Criteria |
-| :--- | :--- | :--- |
-| **R10** | **Engine × Provider × Tier Smoke Matrix** | Run a deterministic micro-task through every `(engine, provider, tier)` cell (`cheap`, `balanced`, `smart`, `direct`, `auto`). Verify resolved model in Router log, L0→L1→L2 lineage, and Telegram topic delivery. |
-| **R11** | **Config-Switch Isolation** | Switch `/root/.atools/arouter/config.json` sequentially (`goose/gemini` → `goose/nvidia` → `cursor/free`) between consecutive spawns. Verify zero stale model/provider env bleed. |
-| **R12** | **`auto` Tier Behavior** | Verify `cursor` `auto` resolves and executes cleanly, and `goose` `auto` behaves strictly per `supports_auto_tier()` contract. |
+### Journey 2 `[CORE]` — End-to-End L0->L1->L2 Lifecycle & Silent Subsession Delivery
+- **Suite:** Telegram Core
+- **What This Tests:** Verifies multi-tier orchestration where L1 coordinates a child L2 worker silently and delivers the synthesized result back to the operator's L1 topic.
+- **Operator Action:** Spawn an L1 task that delegates to one L2 worker: `arouter --detach --label uat2-l1 balanced 'Spawn one L2 cheap pod to compute 6*7, wait for its digest, and report the result.'`
+- **Expected Delivery:** L1 opens/updates its dedicated Telegram topic and `afleet` tracks it; child `*-l2` runs silently with zero stray Telegram topics; L1 delivers the final `42` answer card.
+- **Pass Criteria:** L1 topic receives start + final completion card (`42`); zero `*-l2` forum topics appear; `meta.json` records `parent_id` lineage.
 
-### Suite B — Core Lifecycle, Resume, Feedback, Approvals & Timeouts (`R13`–`R17`)
-| ID | Scenario | Verification & Reconciliation Criteria |
-| :--- | :--- | :--- |
-| **R13** | **Clean Task Completion (L0 → L1 → L2)** | Router spawns L0 → L0 spawns L1 → L1 dispatches L2 → Gate 1 pass. Reconcile `session_started`, `user_turn`, `session_finished`, topic creation, and final digest across all 4 streams. |
-| **R14** | **Session Resume (Warm & History)** | Pause/finish a session, then resume via `arouter resume` and via Telegram `reopen:` / topic reply. Verify warm workspace continuation without token bloat and same-topic routing. |
-| **R15** | **Request User Feedback (Human-in-the-Loop)** | Agent pauses and asks a clarifying question in its Telegram topic. User reply resumes the exact session; verify `user_turn` event, prompt delivery, and task completion. |
-| **R16** | **Approval Gate (Approve & Reject)** | Agent requests approval for a guarded action (`appr:`). Test both **Approve** (executes and completes) and **Reject** (halts cleanly with zero side effects); verify idempotency on double-tap. |
-| **R17** | **Clean Timeout & Teardown** | Force a task past `ATOOLS_MAX_TURNS` and wall-clock watchdog. Verify graceful cgroup/process teardown, 0 orphaned children, clean timeout status, and accurate Telegram alert. |
+### Journey 3 `[CORE]` — Human-in-the-Loop Feedback, Approval Gate (appr:) & Concurrent Replies
+- **Suite:** Telegram Core
+- **What This Tests:** Verifies operator confirmation gates (Approve, Reject, duplicate/stale tap idempotency) and isolated bidirectional replies across two active topics.
+- **Operator Action:** 1) Trigger a clarifying question in Topic A and reply while also replying to a separate Topic B. 2) Trigger a guarded `appr:` action: tap Approve once, then immediately tap Approve a second time; trigger another `appr:` and tap Reject.
+- **Expected Delivery:** Replies in Topic A and Topic B stay strictly isolated; first Approve executes once while the duplicate/stale tap safely no-ops without re-running; Reject halts cleanly with zero side effects.
+- **Pass Criteria:** Zero cross-topic message bleed; `appr:` executes at most once on double-tap; Reject halts action cleanly.
 
-### Suite C — Quota & Rate-Limit Resilience (`R18`–`R19`)
-| ID | Scenario | Verification & Reconciliation Criteria |
-| :--- | :--- | :--- |
-| **R18** | **API Rate Limit Hit (`429`)** | Trigger provider `429` (live burst or proxy injection with `Retry-After`). Verify bounded backoff/retry, no crash-loop, and clear status in Fleet log + Telegram. |
-| **R19** | **API Limit Spent (Manual Quota Gate)** | **Requires manual operator quota cap before launch.** Exhaust capped key; verify clean failure classification (distinct from transient `429`), zero infinite retry burn, and actionable Telegram alert. |
+### Journey 4 `[CORE]` — let go Countdown, abort, General Recap & Purged log: -> resume Chain
+- **Suite:** Telegram Core
+- **What This Tests:** Verifies reversible topic teardown (`let go` + `abort`) and post-purge recovery from #General (`log:` without topic recreation, followed by `resume` into `Reopened`).
+- **Operator Action:** In a completed topic, tap `options` -> `let go 💨`, then tap `✋ abort` within 8s. Tap `let go 💨` again and let the 8s countdown finish. On the #General recap card, tap `📜 log`, then tap `▶️ resume`.
+- **Expected Delivery:** `✋ abort` cancels teardown; second `let go 💨` deletes the forum topic and posts a 2-line #General recap; `📜 log` delivers the `.md` file directly in #General (zero topic creation); `▶️ resume` opens the topic in `🔄 Reopened` status with zero TUI spinner garbage.
+- **Pass Criteria:** Abort works; #General recap renders cleanly; `📜 log` stays in #General; `▶️ resume` posts `▶️ Resumed` shortcut and clean `🔄 Reopened` recap.
 
-### Suite D — Telegram Transport, Follow-Up Buttons & Fleet Topic Governance (`R20`–`R31`)
-| ID | Scenario | Verification & Reconciliation Criteria |
-| :--- | :--- | :--- |
-| **R20** | **Launch Session from Telegram + `afleet` Tracking** | Launch a new session directly from Telegram. Verify dedicated forum topic is created, registered in `topics.json`, and tracked by `afleet` reconciler. |
-| **R21** | **`assessions` from General Topic** | Run `assessions` (`sessions:all` / `sessions:`) from the General topic. Verify accurate live/recent session list, topic links, and clean formatting in `tg_wire.jsonl`. |
-| **R22** | **Bidirectional Topic Replies** | Reply in two concurrent session topics. Verify each reply routes strictly to its own session with zero cross-topic bleed. |
-| **R23** | **Follow-Up Inline Buttons** | Exercise all follow-up callbacks (`toggle_star`, `let_go_session`, `keep:`, `reopen:`, `log:`, `screen:`, `diff:`, `tools:`, `kill:`, `deltopic:`, `maxturns:`). Verify every callback triggers its real backend action and `answerCallbackQuery` in `tg_wire.jsonl`. |
-| **R24** | **All Topics Tracked by `afleet`** | Spawn sessions from CLI (`arouter`), L0/L1, and Telegram concurrently. Verify `afleet` tracks 100% of active topics with zero lost records under `fcntl.LOCK_EX`. |
-| **R25** | **Clear General Topic History** | Run `/clear` (`cls`) in General topic. Verify previous General messages and ephemeral entries are deleted while topic-owned messages in other sessions remain untouched. |
-| **R26** | **Single-Command Delete All Topics** | Run `/remove_all_topics` (formerly `/delete_all_topics`, `nuke_topics` / `cleartopics`; see `R40`) from Telegram. Verify all forum topics are deleted on Telegram and purged from `topics.json` only after confirmed deletion. |
-| **R27** | **Per-ID Delete Confirmation & Ephemeral Retention** | Inject a partial delete failure where batch returns `ok=true` but 1 ID fails. Verify unconfirmed ID stays in both `.tg_msgs` and ephemeral schedule until confirmed on retry. |
-| **R28** | **Attachment Delivery & Security Rejection** | L2 emits one valid `.tg_attach` artifact and one symlink-escape / root-swap attack. Verify valid `sendDocument` (matching SHA-256) and hard rejection of the attack. |
-| **R29** | **Long-Output Chunking & Markdown Safety** | Emit >4,096-char output with nested code fences and special Markdown chars. Verify clean multi-message chunking with zero Telegram HTTP `400` drops. |
-| **R30** | **Telegram `429` Flood Backoff & Progress Heartbeat** | Trigger outbound burst (`retry_after`) and long-running L2 task. Verify flood backoff without losing `.tg_msgs` state and edit-in-place progress updates (`editMessageText`). |
-| **R31** | **Daemon Restart Mid-Flight & `empty_turn_exhausted`** | (a) Restart `arouter-fleet.service` mid-flight: verify 0 `RuntimeWarning` and no missed completion alerts. (b) Trigger `empty_turn_guard` exhaustion wired vs. standalone (`ATOOLS_NOTIFY_DISABLE=1`). |
+### Journey 5 `[CORE]` — Direct CLI Ergonomics: Single-Shot, Custom --model, Tiers & --thinking
+- **Suite:** CLI Core
+- **What This Tests:** Verifies direct terminal UX outside Telegram: single-shot output hygiene, explicit `--model` & `--thinking` delivery, tier switching, invalid-model fail-fast, and Ctrl+C teardown.
+- **Operator Action:** Run in terminal: 1) `arouter --single-shot cheap 'Write a 2-line haiku about Barcelona.'` 2) `arouter --single-shot --model <verified_model> --thinking low balanced 'Reply PONG.'` 3) `arouter --single-shot --model nonexistent-model-xyz cheap 'hi'` 4) Start a streaming CLI run and press `Ctrl+C` mid-turn.
+- **Expected Delivery:** 1 & 2 stream/print clean stdout and exit 0 using the requested tier/model/thinking level (no silent default fallback); 3 exits non-zero immediately with actionable candidate hints on stderr; 4 exits cleanly on SIGINT without orphan engine processes or broken TTY echo.
+- **Pass Criteria:** Exit codes (0 vs non-zero), target model/thinking honored in `meta.json`, actionable error on bad model, and clean TTY after `Ctrl+C`.
+
+### Journey 6 — Two-Panel /sessions, Pagination/Refresh & Manual -l2 Subsession Reopen
+- **Suite:** Sessions & Subsessions
+- **What This Tests:** Verifies session discovery UX: History + Active split panels, delete-before-regenerate pagination, and on-demand operator attach to a normally silent `-l2` subsession.
+- **Operator Action:** While an L1 + `-l2` subsession exist, run `/sessions` in #General. Tap `next`/`refresh` on the panels, reopen a closed history item, and tap the active `-l2` entry to manually attach.
+- **Expected Delivery:** `/sessions` renders History and Active panels cleanly, deletes old panel messages before posting refreshed pages, reopens closed sessions with `▶️ Resumed`, and opens a dedicated bidirectional topic for the selected `-l2` (`manual_attach=True`).
+- **Pass Criteria:** Zero duplicate lingering `/sessions` panels during pagination; manual `-l2` pick opens a working forum topic.
+
+### Journey 7 — Starred (keep=True) Preservation on Sweeps & Dynamic unstar
+- **Suite:** Topic Retention
+- **What This Tests:** Verifies operator retention control: starring protects an idle/timed-out topic from `/remove_inactive_topics`, and unstarring immediately restores sweep eligibility.
+- **Operator Action:** In a finished topic, tap `star ⭐️` (or via `options`). Run `/remove_inactive_topics` in #General. Then open `options` in the starred topic, tap `unstar ☆`, and run `/remove_inactive_topics` again.
+- **Expected Delivery:** Starring posts ``⭐ `<label>` won't be removed`` and flips options to `unstar ☆`; first `/remove_inactive_topics` skips the starred topic; unstarring posts ``☆ `<label>` is subject to timed removal`` and second sweep removes it cleanly.
+- **Pass Criteria:** Starred topic survives sweep intact; dynamic `unstar ☆` toggles cleanly and allows removal on subsequent sweep.
+
+### Journey 8 — Explicit .tg_attach Delivery & >4096-Char Markdown Boundary Rendering
+- **Suite:** Content Delivery
+- **What This Tests:** Verifies file delivery security/UX and Telegram's 4096-char message split boundary with fenced code blocks.
+- **Operator Action:** Prompt a session to: 1) stage one explicit `.tg_attach` report file while also mentioning `/etc/hostname` in prose, and 2) emit a >4,500-character response containing fenced code blocks and inline backticks.
+- **Expected Delivery:** Telegram delivers `sendDocument` ONLY for the explicit `.tg_attach` artifact (ignoring prose file mentions) and splits the >4,500-char Markdown cleanly across 2+ messages with balanced code fences and zero HTTP 400 parse failures.
+- **Pass Criteria:** Exact 1 `sendDocument` received with intact content; multi-part long response renders formatted Markdown with zero dropped chunks or buttons.
+
+### Journey 9 — Turn-Cap / Watchdog Timeout Card & Kill Countdown Ergonomics
+- **Suite:** Lifecycle Controls
+- **What This Tests:** Verifies operator-visible notification and teardown controls when an agent hits ATOOLS_MAX_TURNS or watchdog timeout, plus manual `kill:` countdown.
+- **Operator Action:** Launch a multi-step prompt capped at `--turns 1` (or `--timeout 15s`), observe the pause/timeout card in Telegram, then trigger `kill:` from `options` on an active/paused topic.
+- **Expected Delivery:** Turn-cap / timeout posts an accurate status card (and preserves `⭐️ starred` if starred, never overwriting with Hijacked); `kill:` displays the 8s countdown bar, reaps the session/topic, and posts `removed after killed 🛑` in #General.
+- **Pass Criteria:** Clean timeout/turn-cap card delivered; 0 orphan processes; `kill:` countdown animates and posts standardized #General recap.
+
+### Journey 10 — Live Daemon Restart Mid-Flight (systemctl --user restart arouter-fleet.service)
+- **Suite:** Daemon Resilience
+- **What This Tests:** Verifies that restarting the Fleet daemon while an agent turn is running neither double-launches work nor strands the operator without the final completion card.
+- **Operator Action:** Start a ~15-20s agent task in Telegram, run `systemctl --user restart arouter-fleet.service` mid-turn, and watch the topic through completion.
+- **Expected Delivery:** Daemon restarts cleanly within startup grace without false premature-finish alerts, picks up the active tmux session, and delivers the completion card once finished with zero Python tracebacks.
+- **Pass Criteria:** Topic receives final completion card after daemon restart; zero duplicate launches or tracebacks in `arouter-fleet.log`.
+
+### Journey 11 `[SKIPPABLE]` — Manual Quota Gate (Skippable via [s] When Not Testing Spend Caps)
+- **Suite:** Billing & Quota
+- **What This Tests:** Verifies that hitting a hard provider billing/quota cap fails fast with an actionable operator alert instead of burning retries like a transient 429.
+- **Operator Action:** OPTIONAL GATE: Either press `[s]` to record SKIP, OR set a temporary low spend cap on the active test API key, send a prompt to exhaust it, and restore the cap afterward.
+- **Expected Delivery:** When executed, router/fleet classifies quota exhaustion distinctly from transient 429 rate-limits, halts retry loops immediately, and posts an actionable quota-spent alert in Telegram.
+- **Pass Criteria:** Actionable quota failure alert delivered with zero infinite retry loop (or explicitly recorded as SKIP via `[s]`).
+
+### Journey 12 — Multi-Topic Inactive Chunking & Two-Step /remove_all_topics (Cancel + Confirm)
+- **Suite:** Final Cleanup
+- **What This Tests:** Verifies destructive bulk-cleanup safety (step-2 cancellation must not delete topics) and leaves the Telegram forum clean at the end of UAT.
+- **Operator Action:** 1) With 3+ inactive topics present, run `/remove_inactive_topics` (or test #General `⚙️ options` -> `🗑 remove all topics` -> tap Cancel at step 2 first!). 2) Re-open `/remove_all_topics` (or `🗑 remove all topics`) and tap `⚠️ confirm remove all`.
+- **Expected Delivery:** Cancelling at step 2 deletes ZERO forum topics; confirming step 2 deletes remaining forum topics on Telegram, purges confirmed entries from `topics.json`, and posts `🧹 Removed N forum topic(s).` with balanced Markdown.
+- **Pass Criteria:** Step-2 cancel leaves all topics untouched; confirmed wipe removes all non-General topics cleanly with HTTP 200 wire parity.
 
 ---
 
-
-### R32 — File Attachments (Implicit vs. Explicit Sidecar)
-* **Goal:** Verify explicit `.tg_attach` sidecar files are delivered via `sendDocument` while implicit file paths mentioned in assistant text are **not** auto-attached.
-* **Pass Criteria:** Wiretap shows `sendDocument` for the staged sidecar file and zero `sendDocument` calls for unrequested path mentions.
-
-### R33 — Thinking Mode (`--thinking`) & Role Defaults
-* **Goal:** Verify `L1=medium`, `L2=low` defaults, `--thinking high`, `--thinking off` floor clamping (`low` on `goose/nvidia` without HTTP 400), and fail-open behavior on engines without thinking support (`cursor/auto`).
-* **Pass Criteria:** `meta.json` and Telegram Params cards show the exact resolved `reasoning_effort` (`medium`, `low`, `high`, or `n/a`).
-
-### R34 — Two-Panel `/sessions` Split, Delete-Before-Regenerate & 30s TTL
-* **Goal:** Verify `/sessions` posts Panel 1 (`📜 Sessions History`) first and Panel 2 (`🟢 Active Sessions and Active Subsessions`) when active sessions exist, deletes prior panels immediately on `prev`/`refresh`/`next`, and auto-deletes panels via `tg_ephemeral.json` after 30s TTL.
-* **Pass Criteria:** Wiretap shows two-panel output, immediate `deleteMessage` for prior panel IDs before pagination posts, and `tg_ephemeral.json` draining to `[]` after TTL expiry.
-
-### R35 — `let go 💨` 8s Countdown, `✋ abort` & General Summary Recap
-* **Goal:** Verify clicking `let go 💨` posts the 8s `💨 Letting go in 8s` countdown card with `[✋ abort]`, deletes the topic after 8s unless aborted, and posts the General recap card (`👤 last request`, `✅ last ready` or `☑️ no last ready`, `[▶️ resume]`, `[📜 log]`, `[📋 all sessions]`).
-* **Pass Criteria:** Wiretap confirms countdown card, `deleteForumTopic` after 8s, and General summary card with accurate request/ready excerpts and action buttons.
-
-### R36 — Forced Short-TTL Inactivity Reaping, `/remove_inactive_topics` (formerly `/delete_unactive_topics`) & Killed-Session Card
-* **Goal:** Verify (a) inactive topics aged past TTL are reaped with a General summary card (`🧹 <label> • closed after Xh inactivity`, `☑️ no last ready` when killed mid-turn), (b) `/delete_unactive_topics` is registered in `setMyCommands` and sweeps inactive topics while keeping active sessions intact, and (c) killed sessions render `🛑 <label> was killed.`.
-* **Pass Criteria:** Wiretap confirms `setMyCommands` registration, inactivity summary card, `/delete_unactive_topics` count, and killed-session card formatting.
-
-### R37 — Manual Reopen/Attach of Active `-l2` Subsession
-* **Goal:** Verify that while `-l2` / `>L1` sessions are suppressed from Telegram by default, manually tapping a live `-l2` subsession in `/sessions` sets `manual_attach=True` and opens its topic cleanly.
-* **Pass Criteria:** Auto-spawned `-l2` emits zero Telegram calls; manual `go:` pick creates/opens the topic and allows bidirectional messaging.
-
-### R38 — Purged-Topic `log:` Routes to General (No Topic Recreation)
-* **Goal:** Verify clicking `📜 log` from General (or on a removed/purged topic's General summary card) delivers the `.md` log file directly to General (`arouter-fleet`) without calling `createForumTopic` or leaving the session in `vibing`.
-* **Pass Criteria:** Wiretap confirms `sendDocument` targets General (no `message_thread_id`) and zero `createForumTopic` calls occur for the purged session.
-
-### R39 — Chained `purge → log: → reopen:` Clean Recap & `🔄 Reopened` Status
-* **Goal:** Verify chaining topic removal (inactivity or `let go 💨`) → `📜 log` → `▶️ resume` (`reopen:`) creates the topic directly in `🔄 Reopened` status (never `vibing`) and posts a clean `👤 last request` + `✅ last ready` / `☑️ no last ready` recap with zero raw `console.log` TUI spinner frames (`◒`, `◐`, `◓`, `(Ctrl+C to interrupt)`). Also verify two-line removal headers, two-button layout (`▶️ resume`, `📜 log`), balanced `[middle truncated]` Markdown, and zero `deleteForumTopic` HTTP 400 retry storms.
-* **Pass Criteria:** Wiretap confirms `createForumTopic` uses `Reopened`, recap body contains no raw TUI chrome/spinners, General removal cards render cleanly with HTTP 200 (zero 400 fallback), and already-deleted topics are marked `purged` on first HTTP 400.
-
-### R40 — Standardized Removal Headers, `/remove_inactive_topics` Recap & `▶️ Resumed` Shortcut
-* **Goal:** Verify `/remove_inactive_topics` and `/remove_all_topics` replace legacy `delete_*` commands in `setMyCommands`, all removal cards (inactivity, let go, killed) share the 2-line `<label> • / removed after <reason> <emoji>` header, `/remove_inactive_topics` posts a rich per-topic recap (`👤 last request` + `✅ last ready` / `☑️ no last ready`), and resuming via `reopen:` or `go:` posts `▶️ Resumed <label>` with `[↗️ open <label>]` in General.
-* **Pass Criteria:** Wiretap confirms `setMyCommands` HTTP 200, rich multi-topic General recap HTTP 200, and `▶️ Resumed <label>` shortcut cards with deep-link buttons.
-
-### R41 — `#General` README Card (`/clear` Pin), Interactive Param Picker & Killed Countdown TTL
-* **Goal:** Verify `/clear` in `#General` posts and pins the `🧭 Fleet Guide (#General)` README card (`▶️ start session`, `📋 show sessions`, `⚙️ options`), `start session` steps interactively through Engine → Tier → Prompt capture, `options` opens/closes cleanly, and `kill:` schedules the 8s countdown card (`ttl_s=8.0`) via `notify.send_telegram()` before deleting the topic and posting the standardized `removed after killed 🛑` General recap.
-* **Pass Criteria:** Wiretap confirms `pinChatMessage` on the README card, `editMessageText` through picker steps, `deleteForumTopic`, and `removed after killed 🛑` General recap (all HTTP 200).
-
-### R42 — `#General` README Non-Destructive Actions & Full Interactive Picker Launch
-* **Goal:** Verify the pinned `#General` README layout (row 1: full-width `⚡ new session`; row 2: `📋 show sessions` + `⚙️ options`), confirm tapping `📋 show sessions` (`sessions:open`) or a spoofed `sessions:all` never deletes the README card, and complete a full Step 1 (Engine) → Step 2 (Tier) → Step 3 (real `#General` prompt) session launch.
-* **Pass Criteria:** Wiretap confirms zero `deleteMessage` calls targeting the README `message_id`, `arouter` spawns with `--engine <eng> <tier>`, and the picker + prompt messages clean up cleanly.
-
-### R43 — Starred (`keep=True`) Preservation Across Timeout, Sweeps & Dynamic `unstar ☆`
-* **Goal:** Verify starring a `ready` topic posts footer-less `` ⭐ `<label>` won't be removed ``, flips `options` to `unstar ☆`, preserves `⭐️ starred` on watchdog timeout (`exit_code` 124/137 with zero `Hijacked` cards), skips `/remove_inactive_topics` and TTL reaping, and unstarring posts `` ☆ `<label>` is subject to timed removal `` and restores normal sweep eligibility.
-* **Pass Criteria:** Wiretap confirms footer-less star/unstar cards, `editMessageReplyMarkup` toggling `unstar ☆` ↔ `star ⭐️`, zero `Hijacked` cards on timeout, and sweep skip/removal parity.
-
-### R44 — 7-Category Taxonomy Enforcement & Ephemeral Policy Parity
-* **Goal:** Verify `src/fleet/transports/telegram/taxonomy.py` enforces valid categories/modes (strict `ValueError` on invalid explicit category + static AST audit across `src/fleet/`), `category="session_panel"` auto-schedules 30s TTL via `notify.send_telegram()`, and `kill:`/`letgo:` countdowns (`ttl_s=8.0`, `kind="countdown"`) drain via `tg_ephemeral.json`.
-* **Pass Criteria:** Static AST test passes, `setMyCommands` fires once (3 scopes) on startup, and ephemeral countdown/panel entries drain cleanly.
-
-### R45 — Multi-Topic `/remove_inactive_topics` Chunking & Two-Step `/remove_all_topics`
-* **Goal:** Verify `/remove_inactive_topics` splits 4+ inactive topics cleanly on topic boundaries with balanced Markdown (`format_removed_inactive_summary_chunks()`) and zero HTTP 400 fallbacks, and `#General` `⚙️ options` → `🗑 remove all topics` → `⚠️ confirm remove all` (and `/remove_all_topics`) emits `🧹 Removed N forum topic(s).`.
-* **Pass Criteria:** Wiretap/unit tests confirm multi-chunk balanced Markdown delivery and two-step confirmation.
-
-### R46 — `abench` Multi-Engine Live Suite (`direct_openai_sse`, `litellm`, `arouter_goose`, `cursor_cli`, Auto-404 & Auto-Resume)
-* **Goal:** Verify the zero-orchestrator-token `abench` CLI end-to-end across all 4 built-in adapters (`direct_openai_sse`, `litellm` with `reasoning_effort=low` + `allowed_openai_params`, `arouter_goose --single-shot`, and `cursor_cli -p --mode ask --output-format json`), automatic `404` catalog-drift pre-filtering (`gemma-3-12b-it` via `router.model_resolver`), detached `tmux` execution, instant auto-resume `SKIP (already PASS)`, token-usage normalization in `abench index`, and zero secret leakage.
-* **Runner:** `ATOOLS_LIVE_REHEARSAL=1 bash test/rehearsals/run_r46_abench_rehearsal.sh` (or `ATOOLS_LIVE_REHEARSAL=1 bash test/rehearsals/run_live_rehearsals.sh --scenario r46`).
-* **Pass Criteria:** `abench validate` + `abench probe --ping` succeed, all 4 live engines return `PASS` matching pinned fixture SHA-256 and rubric regexes, `gemma-3-12b-it` emits a `404` stub with 0s latency, second run skips all 4 `PASS` reports in <=5s, `r46_index.md` captures token usage for SSE/LiteLLM/Cursor, zero secret prefixes leak into archived artifacts, and `SHA256SUMS.txt` attests the run folder.
-
-> **Prompt Diversity Rule for Rehearsal Batches:** For all new rehearsal runs, use varied, colorful, domain-specific prompts (e.g., short trivia, mini code fixes, Barcelona/astronomy/history questions, haikus, quick shell inspections) instead of repeating `"Reply with exactly: ..."`. Distinct prompts and answers make topics, General recap cards, and wiretap transcripts immediately distinguishable.
-
-## 5. Living Run Ledger
+## 4. Historical Run Ledger (Pre-UAT-v1 Rehearsal Archive)
 
 Append one row per rehearsal execution:
 
@@ -194,7 +148,7 @@ Append one row per rehearsal execution:
 | 2026-11-29 | `wip/arouter_v2` | `R46` | `direct_openai_sse`, `litellm`, `arouter_goose`, `cursor_cli` | PASS | `20261129T1640Z_r46_abench_live` | Live 4-engine probe `--ping` + detached queue (`4/4 PASS`, `1` auto-404, `4/4` instant auto-resume SKIP, normalized SSE/LiteLLM/Cursor token usage, 0 secret leaks, `48/48` pytest green) |
 ---
 
-## 6. Learnings & Regressions Log
+## 5. Learnings & Permanent CI Regressions Log
 
 Record every defect uncovered during live rehearsals and link it to its permanent fix and regression test:
 
