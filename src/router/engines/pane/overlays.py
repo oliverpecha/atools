@@ -48,7 +48,7 @@ def _approval_snippet(pane_text: str) -> str:
             title_idx = idx
             break
     if title_idx is not None:
-        start = max(0, title_idx - 3)
+        start = max(0, title_idx - 4)
         window = [
             ln[:200]
             for ln in tail[start : title_idx + 6]

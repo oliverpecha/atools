@@ -96,7 +96,11 @@ _APPROVAL_WAIT_RE = re.compile(
     r"sudo authentication required|"
     r"do you trust the contents of this directory\?|"
     r"tool approval request|"
-    r"would like to call the above tool,\s*do you allow\?",
+    r"would like to call the above tool,\s*do you allow\?|"
+    r"no,\s*reject\s*\(type to add feedback\)|"
+    r"never allow:|"
+    r"yes,\s*and don't ask again for anything|"
+    r"tab:next option",
     re.I,
 )
 
@@ -106,7 +110,7 @@ _APPROVAL_ACTION_RE = re.compile(
     r"proceed\s+\(y\)|delete\s+\(y\)|fetch\s+\(y\)|"
     r"allow search\s+\(y\)|reject & propose changes|approve mode switch|"
     r"\(y\)\s*run|\(n\)\s*skip|allow\s*\(y\)|always\s*\(tab\)|reject\s*\(n\)|"
-    r"yes,\s*proceed|no,\s*quit|allow \(allow the tool call once\)|always allow",
+    r"yes,\s*proceed|no,\s*quit|no,\s*reject|allow \(allow the tool call once\)|always allow|always-approve mode",
     re.I,
 )
 
