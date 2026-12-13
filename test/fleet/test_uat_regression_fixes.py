@@ -801,6 +801,8 @@ def test_e2e_reopen_followup_never_flips_back_to_reopened(tmp_path, monkeypatch)
 
     meta_dir = tmp_path / "meta"
     meta_dir.mkdir(parents=True, exist_ok=True)
+    monkeypatch.setenv("ATOOLS_SESSIONS_ROOT", str(tmp_path / "sessions"))
+    monkeypatch.setenv("ATOOLS_SESSION_DIR", str(meta_dir))
     monkeypatch.setattr(notify_mod, "_session_meta_dir", lambda: meta_dir)
     monkeypatch.setattr("fleet.state.session_meta_dir", lambda: meta_dir)
 
@@ -833,7 +835,7 @@ def test_e2e_reopen_followup_never_flips_back_to_reopened(tmp_path, monkeypatch)
     monkeypatch.setattr(cmd_mod, "_session_alive_for_inject", lambda _s: False)
     monkeypatch.setattr(cmd_mod, "list_active_tmux_sessions", lambda: [])
 
-    sess = "tg-pennies-1797165885"
+    sess = "tg-pennies-e2e-synthetic"
     full_id = "bed4b46d503342ae9865d9de2b032a27"
 
     # 1. Manual reopen from /sessions Inactive -> should show Reopened
@@ -855,6 +857,7 @@ def test_e2e_reopen_followup_never_flips_back_to_reopened(tmp_path, monkeypatch)
     monkeypatch.setattr(cmd_mod, "spawn_resume_reply", fake_spawn)
     import router.fleet as rf_mod
     monkeypatch.setattr(rf_mod, "spawn_resume_reply", fake_spawn)
+    monkeypatch.setattr(rf_mod, "_get_telemetry", lambda _s: {})
     res = followups.handle_swipe_reply(sess, full_id[:8], "What was my last prompt?", message_id=555)
     assert res == "resume"
 
