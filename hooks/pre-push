@@ -1,0 +1,8 @@
+#!/usr/bin/env bash
+# Block every push unless ATOOLS_ALLOW_PUSH is exactly "1".
+# Do not read stdin: there is no ref-based or other bypass.
+if [ "${ATOOLS_ALLOW_PUSH:-0}" = "1" ]; then
+  exit 0
+fi
+echo "BLOCKED: push refused. Set ATOOLS_ALLOW_PUSH=1 to override." >&2
+exit 1
