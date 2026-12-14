@@ -1,18 +1,6 @@
 from __future__ import annotations
 
-import argparse
-import datetime
-import glob
-import json
-import os
-import re
-import shutil
-import sqlite3
-import stat
-import sys
-import tempfile
-import time
-import uuid
+import datetime, glob, json, os, re, sqlite3, sys
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
 
@@ -277,14 +265,24 @@ def _match_transcript_for_record(rec: Dict[str, Any], files: List[str], *, stric
     start_time = parse_utc_to_epoch(rec.get("start_time") or rec.get("created_at"))
 
     if prompt:
+        exact_p: List[str] = []
+        prefix_p: List[str] = []
         for p in files:
             query = _storage_facade()._first_user_query(p)
-            if query and (prompt.startswith(query[:30]) or query.startswith(prompt[:30])):
-                return p, Path(p).parent.name
+            if not query:
+                continue
+            if query == prompt:
+                exact_p.append(p)
+            elif prompt.startswith(query[:30]) or query.startswith(prompt[:30]):
+                prefix_p.append(p)
+        p_hits = exact_p if exact_p else prefix_p
+        if len(p_hits) > 1:
+            raise AmbiguousSessionError(f"Ambiguous legacy prompt match across {len(p_hits)} transcripts")
+        if len(p_hits) == 1:
+            return p_hits[0], Path(p_hits[0]).parent.name
 
     if start_time:
-        best = None
-        best_delta = 30.0
+        t_hits: List[Tuple[float, str]] = []
         for p in files:
             uid = Path(p).parent.name[:8]
             meta = enrich_meta_from_transcript(get_session_meta(uid), p)
@@ -292,11 +290,12 @@ def _match_transcript_for_record(rec: Dict[str, Any], files: List[str], *, stric
             if not created_ms:
                 continue
             delta = abs((created_ms / 1000.0) - float(start_time))
-            if delta < best_delta:
-                best_delta = delta
-                best = p
-        if best:
-            return best, Path(best).parent.name
+            if delta < 30.0:
+                t_hits.append((delta, p))
+        if len(t_hits) > 1:
+            raise AmbiguousSessionError(f"Ambiguous legacy timestamp match across {len(t_hits)} transcripts")
+        if len(t_hits) == 1:
+            return t_hits[0][1], Path(t_hits[0][1]).parent.name
 
     return None, None
 
@@ -333,28 +332,28 @@ def resolve_session_by_name(
     if len(exact) > 1:
         raise AmbiguousSessionError(f"Ambiguous legacy session label '{clean}' matches {len(exact)} records")
     if exact:
-        return _storage_facade()._match_transcript_for_record(exact[0], files, strict=True)
+        return _storage_facade()._match_transcript_for_record(exact[0], files, strict=for_resume)
 
     if not for_resume:
         prefix = [r for r in records if (r.get("session") or r.get("label") or "").startswith(clean)]
         if len(prefix) > 1:
             raise AmbiguousSessionError(f"Ambiguous legacy session label prefix '{clean}' matches {len(prefix)} records")
         if len(prefix) == 1:
-            return _storage_facade()._match_transcript_for_record(prefix[0], files, strict=True)
+            return _storage_facade()._match_transcript_for_record(prefix[0], files, strict=False)
 
         run_prompt = _prompt_from_run_script(clean)
         if run_prompt:
             return _storage_facade()._match_transcript_for_record(
                 {"session": clean, "prompt": run_prompt, "start_time": None},
                 files,
-                strict=True,
+                strict=False,
             )
 
     meta_path = Path(_storage_facade()._session_meta_dir()) / f"{clean}.json"
     if meta_path.is_file():
         try:
             rec = json.loads(meta_path.read_text(encoding="utf-8"))
-            return _storage_facade()._match_transcript_for_record(rec, files, strict=True)
+            return _storage_facade()._match_transcript_for_record(rec, files, strict=for_resume)
         except AmbiguousSessionError:
             raise
         except Exception:
@@ -429,7 +428,9 @@ def resolve_session_path(
     if not target:
         return None, None
 
-    if not name_only and target.isdigit() and not for_resume:
+    if not name_only and target.isdigit() and not for_resume and (
+        _storage_facade().get_unique_session_files is get_unique_session_files
+    ):
         try:
             from sessions.cli import get_all_history_records
             recs = get_all_history_records()
@@ -437,7 +438,9 @@ def resolve_session_path(
             if 1 <= idx <= len(recs):
                 chosen_id = recs[idx - 1].get("full_id") or recs[idx - 1].get("uuid")
                 if chosen_id and chosen_id != target:
-                    return _storage_facade().resolve_session_path(str(chosen_id), name_only=False)
+                    hist_res = _storage_facade().resolve_session_path(str(chosen_id), name_only=False)
+                    if hist_res and hist_res[0] is not None:
+                        return hist_res
         except Exception:
             pass
 

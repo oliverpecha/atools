@@ -176,7 +176,7 @@ def delete_sessions(targets: List[str], dry_run: bool = False, force: bool = Fal
     print(chr(10) + "Found " + str(len(all_target_dirs)) + " directories across " + str(len(resolved_ids)) + " session target(s):")
     for short, d, size in all_target_dirs:
         print("  [" + short + "] " + d + " (" + str(round(size / 1024, 1)) + " KB)")
-    print(chr(10) + "Total reclaimable space: " + str(round(total_bytes / (1024 * 1024), 2)) + " MB")
+    print(chr(10) + "Total reclaimable space: " + f"{total_bytes / (1024 * 1024):.2f}" + " MB")
 
     if dry_run:
         print(chr(10) + "[DRY RUN] No directories were deleted.")
@@ -208,7 +208,7 @@ def delete_sessions(targets: List[str], dry_run: bool = False, force: bool = Fal
     if meta_deleted:
         print("🗑️  Removed " + str(meta_deleted) + " arouter metadata artifact(s).")
 
-    print(chr(10) + "✅ Cleaned " + str(deleted) + " directories (" + str(round(total_bytes / (1024 * 1024), 2)) + " MB freed).")
+    print(chr(10) + "✅ Cleaned " + str(deleted) + " directories (" + f"{total_bytes / (1024 * 1024):.2f}" + " MB freed).")
     return deleted + len(matched_artifacts)
 
 def _arouter_names_for_uuids(resolved_ids: set) -> set:

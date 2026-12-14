@@ -100,7 +100,7 @@ fi
 rm -f {_process_facade().shlex.quote(str(gate_path))} 2>/dev/null || true
 exec bash {_process_facade().shlex.quote(str(runner_path))}
 """
-    _process_facade().atomic_write_text(boot_path, boot_content, mode=0o700)
+    _process_facade().atomic_write_text(boot_path, boot_content, mode=0o755)
 
     effective_dispatch_args = list(dispatch_args)
     if str(engine or "").strip().lower() == "goose" and ":" in str(model or ""):

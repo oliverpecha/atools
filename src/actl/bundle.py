@@ -268,13 +268,16 @@ def _largest_table(sizes: list[tuple[str, int]], limit: int = 20) -> str:
 def _write_osc52(text: str) -> None:
     payload = base64.b64encode(text.encode("utf-8")).decode("ascii")
     seq = f"\x1b]52;c;{payload}\x07"
-    try:
-        with open("/dev/tty", "w", encoding="utf-8") as tty:
-            tty.write(seq)
-            tty.flush()
-    except OSError:
-        sys.stderr.write(seq)
-        sys.stderr.flush()
+    if sys.stderr is sys.__stderr__:
+        try:
+            with open("/dev/tty", "w", encoding="utf-8") as tty:
+                tty.write(seq)
+                tty.flush()
+                return
+        except OSError:
+            pass
+    sys.stderr.write(seq)
+    sys.stderr.flush()
 
 
 def _clip_copy(text: str) -> None:
