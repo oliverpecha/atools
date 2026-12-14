@@ -181,12 +181,12 @@ if [[ -z "$OUT_DIR" ]]; then
     if [[ "$CUR_REF" != "main" || "$REPO_ROOT" != "/root/atools" ]]; then
         OUT_DIR="/tmp/atools-rehearsal-runs"
     else
-        OUT_DIR="$REPO_ROOT/docs/architecture/rehearsals/runs"
+        OUT_DIR="$REPO_ROOT/docs/architecture/uat_attestations/runs"
     fi
 fi
 mkdir -p "$OUT_DIR"
 if [[ -z "$LEDGER" ]]; then
-    LEDGER="$OUT_DIR/rehearsals_ledger.jsonl"
+    LEDGER="$OUT_DIR/persistent_history/rehearsals_ledger.jsonl"
 fi
 
 # Host-state safety: snapshot & restore /root/.atools/arouter/config.json on EXIT
@@ -255,7 +255,7 @@ run_scenario() {
             ;;
         46|r46|R46)
             echo "[Rehearsal R46] abench multi-engine live suite (SSE, LiteLLM, Goose, Cursor CLI, auto-404, resume)"
-            ATOOLS_NOTIFY_DISABLE="${ATOOLS_NOTIFY_DISABLE:-1}" bash "$REPO_ROOT/test/rehearsals/run_r46_abench_rehearsal.sh" \
+            ATOOLS_NOTIFY_DISABLE="${ATOOLS_NOTIFY_DISABLE:-1}" bash "$REPO_ROOT/test/uat_attestations/run_r46_abench_rehearsal.sh" \
                 --repo-root "$REPO_ROOT" \
                 --out-dir "$OUT_DIR" \
                 --ledger "$LEDGER" \

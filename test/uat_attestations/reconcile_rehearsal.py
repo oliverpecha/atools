@@ -718,7 +718,7 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
                     break
         if camp_yaml.is_file():
             try:
-                from test.rehearsals.attest_playbook import _render_report
+                from test.uat_attestations.attest_playbook import _render_report
             except ImportError:
                 import sys as _sys
                 _sys.path.insert(0, str(Path(__file__).resolve().parent))

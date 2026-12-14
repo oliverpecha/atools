@@ -10,7 +10,7 @@
 
 | Layer | Runner | Scope & Evidence |
 | :--- | :--- | :--- |
-| **Layer 1 — CI Contracts** | `pytest` (`test/router`, `test/fleet`, `test/rehearsals`, `test/bench`) | Pod mechanics, `flock` 73/75, TOCTOU SHA-256 drift, secret scrubbing, config-switch isolation, thinking role defaults/clamping, Telegram 429 backoff, partial batch-delete retention, 7-category taxonomy AST, and 4-stream reconciler invariants. |
+| **Layer 1 — CI Contracts** | `pytest` (`test/router`, `test/fleet`, `test/uat_attestations`, `test/bench`) | Pod mechanics, `flock` 73/75, TOCTOU SHA-256 drift, secret scrubbing, config-switch isolation, thinking role defaults/clamping, Telegram 429 backoff, partial batch-delete retention, 7-category taxonomy AST, and 4-stream reconciler invariants. |
 | **Layer 2 — Live Multi-Engine Smoke** | `run_r46_abench_rehearsal.sh` (`suites/rehearsal_r46_smoke.yaml`) | Opt-in via `attest_playbook.sh --smoke` and mandatory on `attest_playbook.sh --candidate-merge`. Verifies live `direct_openai_sse`, `litellm`, `arouter_goose`, `cursor_cli`, auto-404 pre-filter, instant auto-resume, and token normalization (`preflight_smoke.json`). |
 | **Layer 3 — Human Live UAT (`1`–`12`)** | `attest_playbook.sh` -> `attest_playbook.py` + `reconcile_rehearsal.py --strict-live` | Interactive operator journeys (`--only 1,3,5` or `--only core` for `1..5`), 4-stream wiretap reconciliation (`tg_wire.jsonl` HTTP 200 parity, 0 daemon tracebacks, 0 secret leaks), and `PLAYBOOK_ATTESTATION_REPORT.md` with `## Open UX Observations`. |
 
@@ -26,11 +26,11 @@
 ## 2. Launching Live UAT
 
 - **Full Candidate Merge Qualification (10-branch merge + Layer 2 smoke + Journeys `1`–`12`):**
-  `bash test/rehearsals/attest_playbook.sh --candidate-merge`
+  `bash test/uat_attestations/attest_playbook.sh --candidate-merge`
 - **Core Subset (`1`–`5`: 4 Telegram Core + 1 CLI Core):**
-  `bash test/rehearsals/attest_playbook.sh --only core`
+  `bash test/uat_attestations/attest_playbook.sh --only core`
 - **Targeted Integer Journeys (plain integers only; legacy `R*` / `UAT-*` rejected):**
-  `bash test/rehearsals/attest_playbook.sh --only 1,4,8`
+  `bash test/uat_attestations/attest_playbook.sh --only 1,4,8`
 
 ---
 

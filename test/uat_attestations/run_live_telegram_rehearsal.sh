@@ -159,7 +159,7 @@ if [[ -z "$OUT_DIR" ]]; then
     if [[ "$CANDIDATE_REF" != "main" || "$CANDIDATE_WT" != "/root/atools" ]]; then
         OUT_DIR="/tmp/atools-rehearsal-runs"
     else
-        OUT_DIR="$HARNESS_REPO/docs/architecture/rehearsals/runs"
+        OUT_DIR="$HARNESS_REPO/docs/architecture/uat_attestations/runs"
     fi
 fi
 mkdir -p "$OUT_DIR"
@@ -167,7 +167,7 @@ STAMP="$(date -u +%Y%m%dT%H%MZ)"
 RUN_DIR="$OUT_DIR/${STAMP}_live_telegram_${CANDIDATE_SHA}"
 mkdir -p "$RUN_DIR"
 if [[ -z "$LEDGER" ]]; then
-    LEDGER="$OUT_DIR/rehearsals_ledger.jsonl"
+    LEDGER="$OUT_DIR/persistent_history/rehearsals_ledger.jsonl"
 fi
 
 # Snapshot host config.json & current systemd env
@@ -313,5 +313,5 @@ for c in "${CANARIES[@]}"; do
 done
 
 echo "=== Running reconcile_rehearsal.py --strict-live ==="
-python3 "$HARNESS_REPO/test/rehearsals/reconcile_rehearsal.py" "${RECON_ARGS[@]}"
+python3 "$HARNESS_REPO/test/uat_attestations/reconcile_rehearsal.py" "${RECON_ARGS[@]}"
 echo "=== [Live Telegram Rehearsal] PASS — Attested at $RUN_DIR ==="

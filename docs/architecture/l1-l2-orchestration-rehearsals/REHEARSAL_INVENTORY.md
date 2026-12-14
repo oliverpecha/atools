@@ -1,6 +1,6 @@
 > **[ARCHIVED — SUPERSEDED BY UAT PROTOCOL v1]**  
 > Legacy `R1`–`R9` pod mechanics are now automated in CI (`test/router/test_rehearsal_contracts.py`).  
-> For active release qualification, see `docs/architecture/rehearsals/E2E_REHEARSAL_PLAYBOOK.md` (`uat-v1.0-int12`).
+> For active release qualification, see `docs/architecture/uat_attestations/E2E_REHEARSAL_PLAYBOOK.md` (`uat-v1.0-int12`).
 
 # L1/L2 Orchestration Rehearsals Inventory (Rehearsals 1–9)
 
@@ -38,4 +38,4 @@ All sanitized rehearsal artifacts reside under `docs/architecture/l1-l2-orchestr
 ```bash
 PYTHONPATH=src pytest -q test/router/
 (cd docs/architecture/l1-l2-orchestration-rehearsals/evidence && sha256sum -c SHA256SUMS.txt)
-test/rehearsals/run_live_rehearsals.sh
+test/uat_attestations/run_live_rehearsals.sh
