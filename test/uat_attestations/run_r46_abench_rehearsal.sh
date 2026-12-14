@@ -74,7 +74,7 @@ if [[ -z "$OUT_DIR" ]]; then
     if [[ "$CUR_REF" != "main" || "$REPO_ROOT" != "/root/atools" ]]; then
         OUT_DIR="/tmp/atools-rehearsal-runs"
     else
-        OUT_DIR="$REPO_ROOT/docs/architecture/rehearsals/runs"
+        OUT_DIR="$REPO_ROOT/docs/architecture/uat_attestations/runs"
     fi
 fi
 
@@ -99,7 +99,7 @@ STAGE_ROOT="/tmp/abench-rehearsal_r46_abench"
 STAMP="$(date -u +%Y%m%dT%H%MZ)"
 RUN_DIR="$OUT_DIR/${STAMP}_r46_abench_live"
 if [[ -z "$LEDGER" ]]; then
-    LEDGER="$OUT_DIR/rehearsals_ledger.jsonl"
+    LEDGER="$OUT_DIR/persistent_history/rehearsals_ledger.jsonl"
 fi
 echo "=== [R46] REPO_ROOT=$REPO_ROOT abench=$(command -v abench) OUT_DIR=$OUT_DIR ATOOLS_NOTIFY_DISABLE=$ATOOLS_NOTIFY_DISABLE ==="
 
@@ -229,7 +229,7 @@ VERIFYEOF
 
 (cd "$RUN_DIR" && find . -maxdepth 3 -type f ! -name SHA256SUMS.txt | sort | sed 's|^\./||' | xargs sha256sum > SHA256SUMS.txt)
 COMMIT_SHA="$(git -C "$REPO_ROOT" rev-parse --short HEAD 2>/dev/null || echo "unknown")"
-python3 - "$REPO_ROOT/test/rehearsals" "$LEDGER" "$COMMIT_SHA" "$PROFILE" "$RUN_DIR" <<'LEDGEREOF'
+python3 - "$REPO_ROOT/test/uat_attestations" "$LEDGER" "$COMMIT_SHA" "$PROFILE" "$RUN_DIR" <<'LEDGEREOF'
 import sys
 from pathlib import Path
 sys.path.insert(0, sys.argv[1])

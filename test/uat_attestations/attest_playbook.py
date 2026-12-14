@@ -15,7 +15,7 @@ from typing import Any, Dict, List, Optional, Sequence
 import yaml
 
 try:
-    from test.rehearsals.uat_v2_catalogue import (
+    from test.uat_attestations.uat_v2_catalogue import (
         CATALOGUE,
         CATALOGUE_BY_SLUG,
         GROUPS_ORDER,
@@ -115,7 +115,7 @@ def _read_result_key(prompt: str) -> str:
 
 
 TIMING_HISTORY_PATH = Path(
-    os.environ.get("ATOOLS_UAT_TIMING_HISTORY", "/home/syncer/Sync/abash/rehearsals/uat_timing_history.jsonl")
+    os.environ.get("ATOOLS_UAT_TIMING_HISTORY", "/home/syncer/Sync/abash/uat_attestations/persistent_history/uat_timing_history.jsonl")
 )
 
 

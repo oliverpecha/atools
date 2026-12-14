@@ -6,7 +6,7 @@ This runbook lets any fresh agent or operator launch, supervise, resume, and ver
 ## 1. Launching a Candidate Qualification Run
 Run **outside abash** in an interactive terminal:
 ```bash
-bash /root/atools-wt-rehearsal-v2/test/rehearsals/attest_playbook.sh --candidate-merge
+bash /root/atools/test/uat_attestations/attest_playbook.sh --candidate-merge
 ```
 - Creates a disposable 12-branch candidate worktree at `/tmp/atools-candidate-attest`.
 - Applies a temporary systemd user drop-in pointing `arouter-fleet.service` at the candidate worktree with `ATOOLS_TELEGRAM_AUDIT_LOG` enabled.
@@ -15,15 +15,15 @@ bash /root/atools-wt-rehearsal-v2/test/rehearsals/attest_playbook.sh --candidate
 ## 2. Resuming or Carrying Forward
 - Resume an interrupted run in place:
 ```bash
-bash /root/atools-wt-rehearsal-v2/test/rehearsals/attest_playbook.sh --candidate-merge --resume <RUN_DIR>
+bash /root/atools/test/uat_attestations/attest_playbook.sh --candidate-merge --resume <RUN_DIR>
 ```
-- Carry forward prior PASS/SKIP items into a new candidate SHA:
+- Carry forward prior PASS items into a new candidate SHA (`SKIP` items always reset to `PENDING` and re-prompt):
 ```bash
-bash /root/atools-wt-rehearsal-v2/test/rehearsals/attest_playbook.sh --candidate-merge --carry-forward <RUN_DIR>/<RUN_ID>.yaml
+bash /root/atools/test/uat_attestations/attest_playbook.sh --candidate-merge --carry-forward <RUN_DIR>/<RUN_ID>.yaml
 ```
 - Ad-hoc subset debugging (not valid for release qualification):
 ```bash
-bash /root/atools-wt-rehearsal-v2/test/rehearsals/attest_playbook.sh --candidate-merge --only seed,delivery --allow-partial
+bash /root/atools/test/uat_attestations/attest_playbook.sh --candidate-merge --only seed,delivery --allow-partial
 ```
 
 ## 3. Interactive Controls
@@ -36,15 +36,15 @@ bash /root/atools-wt-rehearsal-v2/test/rehearsals/attest_playbook.sh --candidate
 After cleanup completes, the launcher prints:
 1. `<RUN_DIR>/<RUN_ID>_REPORT.md` — Human-readable verdict, failed/observed notes, wiretap/daemon reconciliation table, and SHA-256 checksums.
 2. `<RUN_DIR>/<RUN_ID>.yaml` — Machine-readable slug-keyed attestation state + embedded reconciliation + per-item `duration_s`.
-3. `docs/architecture/rehearsals/UAT_SUPERVISOR_RUNBOOK.md` — This runbook.
+3. `docs/architecture/uat_attestations/UAT_SUPERVISOR_RUNBOOK.md` — This runbook.
 
-Timing history is appended to `/home/syncer/Sync/abash/rehearsals/uat_timing_history.jsonl` (excluding `SKIP` items).
+Timing history is appended to `/home/syncer/Sync/abash/uat_attestations/persistent_history/uat_timing_history.jsonl` (excluding `SKIP` items).
 
 ## 5. Block 1 (`cli`) Automated CI Migration Plan
 Block 1 (`cli.*`) tests CLI single-shot, `--show`/`--set`, and model resolution. These are deterministic CLI contracts that can be promoted into automated CI (`test/router/`) while remaining skippable in Live UAT via the Block 1 heads-up prompt (`s`).
 
 ## 6. Cross-Run Files & Post-Exit Health Check
-- **Shared cross-run files** live under `/home/syncer/Sync/abash/rehearsals/` and do **not** need to be attached per run:
+- **Shared cross-run files** live under `/home/syncer/Sync/abash/uat_attestations/persistent_history/` and do **not** need to be attached per run:
   - `rehearsals_ledger.jsonl` — append-only qualification audit log across all UAT campaigns.
   - `uat_timing_history.jsonl` — append-only per-item duration log powering `(~Xm Ys avg)` ETA hints.
 - **Post-exit health check:** After `attest_playbook.sh` finishes, verify production service restoration:
@@ -55,8 +55,8 @@ Block 1 (`cli.*`) tests CLI single-shot, `--show`/`--set`, and model resolution.
 1. Fix each gap on its owning `wip/*` worktree with offline regression tests.
 2. Run a disposable 12-branch dry-run merge + full integrated pytest suite.
 3. Re-qualify failed/observed items via:
-   `bash /root/atools-wt-rehearsal-v2/test/rehearsals/attest_playbook.sh --candidate-merge --carry-forward <prev_run>/<prev_run>.yaml`
-4. Once strict reconciliation passes, merge all 11 `wip/*` branches into `main` and verify `arouter-fleet.service`.
+   `bash /root/atools/test/uat_attestations/attest_playbook.sh --candidate-merge --carry-forward <prev_run>/<prev_run>.yaml`
+4. Once strict reconciliation passes, merge all candidate `wip/*` branches into `main` and verify `arouter-fleet.service`.
 
 ## 8. Multi-Agent Handoff Protocol
 For clean transitions across agent sessions, follow `abash` Guide Section 7 (`00_NEXT_AGENT_PROMPT.md` + `tier1_handoff_core.md` under `/home/syncer/Sync/abash/handoffs/`).

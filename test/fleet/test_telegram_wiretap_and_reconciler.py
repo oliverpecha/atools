@@ -8,7 +8,7 @@ import pytest
 
 from fleet.transports.telegram import api as tg_api
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "rehearsals"))
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "uat_attestations"))
 import reconcile_rehearsal as rr
 
 

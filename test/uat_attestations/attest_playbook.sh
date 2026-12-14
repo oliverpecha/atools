@@ -13,7 +13,7 @@ RESUME_DIR=""
 ONLY_ARG=""
 CARRY_FORWARD=""
 SKIP_PREFLIGHT=0
-OUT_ROOT="/home/syncer/Sync/abash/rehearsals"
+OUT_ROOT="/home/syncer/Sync/abash/uat_attestations"
 RUN_SMOKE=0
 SKIP_SMOKE=0
 ALLOW_PARTIAL=0
@@ -67,7 +67,7 @@ fi
 # Pre-validate --only grammar before touching worktrees or systemd
 if [[ -n "$ONLY_ARG" ]]; then
     python3 -c 'import sys; sys.path.insert(0, sys.argv[1]); import uat_v2_catalogue as cat; cat.parse_only_selection(sys.argv[2])' \
-        "$HARNESS_REPO/test/rehearsals" "$ONLY_ARG"
+        "$HARNESS_REPO/test/uat_attestations" "$ONLY_ARG"
 fi
 
 if [[ "$SKIP_SMOKE" == "1" ]]; then
@@ -173,7 +173,7 @@ if [[ "$RUN_SMOKE" == "1" && ! -f "$RUN_DIR/preflight_smoke.json" ]]; then
     SMOKE_OUT="$RUN_DIR/smoke"
     mkdir -p "$SMOKE_OUT"
     SMOKE_RC=0
-    ATOOLS_LIVE_REHEARSAL=1 bash "$HARNESS_REPO/test/rehearsals/run_r46_abench_rehearsal.sh" \
+    ATOOLS_LIVE_REHEARSAL=1 bash "$HARNESS_REPO/test/uat_attestations/run_r46_abench_rehearsal.sh" \
         --repo-root "$TARGET_WT" \
         --out-dir "$SMOKE_OUT" || SMOKE_RC=$?
     LATEST_SMOKE_DIR="$(find "$SMOKE_OUT" -maxdepth 1 -mindepth 1 -type d | sort | tail -n 1 || true)"
@@ -230,7 +230,7 @@ RUN_ID="$(basename "$RUN_DIR")"
 ATTEST_RC=0
 # Let Python handle Ctrl+C cleanly (exiting 130) so log slicing, reconciliation, and cleanup always run
 trap '' INT
-python3 "$HARNESS_REPO/test/rehearsals/attest_playbook.py" "${PY_ARGS[@]}" || ATTEST_RC=$?
+python3 "$HARNESS_REPO/test/uat_attestations/attest_playbook.py" "${PY_ARGS[@]}" || ATTEST_RC=$?
 trap - INT
 
 [[ -f "$FLEET_LOG" ]] && tail -c +"$((FLEET_LOG_OFFSET + 1))" "$FLEET_LOG" > "$RUN_DIR/arouter-fleet.log" || true
@@ -238,7 +238,7 @@ trap - INT
 RECON_ARGS=(
     "$RUN_DIR"
     --strict-live
-    --ledger "$OUT_ROOT/rehearsals_ledger.jsonl"
+    --ledger "$OUT_ROOT/persistent_history/rehearsals_ledger.jsonl"
     --profile "playbook-attest"
     --commit-sha "$TARGET_SHA"
     --candidate-ref "$TARGET_REF"
@@ -251,7 +251,7 @@ if [[ "$CANDIDATE_MERGE" == "1" && "$ALLOW_PARTIAL" != "1" ]]; then
 fi
 
 RECON_RC=0
-python3 "$HARNESS_REPO/test/rehearsals/reconcile_rehearsal.py" "${RECON_ARGS[@]}" || RECON_RC=$?
+python3 "$HARNESS_REPO/test/uat_attestations/reconcile_rehearsal.py" "${RECON_ARGS[@]}" || RECON_RC=$?
 
 _cleanup 0
 
@@ -259,7 +259,7 @@ echo ""
 echo "=== Campaign outputs (3 files): ==="
 echo "  1) $RUN_DIR/${RUN_ID}_REPORT.md"
 echo "  2) $RUN_DIR/${RUN_ID}.yaml"
-echo "  3) $HARNESS_REPO/docs/architecture/rehearsals/UAT_SUPERVISOR_RUNBOOK.md"
+echo "  3) $HARNESS_REPO/docs/architecture/uat_attestations/UAT_SUPERVISOR_RUNBOOK.md"
 
 if [[ "$ATTEST_RC" != "0" ]]; then
     exit "$ATTEST_RC"
