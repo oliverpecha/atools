@@ -116,7 +116,7 @@ is_authorized_pb2_modification() {
     "fixtures/golden/stubs/loginctl:5e82b2ad1b5ba9db42e9b5205fc0c0dc2177c712") return 0 ;;
     "fixtures/golden/vectors/README.md:076ad97df46440700d1dd1d3dec7feb1244400c3") return 0 ;;
     "proof/run_suite_actl_s0.sh:516eb04ef9322d642610cc58367e948978f24b78") return 0 ;;
-    "proof/run_suite_commit_msg.sh:91837a1444c03a471b7ed8826b6a068d1e3f5818") return 0 ;;
+    "proof/run_suite_commit_msg.sh:f23810cff402c777182759851975e157ae626d0f") return 0 ;;
     "proof/stage0/P-S0-01.sh:ee9bc08e54305cdab405f807efa6911e026def0e") return 0 ;;
     "proof/stage0/P-S0-03.sh:292a690e8f3b0309c6fa8e7822ab453e44c8eefa") return 0 ;;
     "proof/stage0/P-S0-04.sh:42b884461ce5e95753dd03b46815bde0b6391126") return 0 ;;
@@ -143,9 +143,9 @@ is_authorized_pb2_modification() {
     "proof/stage0/run_pytest.sh:db8877940312da69b5e30301795eb21cf6b0ddc7") return 0 ;;
     "proof/stage0/selfcheck_mutations.sh:6336d408db15d01920a34585479290ddee977d82") return 0 ;;
     "src/actl/INTERFACES.md:eb55df1809ff7f1af612fb35f92a84f1816ac347") return 0 ;;
-    "test/actl/conftest.py:e7968ad9c468e7581834e81098b22cce82a5f9f4") return 0 ;;
+    "test/actl/conftest.py:206c0802a9550bb3a6ffa0ac5c9f76009ce271ef") return 0 ;;
     "test/actl/helpers.py:4e9432f30e104e7068429393802336f99f5fef73") return 0 ;;
-    "test/actl/test_p01_doctor.py:801e6dea33bac1c494f996ab68eb05cdded8c029") return 0 ;;
+    "test/actl/test_p01_doctor.py:2cbf4bcebbfa17b8dadd8378125c6d2b375b49d9") return 0 ;;
     "test/actl/test_p03_layout.py:2e5d62218c78e9157ede2a366dafdef6bf9155a3") return 0 ;;
     "test/actl/test_p04_sprint.py:aa459185c6efeff2aef722d1dfed86cbc8338e08") return 0 ;;
     "test/actl/test_p05_seq.py:e5842861d77291ae966a579bff59c19b95926a11") return 0 ;;
@@ -188,7 +188,7 @@ is_authorized_pb2_modification() {
     "test/actl/test_s0_gap_scope_globs.py:1bc0cb99ba9e1c4c8190d05952dc2d438e470c8e") return 0 ;;
     "test/actl/test_s0_gap_seq_reconstruct_order.py:37147844e9c104250953474166c98541f6f10342") return 0 ;;
     "test/actl/test_s0_gap_sprint_initial_state.py:7260c0b97b589e45c0389e7e2619bccef18431d7") return 0 ;;
-    "proof/run_suite_exit_code.sh:8fd8b34de533a6640ee5ce99242a331cd551b3ed") return 0 ;;    # WI-S1-PROOF pin refresh applied (D2/D3). Blob pins only. No git tag created.
+    "proof/run_suite_exit_code.sh:f3163f1404906141451be828ff13d799307080a1") return 0 ;;    # WI-S1-PROOF pin refresh applied (D2/D3). Blob pins only. No git tag created.
     proof/stage1/P-S1-12.sh:42c7efba1e1196f988cedf0485369be0caf71957)
       return 0 ;;
     proof/stage1/P-S1-17.sh:b9fba186face46730957fdc999d07aeaed3807cb)
