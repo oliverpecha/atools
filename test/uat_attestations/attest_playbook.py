@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import argparse
+import builtins
 import json
 import os
 import select
@@ -47,6 +48,28 @@ def _utc_now() -> str:
     return datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
 
 
+_ORIG_INPUT = builtins.input
+
+
+def _is_real_foreground_tty() -> bool:
+    """True when stdin is an unmocked TTY in the foreground process group (avoids SIGTTOU on tcflush)."""
+    if builtins.input is not _ORIG_INPUT:
+        return False
+    try:
+        if not sys.stdin.isatty():
+            return False
+    except Exception:
+        return False
+    if sys.stdin is not sys.__stdin__:
+        return True
+    try:
+        return os.tcgetpgrp(sys.stdin.fileno()) == os.getpgrp()
+    except OSError:
+        return True
+    except Exception:
+        return False
+
+
 def _read_result_key(prompt: str) -> str:
     """Read a verdict key (p/f/o/s/q). Instant single-keypress on TTY; exact token on non-TTY."""
     exact = {
@@ -57,7 +80,7 @@ def _read_result_key(prompt: str) -> str:
         "q": "q", "quit": "q",
     }
     labels = {"p": "PASS", "f": "FAIL", "o": "OBSERVED", "s": "SKIP", "q": "QUIT"}
-    if sys.stdin.isatty():
+    if _is_real_foreground_tty():
         try:
             import termios
             import tty
@@ -108,7 +131,7 @@ def _read_result_key(prompt: str) -> str:
             continue
         if raw in exact:
             key = exact[raw]
-            if sys.stdin.isatty():
+            if _is_real_foreground_tty():
                 print(f"  -> {labels[key]}")
             return key
         print("  (Enter one of: p, f, o, s, q)")
@@ -191,7 +214,7 @@ def _append_timing_record(
 
 def _read_block_action(prompt: str) -> str:
     """Read block heads-up action: Enter=start, s=skip block, q=quit (flushes stale stdin)."""
-    if sys.stdin.isatty():
+    if _is_real_foreground_tty():
         try:
             import termios
             termios.tcflush(sys.stdin.fileno(), termios.TCIFLUSH)
@@ -219,7 +242,7 @@ def _read_note(prompt_label: str, required: bool = False) -> str:
     prompt = f"{clean_lbl} (optional — Enter to skip, or type/paste + Enter): "
     is_tty = False
     try:
-        is_tty = sys.stdin.isatty()
+        is_tty = _is_real_foreground_tty()
     except Exception:
         is_tty = False
     if is_tty:

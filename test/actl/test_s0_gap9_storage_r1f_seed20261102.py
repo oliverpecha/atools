@@ -43,7 +43,9 @@ def test_resolve_session_path_substring_returns_first_match(
     fb = _session_file(tmp_path, uid_b)
     files = [fa, fb]
     monkeypatch.setattr(storage, "get_unique_session_files", lambda: files)
-    fpath, sid = storage.resolve_session_path("aaa")
+    with pytest.raises(storage.AmbiguousSessionError):
+        storage.resolve_session_path("aaa")
+    fpath, sid = storage.resolve_session_path("11111")
     assert fpath == fa
     assert sid == uid_a
 

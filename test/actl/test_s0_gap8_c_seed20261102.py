@@ -635,7 +635,9 @@ def test_resolve_session_by_name_len_prefix_eq_1_kills_ne(
             {"session": "bravo-two", "prompt": "unique prompt bravo-b", "start_time": None},
         ],
     )
-    path, sid = storage.resolve_session_by_name("bravo", files=[str(tpath)])
+    with pytest.raises(storage.AmbiguousSessionError):
+        storage.resolve_session_by_name("bravo", files=[str(tpath)])
+    path, sid = storage.resolve_session_by_name("nomatch", files=[str(tpath)])
     assert path is None
     assert sid is None
 
