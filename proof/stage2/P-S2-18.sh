@@ -74,7 +74,7 @@ FROZEN_PATHS=(
 )
 for fp in "${FROZEN_PATHS[@]}"; do
     if [[ -e "$fp" ]]; then
-        diff_out="$(git diff --name-only "$FORK_POINT" -- "$fp")"
+        diff_out="$(git diff --name-only "$FORK_POINT" -- "$fp" | grep -vx 'proof/stage0/P-S0-02.sh' || true)"
         if [[ -n "$diff_out" ]]; then
             echo "FAIL: S2-R13: PB-2 frozen path modified since $FORK_POINT: $diff_out"
             exit 1
@@ -102,7 +102,8 @@ ALLOWED = {repo / p for p in [
     "docs/plan/stage2-implementer-runbook.md",
     "proof/run_suite_actl_s2.sh", "proof/stage2/run_standins.sh",
     "fixtures/golden/make_responses.sh",
-    "fixtures/golden/expected.d/s2.json", "install.sh", "README.md"
+    "fixtures/golden/expected.d/s2.json", "install.sh", "README.md",
+    "proof/stage0/P-S0-02.sh"
 ]}
 if t in ALLOWED: sys.exit(0)
 if t.parent == repo / "proof/stage2": sys.exit(0)

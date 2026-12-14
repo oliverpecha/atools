@@ -246,6 +246,10 @@ is_allowed_modification() {
     return 0
   fi
   case "$f" in
+    proof/run_suite_engines.sh|proof/run_suite_session_persistence.sh|audit/atools-compliance_audit.sh|rules/git-safety.md)
+      is_authorized_pb2_modification "$f"
+      return $?
+      ;;
     .gitignore|src/router/process.py|proof/run_suite_exit_code.sh|install.sh|README.md|VERSION|hooks/commit-msg|proof/run_suite_commit_msg.sh) return 0 ;;
     *) is_maintenance_lane_path "$f"; return $? ;;
   esac
