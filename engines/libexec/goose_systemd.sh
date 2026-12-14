@@ -37,7 +37,11 @@ service_base_props() {
 run_sandbox_preflight() {
   service_base_props "$POD_USER" atools_worker "$POD_WORKSPACE" \
     "$POD_WORKSPACE $POD_STATE $POD_CACHE $POD_XDG_STATE $POD_TMP"
-  SERVICE_PROPS+=( -p "LoadCredential=google_api_key:${CRED_FILE}" )
+  local -a LIBEXEC_CRED_BIND=()
+  if [[ "${LIBEXEC}/credential_exec.sh" != "/usr/local/libexec/atools/credential_exec.sh" ]]; then
+    LIBEXEC_CRED_BIND=(-p "BindReadOnlyPaths=${LIBEXEC}/credential_exec.sh:/usr/local/libexec/atools/credential_exec.sh")
+  fi
+  SERVICE_PROPS+=( -p "LoadCredential=google_api_key:${CRED_FILE}" "${LIBEXEC_CRED_BIND[@]}" )
   local unit="atools-preflight-${SESSION_LABEL}-$$" rc=0
   if env -u GOOGLE_API_KEY -u GEMINI_API_KEY -u NVIDIA_API_KEY -u "$CRED_ENV_KEY" systemd-run --unit="$unit" --wait --pipe --collect \
     "${SERVICE_PROPS[@]}" --setenv="HOME=${POD_HOME}" --setenv="TMPDIR=${POD_TMP}" -- \
@@ -54,10 +58,15 @@ run_sandbox_preflight() {
 }
 
 run_runner_service() {
+  local -a LIBEXEC_CRED_BIND=()
+  if [[ "${LIBEXEC}/credential_exec.sh" != "/usr/local/libexec/atools/credential_exec.sh" ]]; then
+    LIBEXEC_CRED_BIND=(-p "BindReadOnlyPaths=${LIBEXEC}/credential_exec.sh:/usr/local/libexec/atools/credential_exec.sh")
+  fi
   service_base_props "$POD_USER" atools_worker "$POD_WORKSPACE" \
     "$POD_WORKSPACE $POD_STATE $POD_CACHE $POD_XDG_STATE $POD_TMP"
   SERVICE_PROPS+=(
     -p "LoadCredential=google_api_key:${CRED_FILE}"
+    "${LIBEXEC_CRED_BIND[@]}"
     -p "BindReadOnlyPaths=${GOOSE_BIN}:/usr/local/libexec/atools/goose.real"
     -p "BindReadOnlyPaths=${POD_RUNTIME_BIN}/goose:${GOOSE_BIN}"
   )
@@ -76,7 +85,7 @@ run_runner_service() {
     ${ATOOLS_THINKING:+--setenv="ATOOLS_THINKING=${ATOOLS_THINKING}"} ${GOOSE_THINKING_EFFORT:+--setenv="GOOSE_THINKING_EFFORT=${GOOSE_THINKING_EFFORT}"} ${GOOGLE_HOST:+--setenv="GOOGLE_HOST=${GOOGLE_HOST}"} \
     --setenv="ATOOLS_NOTIFY_DISABLE=1" --setenv="ATOOLS_SESSION_LABEL=${SESSION_LABEL}" --setenv="ATOOLS_SESSION_NAME=${SESSION_LABEL}" \
     --setenv="ATOOLS_SLOT_ID=${SLOT}" --setenv="ATOOLS_POD_CONFIG=${POD_CONFIG_DIR}/config.yaml" -- \
-    "${LIBEXEC}/credential_exec.sh" -- "$GOOSE_BIN" run "${SESS_ARGS[@]}" "${SYS_FLAGS[@]}" \
+    /usr/local/libexec/atools/credential_exec.sh -- "$GOOSE_BIN" run "${SESS_ARGS[@]}" "${SYS_FLAGS[@]}" \
     --provider "$PROVIDER" --model "$MODEL" "${MAX_TURNS_FLAGS[@]}" --max-tool-repetitions 3 --text "$PROMPT"
 }
 
@@ -134,7 +143,7 @@ CFG
       --setenv="TMPDIR=${ret_tmp}" --setenv="PATH=/usr/local/bin:/usr/bin:/bin" \
       --setenv="GOOSE_PROVIDER=${PROVIDER}" --setenv="GOOSE_MODEL=${MODEL}" --setenv="ATOOLS_CRED_ENV_KEY=${CRED_ENV_KEY}" ${GOOGLE_HOST:+--setenv="GOOGLE_HOST=${GOOGLE_HOST}"} \
       --setenv="GOOSE_DISABLE_KEYRING=1" --setenv="GOOSE_TELEMETRY=false" -- \
-      "${LIBEXEC}/credential_exec.sh" -- "$GOOSE_BIN" run --no-session "${ret_sys_flags[@]}" --provider "$PROVIDER" --model "$MODEL" --max-turns 1 --text "$input" 2>/dev/null)"; then
+      /usr/local/libexec/atools/credential_exec.sh -- "$GOOSE_BIN" run --no-session "${ret_sys_flags[@]}" --provider "$PROVIDER" --model "$MODEL" --max-turns 1 --text "$input" 2>/dev/null)"; then
       ret_rc=0
     else ret_rc=$?; fi
   else ret_rc=1; fi
