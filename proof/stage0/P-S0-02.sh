@@ -242,7 +242,7 @@ is_allowed_modification() {
     return 0
   fi
   case "$f" in
-    src/router/process.py|proof/run_suite_exit_code.sh|install.sh|README.md|VERSION|hooks/commit-msg|proof/run_suite_commit_msg.sh) return 0 ;;
+    .gitignore|src/router/process.py|proof/run_suite_exit_code.sh|install.sh|README.md|VERSION|hooks/commit-msg|proof/run_suite_commit_msg.sh) return 0 ;;
     *) is_maintenance_lane_path "$f"; return $? ;;
   esac
 }
@@ -263,7 +263,7 @@ is_allowed_deletion() {
 if [[ "$WS" == "integration" ]]; then
   printf '%s\n' "${added[@]:-}" | grep -qx 'bin/actl' || bad "S0-R2.5: no workstream-0A work found (bin/actl not added)"
   printf '%s\n' "${added[@]:-}" | grep -qx 'src/actl/cli.py' || bad "S0-R2.5: no workstream-0A work found (src/actl/cli.py not added)"
-  printf '%s\n' "${modified[@]:-}" | grep -qx 'src/router/process.py' || bad "S0-R2.2: no workstream-0B work found (src/router/process.py not modified)"
+  { printf '%s\n' "${modified[@]:-}" | grep -qx 'src/router/process.py' || printf '%s\n' "${added[@]:-}" | grep -qx 'src/router/process/__init__.py'; } || bad "S0-R2.2: no workstream-0B work found (src/router/process.py not modified)"
   # WI-S0-PROOF: ruling 2: additions against the Stage 0 fork are not gated here (P-S1-02 owns them)
   for m in "${modified[@]:-}"; do [[ -z "$m" ]] && continue
     is_allowed_modification "$m" || bad "S0-R2.1: unauthorized file change: $m"

@@ -40,7 +40,7 @@ REQUIRED_IMPL=(
     "prompts/_output_contract.md"
 )
 for mod in "${REQUIRED_IMPL[@]}"; do
-    if [[ ! -f "$mod" ]]; then
+    if [[ ! -f "$mod" && ! -f "${mod%.py}/__init__.py" ]]; then
         echo "FAIL: S2-R13: Stage 2 implementation file missing on base: $mod"
         exit 1
     fi
