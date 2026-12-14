@@ -148,6 +148,8 @@ class ArouterGooseAdapter(BaseAdapter):
                 "--quiet",
                 f"--unit={scope_unit}",
                 "--property=KillMode=control-group",
+                "--property=OOMPolicy=continue",
+                "--property=MemoryMax=2500M",
                 "--",
                 *launch_cmd,
             ]
