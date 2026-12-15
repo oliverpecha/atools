@@ -28,6 +28,21 @@ pub fn router_config_path() -> PathBuf {
     home
 }
 
+fn config_env_explicit() -> bool {
+    env::var_os("ATOOLS_ROUTER_CONFIG").is_some_and(|v| !v.is_empty()) || env::var_os("ATOOLS_CONFIG").is_some_and(|v| !v.is_empty())
+}
+
+fn router_config_read_path() -> PathBuf {
+    let path = router_config_path();
+    if config_env_explicit() || path.is_file() {
+        return path;
+    }
+    let mut legacy = env::var_os("HOME").map(PathBuf::from).unwrap_or_else(|| PathBuf::from("."));
+    legacy.push(".atools");
+    legacy.push("arouter-config.json");
+    if legacy.is_file() { legacy } else { path }
+}
+
 fn load_router_dict(path: &Path) -> Value {
     let Ok(text) = fs::read_to_string(path) else {
         return json!({});
@@ -65,15 +80,15 @@ fn tier_table(full: &Value, active: &str, explicit: bool) -> BTreeMap<String, St
 }
 
 pub fn render_active_tiers(tier_filter: Option<&str>, raw: bool, engine: Option<&str>) -> Result<String, i32> {
-    let path = router_config_path();
+    let path = router_config_read_path();
     let full = load_router_dict(&path);
-    let fallback = named_engine(full.get("default_engine").and_then(|v| v.as_str()), "goose");
+    let fallback = named_engine(full.get("default_engine").and_then(|v| v.as_str()), "grok");
     let explicit = engine.is_some_and(|s| !s.trim().is_empty());
     let active = named_engine(engine, &fallback);
     let cfg = tier_table(&full, &active, explicit);
     if let Some(filter) = tier_filter {
         let Some(norm) = normalize_tier(filter) else {
-            let _ = writeln_stdout(&format!("⚠️ Invalid tier '{filter}'. Available: cheap, balanced, smart"));
+            let _ = writeln_stderr(&format!("⚠️ Invalid tier '{filter}'. Available: cheap, balanced, smart"));
             return Err(1);
         };
         let model = cfg.get(norm).map(|s| s.as_str()).unwrap_or("auto");
@@ -131,8 +146,8 @@ pub fn apply_tier_set(tier_name: &str, model: &str, engine: Option<&str>) -> Res
         return Err(1);
     };
     let path = router_config_path();
-    let mut data = load_router_dict(&path);
-    let default_eng = named_engine(data.get("default_engine").and_then(|v| v.as_str()), "goose");
+    let mut data = load_router_dict(&router_config_read_path());
+    let default_eng = named_engine(data.get("default_engine").and_then(|v| v.as_str()), "grok");
     let target = named_engine(engine, &default_eng);
     {
         let root = force_object(&mut data);
@@ -201,8 +216,7 @@ pub fn cmd_set(rest: &[String], lead: Option<&str>) -> i32 {
 pub fn cmd_get(rest: &[String], lead: Option<&str>) -> i32 {
     let (eng, pos, _) = parse_engine_and_rest(rest, lead);
     let Some(tier) = pos.first() else {
-        let _ = writeln_stderr("Usage: arouter [--engine <adapter>] --get <tier>");
-        return 2;
+        return print_active_tiers(Some("cheap"), true, eng.as_deref());
     };
     print_active_tiers(Some(&tier.to_ascii_lowercase()), true, eng.as_deref())
 }
@@ -279,9 +293,9 @@ mod tests {
 
         fs::write(&cfg_path, "[]").unwrap();
         let msg = apply_tier_set("cheap", "m-root", None).unwrap();
-        assert!(msg.contains("[goose]"), "{msg}");
+        assert!(msg.contains("[grok]"), "{msg}");
         let data: Value = serde_json::from_str(&fs::read_to_string(&cfg_path).unwrap()).unwrap();
-        assert_eq!(data["engines"]["goose"]["cheap"], "m-root");
+        assert_eq!(data["engines"]["grok"]["cheap"], "m-root");
 
         fs::write(&cfg_path, r#"{"engines":null,"default_engine":"goose"}"#).unwrap();
         apply_tier_set("balanced", "m-null", None).unwrap();

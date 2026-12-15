@@ -63,6 +63,7 @@ pub fn cmd_resume(args: &[String]) -> i32 {
     let mut name_only = false;
     let mut engine = None;
     let mut positionals = Vec::new();
+    let mut follow_flag: Option<String> = None;
     let mut i = 0;
     while i < args.len() {
         let a = args[i].as_str();
@@ -83,6 +84,20 @@ pub fn cmd_resume(args: &[String]) -> i32 {
         }
         if a == "--detach" {
             detach = true;
+            i += 1;
+            continue;
+        }
+        if a == "--followup" {
+            let Some(val) = args.get(i + 1) else {
+                let _ = writeln_stderr("Usage: arouter resume <id|label> [--detach] [--followup text]");
+                return 1;
+            };
+            follow_flag = Some(val.clone());
+            i += 2;
+            continue;
+        }
+        if let Some(val) = a.strip_prefix("--followup=") {
+            follow_flag = Some(val.to_string());
             i += 1;
             continue;
         }
@@ -153,7 +168,12 @@ pub fn cmd_resume(args: &[String]) -> i32 {
         let _ = writeln_stderr("Usage: arouter resume <id|label> [--detach] [--timeout dur]");
         return 1;
     }
-    let follow = positionals[1..].join(" ");
+    let mut follow = positionals[1..].join(" ");
+    if follow.trim().is_empty() {
+        if let Some(flagged) = follow_flag {
+            follow = flagged;
+        }
+    }
     resume_tracked_session(&positionals[0], &follow, &watchdog, detach, name_only, engine.as_deref())
 }
 
@@ -176,7 +196,47 @@ fn command_index(argv: &[String]) -> (usize, Option<&str>) {
     (1, None)
 }
 
+pub fn consume_launch_flags(argv: &[String]) -> Vec<String> {
+    if argv.is_empty() {
+        return Vec::new();
+    }
+    let mut out = vec![argv[0].clone()];
+    let mut i = 1;
+    while i < argv.len() {
+        let tok = argv[i].as_str();
+        if tok == "--one-shot" || tok == "--single-shot" {
+            env::set_var("ATOOLS_SINGLE_SHOT", "1");
+            i += 1;
+            continue;
+        }
+        if tok == "--instructions" {
+            if let Some(val) = argv.get(i + 1) {
+                env::set_var("ATOOLS_INSTRUCTIONS_FILE", val);
+                i += 2;
+                continue;
+            }
+            let _ = writeln_stderr("🚨 [ERROR] Missing value for --instructions.");
+            return vec![argv[0].clone(), "--instructions".into()];
+        }
+        if let Some(val) = tok.strip_prefix("--instructions=") {
+            env::set_var("ATOOLS_INSTRUCTIONS_FILE", val);
+            i += 1;
+            continue;
+        }
+        out.push(tok.to_string());
+        i += 1;
+    }
+    if out.len() >= 3 && out[1] == "--detach" && out[2].eq_ignore_ascii_case("resume") {
+        let mut rewritten = vec![out[0].clone(), "resume".into(), "--detach".into()];
+        rewritten.extend(out.into_iter().skip(3));
+        return rewritten;
+    }
+    out
+}
+
 pub fn run_from(argv: &[String]) -> i32 {
+    let owned = consume_launch_flags(argv);
+    let argv = owned.as_slice();
     // `parse_os_args` yields an empty list when any OsString is not UTF-8.
     // That must not fall through to the interactive menu.
     if argv.is_empty() {
@@ -250,6 +310,9 @@ pub fn run_from(argv: &[String]) -> i32 {
         if arg == "--get" {
             return tiers::cmd_get(tail, lead_engine);
         }
+        if arg == "record-exit" {
+            return cmd_record_exit(tail);
+        }
         if arg == "spawn-detached" {
             return spawn_cmd::cmd_spawn_detached(tail);
         }
@@ -273,6 +336,50 @@ pub fn run_from(argv: &[String]) -> i32 {
     }
     wire_optional_fleet_hooks();
     display_interactive_menu()
+}
+
+fn cmd_record_exit(args: &[String]) -> i32 {
+    let mut session = String::new();
+    let mut code = None;
+    let mut i = 0;
+    while i < args.len() {
+        match args[i].as_str() {
+            "--session" | "--canonical-id" => {
+                if let Some(val) = args.get(i + 1) {
+                    session = val.clone();
+                    i += 2;
+                    continue;
+                }
+                return 2;
+            }
+            "--exit-code" => {
+                if let Some(val) = args.get(i + 1) {
+                    code = val.parse::<i32>().ok();
+                    i += 2;
+                    continue;
+                }
+                return 2;
+            }
+            other if !other.starts_with('-') && session.is_empty() => {
+                session = other.to_string();
+            }
+            other if !other.starts_with('-') && code.is_none() => {
+                code = other.parse::<i32>().ok();
+            }
+            _ => {}
+        }
+        i += 1;
+    }
+    let Some(code) = code else {
+        return 2;
+    };
+    if session.is_empty() {
+        return 2;
+    }
+    if crate::process::record_exit(&session, code, true).is_err() {
+        return 1;
+    }
+    0
 }
 
 fn cmd_attach(args: &[String]) -> i32 {

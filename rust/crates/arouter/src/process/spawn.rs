@@ -223,7 +223,13 @@ pub fn spawn_detached_session(req: SpawnRequest<'_>) -> i32 {
     if !req.keep_log && log_file.exists() {
         let _ = fs::remove_file(&log_file);
     }
-    for p in [&exit_path, &exit_tmp, &notified, &gate] {
+    let legacy_exit = cdir.as_ref().map(|d| d.join(format!("{}.exit", req.session_name)));
+    let mut stale = vec![exit_path.clone(), exit_tmp.clone(), notified.clone(), gate.clone()];
+    if let Some(leg) = &legacy_exit {
+        stale.push(leg.clone());
+        stale.push(Path::new(&format!("{}.tmp", leg.display())).to_path_buf());
+    }
+    for p in &stale {
         if p.exists() {
             let _ = fs::remove_file(p);
         }
@@ -234,7 +240,7 @@ pub fn spawn_detached_session(req: SpawnRequest<'_>) -> i32 {
     if !preview_banner.is_empty() {
         let _ = atomic_write_text(&preview, &preview_banner, 0o600);
     }
-    let Ok(boot) = create_runner_script(req.session_name, req.engine_script, &dispatch, req.watchdog_timeout, req.kill_grace, req.tier, req.model, req.engine, cdir.as_deref(), Some(&cid)) else {
+    let Ok(boot) = create_runner_script(req.session_name, req.engine_script, &dispatch, req.watchdog_timeout, req.kill_grace, req.tier, &resolved_model, req.engine, cdir.as_deref(), Some(&cid)) else {
         let _ = writeln_stderr("🚨 [ERROR] Failed to write runner script.");
         return 1;
     };
@@ -280,6 +286,25 @@ pub fn spawn_detached_session(req: SpawnRequest<'_>) -> i32 {
             emit_user_turn(req.session_name, &follow, &sha.chars().take(8).collect::<String>(), false);
         }
     }
+    super::stream_live::prepare_live_tmux(req.session_name);
+    if req.auto_stream {
+        if req.engine.trim().eq_ignore_ascii_case("goose") && !prompt_text.is_empty() {
+            let _ = writeln_stdout(&format!("⏳ [arouter] Initializing Goose & delivering prompt to '{}'...", req.session_name));
+            let head: String = prompt_text.chars().take(20).collect();
+            for _ in 0..50 {
+                std::thread::sleep(std::time::Duration::from_millis(200));
+                let pane = super::stream::pane_snapshot_text(req.session_name);
+                if pane.contains("extensions ready") || pane.contains("Ctrl+C to interrupt") || (!head.is_empty() && pane.contains(&head)) {
+                    std::thread::sleep(std::time::Duration::from_millis(300));
+                    break;
+                }
+            }
+        }
+        if atools_core::terminal::is_simple_tty() {
+            return super::stream_live::stream_session(req.session_name, req.watchdog_timeout, req.kill_grace, false, false);
+        }
+        return super::stream::attach_session(req.session_name, Some(true), false, false);
+    }
     let _ = writeln_stdout(&format!("🚀 [arouter] Detached session '{}' spawned (canonical ID: {cid}).", req.session_name));
     let _ = writeln_stdout(&format!("📄 [arouter] Logs: {}", log_file.display()));
     let _ = writeln_stdout(&format!("👉 [arouter] Attach with: arouter attach {}", req.session_name));
@@ -287,7 +312,6 @@ pub fn spawn_detached_session(req: SpawnRequest<'_>) -> i32 {
         let flat = prompt_text.lines().map(str::trim).filter(|l| !l.is_empty()).collect::<Vec<_>>().join(" | ");
         let _ = writeln_stdout(&format!("📋 [arouter] Prompt: {flat}"));
     }
-    let _ = req.auto_stream;
     0
 }
 

@@ -2,10 +2,12 @@
 
 pub mod cli;
 pub mod config;
+pub mod config_interactive;
 pub mod discovery;
 pub mod empty_turn_guard;
 pub mod fleet;
 mod goose_sqlite;
+pub mod grok_cli;
 pub mod hooks;
 pub mod io_util;
 pub mod llm_proxy;

@@ -4,19 +4,20 @@ use std::env;
 use std::fs::File;
 use std::io::{self, IsTerminal, Read, Seek, SeekFrom};
 use std::process::{Command, Stdio};
-use std::sync::OnceLock;
 use std::thread;
 use std::time::{Duration, Instant};
-
-use regex::Regex;
 
 use super::store::{get_log_path, list_active_tmux_sessions, load_session_metadata, read_exit_code};
 use super::stream::{echo_forwarded_keys, kill_session};
 use crate::hooks::emit_session_finished;
 use crate::io_util::{write_stdout, writeln_stderr, writeln_stdout};
 use atools_core::terminal::{is_simple_tty, palette, SimpleStreamFilter};
-use atools_tmux::pane::pane_looks_idle_at_followup;
 use atools_tmux::tmux_io::capture_pane;
+
+pub use super::stream_live_format::{
+    followup_prompt_ready, format_finished_banner, live_tmux_commands, sanitize_stream_chunk, stream_header, stream_rule_width, tmux_hex_args,
+    wants_tmux_attach,
+};
 
 pub const FOLLOWUP_WAIT_DEFAULT: f64 = 180.0;
 
@@ -30,58 +31,6 @@ pub enum PauseAction {
     Sessions,
 }
 
-fn ansi_sanitize_re() -> &'static Regex {
-    static RE: OnceLock<Regex> = OnceLock::new();
-    RE.get_or_init(|| {
-        Regex::new(r"\x1b\[3J|\x1b\](?:10|11|12);\?[^\x07\x1b]*(?:\x07|\x1b\\)|\x1b\[\?1004[hl]").expect("ansi sanitize")
-    })
-}
-
-pub fn sanitize_stream_chunk(chunk: &str) -> String {
-    ansi_sanitize_re().replace_all(chunk, "").into_owned()
-}
-
-pub fn stream_rule_width(simple: bool, columns: Option<usize>) -> usize {
-    if !simple {
-        return 77;
-    }
-    match columns {
-        Some(cols) => cols.saturating_sub(1).clamp(10, 77),
-        None => 40,
-    }
-}
-
-pub fn stream_header(session: &str, tier: &str, model: &str, watchdog: &str, rule_w: usize) -> String {
-    format!("\n🚀 [{session}] tier: {tier} | model: {model} | watchdog: {watchdog} (Ctrl+C to manage)\n{}\n", "─".repeat(rule_w))
-}
-
-pub fn format_finished_banner(session_name: &str, sha: Option<&str>, final_msg: Option<&str>) -> String {
-    let c = palette();
-    let sha = sha.unwrap_or("");
-    let mut out = String::new();
-    out.push('\n');
-    out.push_str(&"=".repeat(77));
-    out.push('\n');
-    if !session_name.is_empty() && !sha.is_empty() && session_name != sha {
-        out.push_str(&format!("✅ [arouter] Session {session_name} / {sha} finished.\n"));
-    } else if !sha.is_empty() {
-        out.push_str(&format!("✅ [arouter] Session {sha} finished.\n"));
-    } else {
-        out.push_str(&format!("✅ [arouter] Session {session_name} finished.\n"));
-    }
-    out.push_str(&"─".repeat(77));
-    out.push('\n');
-    if let Some(msg) = final_msg.map(str::trim).filter(|m| !m.is_empty()) {
-        out.push_str(&format!("{bold}{cyan}🤖 [FINAL RESULT]{reset}\n", bold = c.bold, cyan = c.bold_cyan, reset = c.reset));
-        for line in msg.lines() {
-            out.push_str(&format!("  {line}\n"));
-        }
-        out.push_str(&"─".repeat(77));
-        out.push('\n');
-    }
-    out
-}
-
 pub fn pause_action(byte: u8) -> PauseAction {
     match byte {
         0x03 => PauseAction::KillManual,
@@ -91,30 +40,6 @@ pub fn pause_action(byte: u8) -> PauseAction {
         b's' | b'S' => PauseAction::Sessions,
         _ => PauseAction::Ignore,
     }
-}
-
-pub fn tmux_hex_args(keys: &[u8]) -> Vec<String> {
-    keys.iter().map(|b| format!("{:02x}", if *b == b'\n' { b'\r' } else { *b })).collect()
-}
-
-pub fn live_tmux_commands(session_name: &str) -> Vec<Vec<String>> {
-    [
-        vec!["set-option", "-t", session_name, "mouse", "on"],
-        vec!["set-option", "-t", session_name, "history-limit", "50000"],
-        vec!["set-option", "-t", session_name, "mode-keys", "vi"],
-        vec!["set-window-option", "-t", session_name, "alternate-screen", "off"],
-    ]
-    .into_iter()
-    .map(|args| args.into_iter().map(str::to_string).collect())
-    .collect()
-}
-
-pub fn followup_prompt_ready(pane: &str, engine: &str) -> bool {
-    pane_looks_idle_at_followup(pane, engine)
-}
-
-pub fn wants_tmux_attach(force_tmux: Option<bool>, simple_tty: bool) -> bool {
-    force_tmux.unwrap_or(!simple_tty)
 }
 
 fn interactive_stdio() -> bool {
@@ -193,8 +118,15 @@ fn session_active(name: &str) -> bool {
     list_active_tmux_sessions().contains_key(name)
 }
 
+fn bounded_wait_secs(timeout: f64) -> f64 {
+    if !timeout.is_finite() || timeout < 0.0 {
+        return 0.0;
+    }
+    timeout.min(86_400.0)
+}
+
 pub fn wait_for_followup_prompt(session_name: &str, timeout: f64, mut on_tick: Option<&mut dyn FnMut() -> bool>) -> bool {
-    let deadline = Instant::now() + Duration::from_secs_f64(timeout.max(0.0));
+    let deadline = Instant::now() + Duration::from_secs_f64(bounded_wait_secs(timeout));
     let engine = load_session_metadata(session_name).and_then(|m| m.get("engine").and_then(|v| v.as_str()).map(str::to_string)).unwrap_or_default();
     let mut announced = false;
     while Instant::now() < deadline {

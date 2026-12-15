@@ -1,5 +1,6 @@
 //! Model discovery, resolution, and thinking policy.
 
+pub mod catalog;
 pub mod discovery;
 pub mod resolver;
 pub mod seq;

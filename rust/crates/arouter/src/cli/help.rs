@@ -38,7 +38,8 @@ EXECUTION OPTIONS:
   --thinking <level>      Thinking level (none, minimal, low, medium, high; clamped per model)
   --turns <n>             Max agent turns or 0|unlimited (alias: --max-turns)
   --actions <n>           Max turn/action budget or 0|unlimited (alias: --max-actions)
-  --single-shot           Run pure 1-turn tool-free full-context pass (Goose)
+  --one-shot              Run pure 1-turn tool-free full-context pass (Goose)
+  --single-shot           Alias of --one-shot
   --instructions <path>   Prompt/instructions file path for large payloads (bypasses ARG_MAX)
 
 COMMAND USAGE:

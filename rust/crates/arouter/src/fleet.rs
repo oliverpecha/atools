@@ -8,6 +8,33 @@ use std::process::Command;
 use serde_json::{json, Value};
 
 use crate::io_util::{now_epoch, writeln_stdout};
+use crate::process::store::atomic_write_text;
+
+fn write_text(path: &Path, content: &str) {
+    let _ = atomic_write_text(path, content, 0o600);
+}
+
+fn topics_lock_path() -> PathBuf {
+    let mut lock = topics_path().into_os_string();
+    lock.push(".lock");
+    PathBuf::from(lock)
+}
+
+fn with_topics_lock<T>(f: impl FnOnce() -> T) -> T {
+    let lock_path = topics_lock_path();
+    if let Some(parent) = lock_path.parent() {
+        let _ = fs::create_dir_all(parent);
+    }
+    let file = fs::OpenOptions::new().create(true).write(true).truncate(false).open(&lock_path).ok();
+    if let Some(file) = &file {
+        let _ = file.lock();
+    }
+    let out = f();
+    if let Some(file) = &file {
+        let _ = file.unlock();
+    }
+    out
+}
 
 pub fn fleet_dir() -> PathBuf {
     if let Some(p) = env::var_os("ATOOLS_FLEET_DIR") {
@@ -56,13 +83,10 @@ pub fn start_fleet() -> bool {
     let exe = env::current_exe().unwrap_or_else(|_| PathBuf::from("arouter"));
     match Command::new(exe).args(["fleet", "run"]).spawn() {
         Ok(child) => {
-            let _ = fs::write(pid_path(), format!("{}\n", child.id()));
+            write_text(&pid_path(), &format!("{}\n", child.id()));
             true
         }
-        Err(_) => {
-            let _ = fs::write(pid_path(), format!("{}\n", std::process::id()));
-            true
-        }
+        Err(_) => false,
     }
 }
 
@@ -81,9 +105,9 @@ pub fn stop_fleet() -> bool {
 pub fn run_fleet() {
     let dir = fleet_dir();
     let _ = fs::create_dir_all(&dir);
-    let _ = fs::write(pid_path(), format!("{}\n", std::process::id()));
+    write_text(&pid_path(), &format!("{}\n", std::process::id()));
     if env::var("ATOOLS_FLEET_ONCE").ok().as_deref() == Some("1") {
-        let _ = fs::write(dir.join("tick"), format!("{}\n", now_epoch()));
+        write_text(&dir.join("tick"), &format!("{}\n", now_epoch()));
         return;
     }
     loop {
@@ -99,24 +123,34 @@ pub fn load_topics() -> Value {
 }
 
 pub fn delete_all_forum_topics(include_kept: bool) -> Vec<i64> {
-    let data = load_topics();
-    let mut deleted = Vec::new();
-    if let Some(topics) = data.get("topics").and_then(|v| v.as_object()) {
-        for (k, val) in topics {
-            let kept = val.get("keep").and_then(|v| v.as_bool()).unwrap_or(false);
-            if kept && !include_kept {
-                continue;
-            }
-            if let Some(id) = val.get("thread_id").and_then(|v| v.as_i64()).or_else(|| k.parse().ok()) {
-                if id > 0 {
-                    deleted.push(id);
+    with_topics_lock(|| {
+        let data = load_topics();
+        let mut deleted = Vec::new();
+        if let Some(topics) = data.get("topics").and_then(|v| v.as_object()) {
+            for (k, val) in topics {
+                let kept = val.get("keep").and_then(|v| v.as_bool()).unwrap_or(false);
+                if kept && !include_kept {
+                    continue;
+                }
+                if let Some(id) = val.get("thread_id").and_then(|v| v.as_i64()).or_else(|| k.parse().ok()) {
+                    if id > 0 {
+                        deleted.push(id);
+                    }
                 }
             }
         }
-    }
-    let _ = fs::write(topics_path(), "{}\n");
-    deleted.sort_unstable();
-    deleted
+        let mut payload = json!({"topics": {}});
+        if let Some(settings) = data.get("settings") {
+            if let Some(obj) = payload.as_object_mut() {
+                obj.insert("settings".into(), settings.clone());
+            }
+        }
+        if let Ok(text) = serde_json::to_string_pretty(&payload) {
+            write_text(&topics_path(), &format!("{text}\n"));
+        }
+        deleted.sort_unstable();
+        deleted
+    })
 }
 
 pub fn clear_forum_topic_messages(name: &str) -> usize {
@@ -126,7 +160,7 @@ pub fn clear_forum_topic_messages(name: &str) -> usize {
         .and_then(|t| serde_json::from_str::<Value>(&t).ok())
         .and_then(|v| v.as_array().map(|a| a.len()))
         .unwrap_or(0);
-    let _ = fs::write(path, "[]\n");
+    write_text(&path, "[]\n");
     count
 }
 

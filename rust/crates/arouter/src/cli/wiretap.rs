@@ -59,7 +59,7 @@ pub fn resolve_topic_ids(label: &str, canonical_id: &str) -> (Vec<i64>, Vec<i64>
                     for (k, val) in map {
                         let rec_cid = val.get("canonical_id").and_then(|v| v.as_str()).unwrap_or("");
                         if keys.iter().any(|key| !key.is_empty() && (*key == k || (canonical_id == rec_cid && !canonical_id.is_empty()))) {
-                            let tid = val.get("thread_id").or_else(|| val.get("topic_id")).or_else(|| val.get("message_thread_id")).and_then(|v| v.as_i64()).or_else(|| if val.is_i64() { val.as_i64() } else { None });
+                            let tid = val.get("thread_id").or_else(|| val.get("topic_id")).or_else(|| val.get("message_thread_id")).and_then(loose_i64).or_else(|| loose_i64(val));
                             if let Some(tid) = tid {
                                 if tid > 0 && !topic_ids.contains(&tid) {
                                     topic_ids.push(tid);
@@ -87,11 +87,47 @@ pub fn resolve_topic_ids(label: &str, canonical_id: &str) -> (Vec<i64>, Vec<i64>
     (topic_ids, msg_ids)
 }
 
-fn fmt_ts(ts: &Value) -> String {
-    let Some(n) = ts.as_f64().or_else(|| ts.as_i64().map(|i| i as f64)) else {
+pub fn loose_i64(value: &Value) -> Option<i64> {
+    if let Some(n) = value.as_i64() {
+        return Some(n);
+    }
+    if let Some(n) = value.as_u64() {
+        return i64::try_from(n).ok();
+    }
+    if let Some(n) = value.as_f64() {
+        if n.is_finite() && n >= i64::MIN as f64 && n <= i64::MAX as f64 {
+            return Some(n as i64);
+        }
+        return None;
+    }
+    if let Some(s) = value.as_str() {
+        let s = s.trim();
+        if let Ok(n) = s.parse::<i64>() {
+            return Some(n);
+        }
+        if let Ok(n) = s.parse::<f64>() {
+            if n.is_finite() && n >= i64::MIN as f64 && n <= i64::MAX as f64 {
+                return Some(n as i64);
+            }
+        }
+    }
+    None
+}
+
+pub fn truncate_snippet(snippet: &str, max_chars: usize, keep: usize) -> String {
+    if snippet.chars().count() > max_chars {
+        let head: String = snippet.chars().take(keep).collect();
+        format!("{head}...")
+    } else {
+        snippet.to_string()
+    }
+}
+
+pub fn fmt_ts(ts: &Value) -> String {
+    let Some(n) = ts.as_f64().or_else(|| ts.as_i64().map(|i| i as f64)).or_else(|| ts.as_str().and_then(|s| s.parse().ok())) else {
         return ts.as_str().unwrap_or("").to_string();
     };
-    if !n.is_finite() || n < 0.0 {
+    if !n.is_finite() || n < 0.0 || n > 253_402_300_799.0 {
         return String::new();
     }
     let secs = n as u64;
@@ -131,8 +167,8 @@ pub fn cmd_fleet_wiretap(args: &[String]) -> i32 {
                     return 1;
                 };
                 match val.parse::<i64>() {
-                    Ok(n) => limit = Some(n.max(0) as usize),
-                    Err(_) => {
+                    Ok(n) if n >= 0 => limit = Some(n as usize),
+                    _ => {
                         let _ = writeln_stderr(&format!("Invalid --limit value: {val}"));
                         return 1;
                     }
@@ -141,8 +177,8 @@ pub fn cmd_fleet_wiretap(args: &[String]) -> i32 {
             }
             tok if tok.starts_with("--limit=") => {
                 match tok[8..].parse::<i64>() {
-                    Ok(n) => limit = Some(n.max(0) as usize),
-                    Err(_) => {
+                    Ok(n) if n >= 0 => limit = Some(n as usize),
+                    _ => {
                         let _ = writeln_stderr(&format!("Invalid --limit value: {tok}"));
                         return 1;
                     }
@@ -208,12 +244,12 @@ pub fn cmd_fleet_wiretap(args: &[String]) -> i32 {
                 let req = rec.get("request").cloned().unwrap_or(Value::Null);
                 let req_obj = req.as_object();
                 let mut hit = false;
-                if let Some(tid) = req_obj.and_then(|o| o.get("message_thread_id")).and_then(|v| v.as_i64()) {
+                if let Some(tid) = req_obj.and_then(|o| o.get("message_thread_id")).and_then(loose_i64) {
                     if topic_ids.contains(&tid) {
                         hit = true;
                     }
                 }
-                if let Some(mid) = req_obj.and_then(|o| o.get("message_id")).and_then(|v| v.as_i64()) {
+                if let Some(mid) = req_obj.and_then(|o| o.get("message_id")).and_then(loose_i64) {
                     if msg_ids.contains(&mid) {
                         hit = true;
                     }
@@ -285,9 +321,7 @@ pub fn cmd_fleet_wiretap(args: &[String]) -> i32 {
             .map(|v| v.as_str().map(|s| s.to_string()).unwrap_or_else(|| v.to_string()))
             .unwrap_or_default();
         snippet = snippet.split_whitespace().collect::<Vec<_>>().join(" ");
-        if snippet.len() > 90 {
-            snippet = format!("{}...", &snippet[..87]);
-        }
+        snippet = truncate_snippet(&snippet, 90, 87);
         let _ = writeln_stdout(&format!("[{utc}] {method} {status} | {snippet}"));
     }
     0

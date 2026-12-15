@@ -3,7 +3,7 @@
 use std::collections::HashMap;
 use std::env;
 use std::fs::{self, File, OpenOptions};
-use std::io::Write;
+use std::io::{Read, Write};
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -118,11 +118,50 @@ pub fn atomic_write_json(path: &Path, payload: &Value, mode: u32) -> Result<(), 
     atomic_write_text(path, &format!("{text}\n"), mode)
 }
 
-fn epoch_secs_u128(stamp: f64) -> u128 {
-    if stamp.is_finite() && stamp >= 0.0 {
-        stamp.trunc() as u128
-    } else {
-        0
+pub fn random_canonical_id() -> String {
+    let mut bytes = [0u8; 16];
+    let filled = File::open("/dev/urandom").ok().and_then(|mut f| f.read_exact(&mut bytes).ok()).is_some();
+    if !filled {
+        let n = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_nanos()).unwrap_or(0);
+        bytes = n.to_le_bytes();
+    }
+    const HEX: &[u8; 16] = b"0123456789abcdef";
+    let mut out = String::with_capacity(32);
+    for b in bytes {
+        out.push(HEX[(b >> 4) as usize] as char);
+        out.push(HEX[(b & 0x0f) as usize] as char);
+    }
+    out
+}
+
+fn utc_now_iso() -> String {
+    let secs = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0);
+    let days = secs / 86400;
+    let tod = secs % 86400;
+    let (y, m, d) = civil_from_unix_days(days as i64);
+    format!("{y:04}-{m:02}-{d:02}T{:02}:{:02}:{:02}Z", tod / 3600, (tod % 3600) / 60, tod % 60)
+}
+
+fn civil_from_unix_days(z: i64) -> (i64, u32, u32) {
+    let z = z + 719468;
+    let era = if z >= 0 { z } else { z - 146096 } / 146097;
+    let doe = (z - era * 146097) as u64;
+    let yoe = (doe - doe / 1460 + doe / 36524 - doe / 146096) / 365;
+    let y = yoe as i64 + era * 400;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let d = doy - (153 * mp + 2) / 5 + 1;
+    let m = if mp < 10 { mp + 3 } else { mp - 9 };
+    let y = if m <= 2 { y + 1 } else { y };
+    (y, m as u32, d as u32)
+}
+
+pub fn status_from_exit_code(code: i32) -> &'static str {
+    match code {
+        0 => "completed",
+        124 | 137 => "timed_out",
+        129 | 130 | 143 => "interrupted",
+        _ => "failed",
     }
 }
 
@@ -165,7 +204,7 @@ pub fn canonical_dir_for(session_name: &str, create: bool) -> Option<PathBuf> {
         let cid = if clean.len() == 32 && clean.chars().all(|c| c.is_ascii_hexdigit()) {
             clean.to_string()
         } else {
-            format!("{:032x}", epoch_secs_u128(crate::io_util::now_epoch()))
+            random_canonical_id()
         };
         let dir = root.join(&cid);
         let _ = fs::create_dir_all(&dir);
@@ -193,8 +232,9 @@ pub fn find_canonical_session(query: &str, allow_latest_for_label: bool) -> Opti
         let Ok(mut data) = serde_json::from_str::<Value>(&text) else { continue };
         let id = data.get("id").and_then(|v| v.as_str()).unwrap_or("").to_string();
         let label = data.get("label").and_then(|v| v.as_str()).unwrap_or("");
+        let esid = data.get("engine_session_id").or_else(|| data.get("chat_id")).and_then(|v| v.as_str()).unwrap_or("");
         let dir_name = ent.file_name().to_string_lossy().to_string();
-        let match_id = id == q || dir_name == q || (!q.is_empty() && (id.starts_with(q) || dir_name.starts_with(q)));
+        let match_id = id == q || dir_name == q || esid == q || (!q.is_empty() && (id.starts_with(q) || dir_name.starts_with(q) || (!esid.is_empty() && esid.starts_with(q))));
         let match_label = label == q;
         if match_id || match_label {
             if let Some(obj) = data.as_object_mut() {
@@ -274,12 +314,40 @@ pub fn record_exit(session_name: &str, code: i32, overwrite: bool) -> Result<(),
     if !overwrite && read_exit_code(session_name).is_some() {
         return Ok(());
     }
-    let path = if is_legacy_flat_test_mode() {
-        get_exit_path(session_name)
-    } else {
-        canonical_dir_for(session_name, true).ok_or_else(|| ProcessError::Contract(format!("Cannot resolve canonical directory to record exit for '{session_name}'")))?.join("exit.code")
-    };
-    atomic_write_text(&path, &format!("{code}\n"), 0o600)
+    let body = format!("{code}\n");
+    if is_legacy_flat_test_mode() {
+        let path = get_exit_path(session_name);
+        atomic_write_text(&path, &body, 0o600)?;
+        let tmp = path.with_extension("exit.tmp");
+        let _ = fs::remove_file(tmp);
+        return Ok(());
+    }
+    let dir = canonical_dir_for(session_name, true).ok_or_else(|| ProcessError::Contract(format!("Cannot resolve canonical directory to record exit for '{session_name}'")))?;
+    let exit_code = dir.join("exit.code");
+    atomic_write_text(&exit_code, &body, 0o600)?;
+    let legacy = dir.join(format!("{session_name}.exit"));
+    if legacy != exit_code {
+        atomic_write_text(&legacy, &body, 0o600)?;
+    }
+    let _ = fs::remove_file(dir.join("exit.code.tmp"));
+    let _ = fs::remove_file(legacy.with_extension("exit.tmp"));
+    sync_exit_metadata(&dir, code)?;
+    Ok(())
+}
+
+fn sync_exit_metadata(dir: &Path, code: i32) -> Result<(), ProcessError> {
+    let path = dir.join("meta.json");
+    if !path.is_file() {
+        return Ok(());
+    }
+    let text = fs::read_to_string(&path).map_err(|e| ProcessError::Contract(e.to_string()))?;
+    let mut data: Value = serde_json::from_str(&text).unwrap_or_else(|_| json!({}));
+    if let Some(obj) = data.as_object_mut() {
+        obj.insert("exit_code".into(), json!(code));
+        obj.insert("status".into(), json!(status_from_exit_code(code)));
+        obj.insert("updated_at".into(), json!(utc_now_iso()));
+    }
+    atomic_write_json(&path, &data, 0o600)
 }
 
 pub fn wait_pids_gone(pids: &[String], timeout: Duration) -> bool {
@@ -333,15 +401,32 @@ pub fn save_session_metadata(session_name: &str, tier: &str, model: &str, engine
     }
     let dir = canonical_dir_for(session_name, true).ok_or_else(|| ProcessError::Contract("no canonical dir".into()))?;
     let cid = dir.file_name().map(|s| s.to_string_lossy().to_string()).unwrap_or_else(|| session_name.to_string());
+    let iso = utc_now_iso();
+    let cwd = extra.and_then(|v| v.get("cwd")).and_then(|v| v.as_str()).unwrap_or("");
     let mut data = json!({
+        "schema_version": 1,
         "id": cid,
         "session": session_name,
         "label": session_name,
+        "name": session_name,
+        "parent_id": Value::Null,
+        "engine": engine,
+        "engine_session_id": Value::Null,
         "tier": tier,
         "model": model,
-        "engine": engine,
+        "status": "running",
+        "created_at": iso,
+        "updated_at": iso,
         "start_time": now,
-        "created_at": now,
+        "cwd": cwd,
+        "exit_code": Value::Null,
+        "log_file": dir.join("console.log").display().to_string(),
+        "artifacts": {
+            "meta_json": dir.join("meta.json").display().to_string(),
+            "console_log": dir.join("console.log").display().to_string(),
+            "exit_code_file": dir.join("exit.code").display().to_string(),
+            "transcript_jsonl": dir.join("transcript.jsonl").display().to_string()
+        }
     });
     if let Some(extra) = extra.and_then(|v| v.as_object()) {
         if let Some(obj) = data.as_object_mut() {
