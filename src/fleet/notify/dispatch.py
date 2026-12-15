@@ -380,18 +380,19 @@ def notify_turn_ready(session_name: str, telemetry: Dict[str, Any]) -> bool:
     except Exception:
         pass
     _notify_facade().outbox_record(session_name, event_id)
-    _notify_facade().send_bark(
-        f"arouter turn: {session_name}",
-        _excerpt(raw_msg, limit=500),
-        extra={"copy": f"asessions {sha or session_name}"},
-    )
-    if (cfg.get("url") or "").strip():
-        _notify_facade().send_push(
+    if tg_allowed:
+        _notify_facade().send_bark(
             f"arouter turn: {session_name}",
-            _excerpt(raw_msg, limit=700),
-            extra={"tags": "speech_balloon", "session": session_name},
+            _excerpt(raw_msg, limit=500),
+            extra={"copy": f"asessions {sha or session_name}"},
         )
-    return True
+        if (cfg.get("url") or "").strip():
+            _notify_facade().send_push(
+                f"arouter turn: {session_name}",
+                _excerpt(raw_msg, limit=700),
+                extra={"tags": "speech_balloon", "session": session_name},
+            )
+    return telegram_ok if not tg_allowed else True
 
 def notify_session_finished(session_name: str, exit_code: Optional[int] = None) -> bool:
     """Idempotent: one push per session after the runner writes .exit. Message first, status footer after."""
@@ -402,6 +403,13 @@ def notify_session_finished(session_name: str, exit_code: Optional[int] = None) 
     cfg = _notify_facade()._load_notify_cfg()
     if not _notify_facade()._configured(cfg):
         return False
+
+    tg_allowed = _notify_facade().telegram_transmit_allowed(session_name)
+    _rec_pre = _notify_facade().get_topic_record(session_name)
+    has_existing_topic_pre = bool(
+        _notify_facade().dedicated_topic_id(session_name)
+        or (isinstance(_rec_pre, dict) and str(_rec_pre.get("state") or "") != "purged" and int(_rec_pre.get("thread_id") or 0) > 0)
+    )
 
     stamp = _notify_facade()._stamp_path(session_name)
     flat_stamp = _notify_facade()._session_meta_dir() / f"{session_name}.notified"
@@ -416,6 +424,9 @@ def notify_session_finished(session_name: str, exit_code: Optional[int] = None) 
             flat_stamp.write_text("1\n", encoding="utf-8")
         except Exception:
             pass
+
+    if not tg_allowed and not has_existing_topic_pre:
+        return False
 
     sha = None
     final_msg = None
@@ -526,19 +537,20 @@ def notify_session_finished(session_name: str, exit_code: Optional[int] = None) 
             )
         except Exception:
             pass
-    if _notify_facade().send_bark(
-        title,
-        _excerpt(message_first_body, limit=500),
-        extra={"session": session_name, "copy": f"asessions {target}"},
-    ):
-        ok = True
-    if (cfg.get("url") or "").strip():
-        if _notify_facade().send_push(
+    if tg_allowed:
+        if _notify_facade().send_bark(
             title,
-            f"{message_first_body}\n\n{footer}",
-            extra={"tags": "white_check_mark" if exit_code in (None, 0) else "warning", "session": session_name},
+            _excerpt(message_first_body, limit=500),
+            extra={"session": session_name, "copy": f"asessions {target}"},
         ):
             ok = True
+        if (cfg.get("url") or "").strip():
+            if _notify_facade().send_push(
+                title,
+                f"{message_first_body}\n\n{footer}",
+                extra={"tags": "white_check_mark" if exit_code in (None, 0) else "warning", "session": session_name},
+            ):
+                ok = True
     return ok
 
 def main() -> int:

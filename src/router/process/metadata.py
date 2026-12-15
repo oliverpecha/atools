@@ -187,6 +187,23 @@ def _wait_pids_gone(pids: List[str], timeout: float = 2.0) -> bool:
         _process_facade().time.sleep(0.05)
     return False
 
+def _inject_env_notify_metadata(target: Dict[str, Any]) -> None:
+    env = _process_facade().os.environ
+    pol = (env.get("ATOOLS_NOTIFY_POLICY") or "").strip().lower()
+    if env.get("ATOOLS_NOTIFY_DISABLE") == "1":
+        target.setdefault("notify_disabled", True)
+        target.setdefault("notify_policy", pol if pol in ("silent", "rollup", "escalate_only") else "silent")
+    elif pol in ("topic", "rollup", "silent", "escalate_only"):
+        target.setdefault("notify_policy", pol)
+        if pol in ("silent", "rollup", "escalate_only"):
+            target.setdefault("notify_disabled", True)
+    gid = (env.get("ATOOLS_GROUP_ID") or "").strip()
+    if gid:
+        target.setdefault("group_id", gid)
+    role = (env.get("ATOOLS_ROLE") or "").strip()
+    if role:
+        target.setdefault("role", role)
+
 def save_session_metadata(
     session_name: str,
     tier: str,
@@ -195,6 +212,9 @@ def save_session_metadata(
     extra: Optional[Dict[str, Any]] = None,
 ) -> Path:
     _process_facade().ensure_environment()
+    merged_extra = dict(extra or {})
+    _inject_env_notify_metadata(merged_extra)
+    extra = merged_extra
     if _process_facade().is_legacy_flat_test_mode():
         data: Dict[str, Any] = {
             "session": session_name,

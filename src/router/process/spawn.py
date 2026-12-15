@@ -394,6 +394,20 @@ def spawn_detached_session(
     env_thinking = (_process_facade().os.environ.get("ATOOLS_THINKING") or "").strip()
     if env_thinking:
         meta_extra["thinking"] = env_thinking
+    env_notify_policy = (_process_facade().os.environ.get("ATOOLS_NOTIFY_POLICY") or "").strip().lower()
+    if _process_facade().os.environ.get("ATOOLS_NOTIFY_DISABLE") == "1":
+        meta_extra["notify_disabled"] = True
+        meta_extra["notify_policy"] = env_notify_policy if env_notify_policy in ("silent", "rollup", "escalate_only") else "silent"
+    elif env_notify_policy in ("topic", "rollup", "silent", "escalate_only"):
+        meta_extra["notify_policy"] = env_notify_policy
+        if env_notify_policy in ("silent", "rollup", "escalate_only"):
+            meta_extra["notify_disabled"] = True
+    env_group_id = (_process_facade().os.environ.get("ATOOLS_GROUP_ID") or "").strip()
+    if env_group_id:
+        meta_extra["group_id"] = env_group_id
+    env_role = (_process_facade().os.environ.get("ATOOLS_ROLE") or "").strip()
+    if env_role:
+        meta_extra["role"] = env_role
     if extra:
         meta_extra.update(extra)
 
@@ -503,7 +517,8 @@ def spawn_detached_session(
     if _process_facade().os.environ.get("ATOOLS_NEVER_RELEASE_GATE") != "1":
         _process_facade().atomic_write_text(gate_path, "1\n", mode=0o600)
 
-    if _process_facade().os.environ.get("ATOOLS_NOTIFY_DISABLE") != "1":
+    _pol = (_process_facade().os.environ.get("ATOOLS_NOTIFY_POLICY") or "").strip().lower()
+    if _process_facade().os.environ.get("ATOOLS_NOTIFY_DISABLE") != "1" and _pol not in ("silent", "rollup", "escalate_only"):
         try:
             from router.hooks import emit_session_started, emit_user_turn
 
