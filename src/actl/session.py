@@ -93,9 +93,9 @@ def start_session(
     if shutil.which("tmux") is None:
         raise RuntimeError("tmux not found")
 
-    cmd = [arouter, "-n", session_name, "--engine", engine, "-t", wall_clock]
+    cmd = [arouter, "--label", session_name, "--engine", engine, "--timeout", wall_clock]
     if mode == "detach":
-        cmd.append("-d")
+        cmd.append("--detach")
     cmd.extend([tier, instruction])
 
     proc = subprocess.run(
