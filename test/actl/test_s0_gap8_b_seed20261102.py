@@ -157,9 +157,9 @@ def test_repo_root_uses_parent_when_sys_path_entry_is_named_src(
 # --- g6_forbidden._ast_match_rule ---
 
 
-def test_ast_match_rule_f002_accepts_os_exec_prefix_beyond_named_targets() -> None:
-    # In-family os.execv* name (not os.execxyz). startswith("os.exec") is BUG-SUSPECT vs O-5.
-    assert _ast_match_rule("os.execv_custom", "F002") is True
+def test_ast_match_rule_f002_rejects_os_exec_prefix_beyond_named_targets() -> None:
+    # Prefix catch-all was removed (WI-ACTL_S3W0-FORBID); only the eight named os.exec* targets match.
+    assert _ast_match_rule("os.execv_custom", "F002") is False
     assert _ast_match_rule("os.execv_custom", "F001") is False
 
 

@@ -33,21 +33,22 @@ def _repo_root() -> Path:
 
 REPO_ROOT = _repo_root()
 
+# Real os.exec* functions only. Prefix lookalikes (os.exec, os.execvpe2, …) are not targets.
+_OS_EXEC_NAMES = frozenset({
+    "os.execl",
+    "os.execle",
+    "os.execlp",
+    "os.execlpe",
+    "os.execv",
+    "os.execve",
+    "os.execvp",
+    "os.execvpe",
+})
+
 # Canonical call targets for F001..F005 AST matching (S1-R3.6)
 _AST_TARGETS: dict[str, set[str]] = {
     "F001": {"eval", "exec"},
-    "F002": {
-        "os.system",
-        "os.popen",
-        "os.execl",
-        "os.execle",
-        "os.execlp",
-        "os.execlpe",
-        "os.execv",
-        "os.execve",
-        "os.execvp",
-        "os.execvpe",
-    },
+    "F002": {"os.system", "os.popen"} | _OS_EXEC_NAMES,
     "F003": {"subprocess", "subprocess.call", "subprocess.run", "subprocess.Popen", "subprocess.check_call", "subprocess.check_output"},
     "F004": {
         "socket",
@@ -160,9 +161,6 @@ def _ast_match_rule(call_name: str, rule_id: str) -> bool:
         for t in targets:
             if call_name == t:
                 return True
-        # os.execl* / os.execv*
-        if call_name.startswith("os.exec"):
-            return True
     if rule_id == "F004":
         for t in targets:
             if call_name == t or call_name.startswith(t + "."):
