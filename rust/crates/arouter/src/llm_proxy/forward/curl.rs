@@ -1,15 +1,17 @@
 //! curl child process and byte-for-byte response streaming.
 
-use std::fs;
+use std::fs::{self, OpenOptions};
 use std::io::{ErrorKind, Read, Write};
+use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
-use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
 use super::super::has_substantive_sse_payload;
+use tempfile::TempDir;
+
 use super::{curl_command_args, fmt_secs, headers_complete, CURL, ERR_CAP, HOP};
 
 pub(super) fn client_gone(err: &std::io::Error) -> bool {
@@ -27,12 +29,13 @@ pub(super) struct CurlProc {
     reader: Option<JoinHandle<()>>,
     err_reader: Option<JoinHandle<()>>,
     stderr: Arc<Mutex<String>>,
-    dir: PathBuf,
+    scratch: TempDir,
     pub(super) dump: PathBuf,
 }
 
 impl Drop for CurlProc {
     fn drop(&mut self) {
+        let _ = self.scratch.path();
         let _ = self.child.kill();
         let _ = self.child.wait();
         self.rx.take();
@@ -42,27 +45,42 @@ impl Drop for CurlProc {
         if let Some(handle) = self.err_reader.take() {
             let _ = handle.join();
         }
-        let _ = fs::remove_dir_all(&self.dir);
     }
 }
 
-fn fresh_dir() -> std::io::Result<PathBuf> {
-    static N: AtomicU64 = AtomicU64::new(1);
-    let path = std::env::temp_dir().join(format!("arouter-curl-{}-{}", std::process::id(), N.fetch_add(1, Ordering::Relaxed)));
-    fs::create_dir_all(&path)?;
-    Ok(path)
+fn write_private(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
+    let mut file = OpenOptions::new().write(true).create(true).truncate(true).mode(0o600).open(path)?;
+    file.write_all(bytes)?;
+    file.sync_all()?;
+    file.set_permissions(fs::Permissions::from_mode(0o600))?;
+    Ok(())
 }
 
-pub(super) fn spawn_curl(url: &str, method: &str, headers: &[(String, String)], body: &[u8], timeout: f64) -> std::io::Result<CurlProc> {
-    let dir = fresh_dir()?;
-    let dump = dir.join("headers");
+fn create_scratch(body: &[u8]) -> std::io::Result<(TempDir, PathBuf, Option<PathBuf>)> {
+    let dir = tempfile::Builder::new().prefix("arouter-curl-").tempdir()?;
+    fs::set_permissions(dir.path(), fs::Permissions::from_mode(0o700))?;
+    let dump = dir.path().join("headers");
+    write_private(&dump, b"")?;
     let body_path = if body.is_empty() {
         None
     } else {
-        let path = dir.join("body");
-        fs::write(&path, body)?;
+        let path = dir.path().join("body");
+        write_private(&path, body)?;
         Some(path)
     };
+    Ok((dir, dump, body_path))
+}
+
+pub(super) fn private_curl_scratch_modes(body: &[u8]) -> std::io::Result<(u32, u32)> {
+    let (dir, dump, body_path) = create_scratch(body)?;
+    let dir_mode = fs::metadata(dir.path())?.permissions().mode() & 0o777;
+    let file = body_path.as_deref().unwrap_or(dump.as_path());
+    let file_mode = fs::metadata(file)?.permissions().mode() & 0o777;
+    Ok((dir_mode, file_mode))
+}
+
+pub(super) fn spawn_curl(url: &str, method: &str, headers: &[(String, String)], body: &[u8], timeout: f64) -> std::io::Result<CurlProc> {
+    let (dir, dump, body_path) = create_scratch(body)?;
     let args = curl_command_args(url, method, headers, body_path.as_deref(), &dump, timeout);
     let mut cmd = Command::new(CURL);
     cmd.args(&args)
@@ -118,11 +136,10 @@ pub(super) fn spawn_curl(url: &str, method: &str, headers: &[(String, String)], 
                 }
             }
         }
-        if let Ok(mut slot) = err_clone.lock() {
-            *slot = text;
-        }
+        let mut slot = err_clone.lock().unwrap_or_else(|e| e.into_inner());
+        *slot = text;
     });
-    Ok(CurlProc { child, rx: Some(rx), reader: Some(reader), err_reader: Some(err_reader), stderr: err_buf, dir, dump })
+    Ok(CurlProc { child, rx: Some(rx), reader: Some(reader), err_reader: Some(err_reader), stderr: err_buf, scratch: dir, dump })
 }
 
 fn pull(proc: &CurlProc, wait: Duration) -> Option<Vec<u8>> {
@@ -213,15 +230,15 @@ pub(super) fn transport_message(proc: &CurlProc, fallback: &str) -> String {
 }
 
 pub(super) fn await_headers(proc: &CurlProc, pending: &mut Vec<u8>, timeout: Duration) -> bool {
-    let deadline = Instant::now() + timeout;
+    let started = Instant::now();
     let mut ended = false;
-    while Instant::now() < deadline {
+    loop {
         let dump = read_dump(&proc.dump);
         if headers_complete(&dump) {
             return true;
         }
-        if ended {
-            return false;
+        if ended || started.elapsed() >= timeout {
+            return headers_complete(&read_dump(&proc.dump));
         }
         match pull(proc, Duration::from_millis(20)) {
             Some(buf) if buf.is_empty() => {}
@@ -229,12 +246,11 @@ pub(super) fn await_headers(proc: &CurlProc, pending: &mut Vec<u8>, timeout: Dur
             None => ended = true,
         }
     }
-    headers_complete(&read_dump(&proc.dump))
 }
 
 pub(super) fn drain_error(proc: &CurlProc, body: &mut Vec<u8>, timeout: Duration) {
-    let deadline = Instant::now() + timeout;
-    while body.len() < ERR_CAP && Instant::now() < deadline {
+    let started = Instant::now();
+    while body.len() < ERR_CAP && started.elapsed() < timeout {
         match pull(proc, Duration::from_millis(50)) {
             Some(buf) if buf.is_empty() => {}
             Some(buf) => body.extend(buf),

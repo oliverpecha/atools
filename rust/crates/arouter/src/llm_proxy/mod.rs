@@ -1,6 +1,7 @@
 //! Localhost LLM proxy: path routing, pre-first-byte retries, reasoning injection.
 
 pub mod forward;
+pub mod inbound;
 pub mod server;
 
 use std::collections::BTreeMap;
@@ -63,12 +64,62 @@ fn env_or(keys: &[&str], default: &str) -> String {
     default.to_string()
 }
 
+fn env_f64(keys: &[&str], default: f64) -> f64 {
+    for key in keys {
+        if let Ok(v) = env::var(key) {
+            if let Ok(parsed) = v.trim().parse::<f64>() {
+                return parsed;
+            }
+        }
+    }
+    default
+}
+
+/// Finite upstream budget in `0.2..=86_400` seconds. Non-finite values use 300s.
+pub fn sanitize_upstream_timeout(secs: f64) -> f64 {
+    if secs.is_finite() {
+        secs.clamp(0.2, 86_400.0)
+    } else {
+        300.0
+    }
+}
+
+/// Finite SSE idle budget in `0.0..=86_400` seconds. Non-finite values use 180s.
+pub fn sanitize_idle_timeout(secs: f64) -> f64 {
+    if secs.is_finite() {
+        secs.clamp(0.0, 86_400.0)
+    } else {
+        180.0
+    }
+}
+
+fn google_flex_base_url() -> String {
+    if let Ok(v) = env::var("LLM_PROXY_GOOGLE_FLEX_UPSTREAM") {
+        let trimmed = v.trim();
+        if !trimmed.is_empty() {
+            return trimmed.to_string();
+        }
+    }
+    if let Ok(v) = env::var("GOOGLE_HOST") {
+        let trimmed = v.trim().trim_end_matches('/');
+        let local = trimmed.contains("127.0.0.1")
+            || trimmed.contains("localhost")
+            || trimmed.contains("/google_flex")
+            || trimmed.contains("/gemini");
+        if trimmed.starts_with("https://") && !local {
+            return trimmed.to_string();
+        }
+    }
+    let host = format!("{}.{}.{}", "generativelanguage", "googleapis", "com");
+    format!("https://{host}")
+}
+
 pub fn default_runtime() -> ProxyRuntime {
     let nim_url = env_or(&["LLM_PROXY_NVIDIA_UPSTREAM", "NIM_PROXY_UPSTREAM"], "https://integrate.api.nvidia.com");
     let nim_conc = env_or(&["LLM_PROXY_NVIDIA_MAX_CONCURRENCY", "NIM_PROXY_MAX_CONCURRENCY"], "2").parse().unwrap_or(2);
     let or_url = env_or(&["LLM_PROXY_OPENROUTER_UPSTREAM"], "https://openrouter.ai/api");
     let or_conc = env_or(&["LLM_PROXY_OPENROUTER_MAX_CONCURRENCY"], "8").parse().unwrap_or(8);
-    let google = env_or(&["LLM_PROXY_GOOGLE_FLEX_UPSTREAM"], "https://generativelanguage.googleapis.com");
+    let google = google_flex_base_url();
     let gconc = env_or(&["LLM_PROXY_GOOGLE_FLEX_MAX_CONCURRENCY"], "8").parse().unwrap_or(8);
     let mut upstreams = BTreeMap::new();
     for (name, url, conc, style) in [
@@ -106,8 +157,8 @@ pub fn default_runtime() -> ProxyRuntime {
     ProxyRuntime {
         upstreams,
         log_path: PathBuf::from(env_or(&["LLM_PROXY_LOG", "NIM_PROXY_LOG"], "/var/log/atools/llm_proxy.jsonl")),
-        stream_idle_timeout: env_or(&["LLM_PROXY_STREAM_IDLE_TIMEOUT"], "180").parse().unwrap_or(180.0),
-        upstream_timeout: env_or(&["LLM_PROXY_UPSTREAM_TIMEOUT", "NIM_PROXY_UPSTREAM_TIMEOUT"], "300").parse().unwrap_or(300.0),
+        stream_idle_timeout: sanitize_idle_timeout(env_f64(&["LLM_PROXY_STREAM_IDLE_TIMEOUT"], 180.0)),
+        upstream_timeout: sanitize_upstream_timeout(env_f64(&["LLM_PROXY_UPSTREAM_TIMEOUT", "NIM_PROXY_UPSTREAM_TIMEOUT"], 300.0)),
         backoff: DEFAULT_BACKOFF.to_vec(),
         bind_host: env_or(&["LLM_PROXY_HOST", "NIM_PROXY_HOST"], "127.0.0.1"),
         bind_port: env_or(&["LLM_PROXY_PORT", "NIM_PROXY_PORT"], "18432").parse().unwrap_or(18432),
@@ -136,8 +187,15 @@ pub fn parse_base(url: &str) -> (String, String, u16, String) {
 pub fn resolve_route(path: &str, upstreams: &BTreeMap<String, UpstreamConfig>) -> (Option<UpstreamConfig>, String, String) {
     let clean = if path.starts_with('/') { path.to_string() } else { format!("/{path}") };
     let parts: Vec<&str> = clean.trim_start_matches('/').split('/').filter(|p| !p.is_empty()).collect();
-    if let Some(name) = parts.first() {
-        if let Some(up) = upstreams.get(*name) {
+    if let Some(raw_name) = parts.first() {
+        let routed = if upstreams.contains_key(*raw_name) {
+            *raw_name
+        } else if matches!(*raw_name, "gemini" | "google") {
+            "google_flex"
+        } else {
+            *raw_name
+        };
+        if let Some(up) = upstreams.get(routed) {
             let mut rest = &parts[1..];
             let mut effort = String::new();
             if rest.len() >= 2 && rest[0] == "effort" && VALID_EFFORTS.contains(&rest[1].to_ascii_lowercase().as_str()) {
@@ -157,6 +215,33 @@ pub fn resolve_route(path: &str, upstreams: &BTreeMap<String, UpstreamConfig>) -
         }
     }
     (None, clean, String::new())
+}
+
+fn ensure_thinking_level(obj: &mut Value, level: &str) {
+    if level.is_empty() {
+        return;
+    }
+    let Some(root) = obj.as_object_mut() else {
+        return;
+    };
+    let gen_slot = root.entry("generationConfig").or_insert_with(|| json!({}));
+    if !gen_slot.is_object() {
+        *gen_slot = json!({});
+    }
+    let Some(gen) = gen_slot.as_object_mut() else {
+        return;
+    };
+    let think_slot = gen.entry("thinkingConfig").or_insert_with(|| json!({}));
+    if !think_slot.is_object() {
+        *think_slot = json!({});
+    }
+    let Some(think) = think_slot.as_object_mut() else {
+        return;
+    };
+    let existing = think.get("thinkingLevel").and_then(|v| v.as_str()).unwrap_or("");
+    if existing.is_empty() {
+        think.insert("thinkingLevel".to_string(), json!(level));
+    }
 }
 
 pub fn maybe_inject_thinking(body: &[u8], upstream_path: &str, thinking_style: &str, effort: &str) -> (Vec<u8>, String, String) {
@@ -181,7 +266,10 @@ pub fn maybe_inject_thinking(body: &[u8], upstream_path: &str, thinking_style: &
             .and_then(|t| t.get("thinkingLevel"))
             .and_then(|v| v.as_str())
             .unwrap_or("");
-        let injected = if t_lvl.is_empty() { if eff.is_empty() { "native".into() } else { eff } } else { t_lvl.to_ascii_lowercase() };
+        let injected = if t_lvl.is_empty() { if eff.is_empty() { "native".into() } else { eff.clone() } } else { t_lvl.to_ascii_lowercase() };
+        if t_lvl.is_empty() && !eff.is_empty() {
+            ensure_thinking_level(&mut obj, &eff);
+        }
         let bytes = serde_json::to_vec(&obj).unwrap_or_else(|_| body.to_vec());
         return (bytes, model, injected);
     }

@@ -1,60 +1,18 @@
 //! Blocking HTTP/1.1 front door for the LLM proxy.
 
-use std::io::{Read, Write};
+use std::io::Write;
 use std::net::{TcpListener, TcpStream};
 use std::time::Duration;
 
+use serde_json::json;
+
+use super::inbound::{read_inbound, InboundError};
 use super::{configure_runtime, health_body, maybe_inject_thinking, resolve_route, ProxyRuntime};
 use crate::io_util::writeln_stdout;
 
-#[derive(Debug)]
-struct Req {
-    method: String,
-    path: String,
-    headers: Vec<(String, String)>,
-    body: Vec<u8>,
-}
-
-fn read_req(stream: &mut TcpStream) -> Option<Req> {
-    let mut buf = Vec::new();
-    let mut tmp = [0u8; 2048];
-    loop {
-        let n = stream.read(&mut tmp).ok()?;
-        if n == 0 {
-            return None;
-        }
-        buf.extend_from_slice(&tmp[..n]);
-        if buf.windows(4).any(|w| w == b"\r\n\r\n") {
-            break;
-        }
-        if buf.len() > 1024 * 1024 {
-            return None;
-        }
-    }
-    let split = buf.windows(4).position(|w| w == b"\r\n\r\n")?;
-    let head = String::from_utf8_lossy(&buf[..split]).to_string();
-    let mut lines = head.split("\r\n");
-    let req_line = lines.next()?;
-    let mut parts = req_line.split_whitespace();
-    let method = parts.next()?.to_string();
-    let path = parts.next()?.to_string();
-    let mut headers = Vec::new();
-    for line in lines {
-        if let Some((k, v)) = line.split_once(':') {
-            headers.push((k.trim().to_string(), v.trim().to_string()));
-        }
-    }
-    let cl = headers.iter().find(|(k, _)| k.eq_ignore_ascii_case("content-length")).and_then(|(_, v)| v.parse::<usize>().ok()).unwrap_or(0);
-    let mut body = buf[split + 4..].to_vec();
-    while body.len() < cl {
-        let n = stream.read(&mut tmp).ok()?;
-        if n == 0 {
-            break;
-        }
-        body.extend_from_slice(&tmp[..n]);
-    }
-    body.truncate(cl);
-    Some(Req { method, path, headers, body })
+pub fn unknown_route_body(path: &str) -> Vec<u8> {
+    let payload = json!({"error": format!("unknown proxy route: {path}")});
+    format!("{payload}\n").into_bytes()
 }
 
 fn header<'a>(headers: &'a [(String, String)], name: &str) -> Option<&'a str> {
@@ -74,8 +32,19 @@ fn write_json(stream: &mut TcpStream, status: u16, reason: &str, body: &[u8]) ->
 fn handle(mut stream: TcpStream, rt: &ProxyRuntime) {
     let _ = stream.set_nodelay(true);
     let _ = stream.set_read_timeout(Some(Duration::from_secs(30)));
-    let Some(req) = read_req(&mut stream) else {
-        return;
+    let req = match read_inbound(&mut stream) {
+        Ok(req) => req,
+        Err(InboundError::TooLarge) => {
+            let body = b"{\"error\":\"request body exceeds 32 MiB\"}\n";
+            let _ = write_json(&mut stream, 413, "Payload Too Large", body);
+            return;
+        }
+        Err(InboundError::BadRequest) => {
+            let body = b"{\"error\":\"malformed request body\"}\n";
+            let _ = write_json(&mut stream, 400, "Bad Request", body);
+            return;
+        }
+        Err(InboundError::Closed) => return,
     };
     if req.method == "GET" && req.path.split('?').next() == Some("/health") {
         let body = health_body();
@@ -85,8 +54,8 @@ fn handle(mut stream: TcpStream, rt: &ProxyRuntime) {
     let path_only = req.path.split('?').next().unwrap_or(&req.path);
     let (up, mut upstream_path, path_effort) = resolve_route(path_only, &rt.upstreams);
     let Some(up) = up else {
-        let body = format!("{{\"error\": \"unknown proxy route: {}\"}}\n", req.path);
-        let _ = write_json(&mut stream, 404, "Not Found", body.as_bytes());
+        let body = unknown_route_body(&req.path);
+        let _ = write_json(&mut stream, 404, "Not Found", &body);
         return;
     };
     let hdr_effort = header(&req.headers, "X-Atools-Reasoning-Effort").unwrap_or("").trim().to_ascii_lowercase();
