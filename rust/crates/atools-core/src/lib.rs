@@ -6,6 +6,8 @@ pub mod duration;
 pub mod labels;
 pub mod terminal;
 
+pub use config::get_cursor_home;
+
 use regex::Regex;
 use textwrap::{Options, WrapAlgorithm};
 use unicode_width::UnicodeWidthStr;

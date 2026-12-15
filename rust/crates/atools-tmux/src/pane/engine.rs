@@ -4,6 +4,7 @@
 pub enum PaneEngine {
     Cursor,
     Goose,
+    Grok,
     Generic,
 }
 
@@ -12,6 +13,7 @@ impl PaneEngine {
         match self {
             Self::Cursor => "cursor",
             Self::Goose => "goose",
+            Self::Grok => "grok",
             Self::Generic => "generic",
         }
     }

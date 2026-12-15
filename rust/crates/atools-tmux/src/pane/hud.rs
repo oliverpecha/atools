@@ -7,8 +7,8 @@ const SPINNER_CHARS: &[char] = &[
 ];
 
 const IDLE_HINTS: &[&str] = &[
-    "follow-up",
     "add a follow-up",
+    "add a follow up",
     "auto-review",
     "enter to send",
 ];
@@ -64,7 +64,7 @@ pub(crate) fn is_followup_or_prompt_line(ln: &str) -> bool {
     if low.contains("enter steer") {
         return false;
     }
-    if low.contains("add a follow-up") || low.contains("follow-up") {
+    if low.contains("add a follow-up") || low.contains("add a follow up") {
         return true;
     }
     if res().approval_action.is_match(stripped) || res().approval_wait.is_match(stripped) {
@@ -105,9 +105,12 @@ fn approval_tail(pane_text: &str, n: usize) -> Vec<String> {
         .collect()
 }
 
+fn composer_below(lines: &[String]) -> bool {
+    lines.iter().any(|ln| is_followup_or_prompt_line(ln))
+}
+
 pub fn approval_overlay_live(pane_text: &str) -> bool {
     if pane_text.is_empty()
-        || followup_composer_visible(pane_text)
         || pane_text
             .to_lowercase()
             .contains("tell the agent what to do instead")
@@ -118,15 +121,17 @@ pub fn approval_overlay_live(pane_text: &str) -> bool {
     if tail.is_empty() || res().approval_reject.is_match(&tail.join("\n")) {
         return false;
     }
-    let has_wait = tail.iter().any(|ln| res().approval_wait.is_match(ln));
-    if !has_wait {
+    let Some(wait_idx) = tail.iter().rposition(|ln| res().approval_wait.is_match(ln)) else {
+        return false;
+    };
+    if composer_below(&tail[wait_idx + 1..]) {
         return false;
     }
     let has_action = tail.iter().any(|ln| res().approval_action.is_match(ln));
-    let has_context = tail.iter().any(|ln| {
-        ln.to_lowercase().contains("auto-review") || ln.starts_with("$ ")
-    });
-    (has_wait && (has_action || has_context)) || has_wait
+    let has_context = tail
+        .iter()
+        .any(|ln| ln.to_lowercase().contains("auto-review") || ln.starts_with("$ "));
+    has_action || has_context
 }
 
 pub fn pane_needs_approval(pane_text: &str) -> bool {
