@@ -9,6 +9,10 @@ from typing import Iterator
 from contextlib import contextmanager
 
 
+class OracleStageError(RuntimeError):
+    """Oracle staging directory is missing or was not removed."""
+
+
 def stage_dir_for(worktree: Path) -> Path:
     worktree = Path(worktree)
     return worktree.parent / f"{worktree.name}.oracle-stage"
@@ -21,6 +25,8 @@ def stage_oracle_proofs(oracle_dir: Path, worktree: Path) -> Path:
     stage_dir = stage_dir_for(worktree)
     if stage_dir.exists():
         shutil.rmtree(stage_dir, ignore_errors=True)
+        if stage_dir.exists():
+            raise OracleStageError(f"oracle staging dir not removed: {stage_dir}")
     stage_dir.mkdir(parents=True, exist_ok=True)
     os.chmod(stage_dir, 0o750)
 
@@ -69,6 +75,8 @@ def staged_oracle(oracle_dir: Path, worktree: Path) -> Iterator[tuple[Path, Path
 
 def list_staged_scripts(stage_dir: Path) -> list[Path]:
     """Return proofs/*.sh in lexical order, then probe.sh if present."""
+    if not stage_dir.is_dir():
+        raise OracleStageError(f"oracle staging dir missing: {stage_dir}")
     scripts: list[Path] = []
     proofs = stage_dir / "proofs"
     if proofs.is_dir():

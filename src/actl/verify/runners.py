@@ -48,7 +48,34 @@ def run_o1(
         raise FileNotFoundError(str(worktree))
 
     results: list[_verify_facade().StepResult] = []
-    with _verify_facade().oracle_stage.staged_oracle(oracle_dir, worktree) as (stage_dir, home, tmp):
+
+    class _CatchOracleStageError:
+        """Record a failing O1:stage step and suppress OracleStageError."""
+
+        def __enter__(self):
+            return None
+
+        def __exit__(self, exc_type, exc, tb):
+            if exc_type is None or not issubclass(
+                exc_type, _verify_facade().oracle_stage.OracleStageError
+            ):
+                return False
+            t0 = _verify_facade().time.monotonic()
+            results.append(
+                _verify_facade().StepResult(
+                    id="O1:stage",
+                    cmd="stage",
+                    exit_code=1,
+                    output_sha256=_verify_facade()._empty_sha(),
+                    duration_ms=int((_verify_facade().time.monotonic() - t0) * 1000),
+                    failing_line=_verify_facade().sanitize_failing_line(
+                        f"FAIL: oracle staging failed: {exc}"
+                    ),
+                )
+            )
+            return True
+
+    with _CatchOracleStageError(), _verify_facade().oracle_stage.staged_oracle(oracle_dir, worktree) as (stage_dir, home, tmp):
         scripts = _verify_facade().oracle_stage.list_staged_scripts(stage_dir)
         env = _verify_facade()._allowlisted_env(home, tmp, target_cmd)
         for script in scripts:
