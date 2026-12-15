@@ -156,6 +156,8 @@ def telegram_transmit_allowed(session_name: str) -> bool:
         if isinstance(meta, dict):
             if meta.get("notify_disabled"):
                 return False
+            if str(meta.get("notify_policy") or "").strip().lower() in ("silent", "rollup", "escalate_only"):
+                return False
             if str(meta.get("execution_class") or "").strip().upper() == "L2":
                 return False
             if str(meta.get("parent_id") or "").strip():

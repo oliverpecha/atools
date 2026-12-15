@@ -120,6 +120,13 @@ def watch_turns_once(
             continue
         seen.add(session)
 
+        try:
+            from fleet.notify import telegram_transmit_allowed as _default_tg_allowed
+            _allow_watch = _watcher_facade()._tg_hook("telegram_transmit_allowed", _default_tg_allowed)(session)
+        except Exception:
+            _allow_watch = True
+        if not _allow_watch:
+            continue
         sess_state = state.setdefault(session, {})
         _watcher_facade()._tg_hook("_hydrate_pending", lambda *a, **k: False)(session, sess_state)
         eng_hint = str(entry.get("engine") or "").strip().lower()
