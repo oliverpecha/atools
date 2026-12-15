@@ -153,6 +153,25 @@ def run_g2_precheck(
     return (_step(0, None, duration_ms=int((time.monotonic() - t0) * 1000)), obj)
 
 
+def _id_continues(ch: str) -> bool:
+    return ch == "_" or ("0" <= ch <= "9") or ("A" <= ch <= "Z") or ("a" <= ch <= "z")
+
+
+def _req_id_at_start(text: str, req_id: str) -> bool:
+    """True when text starts with req_id and the next character does not continue the ID."""
+    if not req_id or not text.startswith(req_id):
+        return False
+    rest = text[len(req_id) :]
+    if not rest:
+        return True
+    nxt = rest[0]
+    if _id_continues(nxt):
+        return False
+    if nxt in ".-" and len(rest) > 1 and _id_continues(rest[1]):
+        return False
+    return True
+
+
 def run_g2_blocked_postcheck(
     layout: Layout,
     tag: str,
@@ -250,7 +269,7 @@ def run_g2_blocked_postcheck(
         found = False
         for line in coverage.read_text(encoding="utf-8").splitlines():
             lhs = line.split("->", 1)[0].split("→", 1)[0].strip()
-            if req_id == lhs or lhs.startswith(req_id) or req_id in lhs.split():
+            if req_id == lhs or _req_id_at_start(lhs, req_id) or req_id in lhs.split():
                 found = True
                 break
             # mapping lines often: `R1 | ...` or `R1: ...`
@@ -261,10 +280,7 @@ def run_g2_blocked_postcheck(
             # also accept requirement_id appearing on LHS before whitespace/punctuation
             for line in coverage.read_text(encoding="utf-8").splitlines():
                 stripped = line.strip()
-                if stripped.startswith(req_id) and (
-                    len(stripped) == len(req_id)
-                    or not stripped[len(req_id)].isalnum()
-                ):
+                if _req_id_at_start(stripped, req_id):
                     found = True
                     break
         if not found:
