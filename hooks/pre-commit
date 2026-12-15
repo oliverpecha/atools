@@ -2,10 +2,21 @@
 set -e
 
 CURRENT_BRANCH=$(git branch --show-current 2>/dev/null || true)
-if [[ "$CURRENT_BRANCH" == "main" || "$CURRENT_BRANCH" == "master" || ! "$CURRENT_BRANCH" =~ ^wip/ ]]; then
-  echo "🚨 [BLOCKED] Commits to '$CURRENT_BRANCH' are prohibited by global policy."
-  echo "   All agent work must occur on a branch prefixed with 'wip/' (e.g., git checkout -b wip/<task>)."
-  echo "   Humans may override with: git commit --no-verify -m '...'"
+IS_PROTECTED=0
+case "$CURRENT_BRANCH" in
+  main|master|release|release/*|release-*)
+    IS_PROTECTED=1
+    ;;
+esac
+
+if [[ "$IS_PROTECTED" -eq 1 ]]; then
+  if [ "${ATOOLS_ALLOW_MAIN:-}" != "1" ]; then
+    echo "BLOCKED: update of refs/heads/$CURRENT_BRANCH refused (protected branch). Work on a wip/* branch and report; landing is Owner-only." >&2
+    exit 1
+  fi
+elif [[ ! "$CURRENT_BRANCH" =~ ^wip/ ]]; then
+  TARGET_LABEL="${CURRENT_BRANCH:-HEAD}"
+  echo "BLOCKED: update of $TARGET_LABEL refused (protected branch). Work on a wip/* branch and report; landing is Owner-only." >&2
   exit 1
 fi
 
