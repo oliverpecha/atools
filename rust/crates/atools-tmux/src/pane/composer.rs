@@ -158,6 +158,7 @@ pub fn goose_initial_prompt_ready(pane_text: &str) -> bool {
     match (low.rfind("extensions ready"), low.rfind("loading extensions")) {
         (Some(ready_idx), Some(load_idx)) => load_idx <= ready_idx,
         (None, Some(_)) => false,
-        (Some(_), None) | (None, None) => true,
+        (Some(_), None) => true,
+        (None, None) => false,
     }
 }

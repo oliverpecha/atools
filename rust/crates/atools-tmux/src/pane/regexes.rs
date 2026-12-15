@@ -49,6 +49,8 @@ pub(crate) struct Res {
     pub goose_submitted: Regex,
     pub goose_at_prompt: Regex,
     pub only_gt: Regex,
+    pub grok_empty_prompt: Regex,
+    pub grok_clock: Regex,
 }
 
 fn compile(name: &'static str, pat: &'static str) -> Regex {
@@ -69,7 +71,7 @@ pub(crate) fn res() -> &'static Res {
         ),
         approval_action: compile(
             "approval_action",
-            r"(?i)run \(once\)|run outside sandbox \(once\)|allow once|skip & tell the agent|run everything|proceed\s+\(y\)|delete\s+\(y\)|fetch\s+\(y\)|allow search\s+\(y\)|reject & propose changes|approve mode switch|\(y\)\s*run|\(n\)\s*skip|allow\s*\(y\)|always\s*\(tab\)|reject\s*\(n\)",
+            r"(?i)run \(once\)|run outside sandbox \(once\)|allow once|skip & tell the agent|run everything|proceed\s+\(y\)|delete\s+\(y\)|fetch\s+\(y\)|allow search\s+\(y\)|reject & propose changes|approve mode switch|\(y\)\s*run|\(n\)\s*skip|allow\s*\(y\)|always\s*\(tab\)|reject\s*\(n\)|yes\s*\(y\)|\bdeny\b|yes,\s*proceed|no,\s*quit|no,\s*reject|allow \(allow the tool call once\)|always allow|always-approve mode",
         ),
         approval_codeish: compile(
             "approval_codeish",
@@ -81,7 +83,7 @@ pub(crate) fn res() -> &'static Res {
         ),
         approval_wait: compile(
             "approval_wait",
-            r"(?i)waiting for approval|requesting approval|needs your approval|approve this|allow this command|allow this tool|blocked until you approve|approval required|needs review|run this command(?: outside the sandbox)?\?|run this mcp tool\?|allow this web (?:search|fetch)\?|(?:write|read|delete) this file\?|proceed with this edit\?|switch to .* mode\?|sudo authentication required",
+            r"(?i)waiting for approval|requesting approval|needs your approval|approve this|allow this command|allow this tool|blocked until you approve|approval required|needs review|run this command(?: outside the sandbox)?\?|run this mcp tool\?|allow this web (?:search|fetch)\?|(?:write|read|delete) this file\?|proceed with this edit\?|switch to .* mode\?|sudo authentication required|do you trust the contents of this directory\?|tool approval request|would like to call the above tool,\s*do you allow\?|no,\s*reject\s*\(type to add feedback\)|never allow:|yes,\s*and don't ask again for anything|tab:next option",
         ),
         askquestion_header: compile(
             "askquestion_header",
@@ -178,5 +180,7 @@ pub(crate) fn res() -> &'static Res {
         goose_submitted: compile("goose_submitted", r"^[>❯]\s+\S"),
         goose_at_prompt: compile("goose_at_prompt", r"^[>❯]\s*$"),
         only_gt: compile("only_gt", r"^>\s*$"),
+        grok_empty_prompt: compile("grok_empty_prompt", r"^[│┃|]?\s*❯\s*[│┃|]?$"),
+        grok_clock: compile("grok_clock", r"(?i)\s{2,}\d{1,2}:\d{2}\s*(?:AM|PM)\s*$"),
     })
 }

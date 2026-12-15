@@ -94,10 +94,49 @@ fn goose_is_idle(pane_text: &str) -> bool {
     base_is_idle(pane_text)
 }
 
+fn grok_is_idle(pane_text: &str) -> bool {
+    if pane_text.is_empty() || blocked(pane_text) {
+        return false;
+    }
+    let nonempty = nonempty_lines(pane_text);
+    if nonempty.is_empty() {
+        return false;
+    }
+    let tail_start = nonempty.len().saturating_sub(10);
+    let tail = &nonempty[tail_start..];
+    if hud_looks_busy(&tail.join("\n")) {
+        return false;
+    }
+    for (idx, ln) in tail.iter().enumerate() {
+        if res().grok_empty_prompt.is_match(ln.trim()) {
+            let below = tail[idx + 1..].join("\n");
+            if !line_has_active_status_word(&below) && !hud_looks_busy(&below) {
+                return true;
+            }
+        }
+    }
+    base_is_idle(pane_text)
+}
+
 pub fn engine_is_idle(engine: PaneEngine, pane_text: &str) -> bool {
     match engine {
         PaneEngine::Goose => goose_is_idle(pane_text),
+        PaneEngine::Grok => grok_is_idle(pane_text),
         PaneEngine::Cursor | PaneEngine::Generic => base_is_idle(pane_text),
+    }
+}
+
+/// Grok CLI 2.0.15 / 2.0.21 pane adapter.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct GrokPaneAdapter;
+
+impl GrokPaneAdapter {
+    pub fn is_idle(self, pane_text: &str) -> bool {
+        grok_is_idle(pane_text)
+    }
+
+    pub fn name(self) -> &'static str {
+        "grok"
     }
 }
 
@@ -119,11 +158,19 @@ fn heuristic_engine(pane_text: &str) -> PaneEngine {
     PaneEngine::Generic
 }
 
+impl PaneEngine {
+    /// Infer an engine from pane chrome when the caller did not pass one.
+    pub fn detect(pane_text: &str) -> Self {
+        heuristic_engine(pane_text)
+    }
+}
+
 pub fn get_pane_adapter(engine: &str, pane_text: &str) -> PaneEngine {
     match engine.trim().to_lowercase().as_str() {
         "cursor" | "cursor-agent" => PaneEngine::Cursor,
         "goose" => PaneEngine::Goose,
-        "" => heuristic_engine(pane_text),
+        "grok" | "grok-cli" => PaneEngine::Grok,
+        "" => PaneEngine::detect(pane_text),
         _ => PaneEngine::Generic,
     }
 }

@@ -19,16 +19,82 @@ fn bare_int_re() -> &'static Regex {
     RE.get_or_init(|| Regex::new(r"^[0-9]+$").expect("valid bare int regex"))
 }
 
-fn unit_search_res() -> &'static [(Regex, u64); 4] {
-    static RES: OnceLock<[(Regex, u64); 4]> = OnceLock::new();
-    RES.get_or_init(|| {
-        [
-            (Regex::new(r"([0-9]+)d").expect("valid d regex"), 86400),
-            (Regex::new(r"([0-9]+)h").expect("valid h regex"), 3600),
-            (Regex::new(r"([0-9]+)m").expect("valid m regex"), 60),
-            (Regex::new(r"([0-9]+)s").expect("valid s regex"), 1),
-        ]
-    })
+/// 365 days. Longer watchdog strings clamp here.
+pub const MAX_DURATION_SECS: u64 = 31_536_000;
+
+fn unit_mul(unit: u8) -> Option<f64> {
+    match unit {
+        b's' => Some(1.0),
+        b'm' => Some(60.0),
+        b'h' => Some(3600.0),
+        b'd' => Some(86400.0),
+        _ => None,
+    }
+}
+
+/// Whole-string `Nh`/`Nm` compounds, including decimals (`1.5h30m`).
+/// Returns `None` when any character is outside the anchored token grammar.
+fn anchored_compound_secs(s: &str) -> Option<f64> {
+    let bytes = s.as_bytes();
+    let mut i = 0;
+    let mut total = 0.0;
+    let mut any = false;
+    while i < bytes.len() {
+        while i < bytes.len() && bytes[i] == b' ' {
+            i += 1;
+        }
+        if i >= bytes.len() {
+            break;
+        }
+        let start = i;
+        if !bytes[i].is_ascii_digit() {
+            return None;
+        }
+        while i < bytes.len() && bytes[i].is_ascii_digit() {
+            i += 1;
+        }
+        if i < bytes.len() && bytes[i] == b'.' {
+            i += 1;
+            if i >= bytes.len() || !bytes[i].is_ascii_digit() {
+                return None;
+            }
+            while i < bytes.len() && bytes[i].is_ascii_digit() {
+                i += 1;
+            }
+        }
+        if i >= bytes.len() {
+            return None;
+        }
+        let mul = unit_mul(bytes[i])?;
+        let num: f64 = s[start..i].parse().ok()?;
+        if !num.is_finite() {
+            return None;
+        }
+        total += num * mul;
+        any = true;
+        i += 1;
+    }
+    if any {
+        Some(total)
+    } else {
+        None
+    }
+}
+
+fn format_capped_secs(total: f64) -> String {
+    format!("{}s", clamp_duration_secs(total))
+}
+
+fn clamp_duration_secs(total: f64) -> u64 {
+    if !total.is_finite() || total <= 0.0 {
+        0
+    } else if total < 1.0 {
+        1
+    } else if total >= MAX_DURATION_SECS as f64 {
+        MAX_DURATION_SECS
+    } else {
+        total as u64
+    }
 }
 
 pub fn parse_duration(raw: &str) -> Result<String, String> {
@@ -39,30 +105,19 @@ pub fn parse_duration(raw: &str) -> Result<String, String> {
     if s.is_empty() {
         return Err("empty duration".to_string());
     }
+    if s.starts_with('-') {
+        return Err(format!("invalid duration: {raw}"));
+    }
     if bare_int_re().is_match(&s) {
         return Ok(format!("{s}m"));
     }
     if single_unit_re().is_match(&s) {
         return Ok(s);
     }
-    let mut total: u64 = 0;
-    let mut matched = false;
-    for (re, mul) in unit_search_res() {
-        if let Some(caps) = re.captures(&s) {
-            if let Some(m) = caps.get(1) {
-                let n: u64 = m
-                    .as_str()
-                    .parse()
-                    .map_err(|_| format!("invalid integer in duration: {raw}"))?;
-                total = total.saturating_add(n.saturating_mul(*mul));
-                matched = true;
-            }
-        }
+    if let Some(total) = anchored_compound_secs(&s) {
+        return Ok(format_capped_secs(total));
     }
-    if matched {
-        return Ok(format!("{total}s"));
-    }
-    Ok(s)
+    Err(format!("invalid duration: {raw}"))
 }
 
 fn clamp_seconds(seconds: f64) -> u64 {
@@ -182,10 +237,11 @@ pub fn duration_to_seconds(raw: &str) -> Option<i64> {
             'd' => 86400.0,
             _ => return None,
         };
-        return Some((n * mul) as i64);
+        return Some(clamp_duration_secs(n * mul) as i64);
     }
     if !parsed.is_empty() && parsed.chars().all(|c| c.is_ascii_digit()) {
-        return parsed.parse::<i64>().ok();
+        let n: u64 = parsed.parse().ok()?;
+        return Some(n.min(MAX_DURATION_SECS) as i64);
     }
     None
 }

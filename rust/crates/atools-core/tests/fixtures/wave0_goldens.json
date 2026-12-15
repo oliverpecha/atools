@@ -67,8 +67,8 @@
     },
     {
       "input": "invalid",
-      "ok": "invalid",
-      "err": false
+      "ok": null,
+      "err": true
     },
     {
       "input": "  ",

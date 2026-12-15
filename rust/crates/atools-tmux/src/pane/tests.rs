@@ -39,10 +39,10 @@ fn goose_initial_ready_when_markers_are_split_by_ansi_or_cr() {
 }
 
 #[test]
-fn goose_initial_ready_on_idle_composer_without_extension_banner() {
+fn goose_initial_waits_without_extension_banner() {
     let pane = "goose is ready\n>\nEnter to send · Ctrl+J newline\n";
     assert!(goose_tui_idle_composer(pane));
-    assert!(goose_initial_prompt_ready(pane));
+    assert!(!goose_initial_prompt_ready(pane));
     let loading = "\
 goose is ready
 ⏳ loading extensions in background...

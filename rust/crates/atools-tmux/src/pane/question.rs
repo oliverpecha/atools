@@ -6,7 +6,7 @@ use serde::Serialize;
 
 pub use tool::{askquestion_payload_from_tool_block, parse_askquestion_tool_input};
 
-use super::hud::trunc_chars;
+use super::hud::{followup_composer_visible, trunc_chars};
 use super::regexes::res;
 
 #[derive(Debug, Clone, PartialEq, Serialize)]
@@ -264,12 +264,55 @@ pub fn parse_cursor_question(pane_text: &str) -> Option<CursorQuestion> {
     parse_boxed_cursor_question(pane_text).or_else(|| parse_askquestion_dump(pane_text))
 }
 
+fn bottom_lines(pane_text: &str, n: usize) -> String {
+    let lines: Vec<&str> = pane_text.lines().collect();
+    let start = lines.len().saturating_sub(n);
+    lines[start..].join("\n")
+}
+
+fn line_is_option(line: &str) -> bool {
+    res().question_option.is_match(line) || res().box_option.is_match(line.trim())
+}
+
+/// Historical AskQuestion dumps are not live once prose or a footer follows the options.
+fn askquestion_dump_dismissed(pane_text: &str) -> bool {
+    let lines: Vec<&str> = pane_text.lines().collect();
+    let Some(start) = lines
+        .iter()
+        .rposition(|ln| res().askquestion_header.is_match(ln.trim_end()))
+    else {
+        return false;
+    };
+    let mut saw_option = false;
+    for ln in lines.iter().skip(start + 1) {
+        let s = ln.trim_end();
+        if s.trim().is_empty() {
+            continue;
+        }
+        if line_is_option(s) {
+            saw_option = true;
+            continue;
+        }
+        if !saw_option {
+            continue;
+        }
+        if s.starts_with(' ') {
+            continue;
+        }
+        return true;
+    }
+    false
+}
+
 pub fn question_overlay_live(pane_text: &str) -> bool {
-    let Some(parsed) = parse_cursor_question(pane_text) else {
+    let Some(parsed) = parse_cursor_question(&bottom_lines(pane_text, 30)) else {
         return false;
     };
     if parsed.live_form == Some(true) {
-        return true;
+        return !followup_composer_visible(pane_text);
+    }
+    if followup_composer_visible(pane_text) || askquestion_dump_dismissed(pane_text) {
+        return false;
     }
     if parsed.options.iter().any(|opt| opt.selected) {
         return false;

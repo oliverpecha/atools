@@ -14,7 +14,8 @@ mod proc;
 
 pub use inject::{
     clear_live_composer, clear_stale_composer_draft, dismiss_followups_panel, inject_live_reply,
-    inject_question_overlay, inject_steer_reply, unstall_approval_prompt,
+    inject_live_reply_for_engine, inject_question_overlay, inject_steer_reply, live_reply_route,
+    unstall_approval_prompt, LiveReplyRoute,
 };
 pub use proc::session_alive_for_inject;
 

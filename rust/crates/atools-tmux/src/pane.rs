@@ -13,7 +13,7 @@ mod oracle;
 #[cfg(test)]
 mod tests;
 
-pub use adapter::{get_pane_adapter, pane_looks_idle_at_followup};
+pub use adapter::{get_pane_adapter, pane_looks_idle_at_followup, GrokPaneAdapter};
 pub use composer::{
     composer_draft_from_pane, composer_ready_for_inject, composer_ready_for_steer,
     goose_initial_prompt_ready, goose_tui_idle_composer,

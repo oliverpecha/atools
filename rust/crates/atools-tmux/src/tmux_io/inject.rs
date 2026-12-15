@@ -9,6 +9,7 @@ use crate::pane::{
     approval_overlay_live, composer_draft_from_pane, composer_ready_for_inject,
     composer_ready_for_steer, followups_panel_open, hud_looks_busy, pane_looks_idle_at_followup,
     parse_cursor_question, question_overlay_live, resolve_question_inject_target, CursorQuestion,
+    PaneEngine,
 };
 
 use super::{approval_state_stamp, capture_pane, tmux_available, tmux_send_hex, tmux_send_keys};
@@ -21,12 +22,25 @@ fn repeats(token: &str, n: usize) -> Vec<String> {
     vec![token.to_string(); n]
 }
 
-fn is_goose_session(_session_name: &str, _pane: &str) -> bool {
-    false
+/// How a live Telegram reply should be typed into the pane.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LiveReplyRoute {
+    Goose,
+    Grok,
+    Cursor,
 }
 
-fn session_engine(_session_name: &str) -> String {
-    String::new()
+/// Explicit engine wins. An empty engine infers Goose from pane chrome.
+pub fn live_reply_route(engine: Option<&str>, pane: &str) -> LiveReplyRoute {
+    match engine.unwrap_or("").trim().to_lowercase().as_str() {
+        "goose" => LiveReplyRoute::Goose,
+        "grok" | "grok-cli" => LiveReplyRoute::Grok,
+        "cursor" | "cursor-agent" => LiveReplyRoute::Cursor,
+        _ => match PaneEngine::detect(pane) {
+            PaneEngine::Goose => LiveReplyRoute::Goose,
+            _ => LiveReplyRoute::Cursor,
+        },
+    }
 }
 
 fn placeholder_draft(draft: &str) -> bool {
@@ -304,6 +318,11 @@ fn inject_goose_reply(session_name: &str, payload: &str) -> bool {
 }
 
 pub fn inject_live_reply(session_name: &str, text: &str) -> bool {
+    inject_live_reply_for_engine(session_name, text, None)
+}
+
+/// Engine-aware live reply. Grok 2.0 uses a literal send plus Enter, like Goose.
+pub fn inject_live_reply_for_engine(session_name: &str, text: &str, engine: Option<&str>) -> bool {
     if session_name.is_empty() || !tmux_available() {
         return false;
     }
@@ -315,14 +334,21 @@ pub fn inject_live_reply(session_name: &str, text: &str) -> bool {
     if question_overlay_live(&pane_before) {
         return inject_question_overlay(session_name, payload);
     }
-    if is_goose_session(session_name, &pane_before) {
+    let route = live_reply_route(engine, &pane_before);
+    if route == LiveReplyRoute::Goose {
         if !pane_looks_idle_at_followup(&pane_before, "goose") {
             return false;
         }
         return inject_goose_reply(session_name, payload);
     }
-    let eng = session_engine(session_name);
-    if !composer_ready_for_inject(&pane_before, &eng) {
+    if route == LiveReplyRoute::Grok {
+        if !pane_looks_idle_at_followup(&pane_before, "grok") {
+            return false;
+        }
+        return inject_goose_reply(session_name, payload);
+    }
+    let eng = engine.unwrap_or("").trim();
+    if !composer_ready_for_inject(&pane_before, eng) {
         dismiss_followups_panel(session_name);
         return false;
     }
@@ -331,7 +357,7 @@ pub fn inject_live_reply(session_name: &str, text: &str) -> bool {
         return false;
     }
     let pane_clear = capture_pane(session_name);
-    if !composer_ready_for_inject(&pane_clear, &eng) {
+    if !composer_ready_for_inject(&pane_clear, eng) {
         return false;
     }
     let mut leftover = composer_draft_from_pane(&pane_clear);
