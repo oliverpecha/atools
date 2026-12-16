@@ -15,6 +15,7 @@ pub use loop_once::watch_turns_once;
 pub(crate) use loop_once::{set_watch_capture_fn, set_watch_flush_fn};
 pub use milestones::{
     emit_kind_feedback, emit_processing_feedback, flush_unposted_milestones_before_ready, plan_excerpt, status_footer,
+    thought_index_skip,
 };
 pub use overlays::{emit_approval_status, emit_question_status};
 

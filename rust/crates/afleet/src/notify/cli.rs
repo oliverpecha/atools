@@ -7,6 +7,7 @@ use super::finished::notify_session_finished;
 use crate::stdio::{stderr_line, stdout_line};
 
 pub fn main_from(args: &[OsString]) -> i32 {
+    crate::core::install_production_hooks();
     let mut rest = Vec::new();
     for arg in args.iter().skip(1) {
         match arg.to_str() {

@@ -11,4 +11,4 @@ pub use load::{
     set_timers_error_reporter, timers_config_path, validate_timers_file, write_default_timers_file,
 };
 pub use model::{FleetTimeouts, DEFAULT_TIMEOUTS};
-pub use parse::strip_json_comments;
+pub use parse::{safe_duration_f64, strip_json_comments};

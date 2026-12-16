@@ -130,6 +130,28 @@ pub fn forward_thinking_enabled(session: &str) -> bool {
         .unwrap_or(false)
 }
 
+/// How many of the 14 `IntegrationHooks` callbacks are installed.
+pub fn wired_hook_count() -> usize {
+    let h = lock();
+    let flags = [
+        h.load_session_metadata.is_some(),
+        h.get_session_turn_telemetry.is_some(),
+        h.get_session_meta.is_some(),
+        h.read_exit_code.is_some(),
+        h.match_goose_session.is_some(),
+        h.load_modes_config.is_some(),
+        h.load_router_config.is_some(),
+        h.load_session_audit.is_some(),
+        h.router_exit_path.is_some(),
+        h.router_metadata_path.is_some(),
+        h.router_log_path.is_some(),
+        h.get_topic_record.is_some(),
+        h.forward_thinking_enabled.is_some(),
+        h.watch_emitted_thoughts.is_some(),
+    ];
+    flags.into_iter().filter(|set| *set).count()
+}
+
 pub fn watch_emitted_thoughts(session: &str, user_turns: i64) -> i64 {
     lock()
         .watch_emitted_thoughts

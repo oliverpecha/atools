@@ -184,6 +184,11 @@ pub fn emit_plan_status(session: &str, sess: &mut Map<String, Value>, telemetry:
     posted
 }
 
+/// Index of the first unposted thought. Negative counts must not wrap to `usize::MAX`.
+pub fn thought_index_skip(emitted: i64) -> usize {
+    usize::try_from(emitted.max(0)).unwrap_or(0)
+}
+
 pub fn emit_native_thoughts(session: &str, sess: &mut Map<String, Value>, telemetry: &Map<String, Value>) -> bool {
     if !crate::notify::forward_thinking_enabled(session, None) {
         return false;
@@ -204,7 +209,7 @@ pub fn emit_native_thoughts(session: &str, sess: &mut Map<String, Value>, teleme
     }
     let mut emitted = sess.get("emitted_thought_count").and_then(py_int).unwrap_or(0);
     let mut posted = false;
-    for (idx, raw) in thoughts.iter().enumerate().skip(emitted as usize) {
+    for (idx, raw) in thoughts.iter().enumerate().skip(thought_index_skip(emitted)) {
         let card = format_thinking_card_body(raw, 1200);
         if card.is_empty() {
             emitted = idx as i64 + 1;

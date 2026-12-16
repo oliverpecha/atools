@@ -334,7 +334,8 @@ fn spawn_tier(cmd: &str, arg: &str) -> String {
     let mut argv = vec![arouter_bin(), "--detach".into(), "--name".into(), name.clone(), tier.into()];
     argv.extend(tokenize_telegram_launch_args(arg));
     let timeouts = load_fleet_timeouts(None, false).unwrap_or(DEFAULT_TIMEOUTS);
-    match run_cmd(&argv, std::time::Duration::from_secs_f64(timeouts.slash_cmd_timeout_s.max(1.0)), None) {
+    let budget = crate::timeouts::safe_duration_f64(timeouts.slash_cmd_timeout_s).max(std::time::Duration::from_secs(1));
+    match run_cmd(&argv, budget, None) {
         Ok((0, stdout, _)) => {
             let resolved = spawn_re().captures(&stdout).and_then(|c| c.get(1)).map(|m| m.as_str().to_string()).unwrap_or(name);
             let sha = cid_re()

@@ -34,10 +34,10 @@ pub fn notify_session_finished(session: &str, exit_code: Option<i64>) -> bool {
         return false;
     }
     if std::fs::create_dir_all(stamp.parent().unwrap_or(std::path::Path::new("."))).is_ok() {
-        let _ = std::fs::write(&stamp, "1\n");
+        let _ = crate::atomic_file::atomic_write_text(&stamp, "1\n");
     } else {
         let _ = std::fs::create_dir_all(flat.parent().unwrap_or(std::path::Path::new(".")));
-        let _ = std::fs::write(&flat, "1\n");
+        let _ = crate::atomic_file::atomic_write_text(&flat, "1\n");
     }
 
     let telemetry = hooks::get_session_turn_telemetry(session).and_then(|v| v.as_object().cloned()).unwrap_or_default();

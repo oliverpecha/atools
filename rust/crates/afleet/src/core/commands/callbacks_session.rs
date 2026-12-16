@@ -1,6 +1,7 @@
 //! Session control, streaming, and topic-lifecycle callback handlers.
 
-use std::path::PathBuf;
+use std::os::unix::fs::PermissionsExt;
+use std::path::{Path, PathBuf};
 
 use serde_json::{json, Map, Value};
 
@@ -20,6 +21,17 @@ use super::sessions::{handle_sessions_pick, send_sessions_card};
 use super::wizard::{bump_general_guide, format_live_screen_body};
 
 const LIVE_SCREEN_TTL_S: f64 = 30.0;
+
+fn keyed(session: &str) -> bool {
+    crate::state::is_valid_session_key(session)
+}
+
+fn ensure_log_dir(dir: &Path) -> std::io::Result<()> {
+    std::fs::create_dir_all(dir)?;
+    let mut perms = std::fs::metadata(dir)?.permissions();
+    perms.set_mode(0o700);
+    std::fs::set_permissions(dir, perms)
+}
 
 fn pair(rest: &str) -> (&str, &str) {
     match rest.split_once(':') {
@@ -67,7 +79,7 @@ pub fn handle_session_callback(raw: &str, message_id: Option<i64>, thread_id: Op
         let mut parts = rest.splitn(2, ':');
         let act = parts.next().unwrap_or("");
         let sess = parts.next().unwrap_or("");
-        if act == "yes" && !sess.is_empty() {
+        if act == "yes" && keyed(sess) {
             let tel = get_telemetry(sess, "");
             let sha = tel.get("sha").map(py_str).unwrap_or_else(|| "-".into());
             let res = handle_swipe_reply(sess, &sha, "Yes", message_id);
@@ -81,6 +93,9 @@ pub fn handle_session_callback(raw: &str, message_id: Option<i64>, thread_id: Op
         let mut parts = rest.splitn(2, ':');
         let act = parts.next().unwrap_or("");
         if let Some(sess) = parts.next() {
+            if !keyed(sess) {
+                return Some("appr".into());
+            }
             return Some(super::callbacks::handle_approval_callback(sess, act, message_id));
         }
     }
@@ -88,6 +103,9 @@ pub fn handle_session_callback(raw: &str, message_id: Option<i64>, thread_id: Op
         let mut parts = rest.splitn(2, ':');
         let act = parts.next().unwrap_or("");
         if let Some(sess) = parts.next() {
+            if !keyed(sess) {
+                return Some("qst".into());
+            }
             return Some(super::callbacks::handle_question_callback(sess, act, message_id));
         }
     }
@@ -96,7 +114,7 @@ pub fn handle_session_callback(raw: &str, message_id: Option<i64>, thread_id: Op
     }
     if let Some(rest) = raw.strip_prefix("log:") {
         let (session, sha) = pair(rest);
-        if !session.is_empty() {
+        if keyed(session) {
             deliver_log(session, sha, thread_id);
         }
         return Some("log".into());
@@ -106,6 +124,9 @@ pub fn handle_session_callback(raw: &str, message_id: Option<i64>, thread_id: Op
     }
     if let Some(rest) = raw.strip_prefix("diff:") {
         let (session, sha) = pair(rest);
+        if !keyed(session) {
+            return Some("diff".into());
+        }
         let sha = if sha == "-" { "" } else { sha };
         let body = git_diff_excerpt(session, sha, 3500);
         let extra = turn_extra(&format!("\u{1f4ca} Git Status & Diff · {session}"));
@@ -114,6 +135,9 @@ pub fn handle_session_callback(raw: &str, message_id: Option<i64>, thread_id: Op
     }
     if let Some(rest) = raw.strip_prefix("tools:") {
         let (session, sha) = pair(rest);
+        if !keyed(session) {
+            return Some("tools".into());
+        }
         let sha = if sha == "-" { "" } else { sha };
         let tel = telemetry_or_sha(session, sha);
         let tools_s = tel.get("recent_tools").and_then(|v| v.as_array()).filter(|a| !a.is_empty()).map(|a| a.iter().map(py_str).collect::<Vec<_>>().join(", ")).unwrap_or_else(|| "(no tool calls recorded)".into());
@@ -124,7 +148,7 @@ pub fn handle_session_callback(raw: &str, message_id: Option<i64>, thread_id: Op
     }
     if let Some(rest) = raw.strip_prefix("kill:") {
         let session = rest.trim();
-        if !session.is_empty() {
+        if keyed(session) {
             let _ = proc::kill_session(session);
             let _ = notify::begin_telegram_kill(session, "-");
         }
@@ -132,7 +156,7 @@ pub fn handle_session_callback(raw: &str, message_id: Option<i64>, thread_id: Op
     }
     if let Some(rest) = raw.strip_prefix("keep:") {
         let session = rest.trim();
-        if !session.is_empty() {
+        if keyed(session) {
             let _ = notify::set_topic_keep(session, None, None);
             let kept = notify::get_topic_record(session).and_then(|r| r.get("keep").and_then(|v| v.as_bool())).unwrap_or(false);
             let flag = if kept { "\u{1f4cc} saved" } else { "unpinned" };
@@ -142,7 +166,7 @@ pub fn handle_session_callback(raw: &str, message_id: Option<i64>, thread_id: Op
     }
     if let Some(rest) = raw.strip_prefix("deltopic:") {
         let session = rest.trim();
-        if !session.is_empty() {
+        if keyed(session) {
             let _ = notify::delete_forum_topic(session, None);
             system_msg(&format!("\u{1f5d1} Removed topic `{session}`."));
         }
@@ -153,14 +177,14 @@ pub fn handle_session_callback(raw: &str, message_id: Option<i64>, thread_id: Op
     }
     if let Some(rest) = raw.strip_prefix("opts:") {
         let (session, sha) = pair(rest);
-        if !session.is_empty() {
+        if keyed(session) {
             show_options(session, sha, message_id);
         }
         return Some("opts".into());
     }
     if let Some(rest) = raw.strip_prefix("params:") {
         let (session, sha) = pair(rest);
-        if !session.is_empty() {
+        if keyed(session) {
             let body = session_params_text(session, sha);
             let extra = turn_extra(&format!("\u{2699}\u{fe0f} Params · {session}"));
             let _ = send_telegram_cmd(session, sha, &body, Some(&extra));
@@ -169,7 +193,7 @@ pub fn handle_session_callback(raw: &str, message_id: Option<i64>, thread_id: Op
     }
     if let Some(rest) = raw.strip_prefix("star:") {
         let session = rest.trim();
-        if !session.is_empty() {
+        if keyed(session) {
             let _ = notify::set_topic_keep(session, None, None);
             let kept = notify::get_topic_record(session).and_then(|r| r.get("keep").and_then(|v| v.as_bool())).unwrap_or(false);
             let shown = display_session_label(session);
@@ -189,14 +213,14 @@ pub fn handle_session_callback(raw: &str, message_id: Option<i64>, thread_id: Op
     }
     if let Some(rest) = raw.strip_prefix("letgo:") {
         let session = rest.trim();
-        if !session.is_empty() {
+        if keyed(session) {
             let _ = notify::begin_telegram_let_go(session, "-");
         }
         return Some("letgo".into());
     }
     if let Some(rest) = raw.strip_prefix("abort:") {
         let session = rest.trim();
-        if !session.is_empty() {
+        if keyed(session) {
             let rec = notify::get_topic_record(session).unwrap_or_default();
             let kind = rec.get("close_kind").and_then(|v| v.as_str()).unwrap_or("");
             let state = rec.get("state").and_then(|v| v.as_str()).unwrap_or("");
@@ -217,7 +241,7 @@ pub fn handle_session_callback(raw: &str, message_id: Option<i64>, thread_id: Op
 
 fn reopen(rest: &str) -> String {
     let (session, sha) = pair(rest);
-    if session.is_empty() {
+    if !keyed(session) {
         return "reopen".into();
     }
     notify::cancel_kill_autoclose(session);
@@ -251,9 +275,11 @@ fn reopen(rest: &str) -> String {
 
 fn deliver_log(session: &str, sha: &str, thread_id: Option<i64>) {
     let md_text = format!("# Log for `{session}`\n\n```\n{}\n```\n", session_log_excerpt(session, sha, 3200));
-    let path = PathBuf::from("/tmp/atools_logs").join(format!("{}.md", safe_session_name(session)));
-    let _ = std::fs::create_dir_all("/tmp/atools_logs");
-    let _ = std::fs::write(&path, &md_text);
+    let dir = PathBuf::from("/tmp/atools_logs");
+    let path = dir.join(format!("{}.md", safe_session_name(session)));
+    if ensure_log_dir(&dir).is_ok() {
+        let _ = crate::atomic_file::atomic_write_text(&path, &md_text);
+    }
     let has_open = notify::dedicated_topic_id(session).is_some();
     let from_general = thread_id.is_some_and(|t| t <= 1) || !has_open;
     let target = if from_general { FLEET_SESSION_NAME } else { session };
@@ -273,6 +299,9 @@ fn deliver_log(session: &str, sha: &str, thread_id: Option<i64>) {
 
 fn screen(is_refresh: bool, rest: &str, message_id: Option<i64>) -> String {
     let (session, sha) = pair(rest);
+    if !keyed(session) {
+        return if is_refresh { "screen_refresh".into() } else { "screen".into() };
+    }
     let base = format_live_screen_body(session);
     let kb = vec![vec![
         btn("\u{1f504} refresh", &format!("screen_refresh:{session}:{sha}")),
@@ -321,7 +350,7 @@ fn think(raw: &str, message_id: Option<i64>) -> String {
     let session = parts.get(2).copied().unwrap_or("").trim();
     let sha = parts.get(3).copied().unwrap_or("-");
     let sha = if sha.is_empty() { "-" } else { sha };
-    if session.is_empty() {
+    if !keyed(session) {
         return "think".into();
     }
     let eff = match sub.as_str() {

@@ -10,9 +10,31 @@ use crate::sha256::sha256_hex16;
 
 use super::session_meta_dir;
 
-fn cache() -> &'static Mutex<HashMap<PathBuf, HashSet<String>>> {
-    static CACHE: std::sync::OnceLock<Mutex<HashMap<PathBuf, HashSet<String>>>> = std::sync::OnceLock::new();
+struct OutboxCacheEntry {
+    exists: bool,
+    mtime_ns: u128,
+    len: u64,
+    ids: HashSet<String>,
+}
+
+fn cache() -> &'static Mutex<HashMap<PathBuf, OutboxCacheEntry>> {
+    static CACHE: std::sync::OnceLock<Mutex<HashMap<PathBuf, OutboxCacheEntry>>> = std::sync::OnceLock::new();
     CACHE.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
+fn file_stamp(path: &Path) -> (bool, u128, u64) {
+    match std::fs::metadata(path) {
+        Ok(meta) => {
+            let ns = meta
+                .modified()
+                .ok()
+                .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+                .map(|d| d.as_nanos())
+                .unwrap_or(0);
+            (true, ns, meta.len())
+        }
+        Err(_) => (false, 0, 0),
+    }
 }
 
 pub fn clear_outbox_cache() {
@@ -29,12 +51,15 @@ pub fn bubble_fingerprint(text: &str) -> String {
 }
 
 fn load_ids(path: &Path) -> HashSet<String> {
+    let stamp = file_stamp(path);
     let mut guard = cache().lock().unwrap_or_else(|e| e.into_inner());
-    if let Some(ids) = guard.get(path) {
-        return ids.clone();
+    if let Some(entry) = guard.get(path) {
+        if entry.exists == stamp.0 && entry.mtime_ns == stamp.1 && entry.len == stamp.2 {
+            return entry.ids.clone();
+        }
     }
     let mut ids = HashSet::new();
-    if path.is_file() {
+    if stamp.0 {
         if let Ok(text) = std::fs::read_to_string(path) {
             for line in text.split('\n') {
                 let item = line.trim();
@@ -44,7 +69,10 @@ fn load_ids(path: &Path) -> HashSet<String> {
             }
         }
     }
-    guard.insert(path.to_path_buf(), ids.clone());
+    guard.insert(
+        path.to_path_buf(),
+        OutboxCacheEntry { exists: stamp.0, mtime_ns: stamp.1, len: stamp.2, ids: ids.clone() },
+    );
     ids
 }
 
@@ -92,12 +120,18 @@ pub fn outbox_record(session: &str, event_id: &str, meta_dir: Option<&Path>) {
         Ok(())
     })();
     if wrote.is_ok() {
-        cache()
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .entry(path)
-            .or_default()
-            .insert(event_id.to_string());
+        let stamp = file_stamp(&path);
+        let mut guard = cache().lock().unwrap_or_else(|e| e.into_inner());
+        let entry = guard.entry(path).or_insert_with(|| OutboxCacheEntry {
+            exists: stamp.0,
+            mtime_ns: stamp.1,
+            len: stamp.2,
+            ids: HashSet::new(),
+        });
+        entry.exists = stamp.0;
+        entry.mtime_ns = stamp.1;
+        entry.len = stamp.2;
+        entry.ids.insert(event_id.to_string());
     }
 }
 

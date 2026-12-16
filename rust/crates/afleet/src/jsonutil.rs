@@ -149,23 +149,30 @@ pub(crate) fn fmt_commas_i64(n: i64) -> String {
 }
 
 /// Python 3 round-half-to-even for finite values (autoclose bars).
-pub(crate) fn py_round(x: f64) -> i64 {
+/// Negative halfway cases move toward zero (`-0.5` -> `0`), matching Python banker's rounding.
+pub fn py_round(x: f64) -> i64 {
     if !x.is_finite() {
         return 0;
     }
     let floor = x.floor();
     let diff = x - floor;
+    if !(floor >= i64::MIN as f64 && floor <= i64::MAX as f64) {
+        return 0;
+    }
     let base = floor as i64;
     if (diff - 0.5).abs() < 1e-10 {
         if base % 2 == 0 {
             base
-        } else if x >= 0.0 {
-            base + 1
         } else {
-            base - 1
+            base.saturating_add(1)
         }
     } else {
-        x.round() as i64
+        let rounded = x.round();
+        if rounded >= i64::MIN as f64 && rounded <= i64::MAX as f64 {
+            rounded as i64
+        } else {
+            0
+        }
     }
 }
 

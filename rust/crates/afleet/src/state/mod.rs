@@ -20,7 +20,8 @@ pub use outbox::{
     bubble_fingerprint, clear_outbox_cache, outbox_has, outbox_path, outbox_record, ready_outbox_id,
 };
 pub use paths::{
-    killed_path, origin_path, stamp_path, turn_stamp_path, user_stamp_path, user_turn_claim_path,
+    is_valid_session_key, killed_path, origin_path, stamp_path, turn_stamp_path, user_stamp_path,
+    user_turn_claim_path,
 };
 pub use prompts::{
     claim_user_prompt, launch_prompt_already_mirrored, prompts_match, release_user_prompt,
