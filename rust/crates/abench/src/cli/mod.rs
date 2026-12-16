@@ -18,6 +18,7 @@ use crate::runner::BenchmarkRunner;
 use crate::schema::{load_manifest, sha256_file, validate_suite_schema};
 use crate::util::{println_err, println_out, py_repr, shlex_quote, which, write_out};
 
+pub use ops::{ppid_from_proc_stat, status_label};
 use ops::{cmd_status, cmd_stop, tmux_alive};
 
 #[derive(Parser, Debug)]

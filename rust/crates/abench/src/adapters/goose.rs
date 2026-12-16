@@ -17,7 +17,7 @@ use super::base::{
 use crate::schema::{AdapterResult, RunSpec, SuiteConfig};
 use crate::util::{
     capture_git_diff_stat, elapsed_secs, exit_code_py, kill_process_group, monotonic_elapsed,
-    new_session, py_str, utc_hms, wait_child, which,
+    new_session, py_str, shlex_quote, utc_hms, wait_child, which,
 };
 use std::path::Path;
 
@@ -78,6 +78,7 @@ impl Adapter for ArouterGooseAdapter {
         let mut timed_out = false;
         let mut rc = 1i32;
         let mut early: Option<AdapterResult> = None;
+        let mut scope_holder: Option<String> = None;
         thread::scope(|scope| {
             if heartbeat.is_some() {
                 let raw_hb = raw_out.clone();
@@ -125,8 +126,31 @@ impl Adapter for ArouterGooseAdapter {
                     return;
                 }
             };
-            let mut cmd = Command::new("arouter");
-            cmd.args(build_command(spec, &instr, &label));
+            let mut argv = vec!["arouter".to_string()];
+            argv.extend(build_command(spec, &instr, &label));
+            let ts = utc_hms();
+            let hide = hide_path_list(spec);
+            let test_mode = std::env::var("ATOOLS_TEST_MODE").ok().as_deref() == Some("1");
+            let (launch, scope_unit) = plan_goose_launch(
+                &argv,
+                &spec.slug,
+                &ts,
+                std::process::id(),
+                &hide,
+                GooseLaunchOpts {
+                    unshare_available: which("unshare").is_some(),
+                    systemd_available: which("systemd-run").is_some(),
+                    test_mode,
+                },
+            );
+            scope_holder = scope_unit;
+            let prog = launch
+                .first()
+                .cloned()
+                .unwrap_or_else(|| "arouter".to_string());
+            let args: Vec<String> = launch.iter().skip(1).cloned().collect();
+            let mut cmd = Command::new(&prog);
+            cmd.args(&args);
             apply_env(&mut cmd, spec);
             new_session(&mut cmd);
             cmd.current_dir(&ws_dir)
@@ -152,13 +176,7 @@ impl Adapter for ArouterGooseAdapter {
                     ));
                 }
                 Ok(mut child) => {
-                    let deadline = t0 + Duration::from_secs(spec.timeout_sec.max(0) as u64 + 60);
-                    let remain = deadline.saturating_duration_since(Instant::now());
-                    let timeout = if remain < Duration::from_secs(1) {
-                        Duration::from_secs(1)
-                    } else {
-                        remain
-                    };
+                    let timeout = goose_wait_timeout(spec.timeout_sec, t0.elapsed());
                     match wait_child(&mut child, timeout) {
                         Ok(Some(status)) => rc = exit_code_py(status),
                         Ok(None) => {
@@ -167,6 +185,7 @@ impl Adapter for ArouterGooseAdapter {
                             rc = 124;
                         }
                         Err(err) => {
+                            kill_process_group(&mut child);
                             early = Some(fail(
                                 1,
                                 monotonic_elapsed(t0),
@@ -179,6 +198,12 @@ impl Adapter for ArouterGooseAdapter {
             }
             stop.store(true, Ordering::SeqCst);
         });
+        if rc == 124 {
+            timed_out = true;
+        }
+        if let Some(unit) = scope_holder {
+            stop_scope_unit(&unit);
+        }
         if let Some(res) = early {
             return res;
         }
@@ -298,6 +323,123 @@ fn meta(label: &str, spec: &RunSpec, ws: &Path) -> Map<String, Value> {
         Value::String(ws.display().to_string()),
     );
     extra
+}
+
+/// Remaining wait budget for an `arouter` child: `timeout_sec + 60s`, saturating, at least 1s.
+/// Adding that budget to `Instant` overflows when `timeout_sec` is `i64::MAX`.
+pub fn goose_wait_timeout(timeout_sec: i64, elapsed: Duration) -> Duration {
+    let secs = u64::try_from(timeout_sec).unwrap_or(0);
+    Duration::from_secs(secs.saturating_add(60))
+        .saturating_sub(elapsed)
+        .max(Duration::from_secs(1))
+}
+
+/// Availability flags for the goose launch wrapper.
+pub struct GooseLaunchOpts {
+    pub unshare_available: bool,
+    pub systemd_available: bool,
+    pub test_mode: bool,
+}
+
+/// Wrap an argv with `unshare --mount` (hide_paths) and `systemd-run --scope`.
+/// `ATOOLS_TEST_MODE=1` skips both. Returns the launch argv and optional scope unit name.
+pub fn plan_goose_launch(
+    argv: &[String],
+    slug: &str,
+    ts: &str,
+    pid: u32,
+    hide_paths: &[String],
+    opts: GooseLaunchOpts,
+) -> (Vec<String>, Option<String>) {
+    let mut launch = argv.to_vec();
+    if opts.test_mode {
+        return (launch, None);
+    }
+    let hide: Vec<&str> = hide_paths
+        .iter()
+        .map(|s| s.trim())
+        .filter(|s| !s.is_empty())
+        .collect();
+    if !hide.is_empty() && opts.unshare_available {
+        let script = hide_script(&hide);
+        let mut wrapped = vec![
+            "unshare".to_string(),
+            "--mount".to_string(),
+            "--propagation".to_string(),
+            "private".to_string(),
+            "bash".to_string(),
+            "-c".to_string(),
+            script,
+            "_".to_string(),
+        ];
+        wrapped.append(&mut launch);
+        launch = wrapped;
+    }
+    if opts.systemd_available {
+        let unit = format!("abench-{}-{ts}-{pid}", safe_slug(slug));
+        let mut wrapped = vec![
+            "systemd-run".to_string(),
+            "--scope".to_string(),
+            "--quiet".to_string(),
+            format!("--unit={unit}"),
+            "--property=KillMode=control-group".to_string(),
+            "--".to_string(),
+        ];
+        wrapped.append(&mut launch);
+        launch = wrapped;
+        return (launch, Some(unit));
+    }
+    (launch, None)
+}
+
+fn hide_path_list(spec: &RunSpec) -> Vec<String> {
+    match spec.params.get("hide_paths") {
+        Some(Value::Array(items)) => items
+            .iter()
+            .map(py_str)
+            .filter(|s| !s.trim().is_empty())
+            .collect(),
+        _ => Vec::new(),
+    }
+}
+
+fn hide_script(paths: &[&str]) -> String {
+    let joined = paths
+        .iter()
+        .map(|h| shlex_quote(h))
+        .collect::<Vec<_>>()
+        .join(" ");
+    format!(
+        "set -e\nfor hp in {joined}; do\n  if [ -d \"$hp\" ]; then mount -t tmpfs -o size=1M,ro tmpfs \"$hp\";\n  elif [ -f \"$hp\" ]; then mount --bind /dev/null \"$hp\"; fi\ndone\nexec \"$@\"\n"
+    )
+}
+
+fn safe_slug(slug: &str) -> String {
+    slug.chars()
+        .map(|c| {
+            if c.is_alphanumeric() || c == '-' || c == '_' {
+                c
+            } else {
+                '_'
+            }
+        })
+        .collect()
+}
+
+fn stop_scope_unit(unit: &str) {
+    let mut child = match Command::new("systemctl")
+        .args(["stop", &format!("{unit}.scope")])
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+    {
+        Ok(child) => child,
+        Err(_) => return,
+    };
+    if wait_child(&mut child, Duration::from_secs(4)).ok().flatten().is_none() {
+        let _ = child.kill();
+        let _ = child.wait();
+    }
 }
 
 fn fail(code: i32, elapsed: f64, err: String, extra: Map<String, Value>) -> AdapterResult {

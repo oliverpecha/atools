@@ -354,6 +354,8 @@ class Obj:
         for k, v in d.items():
             setattr(self, k, v)
 
+orig_stdout = sys.stdout
+sys.stdout = sys.stderr
 try:
     target, func_name = hook.rsplit(":", 1)
     target = target.strip()
@@ -392,7 +394,9 @@ try:
         out = {"kind": "tuple", "ok": bool(ret[0]), "msg": str(ret[1])}
     else:
         out = {"kind": "bool", "ok": bool(ret)}
-    json.dump(out, sys.stdout)
+    sys.stdout = orig_stdout
+    json.dump(out, orig_stdout)
+    orig_stdout.flush()
 except Exception as exc:
     sys.stderr.write(str(exc))
     sys.exit(1)

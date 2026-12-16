@@ -10,7 +10,10 @@ use std::time::Duration;
 use serde_json::Value;
 
 use crate::schema::load_manifest;
-use crate::util::{println_err, println_out, py_splitlines, py_str, read_replace, signal_pid, utc_now, which};
+use crate::util::{
+    println_err, println_out, py_splitlines, py_str, py_truthy, read_replace, signal_pid, utc_now,
+    which,
+};
 
 pub fn cmd_status(suite_ref: Option<&str>) -> i32 {
     if let Some(suite_ref) = suite_ref {
@@ -122,9 +125,7 @@ fn print_single(suite_ref: &str) -> i32 {
                 println_out(&format!("--- RESULTS SUMMARY ({pass_n} PASS, {skip_n} SKIP, {fail_n} FAIL, {pre_n} 404) ---"));
                 for slug in order {
                     if let Some(rec) = latest.get(&slug) {
-                        let st = rec.get("status").filter(|v| !v.is_null()).map(py_str).unwrap_or_else(|| {
-                            if flag(rec, "passed") { "PASS".into() } else { "FAIL".into() }
-                        });
+                        let st = status_label(rec);
                         let el = rec.get("elapsed_sec").map(|v| v.to_string()).unwrap_or_else(|| "0".into());
                         let rsn = rec.get("reason").map(py_str).unwrap_or_default();
                         println_out(&format!("  {slug}: {st} ({el}s) {rsn}"));
@@ -143,6 +144,19 @@ fn print_single(suite_ref: &str) -> i32 {
         }
     }
     0
+}
+
+pub fn status_label(rec: &Value) -> String {
+    rec.get("status")
+        .filter(|v| py_truthy(v))
+        .map(py_str)
+        .unwrap_or_else(|| {
+            if flag(rec, "passed") {
+                "PASS".into()
+            } else {
+                "FAIL".into()
+            }
+        })
 }
 
 fn status_of(rec: &Value) -> String {
@@ -229,6 +243,16 @@ pub fn resolve_work_and_out(suite_ref: &str) -> (String, PathBuf, Option<PathBuf
     (suite_id, work, out_dir)
 }
 
+/// Parent pid from a `/proc/<pid>/stat` line. A short or unparsable line yields `None`
+/// instead of slicing past the end of the string.
+pub fn ppid_from_proc_stat(stat: &str) -> Option<i32> {
+    let rparen = stat.rfind(')')?;
+    let tail = stat.get(rparen + 2..).unwrap_or("");
+    let mut fields = tail.split_whitespace();
+    let _state = fields.next()?;
+    fields.next()?.parse().ok()
+}
+
 fn kill_descendants(root_pids: &[i32]) {
     if root_pids.is_empty() {
         return;
@@ -243,16 +267,10 @@ fn kill_descendants(root_pids: &[i32]) {
             let Ok(stat) = read_replace(&entry.path().join("stat")) else {
                 continue;
             };
-            let Some(rparen) = stat.rfind(')') else {
+            let Some(ppid) = ppid_from_proc_stat(&stat) else {
                 continue;
             };
-            let fields: Vec<&str> = stat[rparen + 2..].split_whitespace().collect();
-            if fields.len() < 2 {
-                continue;
-            }
-            if let Ok(ppid) = fields[1].parse::<i32>() {
-                children.entry(ppid).or_default().push(pid);
-            }
+            children.entry(ppid).or_default().push(pid);
         }
     }
     let mut to_kill = Vec::new();

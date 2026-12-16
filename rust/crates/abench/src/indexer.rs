@@ -107,6 +107,11 @@ fn load_latest_jsonl(path: &Path) -> Map<String, Value> {
 }
 
 fn digit_int(v: &Value) -> i64 {
+    if let Ok(n) = py_int(v) {
+        if n >= 0 {
+            return n;
+        }
+    }
     let s = match v {
         Value::String(s) => s.clone(),
         other => py_str(other),

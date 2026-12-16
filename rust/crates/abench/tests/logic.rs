@@ -197,7 +197,8 @@ fn cursor_usage_and_registered_adapters() {
         vec![
             "arouter_goose".to_string(),
             "cursor_cli".to_string(),
-            "direct_openai_sse".to_string()
+            "direct_openai_sse".to_string(),
+            "grok_cli".to_string(),
         ]
     );
     assert!(get_adapter("direct_openai_sse").is_some());
