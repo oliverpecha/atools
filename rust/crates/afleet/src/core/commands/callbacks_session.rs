@@ -68,7 +68,29 @@ pub fn handle_session_callback(raw: &str, message_id: Option<i64>, thread_id: Op
         notify::retire_sessions_panels(Some(0.0), None);
         let _ = notify::finalize_ephemeral_messages(None);
     }
+    if raw == "sessions:active" {
+        super::session_pages::set_sessions_view("active", 0, false);
+        return Some(send_sessions_card(None));
+    }
+    if raw == "sessions:inactive" {
+        super::session_pages::set_sessions_view("inactive", 0, false);
+        return Some(send_sessions_card(None));
+    }
+    if raw == "sessions:refresh:inactive" {
+        super::session_pages::set_sessions_view("inactive", super::session_pages::current_sessions_page(), true);
+        return Some(send_sessions_card(None));
+    }
+    if raw == "sessions:next" || raw == "sessions:page:next" {
+        super::session_pages::bump_sessions_page(1);
+        return Some(send_sessions_card(None));
+    }
+    if raw == "sessions:prev" || raw == "sessions:page:prev" {
+        super::session_pages::bump_sessions_page(-1);
+        return Some(send_sessions_card(None));
+    }
     if raw == "sessions:all" || raw.starts_with("sessions:") || raw == "sessions" || raw == "ps:refresh" {
+        let refresh = raw == "sessions:all" || raw == "ps:refresh";
+        super::session_pages::set_sessions_view("active", 0, refresh);
         return Some(send_sessions_card(None));
     }
     if let Some(rest) = raw.strip_prefix("go:") {
@@ -146,11 +168,27 @@ pub fn handle_session_callback(raw: &str, message_id: Option<i64>, thread_id: Op
         let _ = send_telegram_cmd(if session.is_empty() { "fleet" } else { session }, if sha.is_empty() { "-" } else { sha }, &format!("\u{1f6e0} Tools executed in this session:\n{tools_s}"), Some(&extra));
         return Some("tools".into());
     }
-    if let Some(rest) = raw.strip_prefix("kill:") {
+    if let Some(rest) = raw.strip_prefix("kill_confirm:") {
         let session = rest.trim();
         if keyed(session) {
             let _ = proc::kill_session(session);
             let _ = notify::begin_telegram_kill(session, "-");
+        }
+        return Some("kill".into());
+    }
+    if let Some(rest) = raw.strip_prefix("kill:") {
+        let session = rest.trim();
+        if keyed(session) {
+            let shown = display_session_label(session);
+            let _ = super::callbacks_wizard::present_destructive_confirm(
+                &format!("Kill `{shown}`?"),
+                "This terminates the live session and removes its forum topic.",
+                "confirm kill",
+                &format!("kill_confirm:{session}"),
+                "fleetopt:close",
+                message_id,
+                session,
+            );
         }
         return Some("kill".into());
     }
@@ -211,10 +249,26 @@ pub fn handle_session_callback(raw: &str, message_id: Option<i64>, thread_id: Op
         }
         return Some("star".into());
     }
-    if let Some(rest) = raw.strip_prefix("letgo:") {
+    if let Some(rest) = raw.strip_prefix("letgo_confirm:") {
         let session = rest.trim();
         if keyed(session) {
             let _ = notify::begin_telegram_let_go(session, "-");
+        }
+        return Some("letgo".into());
+    }
+    if let Some(rest) = raw.strip_prefix("letgo:") {
+        let session = rest.trim();
+        if keyed(session) {
+            let shown = display_session_label(session);
+            let _ = super::callbacks_wizard::present_destructive_confirm(
+                &format!("Remove topic `{shown}`?"),
+                "This removes the finished forum topic and posts a recap in `#General`.",
+                "confirm let go",
+                &format!("letgo_confirm:{session}"),
+                "fleetopt:close",
+                message_id,
+                session,
+            );
         }
         return Some("letgo".into());
     }

@@ -4,10 +4,8 @@ use std::sync::Mutex;
 
 use serde_json::{json, Map, Value};
 
-use crate::cards::strip_wrapping_quotes;
-use crate::core::proc::get_running_sessions;
 use crate::core::FLEET_SESSION_NAME;
-use crate::jsonutil::{json_f64, now_epoch, py_int, py_str};
+use crate::jsonutil::{json_f64, now_epoch, py_int};
 use crate::notify::{self, configured_chat_id, display_session_label};
 
 use super::followups::send_telegram_cmd;
@@ -15,11 +13,14 @@ use super::followups::send_telegram_cmd;
 const PICK_CAP: usize = 10;
 const BTN_ROW: usize = 5;
 const LABEL_W: usize = 22;
-const QUERY_W: usize = 42;
 
 fn picks() -> &'static Mutex<Vec<Value>> {
     static PICKS: Mutex<Vec<Value>> = Mutex::new(Vec::new());
     &PICKS
+}
+
+pub(super) fn store_session_picks(rows: Vec<Value>) {
+    *picks().lock().unwrap_or_else(|e| e.into_inner()) = rows;
 }
 
 pub fn topic_deeplink(thread_id: i64) -> String {
@@ -59,38 +60,18 @@ fn clip(text: &str, width: usize) -> String {
 }
 
 pub fn sessions_catalog() -> Map<String, Value> {
-    let mut main = Vec::new();
-    for entry in get_running_sessions() {
-        let Some(entry) = entry.as_object() else { continue };
-        let name = entry.get("session").or_else(|| entry.get("name")).map(py_str).unwrap_or_default();
-        if name.is_empty() || name == FLEET_SESSION_NAME {
-            continue;
-        }
-        let sha = entry.get("sha").or_else(|| entry.get("chat_id")).map(py_str).unwrap_or_default();
-        let meta = sessions_topic_meta(&name, &sha);
-        let query = entry.get("followup").or_else(|| entry.get("prompt")).map(py_str).unwrap_or_default();
-        main.push(json!({
-            "session": name,
-            "sha": meta.get("sha").cloned().unwrap_or(Value::String("-".into())),
-            "query": clip(&strip_wrapping_quotes(&query), QUERY_W),
-            "tier": entry.get("tier").map(py_str).unwrap_or_else(|| "-".into()),
-            "when": entry.get("elapsed").map(py_str).unwrap_or_default(),
-            "thread_id": meta.get("thread_id").cloned().unwrap_or(Value::from(0)),
-            "open": meta.get("open").cloned().unwrap_or(Value::Bool(false)),
-            "section": "main",
-            "live": true
-        }));
-    }
-    let mut catalog = Map::new();
-    catalog.insert("main".into(), Value::Array(main));
-    catalog.insert("sub".into(), Value::Array(Vec::new()));
-    catalog.insert("history".into(), Value::Array(Vec::new()));
-    catalog
+    super::session_pages::build_sessions_catalog(false)
+}
+
+pub fn refresh_sessions_catalog() -> Map<String, Value> {
+    super::session_pages::invalidate_sessions_cache();
+    super::session_pages::build_sessions_catalog(true)
 }
 
 pub fn format_sessions_card(catalog: Option<&Map<String, Value>>, needle: Option<&str>) -> (String, Vec<Vec<Map<String, Value>>>) {
-    let owned = sessions_catalog();
-    let catalog = catalog.unwrap_or(&owned);
+    let Some(catalog) = catalog else {
+        return super::session_pages::format_live_sessions_card(needle);
+    };
     let q = needle.unwrap_or("").trim().to_ascii_lowercase();
     let mut rows = Vec::new();
     for key in ["main", "sub", "history"] {
@@ -169,6 +150,18 @@ pub fn handle_sessions_query(arg: &str) -> String {
     send_sessions_card(if arg.trim().is_empty() { None } else { Some(arg) })
 }
 
+pub fn l2_recap_for_session(session: &str) -> String {
+    let (user, ready_ex) = crate::debrief::session_user_and_ready_excerpts(session);
+    let ready = if !ready_ex.is_empty() {
+        ready_ex
+    } else {
+        notify::get_topic_record(session)
+            .and_then(|rec| rec.get("last_ready_msg").and_then(|v| v.as_str()).map(|s| s.to_string()))
+            .unwrap_or_default()
+    };
+    crate::cards::format_l2_general_recap(session, &user, &ready, &display_session_label)
+}
+
 pub fn handle_sessions_pick(index: i64) -> String {
     let rows = picks().lock().unwrap_or_else(|e| e.into_inner()).clone();
     if index < 1 || index as usize > rows.len() {
@@ -185,6 +178,14 @@ pub fn handle_sessions_pick(index: i64) -> String {
     }
     if session.is_empty() {
         return "go".into();
+    }
+    if crate::cards::is_l2_execution(session) {
+        let text = l2_recap_for_session(session);
+        let mut extra = Map::new();
+        extra.insert("mode".into(), Value::String("system".into()));
+        extra.insert("footer".into(), Value::String(format!("\u{1f9e9} L2 Recap \u{00b7} {}", display_session_label(session))));
+        let _ = send_telegram_cmd(FLEET_SESSION_NAME, if sha.is_empty() { "-" } else { sha }, &text, Some(&extra));
+        return "go-l2".into();
     }
     notify::cancel_kill_autoclose(session);
     let now_ts = now_epoch();

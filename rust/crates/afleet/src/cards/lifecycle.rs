@@ -216,6 +216,26 @@ pub fn format_removed_all_summary_chunks(
     format_removed_inactive_summary_chunks(entries, display_label_fn, max_chars, Some(&header))
 }
 
+pub fn format_l2_general_recap(
+    session_name: &str,
+    user: &str,
+    ready: &str,
+    display_label_fn: &dyn Fn(&str) -> String,
+) -> String {
+    let shown = display_label_fn(session_name);
+    let user_bit = if user.is_empty() {
+        String::new()
+    } else {
+        balance_md_code(&strip_wrapping_quotes(&excerpt(user, 800)))
+    };
+    let ready_lines = ready_summary_lines(ready);
+    format!(
+        "🧩 **`{shown}`** (L2 pod — read-only inspection)\n──────\n👤 last request\n{}\n\n{}\n\nℹ️ L2 pods require a strict `FILES:` / `TASK:` / `VERIFY:` contract and cannot be resumed interactively from Telegram. Start a `*-L1` session if you want L2 delegation.",
+        md_quote_block(if user_bit.is_empty() { "—" } else { &user_bit }),
+        ready_lines.join("\n")
+    )
+}
+
 pub fn format_ephemeral_card_with_bar(body_text: &str, remaining_s: f64, total_s: f64, width: usize) -> String {
     let bar = format_autoclose_bar(remaining_s, total_s, width);
     format!("{}\n\n──────\n⏱ Auto-close · {bar}", body_text.trim_end())

@@ -11,6 +11,7 @@ mod bridge;
 mod common;
 mod config;
 mod ephemeral;
+mod general_consolidator;
 mod error;
 mod http;
 mod icons;
@@ -50,8 +51,13 @@ pub use config::{
 };
 pub use ephemeral::{
     finalize_ephemeral_messages, is_sessions_panel_message, load_ephemeral_messages, note_sessions_panel,
-    register_ephemeral_bar, retire_sessions_panels, schedule_telegram_message_delete, schedule_telegram_reaction,
-    set_reaction_delay_s, set_session_panel_safety_s, set_session_panel_ttl_s, unregister_ephemeral_message,
+    register_ephemeral_bar, register_ephemeral_timeout, retire_sessions_panels, schedule_telegram_message_delete,
+    schedule_telegram_reaction, set_ephemeral_timeout_hook, set_reaction_delay_s, set_session_panel_safety_s,
+    set_session_panel_ttl_s, unregister_ephemeral_message,
+};
+pub use general_consolidator::{
+    classify_general_message, compact_general_summary, consolidate_expiring_general_messages, general_consolidate_age_s,
+    general_consolidate_interval_s, plan_group_digest_cards, DigestPlan,
 };
 pub use error::{ApiError, ApiErrorKind};
 pub use http::{default_is_pytest, get_bytes, post, telegram_message_id};

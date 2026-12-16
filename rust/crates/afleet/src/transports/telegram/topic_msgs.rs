@@ -26,6 +26,23 @@ fn row(id: i64, thread: i64) -> Map<String, Value> {
     m
 }
 
+fn stored_row(item: &Map<String, Value>) -> Option<Map<String, Value>> {
+    let mid = item.get("id").and_then(py_int)?;
+    if mid <= 0 {
+        return None;
+    }
+    let thread = item
+        .get("thread")
+        .or_else(|| item.get("message_thread_id"))
+        .and_then(py_int)
+        .unwrap_or(0)
+        .max(0);
+    let mut out = item.clone();
+    out.insert("id".into(), Value::from(mid));
+    out.insert("thread".into(), Value::from(thread));
+    Some(out)
+}
+
 pub fn load_topic_message_records(session_name: &str, meta: &Path) -> Vec<Map<String, Value>> {
     if session_name.is_empty() {
         return Vec::new();
@@ -55,16 +72,17 @@ pub fn load_topic_message_records(session_name: &str, meta: &Path) -> Vec<Map<St
     let mut out = Vec::new();
     let mut seen = HashSet::new();
     for item in rows {
-        let (mid, thread) = if let Some(obj) = item.as_object() {
-            let mid = obj.get("id").and_then(py_int);
-            let thread = obj.get("thread").and_then(py_int).unwrap_or(0);
-            (mid, thread)
+        let stored = if let Some(obj) = item.as_object() {
+            stored_row(obj)
         } else {
-            (py_int(&item), 0)
+            py_int(&item).and_then(|mid| stored_row(&row(mid, 0)))
         };
-        let Some(mid) = mid else { continue };
+        let Some(stored) = stored else {
+            continue;
+        };
+        let mid = stored.get("id").and_then(py_int).unwrap_or(0);
         if mid > 0 && seen.insert(mid) {
-            out.push(row(mid, thread));
+            out.push(stored);
         }
     }
     out
@@ -84,10 +102,10 @@ pub fn save_topic_message_records(session_name: &str, rows: &[Map<String, Value>
     let mut uniq = Vec::new();
     let mut seen = HashSet::new();
     for item in rows {
-        let Some(mid) = item.get("id").and_then(py_int) else { continue };
-        let thread = item.get("thread").and_then(py_int).unwrap_or(0);
+        let Some(stored) = stored_row(item) else { continue };
+        let mid = stored.get("id").and_then(py_int).unwrap_or(0);
         if mid > 0 && seen.insert(mid) {
-            uniq.push(row(mid, thread));
+            uniq.push(stored);
         }
     }
     if uniq.len() > MAX_TOPIC_MSG_IDS {

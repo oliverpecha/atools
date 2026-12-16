@@ -1,6 +1,7 @@
 //! Delete, purge, resume-bind, and resolve Forum Topics.
 
 use std::collections::HashSet;
+use std::path::Path;
 
 use serde_json::{Map, Value};
 
@@ -74,9 +75,38 @@ pub fn delete_forum_topic<P: Poster>(session_name: &str, cfg: Option<&Value>, po
     confirmed
 }
 
+fn reset_stale_purged_threads(meta: &Path) {
+    let reg = load_topics_registry(meta);
+    let Some(topics) = reg.get("topics").and_then(|v| v.as_object()) else {
+        return;
+    };
+    let names: Vec<String> = topics
+        .iter()
+        .filter_map(|(name, rec)| {
+            let rec = rec.as_object()?;
+            if rec.get("state").and_then(|v| v.as_str()) != Some("purged") {
+                return None;
+            }
+            let tid = rec.get("thread_id").and_then(py_int).unwrap_or(0);
+            if tid <= 0 {
+                None
+            } else {
+                Some(name.clone())
+            }
+        })
+        .collect();
+    for name in names {
+        let mut fields = Map::new();
+        fields.insert("thread_id".into(), Value::from(0));
+        fields.insert("state".into(), Value::String("purged".into()));
+        upsert_topic_record(&name, &fields, meta);
+    }
+}
+
 pub fn purge_deep_level_topics<P: Poster>(cfg: Option<&Value>, post: &P) -> Vec<String> {
     let cfg = resolve_cfg(cfg);
     let meta = meta_dir();
+    reset_stale_purged_threads(&meta);
     let mut names = Vec::new();
     let reg = load_topics_registry(&meta);
     if let Some(topics) = reg.get("topics").and_then(|v| v.as_object()) {
@@ -135,6 +165,7 @@ pub fn bind_resumed_topic<P: Poster>(new_session: &str, resumed_from: &str, cfg:
     let data = load_topics_registry(&meta);
     let mut found: Option<i64> = None;
     let mut best_ts = -1.0;
+    let mut was_tg_closed = false;
     if let Some(topics) = data.get("topics").and_then(|v| v.as_object()) {
         for (name, rec) in topics {
             let Some(rec) = rec.as_object() else { continue };
@@ -159,6 +190,7 @@ pub fn bind_resumed_topic<P: Poster>(new_session: &str, resumed_from: &str, cfg:
             if ts >= best_ts {
                 found = Some(tid);
                 best_ts = ts;
+                was_tg_closed = rec.get("tg_closed").and_then(|v| v.as_bool()).unwrap_or(false);
             }
         }
     }
@@ -184,13 +216,19 @@ pub fn bind_resumed_topic<P: Poster>(new_session: &str, resumed_from: &str, cfg:
     fields.insert("state".into(), Value::String("working".into()));
     fields.insert("closed_at".into(), Value::Null);
     fields.insert("last_active_at".into(), json_f64(now_epoch()));
+    fields.insert("reopened_at".into(), Value::Null);
     fields.insert("sha".into(), Value::String(super::common::trunc_chars(rf, 8)));
     fields.insert(
         "full_id".into(),
         Value::String(if rf.chars().count() > 8 { rf.to_string() } else { String::new() }),
     );
+    if was_tg_closed {
+        fields.insert("tg_closed".into(), Value::Bool(true));
+    }
     upsert_topic_record(new_session, &fields, &meta);
-    let _ = reopen_forum_topic(new_session, "\u{1f504}", "Reopened", cfg, post);
+    if was_tg_closed {
+        let _ = reopen_forum_topic(new_session, "\u{23f3}", "vibing", cfg, post);
+    }
     Some(found)
 }
 

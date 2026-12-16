@@ -15,18 +15,45 @@ pub fn handle_approval_callback(session: &str, action: &str, message_id: Option<
         return "approval:already_resolved".into();
     }
     let act = action.trim().to_ascii_lowercase();
-    match act.as_str() {
-        "y" => { let _ = tmux_send_hex(session, &["79"]); }
-        "tab" => { let _ = tmux_send_hex(session, &["09"]); }
-        "n" => {
-            let _ = tmux_send_hex(session, &["6e"]);
-            std::thread::sleep(std::time::Duration::from_millis(120));
-            let after = capture_pane(session);
-            if after.to_ascii_lowercase().contains("tell the agent what to do instead") {
-                let _ = tmux_send_hex(session, &["0d"]);
-            }
+    let low = pane.to_ascii_lowercase();
+    let goose = low.contains("goose would like to call the above tool") || low.contains("allow (allow the tool call once)");
+    let grok = low.contains("no, reject (type to add feedback)")
+        || low.contains("yes, and don't ask again for anything")
+        || (low.contains("tab:next option") && low.contains("yes, proceed"));
+    let batches: Vec<Vec<&str>> = if goose {
+        match act.as_str() {
+            "y" => vec![vec!["0d"]],
+            "tab" => vec![vec!["1b", "5b", "42"], vec!["0d"]],
+            "n" => vec![vec!["1b", "5b", "42"], vec!["1b", "5b", "42"], vec!["0d"]],
+            _ => Vec::new(),
         }
-        _ => {}
+    } else if grok {
+        match act.as_str() {
+            "y" => vec![vec!["0d"]],
+            "tab" => vec![vec!["09"], vec!["09"], vec!["09"], vec!["0d"]],
+            "n" => vec![vec!["1b", "5b", "42"], vec!["0d"]],
+            _ => Vec::new(),
+        }
+    } else {
+        match act.as_str() {
+            "y" => vec![vec!["79"]],
+            "tab" => vec![vec!["09"]],
+            "n" => vec![vec!["6e"]],
+            _ => Vec::new(),
+        }
+    };
+    for (idx, batch) in batches.iter().enumerate() {
+        if idx > 0 {
+            std::thread::sleep(std::time::Duration::from_millis(60));
+        }
+        let _ = tmux_send_hex(session, batch);
+    }
+    if !goose && !grok && act == "n" {
+        std::thread::sleep(std::time::Duration::from_millis(120));
+        let after = capture_pane(session);
+        if after.to_ascii_lowercase().contains("tell the agent what to do instead") {
+            let _ = tmux_send_hex(session, &["0d"]);
+        }
     }
     if let Some(id) = message_id.filter(|n| *n > 0) {
         let _ = notify::edit_telegram_reply_markup(id, Some(&Vec::new()));

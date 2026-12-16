@@ -16,7 +16,7 @@ pub use lifecycle::{
     effective_kill_autoclose_s, format_autoclose_bar, format_ephemeral_card_with_bar,
     format_inactive_topic_purged_card, format_kill_autoclose_card, format_killed_topic_closed_card,
     format_let_go_autoclose_card, format_let_go_topic_closed_card, format_removal_header,
-    format_removal_recap_card, format_removed_all_summary_chunks,
+    format_l2_general_recap, format_removal_recap_card, format_removed_all_summary_chunks,
     format_removed_inactive_entry_block, format_removed_inactive_summary_card,
     format_removed_inactive_summary_chunks, kill_autoclose_s, set_kill_autoclose_s, KILL_AUTOCLOSE_S,
 };
@@ -27,7 +27,7 @@ pub use sanitize::{
 pub use session::{
     format_hijacked_card, format_launch_card, format_launch_header, format_launch_prompt_body,
     format_params_card, format_telegram_header, format_turn_message_first, format_vps_followup_card,
-    ready_summary_lines, session_run_seconds,
+    is_l2_execution, ready_summary_lines, session_run_seconds,
 };
 pub fn session_name_is_l2(name: &str) -> bool {
     regexes::l2_name_re().is_match(name)

@@ -198,12 +198,13 @@ pub fn poll_telegram_once<P: Poster>(offset: i64, timeout: i64, apply: bool, pos
         return offset;
     }
     let url = format!("https://api.telegram.org/bot{token}/getUpdates");
+    let bounded = timeout.clamp(0, 50);
     let payload = serde_json::json!({
         "offset": offset,
-        "timeout": timeout,
+        "timeout": bounded,
         "allowed_updates": ["message", "callback_query", "edited_message"],
     });
-    let http_timeout = (8).max(timeout + 6) as f64;
+    let http_timeout = (8.0_f64).max(bounded as f64 + 6.0);
     let raw = match post.post(&url, &dumps_bytes(&payload), &json_headers(), http_timeout) {
         Ok(raw) => raw,
         Err(_) => return offset,

@@ -133,7 +133,7 @@ pub fn delete_all_forum_topics<P: Poster, S: Sleeper>(
                 let path = topic_path(&alias, &meta);
                 let _ = std::fs::remove_file(path);
                 let mut fields = Map::new();
-                fields.insert("thread_id".into(), Value::from(tid));
+                fields.insert("thread_id".into(), Value::from(0));
                 fields.insert("state".into(), Value::String("purged".into()));
                 upsert_topic_record(&alias, &fields, &meta);
             }
