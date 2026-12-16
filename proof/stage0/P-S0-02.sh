@@ -20,6 +20,7 @@ fi
 WS="${ACTL_WORKSTREAM:-}"
 CH="$( { git diff --name-status -M -C "$FORK"; git ls-files -o --exclude-standard | sed 's/^/A\t/'; } )"
 rc=0; bad() { echo "FAIL: $*"; rc=1; }
+has_line() { local x="$1" e; shift; for e in "$@"; do [[ "$e" == "$x" ]] && return 0; done; return 1; }  # replaces printf|grep -qx (SIGPIPE under pipefail)
 added=(); modified=(); deleted=()
 while IFS=$'\t' read -r st a b; do
   [[ -z "${st:-}" ]] && continue
@@ -35,7 +36,7 @@ done <<<"$CH"
 
 # Detect integration branch combining 0A foundations and 0B process persistence
 if [[ -z "$WS" ]]; then
-  if git rev-parse -q --verify HEAD^2 >/dev/null 2>&1 || git merge-base --is-ancestor 6811e0d HEAD 2>/dev/null || { printf '%s\n' "${added[@]:-}" | grep -qx 'bin/actl' && printf '%s\n' "${modified[@]:-}" | grep -qx 'src/router/process.py'; }; then
+  if git rev-parse -q --verify HEAD^2 >/dev/null 2>&1 || git merge-base --is-ancestor 6811e0d HEAD 2>/dev/null || { has_line 'bin/actl' "${added[@]:-}" && has_line 'src/router/process.py' "${modified[@]:-}"; }; then
     WS="integration"
   else
     WS="0A"
@@ -270,9 +271,9 @@ is_allowed_deletion() {
 }
 
 if [[ "$WS" == "integration" ]]; then
-  printf '%s\n' "${added[@]:-}" | grep -qx 'bin/actl' || bad "S0-R2.5: no workstream-0A work found (bin/actl not added)"
-  printf '%s\n' "${added[@]:-}" | grep -qx 'src/actl/cli.py' || bad "S0-R2.5: no workstream-0A work found (src/actl/cli.py not added)"
-  { printf '%s\n' "${modified[@]:-}" | grep -qx 'src/router/process.py' || printf '%s\n' "${added[@]:-}" | grep -qx 'src/router/process/__init__.py'; } || bad "S0-R2.2: no workstream-0B work found (src/router/process.py not modified)"
+  has_line 'bin/actl' "${added[@]:-}" || bad "S0-R2.5: no workstream-0A work found (bin/actl not added)"
+  has_line 'src/actl/cli.py' "${added[@]:-}" || bad "S0-R2.5: no workstream-0A work found (src/actl/cli.py not added)"
+  { has_line 'src/router/process.py' "${modified[@]:-}" || has_line 'src/router/process/__init__.py' "${added[@]:-}"; } || bad "S0-R2.2: no workstream-0B work found (src/router/process.py not modified)"
   # WI-S0-PROOF: ruling 2: additions against the Stage 0 fork are not gated here (P-S1-02 owns them)
   for m in "${modified[@]:-}"; do [[ -z "$m" ]] && continue
     is_allowed_modification "$m" || bad "S0-R2.1: unauthorized file change: $m"
@@ -285,8 +286,8 @@ elif [[ "$WS" == "0A" ]]; then
   for f in "${modified[@]:-}"; do [[ -z "$f" ]] && continue
     [[ "$f" == install.sh || "$f" == README.md ]] || bad "S0-R2.1: 0A modified $f (only install.sh and README.md may be patched)"
   done
-  printf '%s\n' "${added[@]:-}" | grep -qx 'bin/actl' || bad "S0-R2.5: no workstream-0A work found (bin/actl not added)"
-  printf '%s\n' "${added[@]:-}" | grep -qx 'src/actl/cli.py' || bad "S0-R2.5: no workstream-0A work found (src/actl/cli.py not added)"
+  has_line 'bin/actl' "${added[@]:-}" || bad "S0-R2.5: no workstream-0A work found (bin/actl not added)"
+  has_line 'src/actl/cli.py' "${added[@]:-}" || bad "S0-R2.5: no workstream-0A work found (src/actl/cli.py not added)"
 else
   (( ${#deleted[@]} == 0 )) || bad "S0-R2.2: 0B may not delete files: ${deleted[*]}"
   (( ${#added[@]} == 0 )) || bad "S0-R2.2: 0B may not add files, found: ${added[*]}"
