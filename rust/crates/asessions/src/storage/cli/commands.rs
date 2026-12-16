@@ -1,293 +1,30 @@
-//! Clap definitions and handlers for `asessions internal-storage <subcmd>`.
+//! internal-storage poll, resolve, and L2 publish handlers.
 
 use std::collections::HashSet;
-use std::env;
 use std::fs;
-use std::io::{self, ErrorKind, Write};
 use std::path::Path;
-use std::sync::OnceLock;
 
-use clap::{Args, Subcommand};
-use regex::Regex;
 use rusqlite::types::Value as SqlValue;
 use serde_json::{json, Map, Value};
 
+use super::{
+    bind_native_id_impl, hex32_re, write_stdout_line, PollL1NativeIdArgs, PublishL2Args,
+    ResolvePodSidArgs,
+};
 use crate::storage::canonical::{
-    get_or_create_canonical_session_for_spawn, list_canonical_sessions, read_canonical_metadata,
-    read_canonical_metadata_from_dir, record_canonical_exit, write_canonical_metadata,
+    list_canonical_sessions, read_canonical_metadata, read_canonical_metadata_from_dir,
+    record_canonical_exit,
 };
 use crate::storage::primitives::{
     atomic_write_text, is_regular_non_symlink_file, parse_utc_to_epoch, resolve_canonical_dir,
-    scrub_sensitive_text, utc_now_iso, StorageError,
+    scrub_sensitive_text, StorageError,
 };
 use crate::storage::transcripts::{
     export_goose_sqlite_to_transcript_jsonl, open_sqlite_readonly, sql_value_to_json,
-    sql_value_to_string, sync_session_transcript_artifact,
+    sql_value_to_string,
 };
 
-#[derive(Subcommand, Debug)]
-pub enum InternalStorageCmd {
-    /// Initialize or resume a canonical session directory and meta.json
-    InitSession(InitSessionArgs),
-    /// Bind an engine-native session ID to a canonical session
-    BindNativeId(BindNativeIdArgs),
-    /// Verify that a canonical session has a bound native engine_session_id
-    VerifyNativeBound(VerifyNativeBoundArgs),
-    /// Record an incomplete native ID binding failure
-    RecordBindingIncomplete(RecordBindingIncompleteArgs),
-    /// Poll an L1 Goose SQLite DB for the matching native session ID
-    PollL1NativeId(PollL1NativeIdArgs),
-    /// Resolve an L2 pod Goose native session ID from SQLite
-    ResolvePodSid(ResolvePodSidArgs),
-    /// Publish authoritative L2 logs, digest, transcript, and exit metadata
-    PublishL2(PublishL2Args),
-    /// Record exit code and sync session transcript artifact
-    RecordExit(RecordExitArgs),
-}
-
-#[derive(Args, Debug)]
-pub struct InitSessionArgs {
-    #[arg(long)]
-    pub label: String,
-    #[arg(long, default_value = "goose")]
-    pub engine: String,
-    #[arg(long, default_value = "")]
-    pub tier: String,
-    #[arg(long, default_value = "gemini-3.8-flash")]
-    pub model: String,
-    #[arg(long, default_value = "")]
-    pub cwd: String,
-    #[arg(long, default_value = "")]
-    pub canonical_id: String,
-    #[arg(long, default_value = "")]
-    pub parent_id: String,
-    #[arg(long, default_value = "")]
-    pub engine_session_id: String,
-    #[arg(long)]
-    pub resume: bool,
-}
-
-#[derive(Args, Debug)]
-pub struct BindNativeIdArgs {
-    #[arg(long)]
-    pub canonical_id: String,
-    #[arg(long)]
-    pub engine_session_id: String,
-    #[arg(long, default_value = "")]
-    pub db_path: String,
-}
-
-#[derive(Args, Debug)]
-pub struct PollL1NativeIdArgs {
-    #[arg(long)]
-    pub canonical_id: String,
-    #[arg(long)]
-    pub db_path: String,
-    #[arg(long)]
-    pub cwd: String,
-    #[arg(long, allow_hyphen_values = true)]
-    pub spawn_epoch: f64,
-    #[arg(long, default_value = "")]
-    pub explicit_sid: String,
-}
-
-#[derive(Args, Debug)]
-pub struct VerifyNativeBoundArgs {
-    #[arg(long)]
-    pub canonical_id: String,
-}
-
-#[derive(Args, Debug)]
-pub struct RecordBindingIncompleteArgs {
-    #[arg(long)]
-    pub canonical_id: String,
-    #[arg(long, default_value_t = 78, allow_hyphen_values = true)]
-    pub exit_code: i64,
-}
-
-#[derive(Args, Debug)]
-pub struct ResolvePodSidArgs {
-    #[arg(long)]
-    pub db_path: String,
-    #[arg(long)]
-    pub label: String,
-    #[arg(long, default_value = "")]
-    pub explicit_sid: String,
-    #[arg(long, default_value = "")]
-    pub canonical_id: String,
-}
-
-#[derive(Args, Debug)]
-pub struct PublishL2Args {
-    #[arg(long)]
-    pub canonical_id: String,
-    #[arg(long)]
-    pub label: String,
-    #[arg(long, allow_hyphen_values = true)]
-    pub runner_exit: i64,
-    #[arg(long, allow_hyphen_values = true)]
-    pub verifier_exit: i64,
-    #[arg(long, allow_hyphen_values = true)]
-    pub final_exit: i64,
-    #[arg(long)]
-    pub digest_file: String,
-    #[arg(long)]
-    pub runner_log: String,
-    #[arg(long)]
-    pub verify_log: String,
-    #[arg(long, default_value = "")]
-    pub pod_db: String,
-    #[arg(long)]
-    pub allow_mock_unmapped: bool,
-}
-
-#[derive(Args, Debug)]
-pub struct RecordExitArgs {
-    #[arg(long)]
-    pub canonical_id: String,
-    #[arg(long, allow_hyphen_values = true)]
-    pub exit_code: i64,
-}
-
-fn write_stdout_line(line: &str) {
-    let stdout = io::stdout();
-    let mut handle = stdout.lock();
-    if let Err(e) = writeln!(handle, "{line}") {
-        if e.kind() == ErrorKind::BrokenPipe {
-            std::process::exit(0);
-        }
-        eprintln!("stdout write error: {e}");
-        std::process::exit(1);
-    }
-    if let Err(e) = handle.flush() {
-        if e.kind() == ErrorKind::BrokenPipe {
-            std::process::exit(0);
-        }
-    }
-}
-
-fn hex32_re() -> &'static Regex {
-    static RE: OnceLock<Regex> = OnceLock::new();
-    RE.get_or_init(|| Regex::new(r"^[0-9a-f]{32}$").expect("valid hex32 regex"))
-}
-
-fn bind_native_id_impl(
-    canonical_id: &str,
-    engine_session_id: &str,
-    db_path: &str,
-) -> Result<(), StorageError> {
-    let sdir = resolve_canonical_dir(canonical_id, false)?;
-    let mut meta = read_canonical_metadata_from_dir(&sdir, false)?;
-    meta.insert("engine_session_id".to_string(), json!(engine_session_id));
-    meta.insert("chat_id".to_string(), json!(engine_session_id));
-    meta.insert("session_id".to_string(), json!(engine_session_id));
-    meta.insert("updated_at".to_string(), json!(utc_now_iso()));
-
-    let arts_val = meta
-        .entry("artifacts".to_string())
-        .or_insert_with(|| Value::Object(Map::new()));
-    if !arts_val.is_object() {
-        *arts_val = Value::Object(Map::new());
-    }
-    if let Some(arts) = arts_val.as_object_mut() {
-        arts.insert("binding_state".to_string(), json!("verified"));
-        if !db_path.is_empty() && Path::new(db_path).is_file() {
-            let tpath = sdir.join("transcript.jsonl");
-            export_goose_sqlite_to_transcript_jsonl(
-                Path::new(db_path),
-                engine_session_id,
-                &tpath,
-                canonical_id,
-                db_path,
-            );
-            arts.insert("transcript_state".to_string(), json!("exported"));
-            arts.insert(
-                "transcript_source".to_string(),
-                json!(format!("sqlite://{db_path}#session_id={engine_session_id}")),
-            );
-        }
-    }
-    write_canonical_metadata(canonical_id, &meta)?;
-    Ok(())
-}
-
-fn run_init_session(args: InitSessionArgs) -> Result<i32, StorageError> {
-    let cwd = if !args.cwd.is_empty() {
-        args.cwd
-    } else {
-        env::current_dir()
-            .map(|p| p.to_string_lossy().into_owned())
-            .unwrap_or_else(|_| ".".to_string())
-    };
-    let mut extra = Map::new();
-    if !args.canonical_id.is_empty() {
-        extra.insert("canonical_id".to_string(), json!(args.canonical_id));
-    }
-    if !args.parent_id.is_empty() {
-        extra.insert("parent_id".to_string(), json!(args.parent_id));
-    }
-    if !args.engine_session_id.is_empty() {
-        extra.insert(
-            "engine_session_id".to_string(),
-            json!(args.engine_session_id),
-        );
-    }
-
-    let (cid, sdir, _) = get_or_create_canonical_session_for_spawn(
-        &args.label,
-        &args.tier,
-        &args.model,
-        &args.engine,
-        &cwd,
-        args.resume,
-        Some(extra),
-    )?;
-    let clog = sdir.join("console.log");
-    if !clog.exists() {
-        atomic_write_text(&clog, "", 0o600)?;
-    }
-    write_stdout_line(&cid);
-    Ok(0)
-}
-
-fn run_verify_native_bound(args: VerifyNativeBoundArgs) -> i32 {
-    let Ok(meta) = read_canonical_metadata(&args.canonical_id, false) else {
-        return 1;
-    };
-    let nid = meta
-        .get("engine_session_id")
-        .and_then(|v| v.as_str())
-        .unwrap_or("")
-        .trim()
-        .to_string();
-    if !nid.is_empty() && nid != args.canonical_id {
-        write_stdout_line(&nid);
-        0
-    } else {
-        1
-    }
-}
-
-fn run_record_binding_incomplete(args: RecordBindingIncompleteArgs) -> Result<i32, StorageError> {
-    let mut extra = Map::new();
-    extra.insert(
-        "artifacts".to_string(),
-        json!({
-            "binding_state": "failed_unverified",
-            "transcript_state": "unavailable_unverified_binding",
-        }),
-    );
-    record_canonical_exit(
-        &args.canonical_id,
-        args.exit_code,
-        Some("failed"),
-        true,
-        Some(extra),
-    )?;
-    Ok(0)
-}
-
-fn run_poll_l1_native_id(args: PollL1NativeIdArgs) -> i32 {
+pub(super) fn run_poll_l1_native_id(args: PollL1NativeIdArgs) -> i32 {
     let dbp = Path::new(&args.db_path);
     if !dbp.is_file() {
         return 1;
@@ -426,7 +163,7 @@ fn run_poll_l1_native_id(args: PollL1NativeIdArgs) -> i32 {
     1
 }
 
-fn run_resolve_pod_sid(args: ResolvePodSidArgs) -> i32 {
+pub(super) fn run_resolve_pod_sid(args: ResolvePodSidArgs) -> i32 {
     let dbp = Path::new(&args.db_path);
     if !dbp.is_file() {
         return 1;
@@ -520,7 +257,7 @@ fn read_lossy_utf8(path: &Path) -> Result<String, StorageError> {
     Ok(String::from_utf8_lossy(&bytes).into_owned())
 }
 
-fn run_publish_l2(args: PublishL2Args) -> Result<i32, StorageError> {
+pub(super) fn run_publish_l2(args: PublishL2Args) -> Result<i32, StorageError> {
     let sdir = resolve_canonical_dir(&args.canonical_id, true)?;
     let dfile = Path::new(&args.digest_file);
     let rlog = Path::new(&args.runner_log);
@@ -716,26 +453,4 @@ fn run_publish_l2(args: PublishL2Args) -> Result<i32, StorageError> {
         Some(extra_updates),
     )?;
     Ok(0)
-}
-
-fn run_record_exit(args: RecordExitArgs) -> Result<i32, StorageError> {
-    record_canonical_exit(&args.canonical_id, args.exit_code, None, true, None)?;
-    sync_session_transcript_artifact(&args.canonical_id)?;
-    Ok(0)
-}
-
-pub fn dispatch(cmd: InternalStorageCmd) -> Result<i32, StorageError> {
-    match cmd {
-        InternalStorageCmd::InitSession(args) => run_init_session(args),
-        InternalStorageCmd::BindNativeId(args) => {
-            bind_native_id_impl(&args.canonical_id, &args.engine_session_id, &args.db_path)?;
-            Ok(0)
-        }
-        InternalStorageCmd::VerifyNativeBound(args) => Ok(run_verify_native_bound(args)),
-        InternalStorageCmd::RecordBindingIncomplete(args) => run_record_binding_incomplete(args),
-        InternalStorageCmd::PollL1NativeId(args) => Ok(run_poll_l1_native_id(args)),
-        InternalStorageCmd::ResolvePodSid(args) => Ok(run_resolve_pod_sid(args)),
-        InternalStorageCmd::PublishL2(args) => run_publish_l2(args),
-        InternalStorageCmd::RecordExit(args) => run_record_exit(args),
-    }
 }
