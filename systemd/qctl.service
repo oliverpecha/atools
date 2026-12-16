@@ -1,0 +1,20 @@
+[Unit]
+Description=MochiClaw pre-actl (qctl) Queue Daemon
+After=network.target
+
+[Service]
+Type=simple
+WorkingDirectory=/var/lib/pre-actl
+Environment=PYTHONDONTWRITEBYTECODE=1
+Environment=QCTL_CODE_ROOT=/root/atools/src/pre_actl
+Environment=QCTL_VAR_DIR=/var/lib/pre-actl
+Environment=QCTL_SYNC_DIR=/home/syncer/Sync/pre-actl
+ExecStart=/usr/bin/env bash /root/atools/src/pre_actl/daemon.sh
+Restart=always
+RestartSec=5
+KillMode=control-group
+StandardOutput=append:/home/syncer/Sync/abash/jobs/qctl_daemon/daemon.log
+StandardError=append:/home/syncer/Sync/abash/jobs/qctl_daemon/daemon.log
+
+[Install]
+WantedBy=multi-user.target

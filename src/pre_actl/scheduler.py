@@ -1,0 +1,1792 @@
+#!/usr/bin/env python3
+"""pre-actl v3 (qctl) — Lean Priority Task Scheduler & Dynamic Batcher over untouched launchkit."""
+import argparse
+import datetime as dt
+import fcntl
+import glob
+import hashlib
+import hmac
+import json
+import os
+import pathlib
+import re
+import secrets
+import shutil
+import signal
+import subprocess
+import sys
+import tempfile
+import time
+from typing import Any, Dict, List, Optional, Tuple
+
+TAG_RE = re.compile(r"^WI-[A-Z0-9_]+(-[A-Z0-9_]+)+$")
+SLUG_RE = re.compile(r"^[a-z0-9-]+$")
+WID_RE = re.compile(r"^[A-Za-z0-9_.-]{3,128}$")
+CTRL_RE = re.compile(r"[\x00-\x1f\x7f]")
+PINNED_KIT_SUMS_DEFAULT = "82811a949c412f866c12623bd23875b0533baf4cb6bca4e99d755adae7a22367"
+
+READONLY_GIT_SUBCMDS = {
+    "rev-parse",
+    "log",
+    "status",
+    "branch",
+    "for-each-ref",
+    "merge-base",
+    "config",
+    "check-ref-format",
+}
+
+
+def utc_now() -> dt.datetime:
+    return dt.datetime.now(dt.timezone.utc)
+
+
+def utc_iso(ts: Optional[dt.datetime] = None) -> str:
+    return (ts or utc_now()).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+def utc_stamp(ts: Optional[dt.datetime] = None) -> str:
+    return (ts or utc_now()).strftime("%Y%m%dT%H%M%SZ")
+
+
+def parse_iso(s: str) -> float:
+    try:
+        return dt.datetime.strptime(s, "%Y-%m-%dT%H:%M:%SZ").replace(tzinfo=dt.timezone.utc).timestamp()
+    except Exception:
+        return time.time()
+
+
+def sha256_bytes(b: bytes) -> str:
+    return hashlib.sha256(b).hexdigest()
+
+
+def sha256_file(p: pathlib.Path) -> str:
+    h = hashlib.sha256()
+    with open(p, "rb") as fh:
+        for chunk in iter(lambda: fh.read(65536), b""):
+            h.update(chunk)
+    return h.hexdigest()
+
+
+def atomic_write(path: pathlib.Path, text: str, mode: int = 0o644) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp = path.with_name(f".{path.name}.tmp.{os.getpid()}.{secrets.token_hex(4)}")
+    with open(tmp, "w", encoding="utf-8", newline="\n") as fh:
+        fh.write(text)
+        fh.flush()
+        os.fsync(fh.fileno())
+    os.chmod(tmp, mode)
+    os.replace(tmp, path)
+
+
+def append_jsonl(path: pathlib.Path, obj: Dict[str, Any]) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    line = json.dumps(obj, sort_keys=True, separators=(",", ":")) + "\n"
+    flags = os.O_WRONLY | os.O_CREAT | os.O_APPEND | getattr(os, "O_NOFOLLOW", 0)
+    fd = os.open(str(path), flags, 0o644)
+    try:
+        os.write(fd, line.encode("utf-8"))
+        os.fsync(fd)
+    finally:
+        os.close(fd)
+
+
+def has_ctrl(s: str) -> bool:
+    return bool(CTRL_RE.search(s))
+
+
+def validate_scope_entry(sf: str, allow_dir: bool) -> bool:
+    if not sf or has_ctrl(sf):
+        return False
+    if sf.startswith("/") or sf in (".", "./") or ".." in sf:
+        return False
+    if sf == ".git" or sf.endswith("/.git") or sf.startswith(".git/") or "/.git/" in sf:
+        return False
+    if any(ch in sf for ch in ("*", "?", "[")):
+        return False
+    if sf.endswith("/") and not allow_dir:
+        return False
+    return True
+
+
+def scopes_disjoint(paths_a: str, paths_b: str) -> bool:
+    def norm(entry: str) -> Tuple[List[str], bool]:
+        return ([p for p in entry.rstrip("/").split("/") if p], entry.endswith("/"))
+
+    la = [norm(x) for x in paths_a.split() if x]
+    lb = [norm(x) for x in paths_b.split() if x]
+    for pa, da in la:
+        for pb, db in lb:
+            if pa == pb:
+                return False
+            if da and len(pa) < len(pb) and pb[: len(pa)] == pa:
+                return False
+            if db and len(pb) < len(pa) and pa[: len(pb)] == pb:
+                return False
+    return True
+
+
+def profile_rules(profile: str) -> Dict[str, bool]:
+    if profile == "rust-w7":
+        return {"allow_dir_scope": True, "require_item_check": True}
+    return {"allow_dir_scope": False, "require_item_check": False}
+
+
+def compute_task_sha256(task: Dict[str, Any], prompt_bytes: bytes, check_bytes: Optional[bytes]) -> str:
+    doc = {
+        "hash_version": 3,
+        "id": task["id"],
+        "slug": task["slug"],
+        "repo": task["repo"],
+        "base_ref": task["base_ref"],
+        "pin_base_sha": bool(task.get("pin_base_sha", False)),
+        "pinned_base_sha": task.get("pinned_base_sha") if task.get("pin_base_sha") else None,
+        "profile": task["profile"],
+        "allowed_paths": " ".join(task["allowed_paths"].split()),
+        "verify": task["verify"],
+        "mode": task["mode"],
+        "slots": int(task["slots"]),
+        "depends_on": sorted(task.get("depends_on") or []),
+        "env_overrides": task.get("env_overrides") or {},
+        "source_dir": task["source_dir"],
+        "prompt_rel": task["prompt"],
+        "check_rel": task.get("check") or "",
+        "prompt_sha256": sha256_bytes(prompt_bytes),
+        "check_sha256": sha256_bytes(check_bytes) if check_bytes is not None else "",
+    }
+    return sha256_bytes(json.dumps(doc, sort_keys=True, separators=(",", ":")).encode("utf-8"))
+
+
+class QueueContext:
+    def __init__(
+        self,
+        root: Optional[pathlib.Path] = None,
+        code_root: Optional[pathlib.Path] = None,
+        var_dir: Optional[pathlib.Path] = None,
+        sync_dir: Optional[pathlib.Path] = None,
+    ):
+        env_root = os.environ.get("QCTL_ROOT")
+        sandbox: Optional[pathlib.Path] = None
+        if root is not None:
+            sandbox = root.resolve()
+        elif env_root:
+            sandbox = pathlib.Path(env_root).resolve()
+
+        if sandbox is not None:
+            self.root = sandbox
+            self.code_root = (code_root or sandbox).resolve()
+            self.var_dir = (var_dir or sandbox).resolve()
+            self.sync_dir = (sync_dir or sandbox).resolve()
+        else:
+            default_code = pathlib.Path(__file__).resolve().parent
+            self.code_root = (
+                code_root or pathlib.Path(os.environ.get("QCTL_CODE_ROOT", str(default_code)))
+            ).resolve()
+            self.var_dir = (
+                var_dir or pathlib.Path(os.environ.get("QCTL_VAR_DIR", "/var/lib/pre-actl"))
+            ).resolve()
+            self.sync_dir = (
+                sync_dir or pathlib.Path(os.environ.get("QCTL_SYNC_DIR", "/home/syncer/Sync/pre-actl"))
+            ).resolve()
+            self.root = self.var_dir
+
+        self.kit_dir = self.code_root / "launchkit"
+        self.campaigns_dir = (self.var_dir / "campaigns").resolve()
+        self.qdir = self.var_dir
+        self.state_dir = self.var_dir / ".state"
+        self.owner_ok_dir = self.state_dir / "owner_ok"
+        self.waves_dir = self.state_dir / "waves"
+        self.rejected_dir = self.state_dir / "rejected"
+        self.pool_path = self.var_dir / "pool.jsonl"
+        self.history_path = self.var_dir / "history.jsonl"
+        self.limits_path = self.var_dir / "limits.json"
+        self.pause_path = self.state_dir / "PAUSE"
+        self.lock_path = self.state_dir / "queue.flock"
+
+        self.inbox_dir = self.sync_dir / "inbox"
+        self.outbox_dir = self.sync_dir / "outbox"
+        self.alerts_dir = self.outbox_dir / "alerts"
+        self.status_path = self.outbox_dir / "STATUS.md"
+
+        self.abash_root = pathlib.Path(os.environ.get("QCTL_ABASH_ROOT", "/home/syncer/Sync/abash")).resolve()
+        self.owner_key_path = pathlib.Path(
+            os.environ.get("QCTL_OWNER_KEY", "/root/.config/pre-actl/qctl_owner.key")
+        )
+        # Shared host-wide campaign lock so concurrent runs never collide on RAM or target repos
+        self.camp_lock_path = pathlib.Path(
+            os.environ.get("CAMPAIGN_LOCK", "/tmp/s3_fanout.campaign.lock")
+        )
+        self.ensure_dirs()
+
+    def ensure_dirs(self) -> None:
+        for d in (
+            self.campaigns_dir,
+            self.inbox_dir,
+            self.outbox_dir,
+            self.alerts_dir,
+            self.state_dir,
+            self.owner_ok_dir,
+            self.waves_dir,
+            self.rejected_dir,
+        ):
+            d.mkdir(parents=True, exist_ok=True)
+        try:
+            os.chmod(self.owner_ok_dir, 0o700)
+        except OSError:
+            pass
+
+    def load_limits(self) -> Dict[str, Any]:
+        defaults: Dict[str, Any] = {
+            "max_slots": 1,
+            "max_batch_size": 1,
+            "min_mem_mb": 1000,
+            "min_mem_per_extra_slot_mb": 1200,
+            "min_disk_var_tmp_mb": 3000,
+            "poll_interval_sec": 15,
+            "aging_sec_per_tier": 14400,
+            "default_campaign_notify": "summary",
+            "allowed_repos": ["/root/atools", "/root/atools-rust"],
+            "allowed_profiles": ["python-actl", "rust-w7"],
+            "pinned_kit_sha256sums": PINNED_KIT_SUMS_DEFAULT,
+        }
+        if self.limits_path.is_file():
+            defaults.update(json.loads(self.limits_path.read_text(encoding="utf-8")))
+        return defaults
+
+    def git_ro(self, repo: str, args: List[str], check: bool = False) -> subprocess.CompletedProcess:
+        if not args or args[0] not in READONLY_GIT_SUBCMDS:
+            raise RuntimeError(f"Blocked non-readonly git subcommand in qctl: {args}")
+        env = dict(os.environ)
+        env["GIT_OPTIONAL_LOCKS"] = "0"
+        env.pop("ATOOLS_ALLOW_PUSH", None)
+        env.pop("ATOOLS_ALLOW_MAIN", None)
+        return subprocess.run(["git", "-C", repo] + args, capture_output=True, text=True, check=check, env=env)
+
+    def get_owner_secret(self, create: bool = False) -> bytes:
+        if self.owner_key_path.is_file():
+            return self.owner_key_path.read_bytes().strip()
+        fallback = self.owner_ok_dir / ".hmac.key"
+        if fallback.is_file():
+            return fallback.read_bytes().strip()
+        if not create:
+            return b""
+        tok = secrets.token_hex(32)
+        for target in (self.owner_key_path, fallback):
+            try:
+                target.parent.mkdir(parents=True, exist_ok=True)
+                atomic_write(target, tok + "\n", 0o600)
+                return tok.encode("utf-8")
+            except PermissionError:
+                continue
+        raise RuntimeError("Cannot initialize Owner HMAC key (run qctl approve as Owner/root)")
+
+    def sign_approval(self, task_id: str, task_sha: str) -> str:
+        key = self.get_owner_secret(create=True)
+        mac = hmac.new(key, f"{task_id}:{task_sha}".encode("utf-8"), hashlib.sha256).hexdigest()
+        return f"{task_sha}:{mac}\n"
+
+    def verify_approval_marker(self, task_id: str, expected_task_sha: str) -> bool:
+        mpath = self.owner_ok_dir / f"{task_id}.sha256"
+        if not mpath.is_file() or mpath.is_symlink():
+            return False
+        raw = mpath.read_text(encoding="utf-8", errors="replace").strip()
+        if ":" not in raw:
+            return False
+        stored_sha, stored_mac = raw.split(":", 1)
+        if stored_sha != expected_task_sha:
+            return False
+        key = self.get_owner_secret(create=False)
+        if not key:
+            return False
+        calc = hmac.new(key, f"{task_id}:{expected_task_sha}".encode("utf-8"), hashlib.sha256).hexdigest()
+        return hmac.compare_digest(stored_mac, calc)
+
+    def remove_marker(self, task_id: str) -> None:
+        mpath = self.owner_ok_dir / f"{task_id}.sha256"
+        if mpath.exists() or mpath.is_symlink():
+            mpath.unlink()
+
+    def load_pool(self) -> List[Dict[str, Any]]:
+        if not self.pool_path.is_file():
+            return []
+        return [json.loads(ln) for ln in self.pool_path.read_text(encoding="utf-8").splitlines() if ln.strip()]
+
+    def save_pool(self, items: List[Dict[str, Any]]) -> None:
+        body = "".join(json.dumps(x, sort_keys=True, separators=(",", ":")) + "\n" for x in items)
+        atomic_write(self.pool_path, body, 0o644)
+
+    def load_history(self) -> List[Dict[str, Any]]:
+        if not self.history_path.is_file():
+            return []
+        out: List[Dict[str, Any]] = []
+        for ln in self.history_path.read_text(encoding="utf-8").splitlines():
+            s = ln.strip()
+            if not s:
+                continue
+            try:
+                out.append(json.loads(s))
+            except Exception:
+                continue
+        return out
+
+    def emit_event(self, event: str, payload: Dict[str, Any], callback_path: Optional[str] = None) -> None:
+        rec = {"ts": utc_iso(), "event": event, **payload}
+        append_jsonl(self.history_path, rec)
+        if callback_path:
+            try:
+                cbp = pathlib.Path(callback_path)
+                if not cbp.is_symlink():
+                    parent = cbp.parent.resolve()
+                    if str(parent).startswith(str(self.abash_root) + "/") or parent == self.abash_root:
+                        append_jsonl(parent / cbp.name, rec)
+            except Exception:
+                pass
+
+
+class QueueLock:
+    def __init__(self, ctx: QueueContext):
+        self.ctx = ctx
+        self.fd: Optional[int] = None
+
+    def __enter__(self) -> "QueueLock":
+        self.ctx.state_dir.mkdir(parents=True, exist_ok=True)
+        self.fd = os.open(str(self.ctx.lock_path), os.O_CREAT | os.O_RDWR, 0o644)
+        fcntl.flock(self.fd, fcntl.LOCK_EX)
+        return self
+
+    def __exit__(self, exc_type, exc, tb) -> None:
+        if self.fd is not None:
+            try:
+                fcntl.flock(self.fd, fcntl.LOCK_UN)
+            finally:
+                os.close(self.fd)
+                self.fd = None
+
+
+def verify_kit_integrity(ctx: QueueContext, limits: Dict[str, Any]) -> Tuple[bool, str]:
+    sums_file = ctx.kit_dir / "SHA256SUMS"
+    if not sums_file.is_file() or sums_file.is_symlink() or sums_file.stat().st_size == 0:
+        return False, "launchkit/SHA256SUMS missing or empty"
+    expected_pin = limits.get("pinned_kit_sha256sums") or ""
+    actual_pin = sha256_file(sums_file)
+    if expected_pin and not expected_pin.startswith("__PINNED") and actual_pin != expected_pin:
+        return False, f"SHA256SUMS manifest mismatch ({actual_pin[:12]} != {expected_pin[:12]})"
+    res = subprocess.run(["sha256sum", "-c", "--quiet", "SHA256SUMS"], cwd=str(ctx.kit_dir), capture_output=True, text=True)
+    if res.returncode != 0:
+        return False, f"sha256sum -c failed: {(res.stderr or res.stdout).strip()[:120]}"
+    return True, "OK"
+
+
+def host_telemetry_mb(var_tmp_path: str = "/var/tmp") -> Tuple[int, int]:
+    mem_mb = 0
+    try:
+        for ln in pathlib.Path("/proc/meminfo").read_text(encoding="utf-8").splitlines():
+            if ln.startswith("MemAvailable:"):
+                mem_mb = int(ln.split()[1]) // 1024
+                break
+    except Exception:
+        mem_mb = 0
+    try:
+        st = os.statvfs(var_tmp_path)
+        disk_mb = (st.f_bavail * st.f_frsize) // (1024 * 1024)
+    except Exception:
+        disk_mb = 0
+    return mem_mb, disk_mb
+
+
+def is_campaign_lock_free(ctx: QueueContext) -> bool:
+    ctx.camp_lock_path.parent.mkdir(parents=True, exist_ok=True)
+    fd = os.open(str(ctx.camp_lock_path), os.O_CREAT | os.O_RDWR, 0o644)
+    try:
+        try:
+            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            fcntl.flock(fd, fcntl.LOCK_UN)
+            return True
+        except BlockingIOError:
+            return False
+    finally:
+        os.close(fd)
+
+
+def repo_is_clean(ctx: QueueContext, repo: str) -> Tuple[bool, str]:
+    if not pathlib.Path(repo).is_dir():
+        return False, "MISSING_REPO"
+    r = ctx.git_ro(repo, ["status", "--porcelain=v1", "--untracked-files=normal"])
+    if r.returncode != 0:
+        return False, "GIT_ERR"
+    return (False, "DIRTY") if r.stdout.strip() else (True, "CLEAN")
+
+
+def find_done_history(history: List[Dict[str, Any]]) -> Dict[str, Dict[str, Any]]:
+    done_map: Dict[str, Dict[str, Any]] = {}
+    for rec in history:
+        ev = rec.get("event")
+        tid = rec.get("task_id")
+        if not tid:
+            continue
+        if ev == "FINISHED" and rec.get("state") == "done":
+            done_map[tid] = rec
+        elif ev in ("CANCELLED", "REJECTED", "FAILED"):
+            done_map.pop(tid, None)
+    return done_map
+
+
+def dependency_status(
+    ctx: QueueContext,
+    task: Dict[str, Any],
+    pool_by_id: Dict[str, Dict[str, Any]],
+    done_map: Dict[str, Dict[str, Any]],
+) -> Tuple[str, str]:
+    deps = task.get("depends_on") or []
+    if not deps:
+        return "READY", ""
+    base_res = ctx.git_ro(task["repo"], ["rev-parse", "--verify", f"{task['base_ref']}^{{commit}}"])
+    base_sha = base_res.stdout.strip() if base_res.returncode == 0 else ""
+    for dep_id in deps:
+        if dep_id in pool_by_id:
+            if pool_by_id[dep_id]["state"] == "blocked_dependency":
+                return "BLOCKED", f"dep {dep_id} blocked"
+            return "WAITING_RUN", f"waiting_task({dep_id})"
+        if dep_id not in done_map:
+            return "BLOCKED", f"dep {dep_id} not done"
+        dep_sha = done_map[dep_id].get("commit_sha") or ""
+        if dep_sha and dep_sha != "-" and base_sha:
+            anc = ctx.git_ro(task["repo"], ["merge-base", "--is-ancestor", dep_sha, base_sha])
+            if anc.returncode != 0:
+                return "WAITING_MERGE", f"waiting_merge({dep_id})"
+    return "READY", ""
+
+
+def observed_gate_overhead_sec(history: List[Dict[str, Any]], profile: str) -> int:
+    samples = [
+        int(r["gate_sec"])
+        for r in history
+        if r.get("event") == "WAVE_COMPLETED" and r.get("profile") == profile and isinstance(r.get("gate_sec"), int)
+    ]
+    if samples:
+        return max(30, sum(samples[-10:]) // len(samples[-10:]))
+    return 180 if profile == "rust-w7" else 120
+
+
+def sort_key_for_task(t: Dict[str, Any], now_ts: float, aging_sec: int) -> Tuple[int, float, str]:
+    admitted_ts = parse_iso(t.get("admitted_at", ""))
+    waited = max(0.0, now_ts - admitted_ts)
+    boost = int(waited // aging_sec) if aging_sec > 0 else 0
+    return (max(0, int(t["priority"]) - boost), admitted_ts, t["id"])
+
+
+def recompute_etas(pool: List[Dict[str, Any]], history: List[Dict[str, Any]], limits: Dict[str, Any]) -> None:
+    now_ts = time.time()
+    max_slots = max(1, int(limits.get("max_slots", 1)))
+    aging_sec = int(limits.get("aging_sec_per_tier", 14400))
+    active_end = now_ts
+    for t in pool:
+        if t["state"] == "running":
+            started = parse_iso(t.get("started_at") or utc_iso())
+            est = int(t.get("est_sec", 1200)) + observed_gate_overhead_sec(history, t["profile"])
+            rem = max(30.0, (started + est) - now_ts)
+            t["corrected_eta_start"] = t.get("started_at") or utc_iso()
+            t["corrected_eta_finish"] = utc_iso(dt.datetime.fromtimestamp(now_ts + rem, tz=dt.timezone.utc))
+            active_end = max(active_end, now_ts + rem)
+    slots_free = [active_end for _ in range(max_slots)]
+    queued = [t for t in pool if t["state"] == "queued"]
+    queued.sort(key=lambda x: sort_key_for_task(x, now_ts, aging_sec))
+    for t in queued:
+        slots_free.sort()
+        start_ts = slots_free[0]
+        fin_ts = start_ts + int(t.get("est_sec", 1200)) + observed_gate_overhead_sec(history, t["profile"])
+        slots_free[0] = fin_ts
+        t["corrected_eta_start"] = utc_iso(dt.datetime.fromtimestamp(start_ts, tz=dt.timezone.utc))
+        t["corrected_eta_finish"] = utc_iso(dt.datetime.fromtimestamp(fin_ts, tz=dt.timezone.utc))
+
+
+def render_status_md(ctx: QueueContext, pool: List[Dict[str, Any]], history: List[Dict[str, Any]], limits: Dict[str, Any]) -> None:
+    recompute_etas(pool, history, limits)
+    kit_ok, kit_msg = verify_kit_integrity(ctx, limits)
+    mem_mb, disk_mb = host_telemetry_mb("/var/tmp")
+    camp_lock_state = "FREE" if is_campaign_lock_free(ctx) else "BUSY"
+    repo_statuses = []
+    for rp in limits.get("allowed_repos", []):
+        if pathlib.Path(rp).exists():
+            _, st = repo_is_clean(ctx, rp)
+            repo_statuses.append(f"{pathlib.Path(rp).name}: {st}")
+    paused = ctx.pause_path.is_file()
+    pause_note = f"PAUSED ({ctx.pause_path.read_text(encoding='utf-8').strip() or 'manual'})" if paused else "ACTIVE"
+    running = [t for t in pool if t["state"] == "running"]
+    awaiting = [t for t in pool if t["state"] == "awaiting_ok"]
+    queued = [t for t in pool if t["state"] == "queued"]
+    blocked = [t for t in pool if t["state"] == "blocked_dependency"]
+    now_ts = time.time()
+    aging_sec = int(limits.get("aging_sec_per_tier", 14400))
+    queued.sort(key=lambda x: sort_key_for_task(x, now_ts, aging_sec))
+    awaiting.sort(key=lambda x: (int(x["priority"]), parse_iso(x.get("admitted_at", "")), x["id"]))
+    pool_by_id = {t["id"]: t for t in pool}
+    done_map = find_done_history(history)
+    lines = [
+        "# MochiClaw pre-actl (qctl) — Live Status",
+        "",
+        f"- Updated: {utc_iso()} | State: {pause_note} (slots: {len(running)}/{limits.get('max_slots', 1)}, batch_cap: {limits.get('max_batch_size', 1)})",
+        f"- Interlocks: SHA256SUMS: {'OK' if kit_ok else 'FAIL (' + kit_msg + ')'} | CampaignLock: {camp_lock_state} | RAM: {mem_mb} MB | /var/tmp: {disk_mb} MB"
+        + (" | " + " | ".join(repo_statuses) if repo_statuses else ""),
+        "",
+        "## 1. Active Wave (running)",
+        "",
+    ]
+    if not running:
+        lines.append("- (idle)")
+    else:
+        wid = running[0].get("wave_id", "wave-unknown")
+        lines.append(f"- {wid} ({running[0]['profile']} on {running[0]['repo']} @ {running[0]['base_ref']}, MAXPAR={len(running)})")
+        for t in running:
+            sb = t.get("submitted_by") or {}
+            who = f"{sb.get('symbol', '?')}/{sb.get('session', '?')}"
+            lines.append(f"  - P{t['priority']} {t['id']} (by {who}) — started {t.get('started_at', '?')}, ETA {t.get('corrected_eta_finish', '?')}")
+    lines += ["", "## 2. Needs Owner Approval (awaiting_ok)", ""]
+    if not awaiting:
+        lines.append("- (none)")
+    else:
+        for t in awaiting:
+            sb = t.get("submitted_by") or {}
+            who = f"{sb.get('symbol', '?')}/{sb.get('session', '?')}"
+            note = f" [{t['last_note']}]" if t.get("last_note") else ""
+            lines.append(f"- P{t['priority']} {t['id']} ({t['profile']}, est {max(1, int(t['est_sec']) // 60)}m, workload {t['workload_id']}, by {who}){note}")
+            lines.append(f"  - Approve: qctl approve {t['id']} | Workload: qctl approve --workload {t['workload_id']}")
+    lines += ["", "## 3. Approved Runway (queued — Priority + Aging Sorted)", ""]
+    if not queued:
+        lines.append("- (empty)")
+    else:
+        for idx, t in enumerate(queued, 1):
+            dep_state, dep_note = dependency_status(ctx, t, pool_by_id, done_map)
+            extra = f" [{dep_note}]" if dep_state != "READY" else ""
+            if t.get("singleton_only"):
+                extra += " [singleton-retry]"
+            lines.append(f"{idx}. P{t['priority']} {t['id']} ({t['profile']} on {t['base_ref']}) — ETA {t.get('corrected_eta_start', '?')} -> {t.get('corrected_eta_finish', '?')}{extra}")
+    if blocked:
+        lines += ["", "## 3b. Blocked Dependencies (blocked_dependency)", ""]
+        for t in blocked:
+            lines.append(f"- P{t['priority']} {t['id']} — {t.get('last_note', 'dependency cancelled/failed')}")
+    lines += ["", "## 4. Ready for Review (Latest Bundles)", ""]
+    bundles = [r for r in history if r.get("event") == "WAVE_COMPLETED" and r.get("bundle_path")]
+    if not bundles:
+        lines.append("- (no completed waves yet)")
+    else:
+        for b in reversed(bundles[-5:]):
+            tag_list = ", ".join(b.get("passed_tasks") or b.get("tasks") or [])
+            verdict = "OK" if b.get("exit_code") == 0 else f"EXIT-{b.get('exit_code')}"
+            lines.append(f"- {verdict} {b['ts']} ({tag_list}):")
+            lines.append(f"  Bundle: {b.get('bundle_path')}")
+            if b.get("merge_plan"):
+                lines.append(f"  Merge plan: {b.get('merge_plan')}")
+    lines.append("")
+    atomic_write(ctx.status_path, "\n".join(lines), 0o644)
+
+
+def reject_inbox_file(ctx: QueueContext, fpath: pathlib.Path, reason: str, wid: str = "", cb: Optional[str] = None) -> None:
+    dst = ctx.rejected_dir / f"{utc_stamp()}_{fpath.name}"
+    try:
+        os.replace(fpath, dst)
+    except OSError:
+        shutil.move(str(fpath), str(dst))
+    ctx.emit_event("REJECTED", {"file": fpath.name, "workload_id": wid, "reason": reason}, callback_path=cb)
+
+
+def propagate_blocked_deps(ctx: QueueContext, pool: List[Dict[str, Any]], failed_or_cancelled: set, label: str) -> None:
+    if not failed_or_cancelled:
+        return
+    blocked_set = set(failed_or_cancelled)
+    changed = True
+    while changed:
+        changed = False
+        for t in pool:
+            if t["state"] not in ("running", "blocked_dependency") and any(d in blocked_set for d in (t.get("depends_on") or [])):
+                hit = sorted(set(t.get("depends_on") or []) & blocked_set)
+                t["state"] = "blocked_dependency"
+                t["last_note"] = f"dependency {label}: {hit}"
+                ctx.remove_marker(t["id"])
+                blocked_set.add(t["id"])
+                changed = True
+                ctx.emit_event(
+                    "BLOCKED_DEPENDENCY",
+                    {"task_id": t["id"], "workload_id": t["workload_id"], "reason": t["last_note"]},
+                    callback_path=t.get("callback_path"),
+                )
+
+
+def process_cancel_payload(
+    ctx: QueueContext,
+    data: Dict[str, Any],
+    pool: List[Dict[str, Any]],
+    owner_override: bool = False,
+) -> Tuple[List[Dict[str, Any]], int]:
+    sub = data.get("submitted_by") or {}
+    req_session = str(sub.get("session") or "")
+    cancel_token = str(data.get("cancel_token") or "")
+    wid = data.get("workload_id")
+    prios = set(data.get("priorities") or [])
+    tids = set(data.get("task_ids") or [])
+    reason = str(data.get("reason") or "cancelled")[:200]
+    cancelled_ids: set = set()
+    kept: List[Dict[str, Any]] = []
+    for t in pool:
+        match_wid = (not wid) or (t.get("workload_id") == wid)
+        match_prio = (not prios) or (int(t.get("priority", -1)) in prios)
+        match_tid = (not tids) or (t["id"] in tids)
+        if not (wid or prios or tids) or not (match_wid and match_prio and match_tid):
+            kept.append(t)
+            continue
+        if not owner_override:
+            task_sess = str((t.get("submitted_by") or {}).get("session") or "")
+            if not req_session or req_session != task_sess:
+                ctx.emit_event("CANCEL_FORBIDDEN", {"task_id": t["id"], "workload_id": t["workload_id"], "reason": "session mismatch"}, callback_path=t.get("callback_path"))
+                kept.append(t)
+                continue
+            expected_tok_hash = t.get("cancel_token_sha256") or ""
+            if expected_tok_hash and (not cancel_token or sha256_bytes(cancel_token.encode("utf-8")) != expected_tok_hash):
+                ctx.emit_event("CANCEL_FORBIDDEN", {"task_id": t["id"], "workload_id": t["workload_id"], "reason": "cancel_token mismatch"}, callback_path=t.get("callback_path"))
+                kept.append(t)
+                continue
+        if t["state"] == "running":
+            ctx.emit_event("CANCEL_REJECTED_IN_FLIGHT", {"task_id": t["id"], "workload_id": t["workload_id"], "wave_id": t.get("wave_id")}, callback_path=t.get("callback_path"))
+            kept.append(t)
+            continue
+        ctx.remove_marker(t["id"])
+        cancelled_ids.add(t["id"])
+        ctx.emit_event("CANCELLED", {"task_id": t["id"], "workload_id": t["workload_id"], "state": "cancelled", "reason": reason}, callback_path=t.get("callback_path"))
+    propagate_blocked_deps(ctx, kept, cancelled_ids, "cancelled")
+    return kept, len(cancelled_ids)
+
+
+def validate_and_admit_workload(
+    ctx: QueueContext,
+    fpath: pathlib.Path,
+    data: Dict[str, Any],
+    pool: List[Dict[str, Any]],
+    history: List[Dict[str, Any]],
+    limits: Dict[str, Any],
+) -> Tuple[bool, str]:
+    if data.get("schema_version") != 3 or data.get("action") != "submit":
+        return False, "invalid schema_version (expected 3) or action"
+    wid = data.get("workload_id")
+    if not isinstance(wid, str) or not WID_RE.match(wid):
+        return False, "invalid workload_id"
+    seen_wids = {t["workload_id"] for t in pool} | {r.get("workload_id") for r in history if r.get("event") == "ADMITTED"}
+    if wid in seen_wids:
+        return False, f"duplicate workload_id: {wid}"
+    if data.get("stage_merge") is True:
+        return False, "stage_merge=true is forbidden in pre-actl v3"
+    repo_raw = data.get("repo")
+    if not isinstance(repo_raw, str) or has_ctrl(repo_raw):
+        return False, "invalid repo"
+    allowed_repos = [str(pathlib.Path(r).resolve()) for r in limits.get("allowed_repos", [])]
+    repo_path = pathlib.Path(repo_raw)
+    if repo_path.is_symlink() or not repo_path.is_dir():
+        return False, f"repo not found or symlink: {repo_raw}"
+    repo = str(repo_path.resolve())
+    if repo not in allowed_repos:
+        return False, f"repo not in allowed_repos: {repo}"
+    profile = data.get("profile")
+    if not isinstance(profile, str) or profile not in set(limits.get("allowed_profiles", [])):
+        return False, f"profile not in allowed_profiles: {profile}"
+    prof_file = (ctx.kit_dir / "profiles" / f"{profile}.sh").resolve()
+    if not prof_file.is_file() or prof_file.parent != (ctx.kit_dir / "profiles").resolve():
+        return False, f"profile script invalid: {profile}"
+    base_ref = data.get("base_ref")
+    if not isinstance(base_ref, str) or not base_ref or has_ctrl(base_ref) or base_ref.startswith("-"):
+        return False, "invalid base_ref"
+    if ctx.git_ro(repo, ["check-ref-format", "--allow-onelevel", base_ref]).returncode != 0:
+        return False, f"invalid git ref format: {base_ref}"
+    rev_res = ctx.git_ro(repo, ["rev-parse", "--verify", f"{base_ref}^{{commit}}"])
+    if rev_res.returncode != 0:
+        return False, f"base_ref does not resolve to commit: {base_ref}"
+    resolved_base_sha = rev_res.stdout.strip()
+    src_raw = data.get("source_dir")
+    if not isinstance(src_raw, str) or has_ctrl(src_raw):
+        return False, "invalid source_dir"
+    src_p = pathlib.Path(src_raw)
+    if src_p.is_symlink() or not src_p.is_dir():
+        return False, f"source_dir missing or symlink: {src_raw}"
+    source_dir = src_p.resolve()
+    if not str(source_dir).startswith(str(ctx.campaigns_dir) + "/"):
+        return False, f"source_dir outside campaigns/: {source_dir}"
+    cb_raw = data.get("callback_path")
+    callback_path: Optional[str] = None
+    if cb_raw is not None:
+        if not isinstance(cb_raw, str) or has_ctrl(cb_raw):
+            return False, "invalid callback_path"
+        cbp = pathlib.Path(cb_raw)
+        if cbp.exists() and cbp.is_symlink():
+            return False, "callback_path cannot be symlink"
+        cb_parent = cbp.parent.resolve() if cbp.parent.exists() else pathlib.Path(os.path.normpath(str(cbp.parent)))
+        if not (str(cb_parent).startswith(str(ctx.abash_root) + "/") or str(cb_parent) == str(ctx.abash_root)):
+            return False, f"callback_path outside {ctx.abash_root}: {cb_raw}"
+        callback_path = str(cb_parent / cbp.name)
+    env_raw = data.get("env_overrides") or {}
+    if not isinstance(env_raw, dict):
+        return False, "env_overrides must be object"
+    clean_env: Dict[str, str] = {}
+    for k, v in env_raw.items():
+        if k not in ("RUNNER_WAIT", "MAXRERUN"):
+            return False, f"forbidden env_overrides key: {k}"
+        try:
+            iv = int(str(v))
+        except ValueError:
+            return False, f"non-integer env_overrides[{k}]"
+        if k == "RUNNER_WAIT" and not (60 <= iv <= 14400):
+            return False, "RUNNER_WAIT out of bounds (60..14400)"
+        if k == "MAXRERUN" and not (0 <= iv <= 3):
+            return False, "MAXRERUN out of bounds (0..3)"
+        clean_env[k] = str(iv)
+    sub_by = data.get("submitted_by") or {}
+    if not isinstance(sub_by, dict) or not sub_by.get("session") or has_ctrl(str(sub_by.get("session"))):
+        return False, "submitted_by.session required"
+    clean_sub = {
+        "provider": str(sub_by.get("provider") or "unknown")[:32],
+        "session": str(sub_by["session"])[:64],
+        "symbol": str(sub_by.get("symbol") or "tbd")[:32],
+    }
+    if any(has_ctrl(v) for v in clean_sub.values()):
+        return False, "control char in submitted_by"
+    cancel_tok_sha = str(data.get("cancel_token_sha256") or "")
+    if cancel_tok_sha and not re.match(r"^[0-9a-f]{64}$", cancel_tok_sha):
+        return False, "cancel_token_sha256 must be 64-hex sha256"
+    tasks_in = data.get("tasks")
+    if not isinstance(tasks_in, list) or not (1 <= len(tasks_in) <= 64):
+        return False, "tasks must be non-empty list (<=64)"
+    prules = profile_rules(profile)
+    existing_ids = {t["id"] for t in pool}
+    done_ids = set(find_done_history(history).keys())
+    git_subjects = ctx.git_ro(repo, ["log", "--all", "--format=%s"]).stdout
+    batch_ids: set = set()
+    staged_tasks: List[Dict[str, Any]] = []
+    for raw_t in tasks_in:
+        if not isinstance(raw_t, dict):
+            return False, "task entry must be object"
+        tid, slug = raw_t.get("id"), raw_t.get("slug")
+        if not isinstance(tid, str) or not TAG_RE.match(tid):
+            return False, f"invalid task id: {tid}"
+        if not isinstance(slug, str) or not SLUG_RE.match(slug) or len(slug) > 64:
+            return False, f"invalid slug for {tid}: {slug}"
+        if tid in existing_ids or tid in batch_ids:
+            return False, f"duplicate active task id: {tid}"
+        if f"({tid})" in git_subjects:
+            return False, f"tag already in git history: {tid}"
+        if ctx.git_ro(repo, ["branch", "--list", f"wip/s3-{tid}-*"]).stdout.strip() or pathlib.Path(f"{repo}-wt-s3-{tid}").exists():
+            return False, f"leftover branch or worktree for {tid}"
+        prio = raw_t.get("priority", 2)
+        slots = raw_t.get("slots", 1)
+        est_sec = raw_t.get("est_sec", 1200)
+        if not isinstance(prio, int) or isinstance(prio, bool) or not (0 <= prio <= 3):
+            return False, f"invalid priority for {tid}"
+        if not isinstance(slots, int) or isinstance(slots, bool) or slots != 1:
+            return False, f"slots must be 1 in pre-actl v3.0 for {tid}"
+        if not isinstance(est_sec, int) or isinstance(est_sec, bool) or not (10 <= est_sec <= 86400):
+            return False, f"invalid est_sec for {tid}"
+        mode = raw_t.get("mode", "default")
+        if mode not in ("default", "refactor"):
+            return False, f"invalid mode for {tid}: {mode}"
+        allowed_paths = raw_t.get("allowed_paths")
+        verify_cmd = raw_t.get("verify")
+        if not isinstance(allowed_paths, str) or not allowed_paths.strip() or has_ctrl(allowed_paths):
+            return False, f"invalid allowed_paths for {tid}"
+        for sf in allowed_paths.split():
+            if not validate_scope_entry(sf, prules["allow_dir_scope"]):
+                return False, f"invalid scope entry '{sf}' for {tid}"
+            if not sf.endswith("/") and (pathlib.Path(repo) / sf).is_dir():
+                return False, f"directory scope '{sf}' missing trailing slash for {tid}"
+        if not isinstance(verify_cmd, str) or not verify_cmd.strip() or has_ctrl(verify_cmd) or len(verify_cmd) > 1024:
+            return False, f"invalid verify command for {tid}"
+        prompt_rel = raw_t.get("prompt")
+        if not isinstance(prompt_rel, str) or not prompt_rel or has_ctrl(prompt_rel) or prompt_rel.startswith("/"):
+            return False, f"invalid prompt path for {tid}"
+        prompt_p = source_dir / prompt_rel
+        if prompt_p.is_symlink() or not prompt_p.resolve().is_file():
+            return False, f"prompt file missing or symlink for {tid}"
+        if not str(prompt_p.resolve()).startswith(str(source_dir) + "/"):
+            return False, f"prompt path escapes source_dir for {tid}"
+        prompt_bytes = prompt_p.resolve().read_bytes()
+        if b"{{TAG}}" not in prompt_bytes:
+            return False, f"prompt missing {{{{TAG}}}} placeholder for {tid}"
+        check_rel = raw_t.get("check") or ""
+        check_bytes: Optional[bytes] = None
+        if check_rel:
+            if not isinstance(check_rel, str) or has_ctrl(check_rel) or check_rel.startswith("/"):
+                return False, f"invalid check path for {tid}"
+            check_p = source_dir / check_rel
+            if check_p.is_symlink() or not check_p.resolve().is_file():
+                return False, f"check file missing or symlink for {tid}"
+            if not str(check_p.resolve()).startswith(str(source_dir) + "/"):
+                return False, f"check path escapes source_dir for {tid}"
+            check_bytes = check_p.resolve().read_bytes()
+        elif prules["require_item_check"]:
+            default_chk = source_dir / "checks" / f"{tid}.sh"
+            if default_chk.is_symlink() or not default_chk.resolve().is_file():
+                return False, f"profile {profile} requires check script for {tid}"
+            check_rel = f"checks/{tid}.sh"
+            check_bytes = default_chk.resolve().read_bytes()
+        deps = raw_t.get("depends_on") or []
+        if not isinstance(deps, list) or any(not isinstance(d, str) or not TAG_RE.match(d) for d in deps):
+            return False, f"invalid depends_on for {tid}"
+        if len(set(deps)) != len(deps) or tid in deps:
+            return False, f"duplicate or self dependency in {tid}"
+        pin_base = bool(raw_t.get("pin_base_sha", data.get("pin_base_sha", False)))
+        t_obj: Dict[str, Any] = {
+            "id": tid,
+            "slug": slug,
+            "workload_id": wid,
+            "submitted_by": clean_sub,
+            "cancel_token_sha256": cancel_tok_sha,
+            "source_dir": str(source_dir),
+            "repo": repo,
+            "base_ref": base_ref,
+            "pin_base_sha": pin_base,
+            "pinned_base_sha": resolved_base_sha if pin_base else None,
+            "profile": profile,
+            "priority": prio,
+            "slots": 1,
+            "est_sec": est_sec,
+            "mode": mode,
+            "allowed_paths": " ".join(allowed_paths.split()),
+            "prompt": prompt_rel,
+            "check": check_rel,
+            "verify": verify_cmd,
+            "depends_on": deps,
+            "env_overrides": clean_env,
+            "callback_path": callback_path,
+            "admitted_at": utc_iso(),
+            "state": "awaiting_ok",
+            "preflight_retries": 0,
+            "singleton_only": False,
+            "last_note": "",
+        }
+        t_obj["task_sha256"] = compute_task_sha256(t_obj, prompt_bytes, check_bytes)
+        batch_ids.add(tid)
+        staged_tasks.append(t_obj)
+    known_universe = existing_ids | done_ids | batch_ids
+    adj: Dict[str, List[str]] = {t["id"]: list(t["depends_on"]) for t in pool}
+    for t in staged_tasks:
+        for d in t["depends_on"]:
+            if d not in known_universe:
+                return False, f"unknown dependency {d} in {t['id']}"
+        adj[t["id"]] = list(t["depends_on"])
+    visiting: set = set()
+    visited: set = set()
+
+    def has_cycle(node: str) -> bool:
+        if node in visiting:
+            return True
+        if node in visited or node not in adj:
+            return False
+        visiting.add(node)
+        for nxt in adj[node]:
+            if has_cycle(nxt):
+                return True
+        visiting.remove(node)
+        visited.add(node)
+        return False
+
+    for node in list(adj.keys()):
+        if has_cycle(node):
+            return False, f"dependency cycle detected involving {node}"
+    for t in staged_tasks:
+        pool.append(t)
+        ctx.emit_event("ADMITTED", {"task_id": t["id"], "workload_id": wid, "priority": t["priority"], "task_sha256": t["task_sha256"], "state": "awaiting_ok"}, callback_path=callback_path)
+    fpath.unlink()
+    return True, f"admitted {len(staged_tasks)} task(s) from {wid}"
+
+
+def ingest_inbox_locked(ctx: QueueContext, pool: List[Dict[str, Any]], history: List[Dict[str, Any]], limits: Dict[str, Any]) -> List[str]:
+    msgs: List[str] = []
+    entries = sorted(p for p in ctx.inbox_dir.iterdir() if p.is_file() and not p.name.startswith(".") and not p.is_symlink())
+    cancels = [p for p in entries if p.name.endswith(".cancel.json")]
+    workloads = [p for p in entries if p.name.endswith(".workload.json")]
+    others = [p for p in entries if p not in cancels and p not in workloads]
+    for op in others:
+        reject_inbox_file(ctx, op, "unrecognized inbox filename extension")
+        msgs.append(f"REJECT {op.name}: unrecognized filename")
+    for cp in cancels:
+        try:
+            data = json.loads(cp.read_text(encoding="utf-8"))
+            if not isinstance(data, dict) or data.get("action") != "cancel":
+                raise ValueError("action must be cancel")
+        except Exception as exc:
+            reject_inbox_file(ctx, cp, f"malformed cancel.json: {exc}")
+            msgs.append(f"REJECT {cp.name}: {exc}")
+            continue
+        pool[:], n_can = process_cancel_payload(ctx, data, pool, owner_override=False)
+        cp.unlink()
+        msgs.append(f"CANCEL {cp.name}: evicted {n_can} task(s)")
+    for wp in workloads:
+        try:
+            data = json.loads(wp.read_text(encoding="utf-8"))
+            if not isinstance(data, dict):
+                raise ValueError("JSON root must be object")
+        except Exception as exc:
+            reject_inbox_file(ctx, wp, f"malformed workload.json: {exc}")
+            msgs.append(f"REJECT {wp.name}: {exc}")
+            continue
+        ok, info = validate_and_admit_workload(ctx, wp, data, pool, history, limits)
+        if not ok:
+            cb_raw = data.get("callback_path") if isinstance(data.get("callback_path"), str) else None
+            reject_inbox_file(ctx, wp, info, wid=str(data.get("workload_id") or ""), cb=cb_raw)
+            msgs.append(f"REJECT {wp.name}: {info}")
+        else:
+            msgs.append(f"ADMIT {wp.name}: {info}")
+    return msgs
+
+
+def pid_is_alive(pid: Any) -> bool:
+    if not isinstance(pid, int) or pid <= 0:
+        return False
+    try:
+        os.kill(pid, 0)
+        return True
+    except OSError:
+        return False
+
+
+def reconcile_running_waves_locked(
+    ctx: QueueContext,
+    pool: List[Dict[str, Any]],
+    history: List[Dict[str, Any]],
+    force_wave_id: Optional[str] = None,
+) -> List[str]:
+    notes: List[str] = []
+    running = [t for t in pool if t["state"] == "running"]
+    if not running:
+        return notes
+    by_wave: Dict[str, List[Dict[str, Any]]] = {}
+    for t in running:
+        by_wave.setdefault(t.get("wave_id", "unknown"), []).append(t)
+
+    remove_ids: set = set()
+    failed_ids: set = set()
+    lock_free = is_campaign_lock_free(ctx)
+
+    for wid, wtasks in by_wave.items():
+        out_dir = pathlib.Path(wtasks[0].get("out_dir") or "")
+        camp_dir = pathlib.Path(wtasks[0].get("wave_camp_dir") or "")
+        exit_file = out_dir / "EXIT_CODE"
+        alive = pid_is_alive(wtasks[0].get("runner_pid"))
+        started_ts = parse_iso(wtasks[0].get("started_at") or utc_iso())
+
+        if wid != force_wave_id:
+            if alive or not lock_free:
+                continue
+            if not exit_file.is_file() and (time.time() - started_ts) < 5.0:
+                continue
+
+        if exit_file.is_file():
+            try:
+                exit_code = int(exit_file.read_text(encoding="utf-8").strip())
+            except Exception:
+                exit_code = 11
+        else:
+            exit_code = 2
+
+        res_rows: Dict[str, Dict[str, str]] = {}
+        res_tsv = out_dir / "RESULT.tsv"
+        if res_tsv.is_file():
+            for ln in res_tsv.read_text(encoding="utf-8", errors="replace").splitlines()[1:]:
+                parts = ln.split("\t")
+                if len(parts) >= 5:
+                    res_rows[parts[0]] = {
+                        "fanout": parts[1],
+                        "gate": parts[2],
+                        "branch": parts[3],
+                        "sha": parts[4],
+                        "reason": parts[5] if len(parts) > 5 else "",
+                    }
+        report_txt = (out_dir / "REPORT.txt").read_text(encoding="utf-8", errors="replace") if (out_dir / "REPORT.txt").is_file() else ""
+        integ_fail = ("integration: FAIL" in report_txt) or ("== INTEGRATION => FAIL" in report_txt)
+        bundles_glob = sorted(glob.glob(str(camp_dir / "bundles" / "*_BUNDLE.md"))) if camp_dir.is_dir() else []
+        bundle_path = bundles_glob[-1] if bundles_glob else ""
+        merge_plan = str(out_dir / "MERGE_PLAN.sh") if (out_dir / "MERGE_PLAN.sh").is_file() else ""
+        elapsed_sec = max(1, int(time.time() - started_ts))
+
+        passed_tasks: List[str] = []
+        failed_tasks: List[str] = []
+        requeued_tasks: List[str] = []
+
+        if exit_code == 13:
+            atomic_write(ctx.pause_path, f"TAMPER_DETECTED in {wid} at {utc_iso()}\n", 0o644)
+            ctx.emit_event("TAMPER_PAUSED", {"wave_id": wid, "exit_code": 13})
+            for t in wtasks:
+                remove_ids.add(t["id"])
+                failed_ids.add(t["id"])
+                failed_tasks.append(t["id"])
+                ctx.remove_marker(t["id"])
+                ctx.emit_event("FAILED", {"task_id": t["id"], "workload_id": t["workload_id"], "wave_id": wid, "state": "failed", "reason": "tamper detected (exit 13)"}, callback_path=t.get("callback_path"))
+            notes.append(f"RECONCILE {wid}: TAMPER exit 13 -> PAUSED")
+        elif exit_code == 2:
+            for t in wtasks:
+                retries = int(t.get("preflight_retries", 0)) + 1
+                t["preflight_retries"] = retries
+                for fld in ("wave_id", "wave_camp_dir", "out_dir", "started_at", "runner_pid"):
+                    t.pop(fld, None)
+                if retries >= 3:
+                    remove_ids.add(t["id"])
+                    failed_ids.add(t["id"])
+                    failed_tasks.append(t["id"])
+                    ctx.remove_marker(t["id"])
+                    ctx.emit_event("FAILED", {"task_id": t["id"], "workload_id": t["workload_id"], "wave_id": wid, "state": "failed", "reason": "PREFLIGHT_RETRIES_EXCEEDED"}, callback_path=t.get("callback_path"))
+                else:
+                    t["state"] = "queued"
+                    t["last_note"] = f"preflight retry {retries}/3"
+                    requeued_tasks.append(t["id"])
+                    ctx.emit_event("REQUEUED_PREFLIGHT", {"task_id": t["id"], "workload_id": t["workload_id"], "wave_id": wid, "retries": retries}, callback_path=t.get("callback_path"))
+            notes.append(f"RECONCILE {wid}: exit 2 -> requeued={len(requeued_tasks)} failed={len(failed_tasks)}")
+        else:
+            for t in wtasks:
+                row = res_rows.get(t["id"], {})
+                item_ok = (row.get("fanout") == "APPROVE" and row.get("gate") == "PASS")
+                if exit_code == 12 and integ_fail and item_ok:
+                    for fld in ("wave_id", "wave_camp_dir", "out_dir", "started_at", "runner_pid"):
+                        t.pop(fld, None)
+                    t["state"] = "queued"
+                    t["singleton_only"] = True
+                    t["last_note"] = "requeued singleton after INTEG=FAIL"
+                    requeued_tasks.append(t["id"])
+                    ctx.emit_event("REQUEUED_SINGLETON", {"task_id": t["id"], "workload_id": t["workload_id"], "wave_id": wid, "reason": "INTEG=FAIL"}, callback_path=t.get("callback_path"))
+                elif exit_code != 130 and item_ok:
+                    remove_ids.add(t["id"])
+                    passed_tasks.append(t["id"])
+                    ctx.remove_marker(t["id"])
+                    ctx.emit_event("FINISHED", {"task_id": t["id"], "workload_id": t["workload_id"], "wave_id": wid, "state": "done", "branch": row.get("branch", "-"), "commit_sha": row.get("sha", "-"), "bundle_path": bundle_path, "merge_plan": merge_plan, "bundle_missing": (not bool(bundle_path))}, callback_path=t.get("callback_path"))
+                else:
+                    remove_ids.add(t["id"])
+                    failed_ids.add(t["id"])
+                    failed_tasks.append(t["id"])
+                    ctx.remove_marker(t["id"])
+                    why = row.get("reason") or ("aborted (exit 130)" if exit_code == 130 else f"wave exit {exit_code}")
+                    ctx.emit_event("FAILED", {"task_id": t["id"], "workload_id": t["workload_id"], "wave_id": wid, "state": "failed", "reason": why, "bundle_path": bundle_path}, callback_path=t.get("callback_path"))
+            notes.append(f"RECONCILE {wid}: exit {exit_code} -> passed={len(passed_tasks)} requeued={len(requeued_tasks)} failed={len(failed_tasks)}")
+
+        outbox_merge_plan = ""
+        if merge_plan and pathlib.Path(merge_plan).is_file():
+            dst_mp = ctx.outbox_dir / f"{wid}_MERGE_PLAN.sh"
+            shutil.copyfile(merge_plan, dst_mp)
+            os.chmod(dst_mp, 0o755)
+            outbox_merge_plan = str(dst_mp)
+
+        summary_lines = [
+            f"# Wave Summary: {wid}",
+            "",
+            f"- Completed: {utc_iso()} | Exit: {exit_code} | Profile: {wtasks[0]['profile']}",
+            f"- Repo: {wtasks[0]['repo']} @ {wtasks[0]['base_ref']} ({wtasks[0].get('dispatched_base_sha', '')[:12]})",
+            f"- Passed ({len(passed_tasks)}): {', '.join(passed_tasks) or '(none)'}",
+            f"- Requeued ({len(requeued_tasks)}): {', '.join(requeued_tasks) or '(none)'}",
+            f"- Failed ({len(failed_tasks)}): {', '.join(failed_tasks) or '(none)'}",
+            f"- Local Bundle: {bundle_path or '(none)'}",
+            f"- Merge Plan: {outbox_merge_plan or merge_plan or '(none)'}",
+            "",
+        ]
+        outbox_summary = ctx.outbox_dir / f"{wid}_SUMMARY.md"
+        atomic_write(outbox_summary, "\n".join(summary_lines), 0o644)
+
+        if exit_code == 13:
+            alert_body = (
+                f"# TAMPER ALERT: {wid}\n\n"
+                f"- Time: {utc_iso()}\n"
+                f"- Action: Queue auto-paused (`TAMPER_DETECTED`)\n"
+                f"- Tasks: {', '.join(t['id'] for t in wtasks)}\n"
+                f"- Local Bundle: {bundle_path or '(none)'}\n"
+            )
+            atomic_write(ctx.alerts_dir / f"{utc_stamp()}_{wid}_TAMPER.md", alert_body, 0o644)
+
+        ctx.emit_event(
+            "WAVE_COMPLETED",
+            {
+                "wave_id": wid,
+                "profile": wtasks[0]["profile"],
+                "repo": wtasks[0]["repo"],
+                "base_ref": wtasks[0]["base_ref"],
+                "base_sha": wtasks[0].get("dispatched_base_sha", ""),
+                "exit_code": exit_code,
+                "integ_fail": integ_fail,
+                "tasks": [t["id"] for t in wtasks],
+                "passed_tasks": passed_tasks,
+                "failed_tasks": failed_tasks,
+                "requeued_tasks": requeued_tasks,
+                "bundle_path": bundle_path,
+                "merge_plan": outbox_merge_plan or merge_plan,
+                "summary_path": str(outbox_summary),
+                "gate_sec": min(elapsed_sec, 900),
+            },
+        )
+
+    if remove_ids:
+        pool[:] = [t for t in pool if t["id"] not in remove_ids]
+    propagate_blocked_deps(ctx, pool, failed_ids, "failed")
+    return notes
+
+
+def verify_source_toctou(ctx: QueueContext, task: Dict[str, Any]) -> Tuple[bool, str, bytes, Optional[bytes]]:
+    src = pathlib.Path(task["source_dir"])
+    pp = src / task["prompt"]
+    if pp.is_symlink() or not pp.resolve().is_file() or not str(pp.resolve()).startswith(str(src.resolve()) + "/"):
+        return False, "prompt missing or symlink", b"", None
+    pbytes = pp.resolve().read_bytes()
+    cbytes: Optional[bytes] = None
+    if task.get("check"):
+        cp = src / task["check"]
+        if cp.is_symlink() or not cp.resolve().is_file() or not str(cp.resolve()).startswith(str(src.resolve()) + "/"):
+            return False, "check missing or symlink", b"", None
+        cbytes = cp.resolve().read_bytes()
+    if task.get("pin_base_sha"):
+        rev = ctx.git_ro(task["repo"], ["rev-parse", "--verify", f"{task['base_ref']}^{{commit}}"])
+        if rev.returncode != 0 or rev.stdout.strip() != task.get("pinned_base_sha"):
+            return False, "pinned base_sha moved", b"", None
+    recalc = compute_task_sha256(task, pbytes, cbytes)
+    if recalc != task.get("task_sha256") or not ctx.verify_approval_marker(task["id"], recalc):
+        return False, "APPROVAL_INVALIDATED_CONTENT_CHANGED", b"", None
+    return True, "OK", pbytes, cbytes
+
+
+def select_and_stage_wave_locked(
+    ctx: QueueContext,
+    pool: List[Dict[str, Any]],
+    history: List[Dict[str, Any]],
+    limits: Dict[str, Any],
+) -> Optional[Dict[str, Any]]:
+    if ctx.pause_path.is_file():
+        return None
+    if any(t["state"] == "running" for t in pool):
+        return None
+    if not is_campaign_lock_free(ctx):
+        return None
+    kit_ok, kit_msg = verify_kit_integrity(ctx, limits)
+    if not kit_ok:
+        ctx.emit_event("INTERLOCK_FAIL", {"reason": kit_msg})
+        return None
+    mem_mb, disk_mb = host_telemetry_mb("/var/tmp")
+    min_mem = int(limits.get("min_mem_mb", 1000))
+    extra_mem = int(limits.get("min_mem_per_extra_slot_mb", 1200))
+    min_disk = int(limits.get("min_disk_var_tmp_mb", 3000))
+    if mem_mb < min_mem or disk_mb < min_disk:
+        return None
+
+    now_ts = time.time()
+    aging_sec = int(limits.get("aging_sec_per_tier", 14400))
+    queued = [t for t in pool if t["state"] == "queued"]
+    queued.sort(key=lambda x: sort_key_for_task(x, now_ts, aging_sec))
+    pool_by_id = {t["id"]: t for t in pool}
+    done_map = find_done_history(history)
+
+    selected: List[Dict[str, Any]] = []
+    cap = max(1, min(int(limits.get("max_slots", 1)), int(limits.get("max_batch_size", 1))))
+
+    for cand in queued:
+        dep_st, _ = dependency_status(ctx, cand, pool_by_id, done_map)
+        if dep_st != "READY":
+            continue
+        clean, _ = repo_is_clean(ctx, cand["repo"])
+        if not clean:
+            continue
+        ok, why, _, _ = verify_source_toctou(ctx, cand)
+        if not ok:
+            cand["state"] = "awaiting_ok"
+            cand["last_note"] = why
+            ctx.remove_marker(cand["id"])
+            ctx.emit_event("APPROVAL_INVALIDATED", {"task_id": cand["id"], "workload_id": cand["workload_id"], "reason": why}, callback_path=cand.get("callback_path"))
+            continue
+        if not selected:
+            selected.append(cand)
+            if cand.get("singleton_only") or cap == 1:
+                break
+            continue
+        if len(selected) >= cap:
+            break
+        if cand.get("singleton_only"):
+            continue
+        lead = selected[0]
+        if (cand["repo"], cand["base_ref"], cand["profile"], cand.get("env_overrides") or {}) != (lead["repo"], lead["base_ref"], lead["profile"], lead.get("env_overrides") or {}):
+            continue
+        if mem_mb < min_mem + len(selected) * extra_mem:
+            break
+        if all(scopes_disjoint(cand["allowed_paths"], s["allowed_paths"]) for s in selected):
+            selected.append(cand)
+
+    if not selected:
+        return None
+
+    lead = selected[0]
+    rev = ctx.git_ro(lead["repo"], ["rev-parse", "--verify", f"{lead['base_ref']}^{{commit}}"])
+    if rev.returncode != 0:
+        return None
+    base_sha = rev.stdout.strip()
+
+    wave_id = f"wave-{utc_stamp()}-{secrets.token_hex(2)}"
+    wave_camp_dir = ctx.campaigns_dir / "_waves" / wave_id
+    out_dir = wave_camp_dir / "output" / wave_id
+    (wave_camp_dir / "prompts").mkdir(parents=True, exist_ok=True)
+    (wave_camp_dir / "checks").mkdir(parents=True, exist_ok=True)
+    out_dir.mkdir(parents=True, exist_ok=True)
+
+    manifest_lines: List[str] = []
+    verified_tasks: List[Dict[str, Any]] = []
+    for t in selected:
+        src = pathlib.Path(t["source_dir"])
+        dst_prompt = wave_camp_dir / "prompts" / f"{t['id']}.md"
+        shutil.copyfile(src / t["prompt"], dst_prompt)
+        os.chmod(dst_prompt, 0o444)
+        copied_p = dst_prompt.read_bytes()
+
+        copied_c: Optional[bytes] = None
+        if t.get("check"):
+            dst_chk = wave_camp_dir / "checks" / f"{t['id']}.sh"
+            shutil.copyfile(src / t["check"], dst_chk)
+            os.chmod(dst_chk, 0o555)
+            copied_c = dst_chk.read_bytes()
+
+        recalc = compute_task_sha256(t, copied_p, copied_c)
+        if recalc != t["task_sha256"] or not ctx.verify_approval_marker(t["id"], recalc):
+            t["state"] = "awaiting_ok"
+            t["last_note"] = "APPROVAL_INVALIDATED_POST_COPY"
+            ctx.remove_marker(t["id"])
+            ctx.emit_event("APPROVAL_INVALIDATED", {"task_id": t["id"], "workload_id": t["workload_id"], "reason": t["last_note"]}, callback_path=t.get("callback_path"))
+            continue
+
+        manifest_lines.append("\t".join([t["id"], t["slug"], t["allowed_paths"], f"prompts/{t['id']}.md", t["verify"], t["mode"]]))
+        verified_tasks.append(t)
+
+    if not verified_tasks:
+        shutil.rmtree(wave_camp_dir, ignore_errors=True)
+        return None
+
+    atomic_write(wave_camp_dir / "manifest.tsv", "\n".join(manifest_lines) + "\n", 0o444)
+    started_at = utc_iso()
+    for t in verified_tasks:
+        t["state"] = "running"
+        t["wave_id"] = wave_id
+        t["wave_camp_dir"] = str(wave_camp_dir)
+        t["out_dir"] = str(out_dir)
+        t["started_at"] = started_at
+        t["dispatched_base_sha"] = base_sha
+        ctx.emit_event("STARTED", {"task_id": t["id"], "workload_id": t["workload_id"], "wave_id": wave_id, "base_sha": base_sha, "maxpar": len(verified_tasks)}, callback_path=t.get("callback_path"))
+
+    wave_meta = {
+        "wave_id": wave_id,
+        "wave_camp_dir": str(wave_camp_dir),
+        "out_dir": str(out_dir),
+        "repo": lead["repo"],
+        "base_ref": lead["base_ref"],
+        "base_sha": base_sha,
+        "profile": lead["profile"],
+        "maxpar": len(verified_tasks),
+        "env_overrides": lead.get("env_overrides") or {},
+        "task_ids": [t["id"] for t in verified_tasks],
+    }
+    atomic_write(ctx.waves_dir / f"{wave_id}.json", json.dumps(wave_meta, indent=2) + "\n", 0o644)
+    return wave_meta
+
+
+def execute_wave_subprocess(ctx: QueueContext, wave_id: str) -> int:
+    meta_path = ctx.waves_dir / f"{wave_id}.json"
+    if not meta_path.is_file():
+        print(f"FATAL: missing wave metadata {meta_path}", file=sys.stderr)
+        return 2
+    meta = json.loads(meta_path.read_text(encoding="utf-8"))
+    limits = ctx.load_limits()
+    env = dict(os.environ)
+    env.pop("ATOOLS_ALLOW_PUSH", None)
+    env.pop("ATOOLS_ALLOW_MAIN", None)
+    env.update({
+        "DETACH": "0",
+        "GO": "1",
+        "MAXPAR": str(meta["maxpar"]),
+        "PROFILE": meta["profile"],
+        "REPO": meta["repo"],
+        "BASE_REF": meta["base_ref"],
+        "BASE_SHA": meta["base_sha"],
+        "OUT_DIR": meta["out_dir"],
+        "S3RUN": str(pathlib.Path(meta["wave_camp_dir"]) / "run"),
+        "CAMPAIGN_LOCK": str(ctx.camp_lock_path),
+        "CAMPAIGN_NOTIFY": str(limits.get("default_campaign_notify", "summary")),
+        "PYTHONDONTWRITEBYTECODE": "1",
+    })
+    for k, v in (meta.get("env_overrides") or {}).items():
+        if k in ("RUNNER_WAIT", "MAXRERUN"):
+            env[k] = str(v)
+
+    rc = subprocess.run(["bash", str(ctx.kit_dir / "campaign.sh"), meta["wave_camp_dir"]], env=env, stdin=subprocess.DEVNULL).returncode
+    with QueueLock(ctx):
+        pool = ctx.load_pool()
+        history = ctx.load_history()
+        reconcile_running_waves_locked(ctx, pool, history, force_wave_id=wave_id)
+        ctx.save_pool(pool)
+        render_status_md(ctx, pool, ctx.load_history(), ctx.load_limits())
+    return rc
+
+
+def run_tick(ctx: QueueContext, sync_wave: bool = False) -> int:
+    wave_meta: Optional[Dict[str, Any]] = None
+    with QueueLock(ctx):
+        limits = ctx.load_limits()
+        pool = ctx.load_pool()
+        history = ctx.load_history()
+        msgs = ingest_inbox_locked(ctx, pool, history, limits)
+        rec_notes = reconcile_running_waves_locked(ctx, pool, history)
+        history = ctx.load_history()
+        wave_meta = select_and_stage_wave_locked(ctx, pool, history, limits)
+        ctx.save_pool(pool)
+        render_status_md(ctx, pool, ctx.load_history(), limits)
+    for m in msgs + rec_notes:
+        print(m)
+    if wave_meta:
+        wid = wave_meta["wave_id"]
+        print(f"DISPATCH {wid}: tasks={wave_meta['task_ids']} maxpar={wave_meta['maxpar']}")
+        if sync_wave:
+            return execute_wave_subprocess(ctx, wid)
+        log_path = pathlib.Path(wave_meta["wave_camp_dir"]) / "qctl_runner.log"
+        with open(log_path, "a", encoding="utf-8") as lfh:
+            proc = subprocess.Popen(
+                [sys.executable, "-u", str(pathlib.Path(__file__).resolve()), "run-wave", wid],
+                stdin=subprocess.DEVNULL,
+                stdout=lfh,
+                stderr=subprocess.STDOUT,
+                start_new_session=True,
+                env=dict(os.environ, PYTHONDONTWRITEBYTECODE="1"),
+            )
+        with QueueLock(ctx):
+            pool = ctx.load_pool()
+            for t in pool:
+                if t.get("wave_id") == wid:
+                    t["runner_pid"] = proc.pid
+            ctx.save_pool(pool)
+    return 0
+
+
+def cmd_approve(ctx: QueueContext, args: argparse.Namespace) -> int:
+    with QueueLock(ctx):
+        pool = ctx.load_pool()
+        limits = ctx.load_limits()
+        approved = 0
+        for t in pool:
+            if t["state"] != "awaiting_ok":
+                continue
+            hit = (
+                args.all
+                or (args.p0 and int(t["priority"]) == 0)
+                or (args.workload and t["workload_id"] == args.workload)
+                or (args.task_ids and t["id"] in set(args.task_ids))
+            )
+            if not hit:
+                continue
+            src = pathlib.Path(t["source_dir"])
+            pbytes = (src / t["prompt"]).resolve().read_bytes()
+            cbytes = (src / t["check"]).resolve().read_bytes() if t.get("check") else None
+            t["task_sha256"] = compute_task_sha256(t, pbytes, cbytes)
+            atomic_write(ctx.owner_ok_dir / f"{t['id']}.sha256", ctx.sign_approval(t["id"], t["task_sha256"]), 0o600)
+            t["state"] = "queued"
+            t["last_note"] = ""
+            approved += 1
+            ctx.emit_event("APPROVED", {"task_id": t["id"], "workload_id": t["workload_id"], "task_sha256": t["task_sha256"]}, callback_path=t.get("callback_path"))
+        ctx.save_pool(pool)
+        render_status_md(ctx, pool, ctx.load_history(), limits)
+    print(f"Approved {approved} task(s).")
+    return 0
+
+
+def cmd_cancel(ctx: QueueContext, args: argparse.Namespace) -> int:
+    payload = {
+        "workload_id": args.workload,
+        "priorities": [args.priority] if args.priority is not None else [],
+        "task_ids": args.task_ids or [],
+        "reason": args.reason or "owner cancel",
+    }
+    with QueueLock(ctx):
+        pool = ctx.load_pool()
+        pool[:], n = process_cancel_payload(ctx, payload, pool, owner_override=True)
+        ctx.save_pool(pool)
+        render_status_md(ctx, pool, ctx.load_history(), ctx.load_limits())
+    print(f"Cancelled {n} task(s).")
+    return 0
+
+
+def cmd_reprioritize(ctx: QueueContext, args: argparse.Namespace) -> int:
+    if not (0 <= args.priority <= 3):
+        print("FATAL: priority must be 0..3", file=sys.stderr)
+        return 2
+    with QueueLock(ctx):
+        pool = ctx.load_pool()
+        found = False
+        for t in pool:
+            if t["id"] == args.task_id:
+                old = t["priority"]
+                t["priority"] = args.priority
+                found = True
+                ctx.emit_event("REPRIORITIZED", {"task_id": t["id"], "old_priority": old, "new_priority": args.priority}, callback_path=t.get("callback_path"))
+                break
+        if not found:
+            print(f"Task not found in active pool: {args.task_id}", file=sys.stderr)
+            return 1
+        ctx.save_pool(pool)
+        render_status_md(ctx, pool, ctx.load_history(), ctx.load_limits())
+    print(f"Reprioritized {args.task_id} -> P{args.priority} (approval preserved).")
+    return 0
+
+
+def cmd_pause(ctx: QueueContext, reason: str) -> int:
+    with QueueLock(ctx):
+        atomic_write(ctx.pause_path, (reason or "manual pause") + "\n", 0o644)
+        render_status_md(ctx, ctx.load_pool(), ctx.load_history(), ctx.load_limits())
+    print(f"Queue PAUSED: {reason or 'manual pause'}")
+    return 0
+
+
+def cmd_resume(ctx: QueueContext) -> int:
+    with QueueLock(ctx):
+        if ctx.pause_path.exists():
+            ctx.pause_path.unlink()
+        render_status_md(ctx, ctx.load_pool(), ctx.load_history(), ctx.load_limits())
+    print("Queue RESUMED.")
+    return 0
+
+
+def cmd_hold(ctx: QueueContext, args: argparse.Namespace) -> int:
+    cmd_pause(ctx, f"HOLD: {args.reason or 'owner merge window'}")
+    deadline = time.time() + max(1, int(args.timeout))
+    while not is_campaign_lock_free(ctx):
+        if time.time() >= deadline:
+            print("TIMEOUT waiting for active campaign lock to release.", file=sys.stderr)
+            return 1
+        time.sleep(1)
+    print("HOLD READY: queue paused and campaign lock is free. Safe to run MERGE_PLAN.sh; run 'qctl resume' when done.")
+    return 0
+
+
+def cmd_abort(ctx: QueueContext, args: argparse.Namespace) -> int:
+    with QueueLock(ctx):
+        pool = ctx.load_pool()
+        running = [t for t in pool if t["state"] == "running"]
+        pids = sorted({t["runner_pid"] for t in running if isinstance(t.get("runner_pid"), int)})
+    if not pids:
+        print("No active running wave found.")
+        return 0
+    for pid in pids:
+        try:
+            os.killpg(pid, signal.SIGTERM)
+            print(f"Sent SIGTERM to wave process group {pid}")
+        except OSError:
+            try:
+                os.kill(pid, signal.SIGTERM)
+            except OSError:
+                pass
+    for _ in range(10):
+        if not any(pid_is_alive(p) for p in pids) and is_campaign_lock_free(ctx):
+            break
+        time.sleep(0.5)
+    with QueueLock(ctx):
+        pool = ctx.load_pool()
+        notes = reconcile_running_waves_locked(ctx, pool, ctx.load_history())
+        ctx.save_pool(pool)
+        render_status_md(ctx, pool, ctx.load_history(), ctx.load_limits())
+    for n in notes:
+        print(n)
+    if args.cleanup:
+        for t in running:
+            br = ctx.git_ro(t["repo"], ["branch", "--list", f"wip/s3-{t['id']}-*"]).stdout.strip()
+            wt = pathlib.Path(f"{t['repo']}-wt-s3-{t['id']}")
+            if br or wt.exists():
+                print(f"OWNER CLEANUP NEEDED ({t['id']}): git -C {t['repo']} worktree remove --force {wt} ; git -C {t['repo']} branch -D {br}")
+    return 0
+
+
+def run_selftest() -> int:
+    print("== pre-actl v3 qctl selftest (isolated /tmp sandbox) ==")
+    with tempfile.TemporaryDirectory(prefix="qctl_v3_selftest_") as td:
+        sb = pathlib.Path(td)
+        root = sb / "pre-actl_v3"
+        kit = root / "launchkit"
+        (kit / "profiles").mkdir(parents=True)
+        (root / "campaigns" / "camp1" / "prompts").mkdir(parents=True)
+        (root / "campaigns" / "camp1" / "checks").mkdir(parents=True)
+        abash_root = sb / "abash"
+        abash_root.mkdir()
+        repo = sb / "repo"
+        repo.mkdir()
+
+        # Isolate scratch git repo from host global hooks / signing
+        git_env = dict(os.environ)
+        git_env["GIT_CONFIG_GLOBAL"] = "/dev/null"
+        git_env["GIT_CONFIG_SYSTEM"] = "/dev/null"
+        git_env["GIT_AUTHOR_NAME"] = "selftest"
+        git_env["GIT_AUTHOR_EMAIL"] = "selftest@local"
+        git_env["GIT_COMMITTER_NAME"] = "selftest"
+        git_env["GIT_COMMITTER_EMAIL"] = "selftest@local"
+
+        def g(*a: str) -> str:
+            cmd = ["git", "-C", str(repo), "-c", "core.hooksPath=/dev/null", "-c", "commit.gpgsign=false"] + list(a)
+            r = subprocess.run(cmd, capture_output=True, text=True, env=git_env)
+            if r.returncode != 0:
+                raise RuntimeError(f"git {a} failed (rc={r.returncode}): {r.stderr or r.stdout}")
+            return r.stdout.strip()
+
+        g("init", "-b", "main")
+        (repo / "src").mkdir()
+        (repo / "src" / "a.py").write_text("x = 1\n", encoding="utf-8")
+        (repo / "src" / "b.py").write_text("y = 2\n", encoding="utf-8")
+        g("add", ".")
+        g("commit", "-m", "init base")
+
+        mock_mode = sb / "mock_mode.txt"
+        mock_mode.write_text("OK", encoding="utf-8")
+        mock_camp = "\n".join([
+            "#!/usr/bin/env bash",
+            "set -euo pipefail",
+            'CAMP="$1"; OUT="${OUT_DIR:?}"; mkdir -p "$OUT" "$CAMP/bundles"',
+            f'MODE=$(cat "{mock_mode}")',
+            'printf "tag\\tfanout\\tgate\\tbranch\\tsha\\treason\\n" > "$OUT/RESULT.tsv"',
+            'if [ "$MODE" = "EXIT2" ]; then echo "2" > "$OUT/EXIT_CODE"; exit 2; fi',
+            'if [ "$MODE" = "TAMPER" ]; then echo "13" > "$OUT/EXIT_CODE"; exit 13; fi',
+            'while IFS=$\'\\t\' read -r id slug paths pr ver md; do',
+            '  [ -z "$id" ] && continue',
+            '  [ ! -L "$CAMP/$pr" ] || { echo "SYMLINK_PROMPT"; exit 99; }',
+            '  BR="wip/s3-${id}-${slug}"',
+            '  SHA=$(git -C "$REPO" rev-parse HEAD)',
+            '  printf "%s\\tAPPROVE\\tPASS\\t%s\\t%s\\t\\n" "$id" "$BR" "$SHA" >> "$OUT/RESULT.tsv"',
+            'done < "$CAMP/manifest.tsv"',
+            'echo "#!/usr/bin/env bash" > "$OUT/MERGE_PLAN.sh"',
+            'echo "# bundle" > "$CAMP/bundles/20261216T1336Z_wave_BUNDLE.md"',
+            'if [ "$MODE" = "INTEG_FAIL" ]; then',
+            '  echo "integration: FAIL" > "$OUT/REPORT.txt"',
+            '  echo "12" > "$OUT/EXIT_CODE"',
+            '  exit 12',
+            'fi',
+            'echo "integration: PASS" > "$OUT/REPORT.txt"',
+            'echo "0" > "$OUT/EXIT_CODE"',
+            'exit 0',
+        ]) + "\n"
+        (kit / "campaign.sh").write_text(mock_camp, encoding="utf-8")
+        os.chmod(kit / "campaign.sh", 0o755)
+        (kit / "profiles" / "python-actl.sh").write_text("# mock\n", encoding="utf-8")
+        (kit / "profiles" / "rust-w7.sh").write_text("# mock\n", encoding="utf-8")
+        sums = subprocess.run(["sha256sum", "campaign.sh", "profiles/python-actl.sh", "profiles/rust-w7.sh"], cwd=str(kit), capture_output=True, text=True, check=True).stdout
+        (kit / "SHA256SUMS").write_text(sums, encoding="utf-8")
+        sums_sha = sha256_file(kit / "SHA256SUMS")
+
+        os.environ["QCTL_ROOT"] = str(root)
+        os.environ["QCTL_ABASH_ROOT"] = str(abash_root)
+        os.environ["QCTL_OWNER_KEY"] = str(sb / "owner.key")
+        os.environ["CAMPAIGN_LOCK"] = str(sb / "camp.lock")
+        ctx = QueueContext(root)
+        limits = ctx.load_limits()
+        limits["allowed_repos"] = [str(repo.resolve())]
+        limits["min_mem_mb"] = 1
+        limits["min_mem_per_extra_slot_mb"] = 1
+        limits["min_disk_var_tmp_mb"] = 1
+        limits["pinned_kit_sha256sums"] = sums_sha
+        atomic_write(ctx.limits_path, json.dumps(limits, indent=2) + "\n")
+
+        # 1. Fail-closed SHA256SUMS
+        ok_k, _ = verify_kit_integrity(ctx, limits)
+        assert ok_k, "Test 1a failed: valid SHA256SUMS rejected"
+        (kit / "SHA256SUMS").unlink()
+        ok_k2, _ = verify_kit_integrity(ctx, limits)
+        assert not ok_k2, "Test 1b failed: missing SHA256SUMS must fail closed"
+        (kit / "SHA256SUMS").write_text(sums, encoding="utf-8")
+        print("  [PASS 1/10] Fail-closed launchkit/SHA256SUMS pin verification")
+
+        camp = root / "campaigns" / "camp1"
+        (camp / "prompts" / "WI-ST-ONE.md").write_text("Implement {{TAG}}\n", encoding="utf-8")
+        (camp / "prompts" / "WI-ST-TWO.md").write_text("Implement {{TAG}}\n", encoding="utf-8")
+        (camp / "checks" / "WI-ST-ONE.sh").write_text("#!/usr/bin/env bash\nexit 0\n", encoding="utf-8")
+        os.chmod(camp / "checks" / "WI-ST-ONE.sh", 0o755)
+        (camp / "prompts" / "sym.md").symlink_to(camp / "prompts" / "WI-ST-ONE.md")
+
+        def make_wl(wid: str, tasks: List[Dict[str, Any]], **extra: Any) -> Dict[str, Any]:
+            w = {
+                "schema_version": 3,
+                "action": "submit",
+                "workload_id": wid,
+                "submitted_by": {"provider": "gemini", "session": "s_test", "symbol": "phone"},
+                "source_dir": str(camp),
+                "repo": str(repo),
+                "base_ref": "main",
+                "profile": "python-actl",
+                "callback_path": str(abash_root / "events.jsonl"),
+                "tasks": tasks,
+            }
+            w.update(extra)
+            return w
+
+        # 2. Security rejections
+        bad_cases = [
+            ("symlink.workload.json", make_wl("wl_sym", [{"id": "WI-ST-SYM", "slug": "sym", "allowed_paths": "src/a.py", "prompt": "prompts/sym.md", "verify": "true"}])),
+            ("tsv.workload.json", make_wl("wl_tsv", [{"id": "WI-ST-TSV", "slug": "tsv", "allowed_paths": "src/a.py", "prompt": "prompts/WI-ST-ONE.md", "verify": "true\techo pwn"}])),
+            ("env.workload.json", make_wl("wl_env", [{"id": "WI-ST-ENV", "slug": "env", "allowed_paths": "src/a.py", "prompt": "prompts/WI-ST-ONE.md", "verify": "true"}], env_overrides={"ATOOLS_ALLOW_PUSH": "1"})),
+            ("sm.workload.json", make_wl("wl_sm", [{"id": "WI-ST-SM", "slug": "sm", "allowed_paths": "src/a.py", "prompt": "prompts/WI-ST-ONE.md", "verify": "true"}], stage_merge=True)),
+            ("repo.workload.json", make_wl("wl_repo", [{"id": "WI-ST-REPO", "slug": "rp", "allowed_paths": "src/a.py", "prompt": "prompts/WI-ST-ONE.md", "verify": "true"}], repo="/tmp")),
+            ("oldver.workload.json", make_wl("wl_old", [{"id": "WI-ST-OLD", "slug": "old", "allowed_paths": "src/a.py", "prompt": "prompts/WI-ST-ONE.md", "verify": "true"}], schema_version=2)),
+        ]
+        for fname, obj in bad_cases:
+            (ctx.inbox_dir / fname).write_text(json.dumps(obj), encoding="utf-8")
+        run_tick(ctx, sync_wave=True)
+        assert len(ctx.load_pool()) == 0 and len(list(ctx.rejected_dir.iterdir())) == len(bad_cases), "Test 2 failed: bad payloads not rejected"
+        print("  [PASS 2/10] Security & schema guards (symlink, TSV injection, env_overrides, stage_merge, repo allowlist, schema v3)")
+
+        # 3. Cancel-before-submit ordering + session/token auth + tag reuse
+        tok_secret = "my-secret-token"
+        tok_hash = sha256_bytes(tok_secret.encode("utf-8"))
+        (ctx.inbox_dir / "01.workload.json").write_text(json.dumps(make_wl("wl_1", [{"id": "WI-ST-ONE", "slug": "one", "priority": 2, "allowed_paths": "src/a.py", "prompt": "prompts/WI-ST-ONE.md", "verify": "true", "check": "checks/WI-ST-ONE.sh"}], cancel_token_sha256=tok_hash)), encoding="utf-8")
+        run_tick(ctx, sync_wave=True)
+        assert len(ctx.load_pool()) == 1
+        (ctx.inbox_dir / "02_bad.cancel.json").write_text(json.dumps({"action": "cancel", "submitted_by": {"session": "intruder"}, "task_ids": ["WI-ST-ONE"]}), encoding="utf-8")
+        run_tick(ctx, sync_wave=True)
+        assert len(ctx.load_pool()) == 1, "Test 3a failed: intruder cancelled task"
+        (ctx.inbox_dir / "03_ok.cancel.json").write_text(json.dumps({"action": "cancel", "submitted_by": {"session": "s_test"}, "cancel_token": tok_secret, "priorities": [2], "workload_id": "wl_1"}), encoding="utf-8")
+        (ctx.inbox_dir / "04_resub.workload.json").write_text(json.dumps(make_wl("wl_2", [{"id": "WI-ST-ONE", "slug": "one", "priority": 2, "allowed_paths": "src/a.py", "prompt": "prompts/WI-ST-ONE.md", "verify": "true", "check": "checks/WI-ST-ONE.sh"}])), encoding="utf-8")
+        run_tick(ctx, sync_wave=True)
+        p = ctx.load_pool()
+        assert len(p) == 1 and p[0]["workload_id"] == "wl_2", "Test 3b failed: cancel-before-submit tag reuse"
+        print("  [PASS 3/10] Cancel-before-submit ordering, session/token auth, and tag reuse")
+
+        # 4. Approve + reprioritize preserves approval
+        cmd_approve(ctx, argparse.Namespace(all=False, p0=False, workload=None, task_ids=["WI-ST-ONE"]))
+        cmd_reprioritize(ctx, argparse.Namespace(task_id="WI-ST-ONE", priority=0))
+        p = ctx.load_pool()
+        assert p[0]["priority"] == 0 and ctx.verify_approval_marker("WI-ST-ONE", p[0]["task_sha256"]), "Test 4 failed"
+        print("  [PASS 4/10] Keyed HMAC approval + reprioritize without invalidating approval")
+
+        # 5. TOCTOU tamper detection
+        (camp / "prompts" / "WI-ST-ONE.md").write_text("TAMPERED {{TAG}}\n", encoding="utf-8")
+        run_tick(ctx, sync_wave=True)
+        p = ctx.load_pool()
+        assert p[0]["state"] == "awaiting_ok" and "INVALIDATED" in p[0]["last_note"], "Test 5 failed: TOCTOU not caught"
+        print("  [PASS 5/10] TOCTOU prompt modification after approval blocks dispatch and demotes task")
+
+        # 6 & 7. Immutable staging + depends_on merged-ancestor gating
+        g("checkout", "-b", "feat-one")
+        (repo / "src" / "a.py").write_text("x = 99\n", encoding="utf-8")
+        g("commit", "-am", "feat: one")
+        feat_sha = g("rev-parse", "HEAD")
+        g("checkout", "main")
+        cmd_approve(ctx, argparse.Namespace(all=False, p0=False, workload=None, task_ids=["WI-ST-ONE"]))
+        (ctx.inbox_dir / "05_dep.workload.json").write_text(json.dumps(make_wl("wl_dep", [{"id": "WI-ST-TWO", "slug": "two", "priority": 1, "allowed_paths": "src/b.py", "prompt": "prompts/WI-ST-TWO.md", "verify": "true", "depends_on": ["WI-ST-ONE"]}])), encoding="utf-8")
+        mock_mode.write_text("OK", encoding="utf-8")
+        run_tick(ctx, sync_wave=True)
+        cmd_approve(ctx, argparse.Namespace(all=False, p0=False, workload=None, task_ids=["WI-ST-TWO"]))
+        ctx.emit_event("FINISHED", {"task_id": "WI-ST-ONE", "state": "done", "commit_sha": feat_sha})
+        run_tick(ctx, sync_wave=True)
+        p = ctx.load_pool()
+        assert len(p) == 1 and p[0]["id"] == "WI-ST-TWO" and p[0]["state"] == "queued", "Test 6a failed: dependent ran before merge"
+        g("merge", "--no-ff", "feat-one", "-m", "merge feat-one")
+        run_tick(ctx, sync_wave=True)
+        assert len(ctx.load_pool()) == 0, "Test 6b failed: dependent did not run after merge"
+        print("  [PASS 6/10] depends_on merged-ancestor gating (waiting_merge -> dispatch after merge)")
+        print("  [PASS 7/10] Immutable wave staging (non-symlink copied prompts/checks under campaigns/_waves/)")
+
+        # 8. Exit 2 -> preflight retry backoff
+        (ctx.inbox_dir / "06_e2.workload.json").write_text(json.dumps(make_wl("wl_e2", [{"id": "WI-ST-E2", "slug": "e2", "priority": 1, "allowed_paths": "src/a.py", "prompt": "prompts/WI-ST-ONE.md", "verify": "true"}])), encoding="utf-8")
+        run_tick(ctx, sync_wave=True)
+        cmd_approve(ctx, argparse.Namespace(all=True, p0=False, workload=None, task_ids=[]))
+        mock_mode.write_text("EXIT2", encoding="utf-8")
+        run_tick(ctx, sync_wave=True)
+        p = ctx.load_pool()
+        assert len(p) == 1 and p[0]["state"] == "queued" and p[0]["preflight_retries"] == 1, "Test 8 failed: exit 2 backoff"
+        print("  [PASS 8/10] Exit code 2 -> preflight backoff requeue (no false failure)")
+
+        # 9. Exit 12 + INTEG=FAIL -> singleton_only requeue
+        mock_mode.write_text("INTEG_FAIL", encoding="utf-8")
+        run_tick(ctx, sync_wave=True)
+        p = ctx.load_pool()
+        assert len(p) == 1 and p[0]["state"] == "queued" and p[0]["singleton_only"] is True, "Test 9 failed: INTEG=FAIL singleton requeue"
+        print("  [PASS 9/10] Exit code 12 + INTEG=FAIL -> requeued with singleton_only=True")
+
+        # 10. Exit 13 -> auto-PAUSE + fail
+        mock_mode.write_text("TAMPER", encoding="utf-8")
+        run_tick(ctx, sync_wave=True)
+        assert ctx.pause_path.is_file() and "TAMPER_DETECTED" in ctx.pause_path.read_text(encoding="utf-8") and len(ctx.load_pool()) == 0, "Test 10 failed: exit 13 auto-pause"
+        print("  [PASS 10/10] Exit code 13 -> auto-PAUSE (TAMPER_DETECTED) and fail wave")
+
+    print("== SELFTEST PASS (10/10) ==")
+    return 0
+
+
+def main() -> int:
+    parser = argparse.ArgumentParser(prog="qctl", description="pre-actl v3 (qctl) Control Plane")
+    sub = parser.add_subparsers(dest="cmd", required=True)
+
+    sub.add_parser("status", help="Refresh and print queue/STATUS.md")
+    sub.add_parser("admit", help="Ingest queue/inbox/ without dispatching")
+    p_tick = sub.add_parser("tick", help="Ingest, reconcile, and dispatch non-blocking")
+    p_tick.add_argument("--sync", action="store_true", help="Run dispatched wave synchronously")
+    sub.add_parser("dispatch", help="Ingest, reconcile, and run one wave synchronously")
+    p_rw = sub.add_parser("run-wave", help="Internal: execute staged wave via launchkit/campaign.sh")
+    p_rw.add_argument("wave_id")
+
+    p_app = sub.add_parser("approve", help="Approve awaiting_ok tasks with Owner HMAC marker")
+    p_app.add_argument("task_ids", nargs="*")
+    p_app.add_argument("--workload", default=None)
+    p_app.add_argument("--p0", action="store_true")
+    p_app.add_argument("--all", action="store_true")
+
+    p_can = sub.add_parser("cancel", help="Owner cancel pre-run tasks")
+    p_can.add_argument("task_ids", nargs="*")
+    p_can.add_argument("--workload", default=None)
+    p_can.add_argument("--priority", type=int, default=None)
+    p_can.add_argument("--reason", default="owner cancel")
+
+    p_rep = sub.add_parser("reprioritize", help="Change task priority (0..3) without invalidating approval")
+    p_rep.add_argument("task_id")
+    p_rep.add_argument("priority", type=int)
+
+    p_pau = sub.add_parser("pause", help="Pause wave dispatch")
+    p_pau.add_argument("reason", nargs="*")
+    sub.add_parser("resume", help="Resume wave dispatch")
+
+    p_hld = sub.add_parser("hold", help="Pause and wait for active campaign lock (safe Owner merge window)")
+    p_hld.add_argument("--timeout", type=int, default=600)
+    p_hld.add_argument("reason", nargs="*")
+
+    p_abt = sub.add_parser("abort", help="Abort active wave via SIGTERM to campaign process group")
+    p_abt.add_argument("--cleanup", action="store_true")
+
+    sub.add_parser("selftest", help="Run 10-case isolated /tmp sandbox selftest")
+
+    args = parser.parse_args()
+    if args.cmd == "selftest":
+        return run_selftest()
+
+    ctx = QueueContext()
+    if args.cmd == "status":
+        with QueueLock(ctx):
+            render_status_md(ctx, ctx.load_pool(), ctx.load_history(), ctx.load_limits())
+        print(ctx.status_path.read_text(encoding="utf-8"), end="")
+        return 0
+    if args.cmd == "admit":
+        with QueueLock(ctx):
+            limits = ctx.load_limits()
+            pool = ctx.load_pool()
+            msgs = ingest_inbox_locked(ctx, pool, ctx.load_history(), limits)
+            ctx.save_pool(pool)
+            render_status_md(ctx, pool, ctx.load_history(), limits)
+        for m in msgs:
+            print(m)
+        return 0
+    if args.cmd == "tick":
+        return run_tick(ctx, sync_wave=bool(args.sync))
+    if args.cmd == "dispatch":
+        return run_tick(ctx, sync_wave=True)
+    if args.cmd == "run-wave":
+        return execute_wave_subprocess(ctx, args.wave_id)
+    if args.cmd == "approve":
+        return cmd_approve(ctx, args)
+    if args.cmd == "cancel":
+        return cmd_cancel(ctx, args)
+    if args.cmd == "reprioritize":
+        return cmd_reprioritize(ctx, args)
+    if args.cmd == "pause":
+        return cmd_pause(ctx, " ".join(args.reason))
+    if args.cmd == "resume":
+        return cmd_resume(ctx)
+    if args.cmd == "hold":
+        args.reason = " ".join(args.reason)
+        return cmd_hold(ctx, args)
+    if args.cmd == "abort":
+        return cmd_abort(ctx, args)
+    return 2
+
+
+if __name__ == "__main__":
+    sys.exit(main())

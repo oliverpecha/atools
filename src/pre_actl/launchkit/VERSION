@@ -1,0 +1,8 @@
+launchkit v2.1 (unified pre-actl release, 2026-12-15)
+Base: 2026-12-15T14:44Z launchkit_v1_final (REGATE, RUNNER_*, deflake_proof.py, bundle.sh)
+Added: common.sh, profiles/{python-actl.sh,rust-w7.sh}, rust_revert_prod.py, README.md
+Hardening: Foreman sign-off items 1-6 (ATOOLS_ALLOW_MAIN unset, ATOOLS_ALLOW_* runner guard,
+  reference-transaction + atools.guardMain preflight on /root/atools, Owner-key MERGE_PLAN,
+  PYTHONDONTWRITEBYTECODE=1), Calm Telegram batch policy (rollup + 1-card #General summary),
+  short hashed session labels, linked-worktree/clone REPO support.
+Invariants preserved: python-actl defaults, REPO/WT_ROOT, /tmp/s3_fanout.campaign.lock, exit codes 0/2/10/11/12/13/130.

@@ -1,0 +1,8 @@
+#!/usr/bin/env bash
+# abash-class: kit-write
+# pre-actl (qctl) CLI entrypoint — Control Plane over hash-pinned launchkit
+set -euo pipefail
+export PYTHONDONTWRITEBYTECODE=1
+unset ATOOLS_ALLOW_PUSH ATOOLS_ALLOW_MAIN
+ROOT_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
+exec python3 -u "$ROOT_DIR/src/pre_actl/scheduler.py" "$@"
