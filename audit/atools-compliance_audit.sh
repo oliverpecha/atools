@@ -70,7 +70,7 @@ selftest() {
     printf '#!/usr/bin/env bash\ncase "$1" in --show) echo ok;; --get) echo "model-$2";; esac\n' > "$F/home/.local/bin/arouter"
     printf '#!/usr/bin/env bash\necho sessions\n' > "$F/home/.local/bin/asessions"
     printf '#!/usr/bin/env bash\n[[ "${1:-}" == "--version" ]] && echo 1.0\n' > "$F/sys/agent"
-    printf '#!/usr/bin/env bash\nMODEL=$(arouter --get "${1:-balanced}")\nexec agent --auto-review --trust --model "$MODEL" "$@"\n' > "$F/sys/arouter"
+    printf '#!/usr/bin/env bash\n# python3 -m router.config resolve\nMODEL=$(arouter --get "${1:-balanced}")\nexec agent --auto-review --trust --model "$MODEL" "$@"\n' > "$F/sys/arouter"
     for t in acheap abalanced asmart; do
       printf '#!/usr/bin/env bash\nexec /usr/local/bin/arouter "%s" "$@"\n' "${t#a}" > "$F/sys/$t"
     done

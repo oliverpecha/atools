@@ -25,8 +25,14 @@ while [ -L "$SOURCE" ]; do
 done
 REPO_DIR="$(cd -P "$(dirname "$SOURCE")/.." >/dev/null 2>&1 && pwd)"
 ENGINES_DIR="$REPO_DIR/engines"
-CONFIG_FILE="${ATOOLS_CONFIG:-$HOME/.atools/arouter-config.json}"
-ENGINE="${ATOOLS_ENGINE:-cursor}"
+if [[ -n "${ATOOLS_CONFIG:-}" ]]; then
+    CONFIG_FILE="$ATOOLS_CONFIG"
+elif [[ -f "$HOME/.atools/arouter/config.json" ]]; then
+    CONFIG_FILE="$HOME/.atools/arouter/config.json"
+else
+    CONFIG_FILE="$HOME/.atools/arouter-config.json"
+fi
+ENGINE="${ATOOLS_ENGINE:-grok}"
 export ATOOLS_CONFIG="$CONFIG_FILE"
 export PYTHONPATH="$REPO_DIR/src:${PYTHONPATH:-}"
 export ATOOLS_TELEGRAM_AUDIT_LOG="${ATOOLS_TELEGRAM_AUDIT_LOG-/var/log/atools/telegram_wiretap.jsonl}"
@@ -65,14 +71,14 @@ Execution Options:
   --label <tag>         arouter label (tmux/metadata; default: arun-<tier>-<timestamp>)
                         Alias: --name. Cursor title is NAME, not the label.
   --timeout <dur>       Watchdog timeout (e.g. 5s, 30m, 1h, 8h, off; new runs default 30m, resume default 8h)
-  --engine <adapter>    Engine adapter (cursor, codex, claude, agy, aider, vibe, goose)
+  --engine <adapter>    Engine adapter (grok, goose, codex, claude, agy, aider, vibe)
   --tier <name>         cheap|balanced|smart|auto (alias for positional tier)
   --model <spec>        Target a specific model or <provider>:<model> directly (no tier required)
   --thinking <level>    Thinking level (none, minimal, low, medium, high; clamped per model)
   --turns <n>           Max agent turns or 0|unlimited (alias: --max-turns)
   --actions <n>         Max action/turn budget or 0|unlimited (alias: --max-actions)
   --single-shot         Run pure 1-turn tool-free full-context pass (Goose)
-  --instructions <path> Prompt/instructions file path for large payloads (bypasses ARG_MAX)
+  --instructions <path> Prompt/instructions file (native on Goose; "Read <path>..." on other engines)
 
 Configuration Commands:
   config, --config      Interactive engine, tier, turn, and timeout configuration
@@ -111,7 +117,6 @@ if [[ $# -eq 0 ]]; then
     show_help
     exit 0
 fi
-
 
 if _use_rust_arouter && [[ "${1:-}" == "--engine" && -n "${2:-}" ]]; then
     case "${3:-}" in
@@ -194,22 +199,17 @@ except Exception:
         ;;
     --set)
         if _use_rust_arouter; then exec /usr/local/libexec/atools/arouter "$@"; fi
-        TIER="${2:-}"
-        MODEL="${3:-}"
-        if [[ -z "$TIER" || -z "$MODEL" ]]; then
-            echo "Usage: arouter --set <tier> <model>" >&2
-            exit 1
+        shift
+        exec python3 -m router.cli --set "$@"
+        ;;
+    --engine)
+        if [[ "${3:-}" == "--show" || "${3:-}" == "show" || "${3:-}" == "--set" ]]; then
+            if _use_rust_arouter; then exec /usr/local/libexec/atools/arouter "$@"; fi
+            ENG_ARG="${2:-}"
+            SUB_CMD="${3:-}"
+            shift 3
+            exec python3 -m router.cli "$SUB_CMD" --engine "$ENG_ARG" "$@"
         fi
-        python3 -c "import json, os
-path = os.path.expanduser('$CONFIG_FILE')
-os.makedirs(os.path.dirname(path), exist_ok=True)
-try:
-    with open(path) as f: cfg = json.load(f)
-except Exception: cfg = {}
-cfg['$TIER'] = '$MODEL'
-with open(path, 'w') as f: json.dump(cfg, f, indent=2)"
-        echo "✅ Tier '$TIER' mapped to '$MODEL'"
-        exit 0
         ;;
     model-resolver)
         shift
@@ -342,12 +342,16 @@ while [[ $# -gt 0 ]]; do
             export ATOOLS_MAX_ACTIONS="$ACTIONS"
             shift
             ;;
-        --single-shot)
+        --one-shot|--single-shot)
             SINGLE_SHOT=1
             export ATOOLS_SINGLE_SHOT=1
             shift
             ;;
         --instructions)
+            if [[ $# -lt 2 ]]; then
+                echo "🚨 [ERROR] Missing value for --instructions." >&2
+                exit 2
+            fi
             INSTRUCTIONS_FILE="$2"
             shift 2
             ;;
@@ -463,8 +467,21 @@ if [[ -z "${ATOOLS_MAX_TURNS:-}" && -n "${CFG_DEF_TURNS:-}" ]]; then
 fi
 
 if [[ -z "$ENGINE" ]]; then
-    echo "🚨 [ERROR] No engine specified. Pass --engine (e.g. arouter --engine goose cheap 'prompt' or arouter --engine cursor cheap 'prompt')." >&2
+    echo "🚨 [ERROR] No engine specified. Pass --engine (e.g. arouter --engine goose cheap 'prompt' or arouter --engine grok cheap 'prompt')." >&2
     exit 1
+fi
+
+case "$ENGINE" in
+    grok|grok-cli)
+        ENGINE="grok"
+        ;;
+    cursor|cursor-agent)
+        echo "⚠️  [DEPRECATED] --engine $ENGINE is retired; routing launch to --engine grok." >&2
+        ENGINE="grok"
+        ;;
+esac
+if [[ "${EXPLICIT_ENGINE:-}" == "cursor" || "${EXPLICIT_ENGINE:-}" == "cursor-agent" || "${EXPLICIT_ENGINE:-}" == "grok-cli" ]]; then
+    EXPLICIT_ENGINE="grok"
 fi
 
 if [[ ${#FILTERED_ARGS[@]} -gt 0 && "${FILTERED_ARGS[0]}" == "run" ]]; then
@@ -619,6 +636,27 @@ if [[ ! -t 0 ]]; then
     fi
 fi
 
+if [[ -n "${INSTRUCTIONS_FILE:-}" && "$ENGINE" != "goose" ]]; then
+    INSTR_PROMPT_PATH="$(python3 -c '
+import os, sys
+p = sys.argv[1]
+try:
+    rel = os.path.relpath(p, os.getcwd())
+    if rel != ".." and not rel.startswith(".." + os.sep) and not os.path.isabs(rel):
+        print(rel)
+    else:
+        print(p)
+except ValueError:
+    print(p)
+' "$INSTRUCTIONS_FILE")"
+    INSTR_DIRECTIVE="Read ${INSTR_PROMPT_PATH} and do exactly as it asks"
+    if [[ ${#PROMPT_ARGS[@]} -gt 0 ]]; then
+        PROMPT_ARGS=("${INSTR_DIRECTIVE}"$'\n\n'"${PROMPT_ARGS[*]}")
+    else
+        PROMPT_ARGS=("${INSTR_DIRECTIVE}")
+    fi
+fi
+
 DISPATCH_ARGS=("$MODEL")
 if [[ -n "$PIPED_INPUT" ]]; then
     if [[ ${#PROMPT_ARGS[@]} -gt 0 ]]; then
@@ -636,7 +674,7 @@ else
 fi
 
 case "$ENGINE" in
-    cursor|cursor-agent) ENGINE_SCRIPT="$ENGINES_DIR/cursor-agent.sh" ;;
+    grok|grok-cli|cursor|cursor-agent) ENGINE_SCRIPT="$ENGINES_DIR/grok.sh" ;;
     openai-codex|codex)   ENGINE_SCRIPT="$ENGINES_DIR/openai-codex.sh" ;;
     claude-code|claude)   ENGINE_SCRIPT="$ENGINES_DIR/claude-code.sh" ;;
     google-agy|agy)       ENGINE_SCRIPT="$ENGINES_DIR/google-agy.sh" ;;
@@ -718,10 +756,14 @@ run_supervised() {
         fi
         [[ -n "$_price_tag" ]] && _price_tag=" | Pricing: $_price_tag"
     fi
+    local _thinking_tag=""
+    if [[ -n "${ATOOLS_THINKING:-}" ]]; then
+        _thinking_tag=" | Thinking: ${ATOOLS_THINKING}"
+    fi
     if [[ "$WATCHDOG_TIMEOUT" != "0" && "$WATCHDOG_TIMEOUT" != "off" ]]; then
-        echo >&2 "ℹ️  [arouter] Engine: $ENGINE | Model: $MODEL (tier: $TARGET)${_price_tag} | Watchdog: $WATCHDOG_TIMEOUT (kill grace: $KILL_GRACE)"
+        echo >&2 "ℹ️  [arouter] Engine: $ENGINE | Model: $MODEL (tier: $TARGET)${_thinking_tag}${_price_tag} | Watchdog: $WATCHDOG_TIMEOUT (kill grace: $KILL_GRACE)"
     else
-        echo >&2 "ℹ️  [arouter] Engine: $ENGINE | Model: $MODEL (tier: $TARGET)${_price_tag} | Watchdog: off"
+        echo >&2 "ℹ️  [arouter] Engine: $ENGINE | Model: $MODEL (tier: $TARGET)${_thinking_tag}${_price_tag} | Watchdog: off"
     fi
 
     local sup_label="${SESSION_LABEL:-}"
