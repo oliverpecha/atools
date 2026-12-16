@@ -9,10 +9,11 @@ use std::sync::mpsc::{self, Receiver, RecvTimeoutError};
 use std::thread;
 use std::time::{Duration, Instant};
 
-use serde_json::{json, Map, Value};
+use serde_json::{Map, Value};
 
 use super::base::{
-    is_known_nvidia_404, load_secret_from_env_or_dotenv, nvidia_404_result, Adapter, HeartbeatFn,
+    finite_heartbeat_secs, is_known_nvidia_404, load_secret_from_env_or_dotenv, nvidia_404_result,
+    Adapter, HeartbeatFn,
 };
 use super::openai_params::{build_payload, int_param, resolve_endpoint};
 use super::openai_parse::{
@@ -20,7 +21,7 @@ use super::openai_parse::{
     SseCtrl, SseFailure, SseState, MAX_ERR_BODY,
 };
 use crate::schema::{AdapterResult, RunSpec, SuiteConfig};
-use crate::util::{elapsed_secs, monotonic_elapsed, num_i, py_float, py_json_dumps, py_tuple_strs};
+use crate::util::{elapsed_secs, monotonic_elapsed, num_i, py_json_dumps, py_tuple_strs};
 
 pub struct DirectOpenAISSEAdapter;
 
@@ -93,8 +94,7 @@ impl Adapter for DirectOpenAISSEAdapter {
             Ok(v) => v,
             Err(err) => return simple_err(1, &err),
         };
-        let hb_default = json!(30);
-        let hb_interval = match py_float(spec.params.get("heartbeat_sec").unwrap_or(&hb_default)) {
+        let hb_interval = match finite_heartbeat_secs(spec.params.get("heartbeat_sec")) {
             Ok(v) => v,
             Err(err) => return simple_err(1, &err),
         };

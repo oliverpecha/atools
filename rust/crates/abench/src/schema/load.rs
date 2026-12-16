@@ -221,7 +221,14 @@ fn validators_from(raw: Option<&Value>) -> Result<ValidatorConfig, SchemaError> 
     };
     let custom_python_hook = match data.get("custom_python_hook") {
         None | Some(Value::Null) => None,
-        Some(v) => Some(py_str(v)),
+        Some(v) => {
+            let s = py_str(v);
+            if s.trim().is_empty() {
+                None
+            } else {
+                Some(s)
+            }
+        }
     };
     let (any_re, mut regex_errors) = compile_all(&any_pats);
     let (all_re, more) = compile_all(&all_pats);

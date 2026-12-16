@@ -141,6 +141,11 @@ pub fn validate_suite_schema(suite: &SuiteConfig) -> Vec<String> {
     }
     if suite.cooldown_sec < 0 {
         errors.push(format!("cooldown_sec must be >= 0 (got {})", suite.cooldown_sec));
+    } else if suite.cooldown_sec > 86_400 {
+        errors.push(format!(
+            "cooldown_sec must be <= 86400 (got {})",
+            suite.cooldown_sec
+        ));
     }
     if suite.max_consec_fails < 1 {
         errors.push(format!(
@@ -192,6 +197,11 @@ pub fn validate_suite_schema(suite: &SuiteConfig) -> Vec<String> {
         }
         if run.timeout_sec <= 0 {
             errors.push(format!("Run '{}': timeout_sec must be > 0", run.slug));
+        } else if run.timeout_sec > 604_800 {
+            errors.push(format!(
+                "Run '{}': timeout_sec must be <= 604800 (got {})",
+                run.slug, run.timeout_sec
+            ));
         }
     }
     errors

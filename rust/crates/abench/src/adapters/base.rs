@@ -8,9 +8,25 @@ use std::sync::OnceLock;
 use serde_json::{Map, Value};
 
 use crate::schema::{AdapterResult, RunSpec, SuiteConfig};
-use crate::util::{num_i, py_splitlines, py_str, python_run};
+use crate::util::{num_i, py_float, py_splitlines, py_str, python_run};
 
 pub type HeartbeatFn<'a> = dyn Fn(&str, i64, i64, i64) + Send + Sync + 'a;
+
+/// Heartbeat interval in seconds. Missing values default to 30.
+/// Non-finite and non-positive values are rejected so `Duration` construction cannot abort.
+pub fn finite_heartbeat_secs(raw: Option<&Value>) -> Result<f64, String> {
+    let v = match raw {
+        None => 30.0,
+        Some(v) => py_float(v)?,
+    };
+    if !v.is_finite() || v <= 0.0 {
+        Err(format!(
+            "heartbeat_sec must be a finite number > 0 (got {v})"
+        ))
+    } else {
+        Ok(v)
+    }
+}
 
 pub trait Adapter: Send + Sync {
     fn name(&self) -> &'static str;

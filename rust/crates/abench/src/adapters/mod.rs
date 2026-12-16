@@ -3,6 +3,7 @@
 mod base;
 mod cursor;
 mod goose;
+mod grok;
 mod openai;
 mod openai_params;
 mod openai_parse;
@@ -10,11 +11,15 @@ mod openai_parse;
 use std::sync::{Mutex, OnceLock};
 
 pub use base::{
-    get_nvidia_404_models, is_known_nvidia_404, load_secret_from_env_or_dotenv, Adapter,
-    HeartbeatFn,
+    finite_heartbeat_secs, get_nvidia_404_models, is_known_nvidia_404,
+    load_secret_from_env_or_dotenv, Adapter, HeartbeatFn,
 };
 pub use cursor::{parse_cursor_json, parse_cursor_stream_json, CursorCliAdapter};
-pub use goose::ArouterGooseAdapter;
+pub use goose::{goose_wait_timeout, plan_goose_launch, ArouterGooseAdapter, GooseLaunchOpts};
+pub use grok::{
+    build_grok_command, normalize_grok_model, normalize_grok_reasoning_effort, parse_grok_json,
+    parse_grok_stream_json, resolve_grok_binary, GrokCliAdapter,
+};
 pub use openai::DirectOpenAISSEAdapter;
 
 type Factory = fn() -> Box<dyn Adapter>;
@@ -31,6 +36,9 @@ fn registry() -> &'static Mutex<Vec<(String, Factory)>> {
             }),
             ("cursor_cli".into(), || {
                 Box::new(CursorCliAdapter) as Box<dyn Adapter>
+            }),
+            ("grok_cli".into(), || {
+                Box::new(GrokCliAdapter) as Box<dyn Adapter>
             }),
         ])
     })

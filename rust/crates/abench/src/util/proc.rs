@@ -173,6 +173,33 @@ pub(crate) struct PyStream {
     err_path: PathBuf,
 }
 
+fn repo_python_src() -> Option<PathBuf> {
+    if let Some(root) = std::env::var_os("ATOOLS_DOCS_ROOT") {
+        let src = PathBuf::from(root).join("src");
+        if src.is_dir() {
+            return Some(src);
+        }
+    }
+    let src = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../../src");
+    if src.is_dir() {
+        Some(src)
+    } else {
+        None
+    }
+}
+
+fn pythonpath_value() -> Option<std::ffi::OsString> {
+    let src = repo_python_src()?;
+    let mut pp = src.into_os_string();
+    if let Some(existing) = std::env::var_os("PYTHONPATH") {
+        if !existing.is_empty() {
+            pp.push(":");
+            pp.push(existing);
+        }
+    }
+    Some(pp)
+}
+
 pub(crate) fn spawn_python(script: &str, stdin_data: &[u8]) -> Result<PyStream, String> {
     let err_file = tempfile::NamedTempFile::new().map_err(|e| format!("temp stderr: {e}"))?;
     let err_path = err_file.path().to_path_buf();
@@ -180,13 +207,17 @@ pub(crate) fn spawn_python(script: &str, stdin_data: &[u8]) -> Result<PyStream, 
         .reopen()
         .map_err(|e| format!("reopen stderr: {e}"))?;
     // Keep the NamedTempFile alive until the child has the fd, then persist the path.
-    let mut child = Command::new("/usr/bin/python3")
-        .arg("-u")
+    let mut cmd = Command::new("/usr/bin/python3");
+    cmd.arg("-u")
         .arg("-c")
         .arg(script)
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
-        .stderr(Stdio::from(err_handle))
+        .stderr(Stdio::from(err_handle));
+    if let Some(pp) = pythonpath_value() {
+        cmd.env("PYTHONPATH", pp);
+    }
+    let mut child = cmd
         .spawn()
         .map_err(|e| format!("failed to run python3: {e}"))?;
     if let Some(mut sin) = child.stdin.take() {

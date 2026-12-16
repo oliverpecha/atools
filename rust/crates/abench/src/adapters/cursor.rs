@@ -11,11 +11,13 @@ use std::time::{Duration, Instant};
 
 use serde_json::{Map, Value};
 
-use super::base::{copy_workspace_src, workspace_source, Adapter, HeartbeatFn};
+use super::base::{
+    copy_workspace_src, finite_heartbeat_secs, workspace_source, Adapter, HeartbeatFn,
+};
 use crate::schema::{AdapterResult, RunSpec, SuiteConfig};
 use crate::util::{
     capture_git_diff_stat, elapsed_secs, exit_code_py, kill_process_group, monotonic_elapsed,
-    new_session, num_i, py_float, py_str, py_truthy, wait_child, which,
+    new_session, num_i, py_str, py_truthy, wait_child, which,
 };
 
 pub struct CursorCliAdapter;
@@ -68,10 +70,20 @@ impl Adapter for CursorCliAdapter {
         let output_format = output_format(spec);
         let stdout_path = run_dir.join("raw_stdout.txt");
         let stderr_path = run_dir.join("raw_stderr.txt");
-        let hb_default = serde_json::json!(30);
-        let hb_interval = match py_float(spec.params.get("heartbeat_sec").unwrap_or(&hb_default)) {
+        let hb_interval = match finite_heartbeat_secs(spec.params.get("heartbeat_sec")) {
             Ok(v) => v,
             Err(err) => return err_res(1, 0.0, err, Map::new()),
+        };
+        let hb_step = match Duration::try_from_secs_f64(hb_interval.max(0.05)) {
+            Ok(step) => step,
+            Err(_) => {
+                return err_res(
+                    1,
+                    0.0,
+                    format!("heartbeat_sec must be a finite number > 0 (got {hb_interval})"),
+                    Map::new(),
+                )
+            }
         };
         let t0 = Instant::now();
         let stop = Arc::new(AtomicBool::new(false));
@@ -84,7 +96,7 @@ impl Adapter for CursorCliAdapter {
                 let path = stdout_path.clone();
                 let slug = spec.slug.clone();
                 scope.spawn(move || {
-                    let step = Duration::from_secs_f64(hb_interval.max(0.05));
+                    let step = hb_step;
                     while !stop_bg.load(Ordering::SeqCst) {
                         let slice = Duration::from_millis(100);
                         let mut waited = Duration::ZERO;
