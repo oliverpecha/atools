@@ -253,9 +253,14 @@ pub(super) fn fmt_secs(v: f64) -> String {
 }
 
 
+pub fn curl_scratch_modes(body: &[u8]) -> std::io::Result<(u32, u32)> {
+    curl::private_curl_scratch_modes(body)
+}
+
 fn one_attempt(client: &mut dyn Write, req: &ExchangeReq<'_>, attempt: usize, ttfb_ms: &mut u128, started: Instant) -> AttemptOut {
-    let timeout = Duration::from_secs_f64(req.timeout.max(0.2));
-    let proc = match curl::spawn_curl(req.upstream_url, req.method, req.headers, req.body, req.timeout.max(0.2)) {
+    let timeout_secs = super::sanitize_upstream_timeout(req.timeout);
+    let timeout = Duration::from_secs_f64(timeout_secs);
+    let proc = match curl::spawn_curl(req.upstream_url, req.method, req.headers, req.body, timeout_secs) {
         Ok(proc) => proc,
         Err(err) => {
             return AttemptOut {
@@ -297,7 +302,8 @@ fn one_attempt(client: &mut dyn Write, req: &ExchangeReq<'_>, attempt: usize, tt
     }
     *ttfb_ms = started.elapsed().as_millis();
     let is_sse = header_value(&headers, "content-type").to_ascii_lowercase().contains("text/event-stream");
-    let idle = if req.idle_timeout > 0.0 { Duration::from_secs_f64(req.idle_timeout) } else { Duration::ZERO };
+    let idle_secs = super::sanitize_idle_timeout(req.idle_timeout);
+    let idle = if idle_secs > 0.0 { Duration::from_secs_f64(idle_secs) } else { Duration::ZERO };
     let reason = display_reason(code, &reason);
     let chunked = match curl::write_head(client, code, &reason, &headers) {
         Ok(flag) => flag,
