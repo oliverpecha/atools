@@ -7,6 +7,13 @@ use atools_core::duration::format_pretty_span;
 
 use super::sanitize::{balance_md_code, md_quote_block, strip_legacy_turn_chrome, strip_tui_chrome_lines, strip_wrapping_quotes};
 
+pub fn is_l2_execution(session_name: &str) -> bool {
+    hooks::load_session_metadata(session_name)
+        .and_then(|v| v.as_object().cloned())
+        .and_then(|m| m.get("execution_class").map(py_str))
+        .is_some_and(|class| class.trim().eq_ignore_ascii_case("L2"))
+}
+
 pub fn session_run_seconds(session_name: &str) -> f64 {
     if let Some(Value::Object(meta)) = hooks::load_session_metadata(session_name) {
         let start = py_float(meta.get("start_time").unwrap_or(&Value::Null)).unwrap_or(0.0);
@@ -171,9 +178,14 @@ pub fn format_params_card(session_name: &str, meta: Option<&Map<String, Value>>,
     };
     let class = na_text(&val_or(m, &["execution_class"], "L0"));
     let label = na_text(&val_or(m, &["label", "session"], session_name));
+    let run_type = if m.get("single_shot").is_some_and(|v| !py_falsy(v)) {
+        "one-shot run"
+    } else {
+        "session"
+    };
     let watchdog = val_or(m, &["watchdog", "timeout"], "");
     let groups: Vec<Vec<(&str, String)>> = vec![
-        vec![("class", class), ("label", label)],
+        vec![("class", class), ("type", run_type.to_string()), ("label", label)],
         vec![
             ("tier", na_text(&val_or(m, &["tier"], ""))),
             ("engine", na_text(&val_or(m, &["engine"], ""))),

@@ -12,7 +12,7 @@ use super::common::Poster;
 use super::config::{configured, display_session_label, load_notify_cfg, notify_fail, telegram_creds, telegram_transmit_allowed};
 use super::icons::launch_forum_icon_and_suffix;
 use super::keyboards::build_max_turns_keyboard;
-use super::topic_store::{dedicated_topic_id, meta_dir};
+use super::topic_store::{dedicated_topic_id, meta_dir, upsert_topic_record};
 use super::topics_status::update_forum_topic_status;
 use crate::cards::{
     format_launch_card, format_vps_followup_card, is_max_turns_prompt_text, is_usable_turn_text,
@@ -62,6 +62,9 @@ pub fn mirror_user_turn_if_needed<P: Poster>(
 ) -> bool {
     let clean = user_text.trim();
     if clean.is_empty() {
+        return false;
+    }
+    if clean.starts_with("<system_reminder>") || clean.starts_with("<user_info>") {
         return false;
     }
     clear_awaiting_prompt_card(session_name);
@@ -176,6 +179,10 @@ pub fn notify_turn_ready<P: Poster>(session_name: &str, telemetry: &Map<String, 
         footer = format!("Ready \u{2705} \u{00b7} turn {turns}");
         tab_icon = "\u{2705}".into();
         tab_suffix = "ready".into();
+        let clipped: String = raw_msg.chars().take(1500).collect();
+        let mut ready_fields = Map::new();
+        ready_fields.insert("last_ready_msg".into(), Value::String(clipped));
+        let _ = upsert_topic_record(session_name, &ready_fields, &meta_dir());
     }
     let (token, chat_id) = telegram_creds(&cfg);
     if !token.is_empty() && !chat_id.is_empty() && telegram_transmit_allowed(session_name) {

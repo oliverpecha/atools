@@ -14,6 +14,7 @@ pub enum MessageCategory {
     SessionPanel,
     MicroSignal,
     TopicMutation,
+    DestructiveConfirm,
 }
 
 impl MessageCategory {
@@ -26,10 +27,11 @@ impl MessageCategory {
             Self::SessionPanel => "session_panel",
             Self::MicroSignal => "micro_signal",
             Self::TopicMutation => "topic_mutation",
+            Self::DestructiveConfirm => "destructive_confirm",
         }
     }
 
-    pub fn all() -> [MessageCategory; 7] {
+    pub fn all() -> [MessageCategory; 8] {
         [
             Self::Transcript,
             Self::Cognition,
@@ -38,6 +40,7 @@ impl MessageCategory {
             Self::SessionPanel,
             Self::MicroSignal,
             Self::TopicMutation,
+            Self::DestructiveConfirm,
         ]
     }
 
@@ -122,6 +125,15 @@ pub fn policy_for(category: MessageCategory) -> CategoryPolicy {
             ephemeral_kind: None,
             default_ttl_s: None,
         },
+        MessageCategory::DestructiveConfirm => CategoryPolicy {
+            category,
+            origin: "fleet",
+            scope: "topic_and_general",
+            persistence: "ephemeral",
+            track_in_tg_msgs: true,
+            ephemeral_kind: Some("countdown"),
+            default_ttl_s: Some(15.0),
+        },
     }
 }
 
@@ -134,6 +146,7 @@ fn mode_category(mode: &str) -> MessageCategory {
             MessageCategory::LifecycleControls
         }
         "ps" | "sessions_panel" => MessageCategory::SessionPanel,
+        "destructive_confirm" => MessageCategory::DestructiveConfirm,
         _ => MessageCategory::Transcript,
     }
 }

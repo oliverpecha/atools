@@ -8,6 +8,7 @@ mod callbacks_session;
 mod callbacks_wizard;
 mod followups;
 mod sessions;
+mod session_pages;
 mod slash;
 mod wizard;
 
@@ -23,11 +24,12 @@ pub use followups::{
     arm_live_followup, flush_pending_followup, handle_swipe_reply, hydrate_pending, parse_session_sha_header,
     queue_followup, spawn_resume_reply,
 };
+pub use callbacks_wizard::{destructive_confirm_card, present_destructive_confirm};
 pub use sessions::{
-    format_sessions_card, handle_sessions_pick, handle_sessions_query, send_sessions_card, sessions_topic_meta,
-    topic_deeplink,
+    format_sessions_card, handle_sessions_pick, handle_sessions_query, l2_recap_for_session, refresh_sessions_catalog,
+    send_sessions_card, sessions_catalog, sessions_topic_meta, topic_deeplink,
 };
-pub use slash::{handle_slash, parse_slash_spawn_args, sync_bot_commands};
+pub use slash::{forum_removal_entries, handle_slash, parse_slash_spawn_args, sync_bot_commands};
 pub use wizard::{
     bump_general_guide, format_live_screen_body, handle_pending_general_prompt, has_pending_general_launch,
     post_general_readme_card,
@@ -48,6 +50,9 @@ pub fn install_command_bridge() {
         b.fleet_log = Some(Arc::new(crate::supervisor::fleet_log));
         b.format_live_screen_body = Some(Arc::new(format_live_screen_body));
         b.cancel_let_go = Some(Arc::new(crate::notify::cancel_let_go_autoclose));
+        crate::transports::telegram::set_ephemeral_timeout_hook(Some(Arc::new(|data, mid| {
+            let _ = handle_callback(data, Some(mid), None);
+        })));
         b.list_active_tmux = Some(Arc::new(crate::core::proc::list_active_names));
         b.load_tier_config = Some(Arc::new(|| crate::hooks::load_router_config().unwrap_or(serde_json::Value::Null)));
         b.find_canonical_dirs = Some(Arc::new(|session| {

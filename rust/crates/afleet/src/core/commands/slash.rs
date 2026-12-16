@@ -8,7 +8,7 @@ use serde_json::{json, Map, Value};
 use crate::core::proc::{self, arouter_bin, run_cmd};
 use crate::core::watch_state::{self, ensure_sess};
 use crate::core::FLEET_SESSION_NAME;
-use crate::jsonutil::now_epoch;
+use crate::jsonutil::{now_epoch, py_int};
 use crate::notify::{self, display_session_label};
 use crate::timeouts::{load_fleet_timeouts, DEFAULT_TIMEOUTS};
 
@@ -273,6 +273,33 @@ fn clear_cmd(message_id: Option<i64>, thread_id: Option<i64>) -> String {
     format!("clear: {deleted}")
 }
 
+pub fn forum_removal_entries(tids: &[i64]) -> Vec<Value> {
+    let topics = notify::load_topics_registry().get("topics").and_then(|v| v.as_object().cloned()).unwrap_or_default();
+    tids.iter().map(|tid| {
+        let mut session = format!("topic-{tid}");
+        let mut sha = "-".to_string();
+        for (name, rec) in &topics {
+            let Some(rec) = rec.as_object() else { continue };
+            if rec.get("thread_id").and_then(py_int) != Some(*tid) {
+                continue;
+            }
+            let named = rec.get("session").and_then(|v| v.as_str()).filter(|s| !s.is_empty()).unwrap_or(name);
+            session = named.to_string();
+            sha = rec.get("sha").and_then(|v| v.as_str()).unwrap_or("-").to_string();
+            break;
+        }
+        let (user, ready_ex) = crate::debrief::session_user_and_ready_excerpts(&session);
+        let ready = if !ready_ex.is_empty() {
+            ready_ex
+        } else {
+            notify::get_topic_record(&session)
+                .and_then(|rec| rec.get("last_ready_msg").and_then(|v| v.as_str()).map(|s| s.to_string()))
+                .unwrap_or_default()
+        };
+        json!({"session": session, "sha": sha, "user": user, "ready": ready})
+    }).collect()
+}
+
 fn remove_all() -> String {
     let removed = notify::delete_all_forum_topics(true, 0.2);
     if removed.is_empty() {
@@ -281,11 +308,18 @@ fn remove_all() -> String {
         send_general("No forum topics to remove.", Some(&extra));
         return "remove_all_topics: 0".into();
     }
-    let entries: Vec<Value> = removed.iter().map(|tid| json!({"session": format!("topic-{tid}"), "sha": "-", "user": "", "ready": ""})).collect();
-    let _ = store_removed_batch(&entries);
+    let entries = forum_removal_entries(&removed);
+    let batch_id = store_removed_batch(&entries);
     let chunks = crate::cards::format_removed_all_summary_chunks(&entries, &display_session_label, 3500);
-    for chunk in &chunks {
-        send_general(chunk, Some(&system_extra(None)));
+    for (idx, chunk) in chunks.iter().enumerate() {
+        let mut extra = system_extra(None);
+        if idx + 1 == chunks.len() {
+            extra.insert(
+                "keyboard".into(),
+                json!([[{"text": "options", "callback_data": format!("remopts:{batch_id}")}]]),
+            );
+        }
+        send_general(chunk, Some(&extra));
     }
     let _ = bump_general_guide();
     format!("remove_all_topics: {}", removed.len())

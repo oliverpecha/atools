@@ -5,6 +5,7 @@ use std::collections::HashMap;
 use serde_json::{Map, Number, Value};
 
 use super::error::ApiError;
+use crate::formatting::utf16_len;
 use crate::jsonutil::{py_int, take_chars};
 use crate::notifiers::python_json_dumps;
 
@@ -85,6 +86,29 @@ pub fn json_f64(n: f64) -> Value {
 
 pub fn trunc_chars(text: &str, n: usize) -> String {
     take_chars(text, n).to_string()
+}
+
+/// Clamp `text` to `max_units` UTF-16 code units, keeping a trailing ellipsis inside the budget.
+pub fn trunc_utf16(text: &str, max_units: usize) -> String {
+    if utf16_len(text) <= max_units {
+        return text.to_string();
+    }
+    if max_units == 0 {
+        return String::new();
+    }
+    let budget = max_units.saturating_sub(1);
+    let mut out = String::new();
+    let mut used = 0usize;
+    for ch in text.chars() {
+        let units = if (ch as u32) <= 0xFFFF { 1 } else { 2 };
+        if used + units > budget {
+            break;
+        }
+        out.push(ch);
+        used += units;
+    }
+    out.push('…');
+    out
 }
 
 pub fn py_repr(text: &str) -> String {

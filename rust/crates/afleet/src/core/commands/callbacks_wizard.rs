@@ -28,6 +28,57 @@ fn active_readme() -> &'static Mutex<i64> {
     &ACTIVE
 }
 
+pub const DESTRUCTIVE_CONFIRM_TTL_S: f64 = 15.0;
+
+pub fn destructive_confirm_card(
+    title: &str,
+    detail: &str,
+    confirm_label: &str,
+    confirm_callback: &str,
+    cancel_callback: &str,
+) -> (String, Vec<Vec<Map<String, Value>>>) {
+    let cancel = if cancel_callback.trim().is_empty() { "fleetopt:close" } else { cancel_callback.trim() };
+    let confirm_cb: String = confirm_callback.chars().take(64).collect();
+    let cancel_cb: String = cancel.chars().take(64).collect();
+    let kb = vec![vec![
+        btn(&format!("\u{26a0}\u{fe0f} {confirm_label}"), &confirm_cb),
+        btn("\u{2716}\u{fe0f} cancel", &cancel_cb),
+    ]];
+    let body = format!("\u{26a0}\u{fe0f} **{title}**\n{detail}\nAuto-confirms in 15s unless you tap cancel.");
+    let rendered = format_ephemeral_card_with_bar(&body, DESTRUCTIVE_CONFIRM_TTL_S, DESTRUCTIVE_CONFIRM_TTL_S, 8);
+    (rendered, kb)
+}
+
+pub fn present_destructive_confirm(
+    title: &str,
+    detail: &str,
+    confirm_label: &str,
+    confirm_callback: &str,
+    cancel_callback: &str,
+    edit_message_id: Option<i64>,
+    target_session: &str,
+) -> Option<i64> {
+    let (rendered, kb) = destructive_confirm_card(title, detail, confirm_label, confirm_callback, cancel_callback);
+    let body = format!("\u{26a0}\u{fe0f} **{title}**\n{detail}\nAuto-confirms in 15s unless you tap cancel.");
+    let confirm_cb: String = confirm_callback.chars().take(64).collect();
+    let kb_val = kb_value(&kb);
+    let mid = if let Some(id) = edit_message_id.filter(|n| *n > 0) {
+        let _ = notify::edit_telegram_message(id, &rendered, Some(&kb));
+        Some(id)
+    } else {
+        let dest = if target_session.is_empty() { crate::core::FLEET_SESSION_NAME } else { target_session };
+        let mut extra = system_extra();
+        extra.insert("mode".into(), Value::String("destructive_confirm".into()));
+        extra.insert("category".into(), Value::String("destructive_confirm".into()));
+        extra.insert("ttl_s".into(), json_f64(DESTRUCTIVE_CONFIRM_TTL_S));
+        extra.insert("keyboard".into(), kb_val.clone());
+        notify::outcome_id(&super::followups::send_telegram_cmd(dest, "-", &rendered, Some(&extra)))
+    };
+    let mid = mid.filter(|n| *n > 0)?;
+    notify::register_ephemeral_timeout(mid, &body, DESTRUCTIVE_CONFIRM_TTL_S, Some(&kb_val), "countdown", None, "", &confirm_cb);
+    Some(mid)
+}
+
 pub fn handle_wizard_callback(raw: &str, message_id: Option<i64>) -> Option<String> {
     if raw == "new:start" {
         clear_pending();

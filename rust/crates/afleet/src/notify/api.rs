@@ -187,6 +187,30 @@ pub fn register_ephemeral_bar(
     tg::register_ephemeral_bar(message_id, base_text, total_s, keyboard, kind, now, live_session, &session_meta());
 }
 
+#[allow(clippy::too_many_arguments)]
+pub fn register_ephemeral_timeout(
+    message_id: i64,
+    base_text: &str,
+    total_s: f64,
+    keyboard: Option<&Value>,
+    kind: &str,
+    now: Option<f64>,
+    live_session: &str,
+    on_timeout_callback: &str,
+) {
+    tg::register_ephemeral_timeout(
+        message_id,
+        base_text,
+        total_s,
+        keyboard,
+        kind,
+        now,
+        live_session,
+        on_timeout_callback,
+        &session_meta(),
+    );
+}
+
 pub fn load_ephemeral_messages() -> Vec<Map<String, Value>> {
     tg::load_ephemeral_messages(&session_meta())
 }

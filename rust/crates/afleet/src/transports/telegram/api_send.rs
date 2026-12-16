@@ -233,10 +233,15 @@ pub fn edit_telegram_message<P: Poster>(
     let mut payload = Map::new();
     payload.insert("chat_id".into(), Value::String(chat_id.clone()));
     payload.insert("message_id".into(), Value::from(message_id));
-    let shown = if html_body.is_empty() { text.to_string() } else { html_body.clone() };
+    let html_ok = !html_body.is_empty() && utf16_len(&html_body) <= 4096;
+    let shown = if html_ok {
+        html_body.clone()
+    } else {
+        super::common::trunc_utf16(text, 4096)
+    };
     payload.insert("text".into(), Value::String(shown));
     payload.insert("disable_web_page_preview".into(), Value::Bool(true));
-    if !html_body.is_empty() {
+    if html_ok {
         payload.insert("parse_mode".into(), Value::String("HTML".into()));
     }
     if let Some(kb) = keyboard {
@@ -257,7 +262,7 @@ pub fn edit_telegram_message<P: Poster>(
                 let mut plain = Map::new();
                 plain.insert("chat_id".into(), Value::String(chat_id));
                 plain.insert("message_id".into(), Value::from(message_id));
-                plain.insert("text".into(), Value::String(super::common::trunc_chars(text, 4096)));
+                plain.insert("text".into(), Value::String(super::common::trunc_utf16(text, 4096)));
                 plain.insert("disable_web_page_preview".into(), Value::Bool(true));
                 if let Some(kb) = keyboard {
                     plain.insert("reply_markup".into(), serde_json::json!({"inline_keyboard": kb}));

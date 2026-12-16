@@ -1,7 +1,7 @@
 //! Ephemeral Telegram deletes, reactions, and countdown bars.
 
 use std::path::{Path, PathBuf};
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
 
 use serde_json::{Map, Value};
 
@@ -11,6 +11,17 @@ use super::timefmt::now_epoch;
 use crate::cards::format_ephemeral_card_with_bar;
 use crate::jsonutil::{py_float, py_int, py_round};
 use crate::timeouts::{load_fleet_timeouts, DEFAULT_TIMEOUTS};
+
+type TimeoutHook = Arc<dyn Fn(&str, i64) + Send + Sync>;
+
+fn timeout_hook() -> &'static Mutex<Option<TimeoutHook>> {
+    static HOOK: Mutex<Option<TimeoutHook>> = Mutex::new(None);
+    &HOOK
+}
+
+pub fn set_ephemeral_timeout_hook(hook: Option<TimeoutHook>) {
+    *timeout_hook().lock().unwrap_or_else(|e| e.into_inner()) = hook;
+}
 
 fn delay_slot() -> &'static Mutex<(f64, f64, f64)> {
     static SLOT: Mutex<(f64, f64, f64)> = Mutex::new((
@@ -110,6 +121,9 @@ pub fn load_ephemeral_messages(meta: &Path) -> Vec<Map<String, Value>> {
             if let Some(live) = row.get("bar_live_session").and_then(|v| v.as_str()).map(str::trim).filter(|s| !s.is_empty())
             {
                 item.insert("bar_live_session".into(), Value::String(live.to_string()));
+            }
+            if let Some(cb) = row.get("on_timeout_callback").and_then(|v| v.as_str()).map(str::trim).filter(|s| !s.is_empty()) {
+                item.insert("on_timeout_callback".into(), Value::String(cb.to_string()));
             }
             let filled = row.get("bar_last_filled").and_then(py_int).unwrap_or(8);
             item.insert("bar_last_filled".into(), Value::from(filled));
@@ -312,6 +326,32 @@ pub fn register_ephemeral_bar(
     save_ephemeral_messages(&rows, meta);
 }
 
+#[allow(clippy::too_many_arguments)]
+pub fn register_ephemeral_timeout(
+    message_id: i64,
+    base_text: &str,
+    total_s: f64,
+    keyboard: Option<&Value>,
+    kind: &str,
+    now: Option<f64>,
+    live_session: &str,
+    on_timeout_callback: &str,
+    meta: &Path,
+) {
+    register_ephemeral_bar(message_id, base_text, total_s, keyboard, kind, now, live_session, meta);
+    let cb = on_timeout_callback.trim();
+    if message_id <= 0 || cb.is_empty() {
+        return;
+    }
+    let mut rows = load_ephemeral_messages(meta);
+    for row in &mut rows {
+        if row.get("id").and_then(py_int) == Some(message_id) {
+            row.insert("on_timeout_callback".into(), Value::String(cb.to_string()));
+        }
+    }
+    save_ephemeral_messages(&rows, meta);
+}
+
 pub fn finalize_ephemeral_messages<R, D, E>(
     now: Option<f64>,
     meta: &Path,
@@ -348,6 +388,14 @@ where
             };
             if succeeded {
                 gone.push(mid);
+                if let Some(cb) = row.get("on_timeout_callback").and_then(|v| v.as_str()).map(str::trim) {
+                    if !cb.is_empty() {
+                        let hook = timeout_hook().lock().unwrap_or_else(|e| e.into_inner()).clone();
+                        if let Some(hook) = hook {
+                            hook(cb, mid);
+                        }
+                    }
+                }
             } else {
                 let attempts = row.get("attempts").and_then(py_int).unwrap_or(0) + 1;
                 if attempts < 3 && age <= 300.0 {
