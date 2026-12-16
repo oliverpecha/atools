@@ -11,6 +11,9 @@ from router.process import (
     resume_tracked_session,
 )
 
+# STIGMERGY [doc-coupling: arouter-cli-options]:
+# CLI flags and defaults rendered here are mechanically checked against
+# bin/arouter and docs/guide/arouter_guide.md by test/router/test_doc_parity.py.
 def print_help() -> None:
     defs = resolve_runtime_defaults()
     help_text = f"""

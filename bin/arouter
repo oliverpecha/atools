@@ -32,6 +32,9 @@ elif [[ -f "$HOME/.atools/arouter/config.json" ]]; then
 else
     CONFIG_FILE="$HOME/.atools/arouter-config.json"
 fi
+# STIGMERGY [doc-coupling: arouter-cli-options / arouter-runtime-defaults]:
+# Any change to CLI flags or fallback defaults MUST update src/router/cli.py,
+# docs/guide/arouter_guide.md, and pass pytest test/router/test_doc_parity.py.
 ENGINE="${ATOOLS_ENGINE:-goose}"
 export ATOOLS_CONFIG="$CONFIG_FILE"
 export PYTHONPATH="$REPO_DIR/src:${PYTHONPATH:-}"
@@ -181,6 +184,9 @@ SINGLE_SHOT="${ATOOLS_SINGLE_SHOT:-0}"
 INSTRUCTIONS_FILE="${ATOOLS_INSTRUCTIONS_FILE:-}"
 FILTERED_ARGS=()
 
+# STIGMERGY [doc-coupling: arouter-cli-options / arouter-runtime-defaults]:
+# Any change to CLI flags or fallback defaults MUST update src/router/cli.py,
+# docs/guide/arouter_guide.md, and pass pytest test/router/test_doc_parity.py.
 while [[ $# -gt 0 ]]; do
     case "$1" in
         --detach)

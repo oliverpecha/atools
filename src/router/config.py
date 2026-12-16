@@ -335,6 +335,9 @@ def dispatch_set_default(args: list) -> int:
         return 2
 
 
+# STIGMERGY [doc-coupling: arouter-runtime-defaults]:
+# Default keys/values here are coupled to bin/arouter, src/router/cli.py,
+# and docs/guide/arouter_guide.md (enforced by test/router/test_doc_parity.py).
 def resolve_runtime_defaults() -> Dict[str, Any]:
     cfg = load_config()
     return {

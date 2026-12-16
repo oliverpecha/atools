@@ -112,3 +112,17 @@ Canonical `meta.json` keys (`schema_version=1`): `id`, `label`, `session`, `name
 - **L0 / L1 / L2 Limits, Auto-Compaction, Unlimited Turns & Single-Shot Mode**: L0/L1 run on host (`goose session`, turns default `50` / cap `100`, no auto-exit; `-L0` skips `pacer.yaml` and defaults `GOOSE_AUTO_COMPACT_THRESHOLD=0.80`, while `-L1`/unlabeled defaults to `0.50`). L2/L3+ run in transient systemd unit `atools-runner-<label>` with ephemeral UID (`goose run --text`, turns default `15` / cap `25`, max `3` concurrent pods with exit `75` when full, default `GOOSE_AUTO_COMPACT_THRESHOLD=0.80`, auto-exits and writes `~/.atools/arouter/digests/<label>.digest`). Caller-exported `GOOSE_AUTO_COMPACT_THRESHOLD` overrides L0/L1/L2 defaults. Passing `0` or `unlimited` to `--turns`/`--actions` omits `--max-turns` for unlimited turns. `--single-shot` (`single_shot.yaml`, `ATOOLS_SINGLE_SHOT=1`) runs `goose run --no-session --no-profile --max-turns 1 --instructions <file> -q` with `GOOSE_AUTO_COMPACT_THRESHOLD=0.0` (compaction disabled) and `GOOSE_DISABLE_SESSION_NAMING=true` (up to 4 MB via `--instructions`, recording `exit.code` in canonical storage for standalone and `-L2` labels). Piped stdin in normal mode is capped by `ATOOLS_MAX_PIPED_BYTES` (default `32 KB`, max `256 KB`).
 - **L2 Dispatch, TOCTOU & Digest Contract**: Prompt requires `FILES:` (relative non-symlink non-`.git` paths, no `..` or globs; missing targets allowed as new outputs), `TASK:` (avoid backticks/`$()` inside double-quoted bash strings), and `VERIFY:` (single-line host verification command `<=4096` bytes). `pod_fs.py` hashes `FILES:` pre-run and aborts publish on host drift (avoid live Syncthing dirs; stage in `/tmp`). L2 ends with the 5-line `runner.yaml` digest; L1 polls `~/.atools/arouter/digests/<label>.digest` in a single blocking loop requiring `RUNNER_EXIT_CODE: 0` + `VERIFIER_EXIT_CODE: 0`.
 - **Mid-Run Fleet Notifications & Wiretap**: `fleet` forwards `**Plan**`, `**Finding**`, and `**Pivot**` bubbles equally as `📍 Milestone` cards (`category="cognition"`, alongside unprefixed initial `pretool` `💭 Thought` cards) ahead of the final `Ready` card; inspect via `arouter fleet status` and `arouter fleet wiretap <id|label>` (if enabled).
+
+---
+
+## 9. Doc Coupling & `Docs:` Commit Trailers
+
+`docs/guide/doc_coupling.json` is the machine-readable map from source files and symbols to the guides and parity test that must move together. Couplings `arouter-cli-options` and `arouter-runtime-defaults` cover `bin/arouter`, `src/router/cli.py`, `src/router/config.py` (`resolve_runtime_defaults`), `docs/guide/arouter_guide.md`, and this readme. `test/router/test_doc_parity.py` fails when an enforced flag or runtime default drifts.
+
+Commit bodies that touch those surfaces carry a trailer inside or after `Result:`:
+
+```text
+Docs: <repo-relative-doc-path> | none
+```
+
+Use a repo-relative path such as `docs/guide/arouter_guide.md` when the commit updates a governed doc. Use `Docs: none` when the change has no documentation impact. The inline `# STIGMERGY [doc-coupling: ...]` comments above `ENGINE=`, the CLI option loop, `print_help()`, and `resolve_runtime_defaults()` point back at this manifest.
