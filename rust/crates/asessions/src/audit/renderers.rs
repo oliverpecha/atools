@@ -138,6 +138,18 @@ pub fn md_blockquote(text: &str) -> Vec<String> {
         .collect()
 }
 
+fn read_line_spec(map: &serde_json::Map<String, serde_json::Value>) -> String {
+    if !map.contains_key("start_line") && !map.contains_key("end_line") {
+        return String::new();
+    }
+    let start = map.get("start_line").and_then(super::tools::truthy_line).unwrap_or_else(|| "1".into());
+    if let Some(end) = map.get("end_line").and_then(super::tools::truthy_line) {
+        format!(" (lines {start}-{end})")
+    } else {
+        format!(" (line {start}+)")
+    }
+}
+
 pub fn format_tool_markdown(name: &str, args: &serde_json::Value) -> String {
     let label = if name.is_empty() { "Tool" } else { name };
     let Some(map) = args.as_object() else {
@@ -151,16 +163,7 @@ pub fn format_tool_markdown(name: &str, args: &serde_json::Value) -> String {
     }
     if label == "Read" || (map.contains_key("path") && label != "Write" && label != "StrReplace") {
         let path = map.get("path").and_then(|v| v.as_str()).unwrap_or("");
-        let spec = if map.contains_key("start_line") || map.contains_key("end_line") {
-            let start = map.get("start_line").map(|v| v.to_string()).unwrap_or_else(|| "1".into());
-            if let Some(end) = map.get("end_line") {
-                format!(" (lines {start}-{end})")
-            } else {
-                format!(" (line {start}+)")
-            }
-        } else {
-            String::new()
-        };
+        let spec = read_line_spec(map);
         return format!("- **Read** `{path}`{spec}");
     }
     if label == "Write" {
@@ -188,7 +191,7 @@ pub fn format_tool_markdown(name: &str, args: &serde_json::Value) -> String {
         .iter()
         .filter(|(k, _)| !matches!(k.as_str(), "contents" | "new_string" | "old_string" | "content" | "old_str"))
         .map(|(k, v)| {
-            let piece = format!("{k}={v}");
+            let piece = format!("{k}={}", super::tools::py_repr(v));
             piece.chars().take(80).collect()
         })
         .collect();
@@ -311,12 +314,14 @@ pub fn slice_last_user_turns(dialogue: &[DialogueEntry], last_turns: Option<u64>
 }
 
 pub fn opening_turns_banner(shown: u64, total: u64, resuming: bool) -> String {
-    if resuming {
-        format!("Opening last {shown} of {total} user turns before resume")
-    } else if shown < total {
-        format!("Opening last {shown} of {total} user turns")
+    let verb = if resuming { "Opening" } else { "Showing" };
+    if total == 0 {
+        return format!("{verb} 0 of 0 user turns.");
+    }
+    if shown >= total {
+        format!("{verb} all {total} user turns.")
     } else {
-        format!("Opening {total} user turns")
+        format!("{verb} last {shown} of {total} user turns.")
     }
 }
 

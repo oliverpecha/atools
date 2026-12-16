@@ -155,8 +155,9 @@ fn from_canonical(
     let mut title = if cmeta.name.is_empty() { cmeta.label.clone() } else { cmeta.name.clone() };
     let c_ms = iso_ms(&cmeta.created_at).unwrap_or(0);
     let mut ended_ms = iso_ms(&cmeta.updated_at).unwrap_or(c_ms);
-    let mut dur = if ended_ms >= c_ms && c_ms > 0 {
-        format_compact_duration(((ended_ms - c_ms) as f64) / 1000.0)
+    let delta_ms = (ended_ms as i128) - (c_ms as i128);
+    let mut dur = if delta_ms >= 0 && c_ms > 0 {
+        format_compact_duration((delta_ms as f64) / 1000.0)
     } else {
         "0s".into()
     };

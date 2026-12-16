@@ -84,6 +84,11 @@ pub fn goose_db_path() -> PathBuf {
             return PathBuf::from(dir).join("goose_sessions.db");
         }
     }
+    if let Ok(xdg) = std::env::var("XDG_DATA_HOME").map(|v| v.trim().to_string()) {
+        if !xdg.is_empty() {
+            return PathBuf::from(xdg).join("goose/sessions/sessions.db");
+        }
+    }
     let home = std::env::var("HOME").unwrap_or_else(|_| "/root".to_string());
     PathBuf::from(home).join(".local/share/goose/sessions/sessions.db")
 }
@@ -97,7 +102,7 @@ pub fn parse_sqlite_utc_ms(ts: &str) -> Option<i64> {
         if !n.is_finite() {
             return None;
         }
-        return if n < 1e11 {
+        return if n.abs() < 1e11 {
             Some((n * 1000.0) as i64)
         } else {
             Some(n as i64)
@@ -374,8 +379,9 @@ pub(crate) fn build_session(raw: &RawSession, msgs: &[RawMsg], light: bool, firs
 
     let mut dur = "0s".to_string();
     if let (Some(c), Some(u)) = (c_ms, u_ms) {
-        if u >= c {
-            dur = format_compact_duration(((u - c) as f64) / 1000.0);
+        let delta = (u as i128) - (c as i128);
+        if delta >= 0 {
+            dur = format_compact_duration((delta as f64) / 1000.0);
         }
     }
     let name = {

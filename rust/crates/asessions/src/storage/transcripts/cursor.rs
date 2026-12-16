@@ -211,6 +211,19 @@ fn expand_simple_glob(pattern: &str) -> Vec<PathBuf> {
     current
 }
 
+fn cursor_home_isolated() -> bool {
+    if env::var("ATOOLS_CURSOR_HOME").ok().is_some_and(|v| !v.trim().is_empty()) {
+        return true;
+    }
+    match env::var("HOME") {
+        Ok(home) => {
+            let norm = home.trim().trim_end_matches('/');
+            !norm.is_empty() && norm != "/root"
+        }
+        Err(_) => false,
+    }
+}
+
 fn resolve_cursor_home() -> PathBuf {
     if let Ok(v) = env::var("ATOOLS_CURSOR_HOME") {
         let t = v.trim();
@@ -242,7 +255,7 @@ pub fn get_unique_session_files() -> Vec<PathBuf> {
             .join("*")
             .join("*.jsonl");
         let mut files = expand_simple_glob(&pattern.to_string_lossy());
-        if files.is_empty() {
+        if files.is_empty() && !cursor_home_isolated() {
             files = expand_simple_glob(TRANSCRIPTS_GLOB);
         }
         files

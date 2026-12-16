@@ -120,6 +120,12 @@ fn dispatch_with_docs(args: &[String], docs_root: &Path) -> i32 {
         list_sessions();
         return 0;
     }
+    if is_resume_invocation(args) {
+        return run_resume(args);
+    }
+    if args.first().is_some_and(|a| matches!(a.to_ascii_lowercase().as_str(), "rm" | "del" | "delete")) {
+        return run_rm(args);
+    }
     if args.is_empty() {
         list_sessions();
         return 0;
@@ -221,6 +227,135 @@ fn dispatch_with_docs(args: &[String], docs_root: &Path) -> i32 {
     })
 }
 
+fn is_resume_invocation(args: &[String]) -> bool {
+    let Some(first) = args.first() else {
+        return false;
+    };
+    if matches!(first.to_ascii_lowercase().as_str(), "resume" | "--resume" | "-r") {
+        return true;
+    }
+    args.iter().any(|a| a == "--resume" || a.starts_with("--resume="))
+}
+
+fn run_rm(args: &[String]) -> i32 {
+    let mut force = false;
+    let mut dry_run = false;
+    let mut targets = Vec::new();
+    for arg in args.iter().skip(1) {
+        match arg.as_str() {
+            "-f" | "--force" => force = true,
+            "-n" | "--dry-run" => dry_run = true,
+            other if other.starts_with('-') => {
+                out_println(&format!("Error: Unknown option '{other}'."));
+                return 1;
+            }
+            other => targets.push(other.to_string()),
+        }
+    }
+    if targets.is_empty() {
+        out_println("Usage: asessions rm [-f] [--dry-run|-n] <session_id|#_index> [session_id...]");
+        return 1;
+    }
+    crate::storage::deletion::delete_sessions(&targets, dry_run, force)
+}
+
+fn run_resume(args: &[String]) -> i32 {
+    let mut detach = false;
+    let mut watchdog = "8h".to_string();
+    let mut name_only = false;
+    let mut last_turns: Option<u64> = Some(3);
+    let mut target: Option<String> = None;
+    let mut i = 0;
+    while i < args.len() {
+        let a = &args[i];
+        if matches!(a.to_ascii_lowercase().as_str(), "resume" | "--resume" | "-r") {
+            i += 1;
+            continue;
+        }
+        if let Some(rest) = a.strip_prefix("--resume=") {
+            if !rest.is_empty() && target.is_none() {
+                target = Some(rest.to_string());
+            }
+            i += 1;
+            continue;
+        }
+        if a == "-d" || a == "--detach" {
+            detach = true;
+            i += 1;
+            continue;
+        }
+        if a == "-t" || a == "--timeout" {
+            if i + 1 >= args.len() {
+                err_println("Usage: asessions --resume <id> --timeout <dur>");
+                return 1;
+            }
+            watchdog = args[i + 1].clone();
+            i += 2;
+            continue;
+        }
+        if a == "-L" || a == "--last" || a.starts_with("--last=") {
+            match take_last(args, i) {
+                Ok((val, next)) => {
+                    last_turns = val;
+                    i = next;
+                }
+                Err(code) => return code,
+            }
+            continue;
+        }
+        if a == "--label" || a == "-n" || a == "--name" {
+            if i + 1 >= args.len() {
+                out_println("Usage: asessions --resume --label <label>");
+                return 1;
+            }
+            name_only = true;
+            target = Some(args[i + 1].clone());
+            i += 2;
+            continue;
+        }
+        if a.starts_with('-') {
+            out_println(&format!("Error: Unknown option '{a}'."));
+            return 1;
+        }
+        if target.is_none() {
+            target = Some(a.clone());
+        }
+        i += 1;
+    }
+    let Some(target) = target else {
+        out_println("Usage: asessions --resume <session_id | label> [--last N] [-d] [-t dur]");
+        return 1;
+    };
+    let preview = show_session(ShowRequest {
+        target: &target,
+        summary_only: false,
+        name_only,
+        last_turns,
+        depth_only: false,
+        resuming: true,
+        missing_ok: false,
+        markdown: false,
+    });
+    if preview != 0 {
+        return preview;
+    }
+    let bin = std::env::var("ATOOLS_AROUTER_BIN").unwrap_or_else(|_| "arouter".to_string());
+    let mut cmd = std::process::Command::new(bin);
+    cmd.arg("resume");
+    if detach {
+        cmd.arg("--detach");
+    }
+    cmd.arg("--timeout").arg(watchdog);
+    if name_only {
+        cmd.arg("--label");
+    }
+    cmd.arg(&target);
+    match cmd.status() {
+        Ok(status) => status.code().unwrap_or(1),
+        Err(_) => preview,
+    }
+}
+
 fn take_last(args: &[String], i: usize) -> Result<(Option<u64>, usize), i32> {
     let a = &args[i];
     let (val, next) = if let Some(rest) = a.strip_prefix("--last=") {
@@ -235,7 +370,7 @@ fn take_last(args: &[String], i: usize) -> Result<(Option<u64>, usize), i32> {
         err_println("Usage: asessions --last <N|all>");
         return Err(1);
     }
-    if val.eq_ignore_ascii_case("all") {
+    if matches!(val.to_ascii_lowercase().as_str(), "all" | "full" | "*" | "everything") {
         return Ok((None, next));
     }
     match val.parse::<u64>() {

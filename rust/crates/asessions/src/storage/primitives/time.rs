@@ -11,7 +11,7 @@ pub fn now_epoch_f64() -> f64 {
         .unwrap_or(0.0)
 }
 
-pub(super) fn epoch_secs_to_iso(secs: i64) -> String {
+pub fn epoch_secs_to_iso(secs: i64) -> String {
     let days = secs.div_euclid(86_400);
     let rem = secs.rem_euclid(86_400);
     let hour = rem / 3_600;
@@ -98,7 +98,7 @@ pub fn epoch_to_utc_iso(val: Option<&Value>) -> String {
 fn parse_iso_timestamp(s: &str) -> Option<f64> {
     // Expected prefix: YYYY-MM-DD[T ]HH:MM:SS
     let bytes = s.as_bytes();
-    if bytes.len() < 19 {
+    if bytes.len() < 19 || !bytes[..19].iter().all(|b| b.is_ascii()) {
         return None;
     }
     if bytes[4] != b'-' || bytes[7] != b'-' || !(bytes[10] == b'T' || bytes[10] == b't' || bytes[10] == b' ')
@@ -147,6 +147,9 @@ fn parse_iso_timestamp(s: &str) -> Option<f64> {
             if sign_ch == '+' || sign_ch == '-' {
                 let sign = if sign_ch == '+' { 1_i64 } else { -1_i64 };
                 let tz = &rest[1..];
+                if !tz.is_ascii() {
+                    return None;
+                }
                 let (th, tm) = if tz.len() == 5 && tz.as_bytes()[2] == b':' {
                     (tz[0..2].parse::<i64>().ok()?, tz[3..5].parse::<i64>().ok()?)
                 } else if tz.len() == 4 && tz.bytes().all(|b| b.is_ascii_digit()) {
@@ -180,7 +183,7 @@ pub fn parse_utc_to_epoch(val: Option<&Value>) -> Option<f64> {
             if !f.is_finite() {
                 return None;
             }
-            Some(if f < 1e11 { f } else { f / 1000.0 })
+            Some(if f.abs() < 1e11 { f } else { f / 1000.0 })
         }
         Value::String(raw) => {
             let s = raw.trim();
@@ -189,7 +192,7 @@ pub fn parse_utc_to_epoch(val: Option<&Value>) -> Option<f64> {
             }
             if let Ok(f) = s.parse::<f64>() {
                 if f.is_finite() {
-                    return Some(if f < 1e11 { f } else { f / 1000.0 });
+                    return Some(if f.abs() < 1e11 { f } else { f / 1000.0 });
                 }
             }
             parse_iso_timestamp(s)

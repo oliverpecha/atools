@@ -105,9 +105,27 @@ pub fn record_canonical_exit(
             extra: None,
         })?;
         atomic_write_json(&mfile, &Value::Object(built), 0o600)?;
+        write_legacy_exit(&lbl_str, exit_code);
+    } else {
+        write_legacy_exit(canonical_id, exit_code);
     }
 
     Ok(exit_file)
+}
+
+fn write_legacy_exit(label: &str, exit_code: i64) {
+    if !is_legacy_flat_test_mode() {
+        return;
+    }
+    let Ok(dir) = env::var("ATOOLS_SESSION_DIR") else {
+        return;
+    };
+    let dir = dir.trim();
+    if dir.is_empty() || label.is_empty() || label.contains('/') || label.contains('\\') {
+        return;
+    }
+    let path = PathBuf::from(dir).join(format!("{label}.exit"));
+    let _ = atomic_write_text(&path, &format!("{exit_code}\n"), 0o600);
 }
 
 pub fn list_canonical_sessions(include_invalid: bool) -> Result<Vec<Map<String, Value>>, StorageError> {

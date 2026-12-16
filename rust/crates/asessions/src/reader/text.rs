@@ -163,6 +163,16 @@ fn suffix_prefix(hay: &[u8], needle: &[u8]) -> usize {
     0
 }
 
+pub fn format_minute_utc(ms: Option<i64>) -> String {
+    let Some(ms) = ms.filter(|v| *v != 0) else {
+        return "N/A".to_string();
+    };
+    let p = parts_from_ms(ms);
+    let mon = MONTHS.get((p.month - 1) as usize).copied().unwrap_or("???");
+    let wd = WEEKDAYS.get(p.weekday).copied().unwrap_or("???");
+    format!("{wd}, {mon} {:02}, {} · {:02}:{:02} UTC", p.day, p.year, p.hour, p.minute)
+}
+
 pub fn format_pretty_utc(ms: Option<i64>) -> String {
     let Some(ms) = ms.filter(|v| *v != 0) else {
         return "N/A".to_string();

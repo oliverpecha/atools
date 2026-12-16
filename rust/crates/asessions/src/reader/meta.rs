@@ -4,7 +4,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use serde_json::{Map, Value};
 
-use super::text::{format_pretty_utc, stream_embedded_timestamps};
+use super::text::{format_minute_utc, stream_embedded_timestamps};
 use crate::storage::primitives::parse_utc_to_epoch;
 
 #[path = "meta_chat.rs"]
@@ -39,11 +39,11 @@ pub fn get_session_meta(uuid_str: &str) -> Map<String, Value> {
         if let Ok(Value::Object(d)) = serde_json::from_str::<Value>(&raw) {
             if let Some(ms) = d.get("createdAtMs").and_then(|v| v.as_i64()) {
                 meta.insert("created_ms".into(), Value::from(ms));
-                meta.insert("created_utc".into(), Value::String(format_pretty_utc(Some(ms))));
+                meta.insert("created_utc".into(), Value::String(format_minute_utc(Some(ms))));
             }
             if let Some(ms) = d.get("updatedAtMs").and_then(|v| v.as_i64()) {
                 meta.insert("updated_ms".into(), Value::from(ms));
-                meta.insert("updated_utc".into(), Value::String(format_pretty_utc(Some(ms))));
+                meta.insert("updated_utc".into(), Value::String(format_minute_utc(Some(ms))));
             }
             if let Some(cwd) = json_str(&d, "cwd") {
                 meta.insert("cwd".into(), Value::String(cwd.to_string()));
@@ -55,8 +55,9 @@ pub fn get_session_meta(uuid_str: &str) -> Map<String, Value> {
                 meta.get("created_ms").and_then(|v| v.as_i64()),
                 meta.get("updated_ms").and_then(|v| v.as_i64()),
             ) {
-                if u >= c {
-                    let sec = ((u - c) / 1000) as f64;
+                let delta = (u as i128) - (c as i128);
+                if delta >= 0 {
+                    let sec = (delta as f64) / 1000.0;
                     meta.insert(
                         "duration".into(),
                         Value::String(atools_core::duration::format_compact_duration(sec)),
@@ -206,7 +207,7 @@ pub fn enrich_meta_from_transcript(meta: &mut Map<String, Value>, fpath: &str) -
         || meta.get("created_utc").is_none();
     if created_missing {
         if let Some(ms) = start_ms {
-            meta.insert("created_utc".into(), Value::String(format_pretty_utc(Some(ms))));
+            meta.insert("created_utc".into(), Value::String(format_minute_utc(Some(ms))));
             meta.insert("created_ms".into(), Value::from(ms));
         }
     }
@@ -214,7 +215,7 @@ pub fn enrich_meta_from_transcript(meta: &mut Map<String, Value>, fpath: &str) -
         || meta.get("updated_utc").is_none();
     if updated_missing {
         if let Some(ms) = end_ms {
-            meta.insert("updated_utc".into(), Value::String(format_pretty_utc(Some(ms))));
+            meta.insert("updated_utc".into(), Value::String(format_minute_utc(Some(ms))));
             meta.insert("updated_ms".into(), Value::from(ms));
         }
     }
@@ -222,8 +223,9 @@ pub fn enrich_meta_from_transcript(meta: &mut Map<String, Value>, fpath: &str) -
         || meta.get("duration").is_none();
     if dur_missing {
         if let (Some(s), Some(e)) = (start_ms, end_ms) {
-            if e >= s {
-                let sec = ((e - s) as f64) / 1000.0;
+            let delta = (e as i128) - (s as i128);
+            if delta >= 0 {
+                let sec = (delta as f64) / 1000.0;
                 meta.insert(
                     "duration".into(),
                     Value::String(atools_core::duration::format_compact_duration(sec)),
@@ -451,7 +453,13 @@ pub fn pick_display_name(arouter_name: &str, meta: &Map<String, Value>, uid: &st
 pub fn parse_record_start_time(start_time: Option<&Value>) -> Option<f64> {
     match start_time {
         None | Some(Value::Null) => None,
-        Some(Value::Number(n)) => n.as_f64(),
+        Some(Value::Number(n)) => {
+            let f = n.as_f64()?;
+            if !f.is_finite() {
+                return None;
+            }
+            Some(if f.abs() < 1e11 { f } else { f / 1000.0 })
+        }
         Some(Value::String(s)) => {
             let s = s.trim();
             if s.is_empty() {

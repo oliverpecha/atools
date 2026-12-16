@@ -2,6 +2,8 @@
 
 pub mod canonical;
 pub mod cli;
+pub mod deletion;
+pub mod grok;
 pub mod primitives;
 pub mod transcripts;
 

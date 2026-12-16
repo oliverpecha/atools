@@ -17,7 +17,7 @@ fn records_match(records: &[Map<String, Value>], clean: &str) -> Vec<Map<String,
     records
         .iter()
         .filter(|r| {
-            ["id", "session", "label", "name"].iter().any(|f| {
+            ["id", "session", "label", "name", "engine_session_id", "chat_id"].iter().any(|f| {
                 r.get(*f).and_then(|v| v.as_str()) == Some(clean)
             })
         })

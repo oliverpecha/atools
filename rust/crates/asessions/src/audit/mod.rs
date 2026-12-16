@@ -5,10 +5,11 @@ use std::fmt;
 mod lines;
 pub mod loaders;
 pub mod renderers;
-mod tools;
+pub mod tools;
 
 pub use loaders::*;
 pub use renderers::*;
+pub use tools::{format_tool, truthy_line};
 
 #[derive(Debug, Clone)]
 pub enum AuditError {
