@@ -740,8 +740,8 @@ From Stage 4, personas run under separate Linux accounts. tmux's default socket 
 - **O-2** Name and storage of `solution_key` between Architect promotion and oracle freeze (proposal: `solution_key-{seq}.patch`). **Closed (D-26).**
 - **O-3** Envelope escape for bodies containing marker lines. **Closed (D-49).**
 - **O-4** `G4` for non-Python test suites.
-- **O-5** Initial `forbidden.toml` rules.
-- **O-6** Initial `secrets.toml` patterns and false-positive handling.
+- **O-5** Initial `forbidden.toml` rules. **Ratified 2026-12-16** as implemented in `config/forbidden.toml` (F001-F008). F002 matches the eight explicit `os.exec*` names plus `os.system` and `os.popen` (WI-ACTL_S3W0-FORBID, `adca4e5`).
+- **O-6** Initial `secrets.toml` patterns and false-positive handling. **Ratified 2026-12-16** as implemented in `config/secrets.toml` (S001-S007).
 - **O-8** Sanitizing `failing_line` so it cannot carry large oracle excerpts (a length cap exists; character rules do not). **Closed (INTERFACES §6, O-8).**
 - **O-9** Whether `bundle` offers a zipped or chunked form for chats that accept uploads.
 - **O-12** Multi-account session mechanism: recommended C+A (§8.3); **Owner decides at the start of Stage 4**.
@@ -749,7 +749,7 @@ From Stage 4, personas run under separate Linux accounts. tmux's default socket 
 - **O-14** Whether `.git/hooks/pre-commit.local` is found when committing from a worktree (unverified; do not rely on it).
 - **O-15** Whether tmux propagates non-`PATH` environment variables to a pane on an already-running server (not measured; do not rely on it, F13).
 - **O-16** Revisit `Layout(root, repo)` against an explicit `repo` argument at Stage 4, with the learnings gathered by then (memo L-11).
-- **O-17** (kickoff v3 ruling 5) Whether `verification.exit_code` may hold the halt process code 3. Proposed: keep D-24. `null` means interrupted or halted before a verdict; a halt exits 3 as the process code of the command with `verification.halt` set, and that process code does not become `verification.exit_code`. If S1-R2 needs the record field to contain 3 on a halt, it is a proposed override of D-24 and the Owner decides.
+- **O-17** (kickoff v3 ruling 5) Whether `verification.exit_code` may hold the halt process code 3. Proposed: keep D-24. `null` means interrupted or halted before a verdict; a halt exits 3 as the process code of the command with `verification.halt` set, and that process code does not become `verification.exit_code`. If S1-R2 needs the record field to contain 3 on a halt, it is a proposed override of D-24 and the Owner decides. **Closed 2026-12-16:** keep D-24 (kickoff v3 ruling 5; applied in spec-S1 as S1A-4).
 
 ### 9.3 CLOSED
 
