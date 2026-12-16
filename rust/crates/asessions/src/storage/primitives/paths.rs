@@ -68,11 +68,21 @@ pub fn is_legacy_flat_test_mode() -> bool {
     env::var_os("ATOOLS_SESSION_DIR").is_some_and(|v| !v.is_empty())
 }
 
+fn isolated_sessions_root() -> PathBuf {
+    if let Ok(home) = env::var("HOME") {
+        let norm = home.trim().trim_end_matches('/');
+        if !norm.is_empty() && norm != "/root" {
+            return PathBuf::from(norm).join(".atools/sessions");
+        }
+    }
+    PathBuf::from(DEFAULT_SESSIONS_ROOT)
+}
+
 pub fn get_sessions_root() -> Result<PathBuf, StorageError> {
     let raw = env::var("ATOOLS_SESSIONS_ROOT").unwrap_or_default();
     let trimmed = raw.trim();
     let path = if trimmed.is_empty() {
-        PathBuf::from(DEFAULT_SESSIONS_ROOT)
+        isolated_sessions_root()
     } else {
         PathBuf::from(trimmed)
     };

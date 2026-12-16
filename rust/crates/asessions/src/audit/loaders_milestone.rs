@@ -2,14 +2,26 @@
 
 const MILESTONE_KEYWORDS: [&str; 5] = ["plan", "finding", "pivot", "milestone", "blocked"];
 
+fn head_eq_key(s: &str, key: &str) -> bool {
+    s.get(..key.len()).is_some_and(|head| head.eq_ignore_ascii_case(key))
+}
+
+fn after_key<'a>(s: &'a str, key: &str) -> Option<&'a str> {
+    if head_eq_key(s, key) {
+        s.get(key.len()..)
+    } else {
+        None
+    }
+}
+
 pub fn is_milestone_text(text: &str) -> bool {
     let s = text.trim_start();
     let s = s.trim_start_matches(|c: char| !c.is_ascii_alphanumeric() && c != '*');
     if let Some(rest) = s.strip_prefix("**") {
         let rest = rest.trim_start_matches(|c: char| !c.is_ascii_alphanumeric());
         for key in MILESTONE_KEYWORDS {
-            if rest.len() >= key.len() && rest[..key.len()].eq_ignore_ascii_case(key) {
-                let after = rest[key.len()..].trim_start_matches(':').trim_start();
+            if let Some(after) = after_key(rest, key) {
+                let after = after.trim_start_matches(':').trim_start();
                 if after.starts_with("**") {
                     return true;
                 }
@@ -17,9 +29,8 @@ pub fn is_milestone_text(text: &str) -> bool {
         }
     }
     for key in MILESTONE_KEYWORDS {
-        if s.len() >= key.len() && s[..key.len()].eq_ignore_ascii_case(key) {
-            let after = s[key.len()..].trim_start();
-            if after.starts_with(':') {
+        if let Some(after) = after_key(s, key) {
+            if after.trim_start().starts_with(':') {
                 return true;
             }
         }
@@ -49,8 +60,8 @@ pub fn parse_milestone_heading_and_body(text: &str) -> (String, String) {
         }
     }
     for key in MILESTONE_KEYWORDS {
-        if first.len() >= key.len() && first[..key.len()].eq_ignore_ascii_case(key) {
-            let after = first[key.len()..].trim_start();
+        if let Some(after_raw) = after_key(first, key) {
+            let after = after_raw.trim_start();
             if let Some(body) = after.strip_prefix(':') {
                 let mut tail = Vec::new();
                 let body = body.trim();

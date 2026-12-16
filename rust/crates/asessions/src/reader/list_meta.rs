@@ -192,13 +192,20 @@ fn json_string_at(s: &str) -> Option<String> {
                     b'\\' => out.push('\\'),
                     b'/' => out.push('/'),
                     b'u' if i + 5 < bytes.len() => {
-                        let hex = &s[i + 2..i + 6];
-                        if let Ok(cp) = u32::from_str_radix(hex, 16) {
-                            if let Some(ch) = char::from_u32(cp) {
-                                out.push(ch);
+                        let hexb = &bytes[i + 2..i + 6];
+                        if hexb.iter().all(|b| b.is_ascii_hexdigit()) {
+                            if let Ok(hex) = std::str::from_utf8(hexb) {
+                                if let Ok(cp) = u32::from_str_radix(hex, 16) {
+                                    if let Some(ch) = char::from_u32(cp) {
+                                        out.push(ch);
+                                    }
+                                }
                             }
+                            i += 6;
+                            continue;
                         }
-                        i += 6;
+                        out.push('u');
+                        i += 2;
                         continue;
                     }
                     other => out.push(other as char),

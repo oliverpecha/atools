@@ -110,10 +110,8 @@
         assert_eq!((n, total), (1, 2));
         assert_eq!(shown[0].text, "Show the summary");
         assert!(!shown.iter().any(|item| item.text.contains("task result")));
-        assert_eq!(opening_turns_banner(n, total, false), "Opening last 1 of 2 user turns");
-        assert_eq!(opening_turns_banner(2, 2, false), "Opening 2 user turns");
-        assert_eq!(
-            opening_turns_banner(1, 2, true),
-            "Opening last 1 of 2 user turns before resume"
-        );
+        assert_eq!(opening_turns_banner(n, total, false), "Showing last 1 of 2 user turns.");
+        assert_eq!(opening_turns_banner(2, 2, false), "Showing all 2 user turns.");
+        assert_eq!(opening_turns_banner(1, 2, true), "Opening last 1 of 2 user turns.");
+        assert_eq!(opening_turns_banner(0, 0, false), "Showing 0 of 0 user turns.");
     }

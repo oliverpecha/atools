@@ -17,7 +17,7 @@ fn bold_re() -> &'static Regex {
 
 fn italic_re() -> &'static Regex {
     static RE: OnceLock<Regex> = OnceLock::new();
-    RE.get_or_init(|| Regex::new(r"\*([^*]+)\*").expect("valid italic regex"))
+    RE.get_or_init(|| Regex::new(r"\*([^*\n]+)\*").expect("valid italic regex"))
 }
 
 pub fn format_inline_md(input: &str) -> String {

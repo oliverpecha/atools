@@ -37,6 +37,7 @@ pub struct TurnTelemetry {
     pub recent_tools: Vec<String>,
     pub approval_events: Vec<(String, String, String)>,
     pub latest_pending_tool_id: Option<String>,
+    pub question_events: Vec<Value>,
     pub mtime: f64,
 }
 
@@ -63,6 +64,7 @@ impl Default for TurnTelemetry {
             recent_tools: Vec::new(),
             approval_events: Vec::new(),
             latest_pending_tool_id: None,
+            question_events: Vec::new(),
             mtime: 0.0,
         }
     }
@@ -169,6 +171,7 @@ pub fn get_session_turn_telemetry(session_name: &str, engine: &str) -> Result<Tu
                     recent_tools: g.recent_tools,
                     approval_events: Vec::new(),
                     latest_pending_tool_id: None,
+                    question_events: Vec::new(),
                     mtime: g.updated_ms.unwrap_or(0) as f64 / 1000.0,
                 });
             }
@@ -196,6 +199,7 @@ fn scan_jsonl(target_file: &str, full_id: &str) -> Result<TurnTelemetry, ReaderE
     let mut dialogue: Vec<(String, String)> = Vec::new();
     let mut tool_names = Vec::new();
     let mut approval_events = Vec::new();
+    let mut question_events: Vec<Value> = Vec::new();
     let mut pending: Vec<(String, String)> = Vec::new();
     let mut tool_names_by_id: std::collections::HashMap<String, String> = std::collections::HashMap::new();
     let mut tool_idx = 0_i64;
@@ -222,6 +226,7 @@ fn scan_jsonl(target_file: &str, full_id: &str) -> Result<TurnTelemetry, ReaderE
                     turn_thoughts.clear();
                     pending.clear();
                     approval_events.clear();
+                    question_events.clear();
                     tool_names_by_id.clear();
                     tool_idx = 0;
                     dialogue.push(("user".into(), u_txt));
@@ -255,6 +260,9 @@ fn scan_jsonl(target_file: &str, full_id: &str) -> Result<TurnTelemetry, ReaderE
                         tid = format!("u{user_turns}:t{tool_idx}:{name}");
                     }
                     tool_names_by_id.insert(tid.clone(), name.clone());
+                    if name == "AskQuestion" || name == "CallDynamicTool" {
+                        question_events.push(serde_json::json!({"id": tid, "tool": name}));
+                    }
                     pending.push((tid, name));
                 } else if is_tool_result_block(&block, &entry) {
                     let mut name = block
@@ -284,6 +292,7 @@ fn scan_jsonl(target_file: &str, full_id: &str) -> Result<TurnTelemetry, ReaderE
                     }
                     let kind = permission_kind(&block, &entry);
                     pending.retain(|(id, _)| id != &tid);
+                    question_events.retain(|q| q.get("id").and_then(|v| v.as_str()) != Some(tid.as_str()));
                     if let Some(kind) = kind {
                         approval_events.push((tid, name, kind));
                     }
@@ -325,6 +334,7 @@ fn scan_jsonl(target_file: &str, full_id: &str) -> Result<TurnTelemetry, ReaderE
         recent_tools: recent,
         approval_events,
         latest_pending_tool_id: latest_pending,
+        question_events,
         mtime,
     })
 }

@@ -30,6 +30,8 @@ pub struct LooseSession {
     pub status: String,
     pub prompt: String,
     pub transcript_state: String,
+    pub execution_class: String,
+    pub pod_db: String,
 }
 
 fn pick_str(obj: &Map<String, Value>, keys: &[&str]) -> String {
@@ -45,6 +47,9 @@ fn pick_str(obj: &Map<String, Value>, keys: &[&str]) -> String {
 }
 
 pub fn loose_canonical_sessions() -> Vec<LooseSession> {
+    if crate::storage::primitives::is_legacy_flat_test_mode() {
+        return Vec::new();
+    }
     let Ok(root) = get_sessions_root() else {
         return Vec::new();
     };
@@ -93,6 +98,12 @@ pub fn loose_canonical_sessions() -> Vec<LooseSession> {
             .and_then(|v| v.as_str())
             .unwrap_or("metadata-only")
             .to_string();
+        let native_raw = pick_str(&obj, &["engine_session_id", "native_session_id", "chat_id"]);
+        let native_id = if !native_raw.is_empty() && (native_raw == id || native_raw == canonical_id) {
+            String::new()
+        } else {
+            native_raw
+        };
         out.push(LooseSession {
             dir: path,
             dir_name,
@@ -112,7 +123,7 @@ pub fn loose_canonical_sessions() -> Vec<LooseSession> {
                 let m = pick_str(&obj, &["model"]);
                 if m.is_empty() { "-".into() } else { m }
             },
-            native_id: pick_str(&obj, &["engine_session_id", "native_session_id", "chat_id", "session_id"]),
+            native_id,
             created_at: pick_str(&obj, &["created_at", "start_time"]),
             updated_at: pick_str(&obj, &["updated_at"]),
             status: {
@@ -122,6 +133,8 @@ pub fn loose_canonical_sessions() -> Vec<LooseSession> {
             prompt: pick_str(&obj, &["prompt"]),
             label,
             transcript_state,
+            execution_class: pick_str(&obj, &["execution_class"]),
+            pod_db: artifacts.and_then(|a| a.get("pod_db")).and_then(|v| v.as_str()).unwrap_or("").trim().to_string(),
         });
     }
     out
@@ -146,6 +159,57 @@ fn mtime_ns(path: &Path) -> u128 {
         .unwrap_or(0)
 }
 
+fn live_cursor_transcript(session_dir: &Path) -> Option<PathBuf> {
+    let raw = fs::read_to_string(session_dir.join("meta.json")).ok()?;
+    let Value::Object(obj) = serde_json::from_str::<Value>(&raw).ok()? else {
+        return None;
+    };
+    let eng = pick_str(&obj, &["engine"]).to_lowercase();
+    if !eng.is_empty() && eng != "cursor" && eng != "cursor-agent" {
+        return None;
+    }
+    if let Some(src) = obj
+        .get("artifacts")
+        .and_then(|v| v.as_object())
+        .and_then(|a| a.get("transcript_source"))
+        .and_then(|v| v.as_str())
+    {
+        let trimmed = src.trim();
+        let path = PathBuf::from(trimmed);
+        if !trimmed.is_empty() && path.is_file() {
+            return Some(path);
+        }
+    }
+    let bound = pick_str(&obj, &["engine_session_id", "chat_id", "session_id"]);
+    if bound.is_empty() {
+        return None;
+    }
+    for f in get_unique_session_files() {
+        let parent = f.parent().and_then(|p| p.file_name()).and_then(|s| s.to_str()).unwrap_or("");
+        let stem = f.file_stem().and_then(|s| s.to_str()).unwrap_or("");
+        if parent == bound || stem == bound {
+            return Some(f);
+        }
+    }
+    None
+}
+
+fn prefer_live(session: &LooseSession, tx: &Path, full_id: String) -> (String, String) {
+    if let Some(live) = live_cursor_transcript(&session.dir) {
+        if live.is_file() && mtime_ns(&live) >= mtime_ns(tx) {
+            return (live.display().to_string(), full_id);
+        }
+    }
+    (tx.display().to_string(), full_id)
+}
+
+fn goose_native_exists(native: &str) -> bool {
+    match_goose_session_for_arouter(native, true, None, None, None, true)
+        .ok()
+        .flatten()
+        .is_some()
+}
+
 fn materialize(session: &LooseSession) -> (String, String) {
     let full_id = if !session.id.is_empty() {
         session.id.clone()
@@ -155,26 +219,39 @@ fn materialize(session: &LooseSession) -> (String, String) {
     let tx = session.dir.join("transcript.jsonl");
     let engine = session.engine.to_lowercase();
     let native = session.native_id.trim();
-    if engine == "goose" && !native.is_empty() {
+    let l2 = session.execution_class.eq_ignore_ascii_case("L2");
+    let nonempty = tx.is_file() && fs::metadata(&tx).map(|m| m.len() > 0).unwrap_or(false);
+    if l2 && nonempty {
+        return prefer_live(session, &tx, full_id);
+    }
+    if engine == "goose" && !native.is_empty() && !l2 {
         let missing = !tx.is_file();
-        let empty = tx.is_file() && fs::metadata(&tx).map(|m| m.len() == 0).unwrap_or(true);
+        let empty = tx.is_file() && !nonempty;
         let t_ns = mtime_ns(&tx);
         let db = goose_db_path();
         let wal = PathBuf::from(format!("{}-wal", db.display()));
         let db_newer = mtime_ns(&db) > t_ns || mtime_ns(&wal) > t_ns;
-        if missing || empty || db_newer {
+        if (missing || empty || db_newer) && goose_native_exists(native) {
             return (format!("goose:{native}"), full_id);
         }
     }
     if tx.is_file() {
-        return (tx.display().to_string(), full_id);
+        return prefer_live(session, &tx, full_id);
     }
-    if engine == "goose" && !native.is_empty() {
+    for name in ["authoritative.log", "console.log", "digest.txt", "meta.json"] {
+        let path = session.dir.join(name);
+        if path.is_file() {
+            return (path.display().to_string(), full_id);
+        }
+    }
+    if engine == "goose" && !native.is_empty() && !l2 && goose_native_exists(native) {
         return (format!("goose:{native}"), full_id);
     }
-    let meta = session.dir.join("meta.json");
-    if meta.is_file() {
-        return (meta.display().to_string(), full_id);
+    if l2 && session.pod_db.ends_with(".jsonl") {
+        let pod = PathBuf::from(&session.pod_db);
+        if pod.is_file() && !tx.is_file() {
+            return (pod.display().to_string(), full_id);
+        }
     }
     (String::new(), full_id)
 }
@@ -250,27 +327,104 @@ pub fn resolve_session_path(target: &str, name_only: bool) -> Result<Option<(Str
         }
     }
     let strict = !name_only;
-    match match_goose_session_for_arouter(target, strict, None, None, None, false) {
-        Ok(Some(g)) => return Ok(Some((format!("goose:{}", g.id), g.id))),
-        Ok(None) => {}
-        Err(err) => return Err(err),
-    }
-    let mut files = Vec::new();
-    for f in get_unique_session_files() {
-        let parent = f.parent().and_then(|p| p.file_name()).and_then(|s| s.to_str()).unwrap_or("");
-        let stem = f.file_stem().and_then(|s| s.to_str()).unwrap_or("");
-        if parent == target || stem == target {
-            files.push((f.display().to_string(), parent.to_string()));
+    let mut goose_targets = Vec::new();
+    if !name_only {
+        if let Some(expanded) = expand_goose_mmdd(target) {
+            goose_targets.push(expanded);
         }
     }
-    if files.len() > 1 {
+    goose_targets.push(target.to_string());
+    for cand in &goose_targets {
+        match match_goose_session_for_arouter(cand, strict, None, None, None, false) {
+            Ok(Some(g)) => return Ok(Some((format!("goose:{}", g.id), g.id))),
+            Ok(None) => {}
+            Err(err) => return Err(err),
+        }
+    }
+    if let Some(hit) = resolve_transcript_file(target, name_only)? {
+        return Ok(Some(hit));
+    }
+    if !name_only {
+        match crate::storage::grok::find_grok_transcript_file(target) {
+            Ok(Some(path)) => {
+                let id = path
+                    .parent()
+                    .and_then(|p| p.file_name())
+                    .map(|s| s.to_string_lossy().into_owned())
+                    .unwrap_or_default();
+                return Ok(Some((path.display().to_string(), id)));
+            }
+            Ok(None) => {}
+            Err(msg) => return Err(ReaderError::Ambiguous(msg)),
+        }
+    }
+    Ok(None)
+}
+
+fn expand_goose_mmdd(target: &str) -> Option<String> {
+    let (head, tail) = target.split_once('_')?;
+    if head.len() != 4 || tail.is_empty() {
+        return None;
+    }
+    if !head.bytes().all(|b| b.is_ascii_digit()) || !tail.bytes().all(|b| b.is_ascii_digit()) {
+        return None;
+    }
+    let iso = crate::storage::primitives::utc_now_iso();
+    let year = iso.get(..4)?;
+    Some(format!("{year}{target}"))
+}
+
+fn file_names(path: &Path) -> (String, String) {
+    let parent = path
+        .parent()
+        .and_then(|p| p.file_name())
+        .map(|s| s.to_string_lossy().into_owned())
+        .unwrap_or_default();
+    let stem = path.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
+    (parent, stem)
+}
+
+fn resolve_transcript_file(target: &str, name_only: bool) -> Result<Option<(String, String)>, ReaderError> {
+    let files = get_unique_session_files();
+    let tl = target.to_lowercase();
+    if !name_only && (tl == "latest" || tl == "last") {
+        if let Some(path) = files.first() {
+            let (parent, _) = file_names(path);
+            return Ok(Some((path.display().to_string(), parent)));
+        }
+        return Ok(None);
+    }
+    let mut exact = Vec::new();
+    let mut prefix = Vec::new();
+    let mut sub = Vec::new();
+    for path in &files {
+        let (parent, stem) = file_names(path);
+        let pl = parent.to_lowercase();
+        let sl = stem.to_lowercase();
+        if pl == tl || sl == tl {
+            exact.push(path);
+        } else if !name_only && (pl.starts_with(&tl) || sl.starts_with(&tl)) {
+            prefix.push(path);
+        } else if !name_only && (pl.contains(&tl) || sl.contains(&tl)) {
+            sub.push(path);
+        }
+    }
+    let chosen = if !exact.is_empty() {
+        exact
+    } else if !prefix.is_empty() {
+        prefix
+    } else {
+        sub
+    };
+    if chosen.len() > 1 {
         return Err(ReaderError::Ambiguous(format!(
             "Ambiguous transcript target '{target}' matches {} files",
-            files.len()
+            chosen.len()
         )));
     }
-    if let Some(hit) = files.pop() {
-        return Ok(Some(hit));
+    if let Some(path) = chosen.first() {
+        let (parent, _) = file_names(path);
+        return Ok(Some((path.display().to_string(), parent)));
     }
     Ok(None)
 }

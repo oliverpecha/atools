@@ -3,13 +3,37 @@
 use atools_core::terminal::palette;
 use serde_json::Value;
 
-fn py_repr(v: &Value) -> String {
+pub(crate) fn py_repr(v: &Value) -> String {
     match v {
         Value::String(s) => format!("'{s}'"),
         Value::Bool(true) => "True".into(),
         Value::Bool(false) => "False".into(),
         Value::Null => "None".into(),
         other => other.to_string(),
+    }
+}
+
+pub fn truthy_line(v: &Value) -> Option<String> {
+    match v {
+        Value::Null => None,
+        Value::Bool(false) => None,
+        Value::Bool(true) => Some("True".into()),
+        Value::Number(n) => {
+            let zero = n.as_i64() == Some(0) || n.as_u64() == Some(0) || n.as_f64() == Some(0.0);
+            if zero { None } else { Some(n.to_string()) }
+        }
+        Value::String(s) => {
+            let t = s.trim();
+            if t.is_empty() || t == "0" || t.eq_ignore_ascii_case("false") {
+                None
+            } else {
+                Some(t.to_string())
+            }
+        }
+        other => {
+            let text = other.to_string();
+            if text == "false" || text == "null" || text == "0" { None } else { Some(text) }
+        }
     }
 }
 
@@ -41,8 +65,8 @@ pub fn format_tool(name: &str, args: &Value) -> String {
     if name == "Read" || (map.contains_key("path") && name != "Write" && name != "StrReplace") {
         let path = map.get("path").and_then(|v| v.as_str()).unwrap_or("");
         let lines_spec = if map.contains_key("start_line") || map.contains_key("end_line") {
-            let s = map.get("start_line").cloned().unwrap_or(Value::from(1));
-            if let Some(e) = map.get("end_line") {
+            let s = map.get("start_line").and_then(truthy_line).unwrap_or_else(|| "1".into());
+            if let Some(e) = map.get("end_line").and_then(truthy_line) {
                 format!(" {}lines {s}-{e}{}", c.gray, c.reset)
             } else {
                 format!(" {}line {s}+{}", c.gray, c.reset)

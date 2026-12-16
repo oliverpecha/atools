@@ -18,6 +18,31 @@ const COMPACTION_START_TURN: i64 = 32;
 const ESTIMATED_TOOL_RETURN_TOKENS: i64 = 3_200;
 const ESTIMATED_REASONING_PER_TURN: i64 = 580;
 
+fn epoch_number_to_ms(f: f64) -> i64 {
+    if !f.is_finite() {
+        return 0;
+    }
+    if f.abs() >= 1e11 { f as i64 } else { (f * 1000.0) as i64 }
+}
+
+fn py_value_str(v: &Value) -> String {
+    match v {
+        Value::Null => "None".into(),
+        Value::Bool(true) => "True".into(),
+        Value::Bool(false) => "False".into(),
+        Value::Number(n) => n.to_string(),
+        Value::String(s) => format!("'{s}'"),
+        Value::Array(items) => {
+            let inner: Vec<_> = items.iter().map(py_value_str).collect();
+            format!("[{}]", inner.join(", "))
+        }
+        Value::Object(map) => {
+            let inner: Vec<_> = map.iter().map(|(k, val)| format!("'{k}': {}", py_value_str(val))).collect();
+            format!("{{{}}}", inner.join(", "))
+        }
+    }
+}
+
 fn json_truthy(v: Option<&Value>) -> bool {
     match v {
         None | Some(Value::Null) => false,
@@ -244,7 +269,7 @@ pub fn load_raw_log_session_audit(fpath: &str, full_id: &str) -> SessionAudit {
     let tot = in_tok + out_tok;
     let cost = (in_tok as f64 * 0.15 + out_tok as f64 * 0.60) / 1e6;
     let created_utc = match mdata.get("start_time") {
-        Some(Value::Number(n)) => format_pretty_utc(n.as_f64().map(|f| (f * 1000.0) as i64)),
+        Some(Value::Number(n)) => format_pretty_utc(n.as_f64().map(epoch_number_to_ms)),
         Some(other) => {
             if let Some(secs) = parse_utc_to_epoch(Some(other)) {
                 format_pretty_utc(Some((secs * 1000.0) as i64))
@@ -374,7 +399,7 @@ fn load_jsonl_audit(fpath: &str, full_id: &str) -> SessionAudit {
                 dialogue.push(DialogueEntry { role: "USER".into(), text: txt, tool_name: String::new(), tool_args: Value::Null });
             } else if role == "assistant" || role == "agent" {
                 agent_turns += 1;
-                let raw_txt = msg.to_string();
+                let raw_txt = py_value_str(&msg);
                 dialogue_chars += raw_txt.chars().count() as i64;
                 let out_toks = ((raw_txt.chars().count() as f64 / 3.7) as i64).max(10) + ESTIMATED_REASONING_PER_TURN;
                 cum_out += out_toks;
