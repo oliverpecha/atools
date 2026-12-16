@@ -188,6 +188,121 @@ pub fn load_named_meta(name: &str) -> Option<Value> {
     load_session_metadata(name)
 }
 
+pub fn is_grok_agent_argv(argv: &[String]) -> bool {
+    if argv.is_empty() {
+        return false;
+    }
+    let exe = argv[0].replace('\\', "/");
+    let base = Path::new(&exe).file_name().and_then(|s| s.to_str()).unwrap_or("");
+    if base == "agent-host" || base == "grok" || base.starts_with("agent-host-") {
+        return true;
+    }
+    exe.contains("/.grok/bin/agent-host") || exe.contains("/.grok/downloads/agent-host")
+}
+
+fn grok_session_id_from_fd_path(path: &str) -> Option<String> {
+    let norm = path.replace('\\', "/");
+    for marker in ["/.grok/agent-host/sessions/", "/agent-host/session-writers/", "/agent-host/session-leases/"] {
+        if let Some(idx) = norm.find(marker) {
+            let mut part = norm[idx + marker.len()..].split('/').next().unwrap_or("");
+            if let Some(stripped) = part.strip_suffix(".lock") {
+                part = stripped;
+            }
+            if !part.is_empty() {
+                return Some(part.to_string());
+            }
+        }
+    }
+    None
+}
+
+fn tmux_pane_pids() -> std::collections::HashSet<i32> {
+    let mut set = std::collections::HashSet::new();
+    let Ok(out) = std::process::Command::new("tmux").args(["list-panes", "-a", "-F", "#{pane_pid}"]).output() else {
+        return set;
+    };
+    if !out.status.success() {
+        return set;
+    }
+    for tok in String::from_utf8_lossy(&out.stdout).split_whitespace() {
+        if let Ok(pid) = tok.parse::<i32>() {
+            set.insert(pid);
+        }
+    }
+    set
+}
+
+fn agent_fd_chat_id(pid: i32) -> Option<String> {
+    let rd = fs::read_dir(format!("/proc/{pid}/fd")).ok()?;
+    for ent in rd.flatten() {
+        let Ok(target) = fs::read_link(ent.path()) else { continue };
+        let text = target.to_string_lossy();
+        if let Some(id) = chat_id_from_fd_path(&text).or_else(|| grok_session_id_from_fd_path(&text)) {
+            return Some(id);
+        }
+    }
+    None
+}
+
+fn agent_tty(pid: i32) -> String {
+    fs::read_link(format!("/proc/{pid}/fd/0")).ok().and_then(|p| {
+        let text = p.to_string_lossy().into_owned();
+        if text.starts_with("/dev/") { Some(text) } else { None }
+    }).unwrap_or_default()
+}
+
+pub fn list_live_agent_sessions(exclude_tmux: bool, now: Option<f64>) -> Vec<Value> {
+    let pane_pids = if exclude_tmux { tmux_pane_pids() } else { std::collections::HashSet::new() };
+    let now = now.unwrap_or_else(now_epoch);
+    let Ok(rd) = fs::read_dir("/proc") else {
+        return Vec::new();
+    };
+    let mut results = Vec::new();
+    for ent in rd.flatten() {
+        let Ok(pid) = ent.file_name().to_string_lossy().parse::<i32>() else { continue };
+        let argv = proc_cmdline(pid);
+        let is_grok = is_grok_agent_argv(&argv);
+        let is_cursor = is_cursor_agent_argv(&argv);
+        if !is_grok && !is_cursor {
+            continue;
+        }
+        if exclude_tmux && pid_under_tmux(pid, &pane_pids) {
+            continue;
+        }
+        let Some(chat_id) = chat_id_from_agent_argv(&argv).or_else(|| agent_fd_chat_id(pid)) else { continue };
+        let start_ts = fs::metadata(format!("/proc/{pid}")).ok().map(|m| m.modified().ok().and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok()).map(|d| d.as_secs_f64()).unwrap_or(now)).unwrap_or(now);
+        let mut session_name = super::resume::resolve_resume_session_name(&chat_id, &[]);
+        if session_name.starts_with("resume-") || session_name.starts_with("agent-resumed-") || session_name.starts_with("none-") {
+            session_name = chat_id.chars().take(8).collect();
+        }
+        let meta = load_session_metadata(&session_name).unwrap_or_else(|| json!({}));
+        let prompt = meta.get("prompt").and_then(|v| v.as_str()).unwrap_or("").to_string();
+        let tier = meta.get("tier").and_then(|v| v.as_str()).unwrap_or("agent");
+        let model = meta.get("model").and_then(|v| v.as_str()).unwrap_or("-");
+        let engine = meta.get("engine").and_then(|v| v.as_str()).filter(|s| !s.is_empty()).unwrap_or(if is_grok { "grok" } else { "cursor" });
+        let label = meta.get("label").and_then(|v| v.as_str()).filter(|s| !s.is_empty()).unwrap_or(&session_name).to_string();
+        results.push(json!({
+            "session": session_name,
+            "label": label,
+            "name": session_name,
+            "tier": format_active_tier(tier, "agent"),
+            "model": model,
+            "engine": engine,
+            "elapsed": format_duration(now - start_ts),
+            "log_file": get_log_path(&session_name).display().to_string(),
+            "prompt": prompt,
+            "chat_id": chat_id,
+            "source": "agent",
+            "pid": pid,
+            "tty": agent_tty(pid),
+            "started": start_ts,
+            "watchdog": "",
+            "until": "",
+        }));
+    }
+    results
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

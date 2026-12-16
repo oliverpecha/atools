@@ -6,6 +6,10 @@ use std::path::{Path, PathBuf};
 use super::store::{atomic_write_text, get_exit_path, is_legacy_flat_test_mode, resolve_metadata_dir, ProcessError};
 use crate::io_util::shell_quote;
 
+fn validated_duration(raw: &str) -> String {
+    atools_core::duration::parse_duration(raw).unwrap_or_else(|_| "off".into())
+}
+
 #[allow(clippy::too_many_arguments)]
 pub fn create_runner_script(
     session_name: &str,
@@ -72,7 +76,7 @@ exec bash {runner}
         runner = q(&runner_path),
         bootp = q(&boot_path),
     );
-    atomic_write_text(&boot_path, &boot, 0o700)?;
+    atomic_write_text(&boot_path, &boot, 0o755)?;
 
     let mut effective = dispatch_args.to_vec();
     if engine.trim().eq_ignore_ascii_case("goose") {
@@ -91,10 +95,12 @@ exec bash {runner}
     cmd_parts.extend(effective);
     let cmd_str = cmd_parts.iter().map(|a| shell_quote(a)).collect::<Vec<_>>().join(" ");
     let suppress = if env::var("ATOOLS_SUPPRESS_RUNNER_BANNER").ok().as_deref() == Some("1") { "1" } else { "0" };
-    let telemetry = if matches!(watchdog_timeout, "0" | "off") {
+    let watchdog_norm = validated_duration(watchdog_timeout);
+    let grace_norm = validated_duration(kill_grace);
+    let telemetry = if watchdog_norm == "off" {
         format!("ℹ️  [arouter] Engine: {engine} | Model: {model} (tier: {tier}) | Watchdog: off")
     } else {
-        format!("ℹ️  [arouter] Engine: {engine} | Model: {model} (tier: {tier}) | Watchdog: {watchdog_timeout} (kill grace: {kill_grace})")
+        format!("ℹ️  [arouter] Engine: {engine} | Model: {model} (tier: {tier}) | Watchdog: {watchdog_norm} (kill grace: {grace_norm})")
     };
     let single = env::var("ATOOLS_SINGLE_SHOT").ok().as_deref() == Some("1");
     let threshold = super::spawn::resolve_goose_auto_compact_threshold(session_name, env::var("ATOOLS_EXECUTION_CLASS").ok().as_deref(), single, env::var("GOOSE_AUTO_COMPACT_THRESHOLD").ok().as_deref(), None);
@@ -114,6 +120,8 @@ exec bash {runner}
         "PYTHONPATH",
         "ATOOLS_THINKING",
         "GOOSE_THINKING_EFFORT",
+        "GOOSE_MODE",
+        "ATOOLS_GROK_PERMISSION_MODE",
         "GOOSE_AUTO_COMPACT_TOKEN_LIMIT",
         "GOOSE_DISABLE_SESSION_NAMING",
         "ATOOLS_FORCE_SINGLE_SHOT_COMPACT",
@@ -131,11 +139,34 @@ exec bash {runner}
         }
         if let Some((prov, model_only)) = model.split_once(':') {
             if !prov.trim().is_empty() && !model_only.trim().is_empty() {
-                env_exports.push_str(&format!("export GOOSE_PROVIDER={}\n", shell_quote(prov.trim())));
+                let prov_norm = if prov.trim().eq_ignore_ascii_case("gemini") { "google" } else { prov.trim() };
+                env_exports.push_str(&format!("export GOOSE_PROVIDER={}\n", shell_quote(prov_norm)));
                 env_exports.push_str(&format!("export GOOSE_MODEL={}\n", shell_quote(model_only.trim())));
             }
         }
     }
+    let watchdog_q = shell_quote(&watchdog_norm);
+    let grace_q = shell_quote(&grace_norm);
+    let bin = std::env::current_exe().map(|p| p.display().to_string()).unwrap_or_else(|_| "arouter".into());
+    let bin_q = shell_quote(&bin);
+    let session_q = shell_quote(session_name);
+    let printing = PathBuf::from(format!("{}.printing", preview_path.display()));
+    let legacy_exit = if exit_path.file_name().and_then(|s| s.to_str()) == Some("exit.code") {
+        Some(exit_path.with_file_name(format!("{session_name}.exit")))
+    } else {
+        None
+    };
+    let legacy_block = if let Some(leg) = &legacy_exit {
+        let leg_tmp = leg.with_extension("tmp");
+        format!(
+            "printf '%s\\n' \"$ec\" > {} && mv -f {} {}\n",
+            q(&leg_tmp),
+            q(&leg_tmp),
+            q(leg)
+        )
+    } else {
+        String::new()
+    };
     let content = format!(
         r#"#!/usr/bin/env bash
 set -uo pipefail
@@ -149,21 +180,37 @@ cleanup() {{
     local ec=$?
     if [[ -n "$GUARD_PID" ]]; then kill "$GUARD_PID" 2>/dev/null || true; fi
     printf '%s\n' "$ec" > {exit_tmp} && mv -f {exit_tmp} {exit_path}
+    {legacy_block}    {bin_q} record-exit --session {session_q} --exit-code "$ec" >/dev/null 2>&1 || true
     rm -f {runner} {bootp} {exit_tmp} {gate}
+    if [[ "${{ATOOLS_NOTIFY_DISABLE:-0}}" != "1" ]]; then {bin_q} notify {session_q} "$ec" >/dev/null 2>&1 || true; fi
 }}
 trap cleanup EXIT
 trap 'exit 143' TERM
 trap 'exit 129' HUP
 trap 'exit 130' INT
 execute_work() {{
+    if [[ -s {preview} ]]; then
+        mv -f {preview} {printing} 2>/dev/null && {{
+            cat {printing}
+            rm -f {printing}
+        }}
+    fi
     export ATOOLS_SUPPRESS_RUNNER_BANNER="${{ATOOLS_SUPPRESS_RUNNER_BANNER:-{suppress}}}"
     if [[ "${{ATOOLS_SUPPRESS_RUNNER_BANNER:-0}}" != "1" ]]; then
         echo >&2 {telemetry}
     fi
+    if [[ {engine_q} == "goose" && "${{ATOOLS_EMPTY_TURN_GUARD:-1}}" != "0" ]]; then
+        {bin_q} empty-turn-guard {session_q} >/dev/null 2>&1 &
+        GUARD_PID=$!
+    fi
     local ec=0
-    if [[ "{watchdog_timeout}" != "0" && "{watchdog_timeout}" != "off" && -x /usr/bin/timeout ]]; then
-        /usr/bin/timeout --foreground -k "{kill_grace}" "{watchdog_timeout}" {cmd_str}
+    if [[ {watchdog_q} != "0" && {watchdog_q} != "off" && -x /usr/bin/timeout ]]; then
+        /usr/bin/timeout --foreground -k {grace_q} {watchdog_q} {cmd_str}
         ec=$?
+        if [[ $ec -eq 124 || $ec -eq 137 ]]; then
+            echo >&2 ""
+            echo >&2 "🚨 [TIMEOUT] Execution exceeded watchdog limit of {watchdog_q} (kill grace: {grace_q}) and was terminated (exit $ec)."
+        fi
     else
         {cmd_str}
         ec=$?
@@ -182,8 +229,15 @@ exit $?
         bootp = q(&boot_path),
         gate = q(&gate_path),
         telemetry = shell_quote(&telemetry),
+        preview = q(&preview_path),
+        printing = q(&printing),
+        legacy_block = legacy_block,
+        bin_q = bin_q,
+        session_q = session_q,
+        engine_q = shell_quote(&engine.trim().to_ascii_lowercase()),
+        watchdog_q = watchdog_q,
+        grace_q = grace_q,
     );
-    let _ = preview_path;
     atomic_write_text(&runner_path, &content, 0o700)?;
     Ok(boot_path)
 }

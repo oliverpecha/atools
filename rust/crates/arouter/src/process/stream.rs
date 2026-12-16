@@ -1,7 +1,7 @@
 //! Pane echo, log filtering, attach, kill, and tail.
 
+use std::collections::HashSet;
 use std::fs;
-use std::io::{BufRead, BufReader};
 use std::process::Command;
 use std::sync::OnceLock;
 
@@ -191,6 +191,29 @@ pub fn running_sessions() -> Vec<Value> {
         }
         results.push(super::agents::session_row_from_meta(name, meta.as_ref(), *created, now));
     }
+    let mut seen: HashSet<String> = HashSet::new();
+    for row in &results {
+        if let Some(cid) = row.get("chat_id").and_then(|v| v.as_str()).filter(|s| !s.is_empty()) {
+            seen.insert(cid.to_ascii_lowercase());
+        }
+        if let Some(sess) = row.get("session").and_then(|v| v.as_str()) {
+            seen.insert(sess.chars().take(8).collect::<String>().to_ascii_lowercase());
+        }
+    }
+    for live in super::agents::list_live_agent_sessions(true, Some(now)) {
+        let cid = live.get("chat_id").and_then(|v| v.as_str()).unwrap_or("").to_ascii_lowercase();
+        let key = live.get("session").and_then(|v| v.as_str()).unwrap_or("").chars().take(8).collect::<String>().to_ascii_lowercase();
+        if (!cid.is_empty() && seen.contains(&cid)) || (!key.is_empty() && seen.contains(&key)) {
+            continue;
+        }
+        if !cid.is_empty() {
+            seen.insert(cid);
+        }
+        if !key.is_empty() {
+            seen.insert(key);
+        }
+        results.push(live);
+    }
     results
 }
 
@@ -216,16 +239,7 @@ pub fn tail_logs(session_name: &str, follow: bool) -> i32 {
         let _ = status;
         return 0;
     }
-    let Ok(file) = fs::File::open(&log_path) else {
-        let _ = writeln_stderr("🚨 [ERROR] Could not read log file");
-        return 1;
-    };
-    let mut raw = String::new();
-    let reader = BufReader::new(file);
-    for line in reader.lines().map_while(Result::ok) {
-        raw.push_str(&line);
-        raw.push('\n');
-    }
+    let raw = String::from_utf8_lossy(&fs::read(&log_path).unwrap_or_default()).into_owned();
     let filtered = filter_console_log(&raw);
     let _ = writeln_stdout(filtered.trim_end_matches('\n'));
     let auth = log_path.parent().map(|p| p.join("authoritative.log"));
@@ -241,9 +255,9 @@ pub fn tail_logs(session_name: &str, follow: bool) -> i32 {
                 }
             }
             let _ = writeln_stdout("\n--- L2 AUTHORITATIVE POD LOG ---");
-            if let Ok(text) = fs::read_to_string(&auth) {
-                let _ = writeln_stdout(filter_console_log(&text).trim_end());
-            }
+            let bytes = fs::read(&auth).unwrap_or_default();
+            let text = String::from_utf8_lossy(&bytes);
+            let _ = writeln_stdout(filter_console_log(&text).trim_end());
         }
     }
     0
@@ -289,7 +303,7 @@ fn resolve_log_by_scan(clean: &str) -> Option<Result<std::path::PathBuf, String>
     if active_pool.len() == 1 {
         return Some(Ok(active_pool[0].3.clone()));
     }
-    let cands = pool.iter().take(6).map(|m| format!("{} [{}]", if m.1.is_empty() { "-" } else { &m.1 }, &m.2[..m.2.len().min(8)])).collect::<Vec<_>>().join(", ");
+    let cands = pool.iter().take(6).map(|m| format!("{} [{}]", if m.1.is_empty() { "-" } else { &m.1 }, m.2.chars().take(8).collect::<String>())).collect::<Vec<_>>().join(", ");
     Some(Err(format!("🚨 [ERROR] Ambiguous session '{clean}'. Matches: {cands}")))
 }
 

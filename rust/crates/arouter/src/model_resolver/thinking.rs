@@ -273,8 +273,7 @@ pub fn is_llm_proxy_active(provider: &str) -> bool {
         return false;
     }
     if provider != "google_flex" && provider != "gemini_flex" {
-        let cfg_path = format!("/root/.config/goose/custom_providers/{provider}_proxy.json");
-        let cfg = Path::new(&cfg_path);
+        let cfg = crate::model_resolver::discovery::custom_goose_provider_path(&format!("{provider}_proxy"));
         if !cfg.is_file() {
             return false;
         }
@@ -392,7 +391,9 @@ pub fn resolve_thinking(provider: &str, model: &str, tier: &str, requested: Opti
         let tier_eff = tier_default_thinking(tier.trim().to_ascii_lowercase().as_str());
         if tier_eff == "low" { "medium".into() } else { tier_eff.into() }
     } else {
-        tier_default_thinking(if tier.trim().is_empty() { "balanced" } else { tier.trim() }).to_string()
+        let raw = if tier.trim().is_empty() { "balanced" } else { tier.trim() };
+        let key = crate::config::normalize_tier(raw).unwrap_or("balanced");
+        tier_default_thinking(key).to_string()
     };
     let mut clamped = false;
     let mut reason = String::new();

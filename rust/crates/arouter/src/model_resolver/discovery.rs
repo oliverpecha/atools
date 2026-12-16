@@ -6,14 +6,13 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::OnceLock;
-use std::time::{SystemTime, UNIX_EPOCH};
-
 use regex::Regex;
-use serde_json::{json, Map, Value};
+use serde_json::{Map, Value};
 
 pub const DEFAULT_ROUTE_PRIORITY: &[&str] = &[
     "goose/nvidia",
     "goose/google",
+    "grok/native",
     "cursor/native",
     "goose/openrouter",
     "claude/native",
@@ -24,8 +23,10 @@ pub const DEFAULT_CATALOG_TTL_SECONDS: i64 = 3600;
 
 pub fn engine_aliases() -> BTreeMap<&'static str, &'static str> {
     BTreeMap::from([
-        ("cursor", "cursor"),
-        ("cursor-agent", "cursor"),
+        ("grok", "grok"),
+        ("grok-cli", "grok"),
+        ("cursor", "grok"),
+        ("cursor-agent", "grok"),
         ("claude", "claude"),
         ("claude-code", "claude"),
         ("codex", "codex"),
@@ -61,12 +62,22 @@ pub fn cli_binaries(engine: &str) -> &'static [&'static str] {
 pub const NVIDIA_ENDPOINT_404_MODELS: &[&str] = &["google/gemma-3-12b-it", "google/gemma-3-4b-it"];
 
 pub fn get_config_path() -> PathBuf {
-    if let Some(p) = env::var_os("ATOOLS_CONFIG") {
-        if !p.is_empty() {
-            return PathBuf::from(p);
+    for key in ["ATOOLS_CONFIG", "ATOOLS_ROUTER_CONFIG"] {
+        if let Some(p) = env::var_os(key) {
+            if !p.is_empty() {
+                return PathBuf::from(p);
+            }
         }
     }
-    home_join(".atools/arouter-config.json")
+    let nested = home_join(".atools/arouter/config.json");
+    if nested.is_file() {
+        return nested;
+    }
+    let legacy = home_join(".atools/arouter-config.json");
+    if legacy.is_file() {
+        return legacy;
+    }
+    nested
 }
 
 pub fn get_catalog_path() -> PathBuf {
@@ -289,7 +300,7 @@ pub fn custom_goose_provider_path(provider: &str) -> PathBuf {
     if cand.is_file() {
         return cand;
     }
-    PathBuf::from(format!("/root/.config/goose/custom_providers/{provider}.json"))
+    cand
 }
 
 pub fn discover_custom_goose_models(provider: &str, env_map: &BTreeMap<String, String>) -> Option<Vec<String>> {
@@ -372,6 +383,9 @@ pub fn discover_route_models_with(route: &str, env_map: &BTreeMap<String, String
         };
         return Some(models);
     }
+    if engine == "grok" {
+        return Some(crate::grok_cli::discover_grok_cli_models());
+    }
     let binary = find_cli_binary(&engine)?;
     if engine == "cursor" {
         let out = Command::new(&binary).arg("--list-models").output().ok()?;
@@ -423,75 +437,12 @@ pub fn discover_route_models(route: &str, env_map: &BTreeMap<String, String>) ->
     discover_route_models_with(route, env_map, &http_get_json)
 }
 
-fn now_secs() -> f64 {
-    SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_secs_f64()).unwrap_or(0.0)
-}
-
-pub fn load_or_refresh_catalog(
-    routes: Option<&[String]>,
-    ttl_seconds: i64,
-    force_refresh: bool,
-    catalog_path: Option<&Path>,
-    env_file: Option<&Path>,
-) -> Value {
-    let cpath = catalog_path.map(Path::to_path_buf).unwrap_or_else(get_catalog_path);
-    let route_list = routes.map(|r| r.to_vec()).unwrap_or_else(|| load_route_priority(None));
-    let now = now_secs();
-    if !force_refresh && cpath.is_file() {
-        if let Ok(text) = fs::read_to_string(&cpath) {
-            if let Ok(cached) = serde_json::from_str::<Value>(&text) {
-                let fresh = cached.get("routes").and_then(|v| v.as_object()).is_some()
-                    && now - cached.get("fetched_at").and_then(|v| v.as_f64()).unwrap_or(0.0) < ttl_seconds as f64;
-                if fresh {
-                    return cached;
-                }
-            }
-        }
-    }
-    let env_map = load_env_keys(env_file);
-    let mut discovered = Map::new();
-    let mut metadata = Map::new();
-    for route in &route_list {
-        if route == "goose/openrouter" && find_cli_binary("goose").is_some() {
-            if let Some(api_key) = has_provider_key("openrouter", &env_map) {
-                match http_get_json(
-                    "https://openrouter.ai/api/v1/models",
-                    &[("Authorization", &format!("Bearer {api_key}")), ("Accept", "application/json")],
-                ) {
-                    Ok(data) => {
-                        let (models, meta) = parse_openrouter_catalog(&data);
-                        discovered.insert(route.clone(), json!(models));
-                        metadata.insert(route.clone(), Value::Object(meta));
-                    }
-                    Err(_) => {
-                        discovered.insert(route.clone(), json!([]));
-                    }
-                }
-                continue;
-            }
-        }
-        if let Some(models) = discover_route_models(route, &env_map) {
-            discovered.insert(route.clone(), json!(models));
-        }
-    }
-    let payload = json!({
-        "fetched_at": now,
-        "ttl_seconds": ttl_seconds,
-        "routes": discovered,
-        "metadata": metadata,
-    });
-    if let Some(parent) = cpath.parent() {
-        let _ = fs::create_dir_all(parent);
-    }
-    if let Ok(text) = serde_json::to_string_pretty(&payload) {
-        let _ = fs::write(&cpath, text);
-    }
-    payload
-}
+pub use super::catalog::load_or_refresh_catalog;
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use serde_json::json;
 
     #[test]
     fn parsers_and_env_and_priority() {

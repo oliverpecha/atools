@@ -46,10 +46,11 @@ pub fn max_retries() -> i64 {
 }
 
 pub fn poll_seconds() -> f64 {
-    env::var("ATOOLS_EMPTY_TURN_POLL_S")
-        .ok()
-        .and_then(|s| s.parse().ok())
-        .unwrap_or(5.0)
+    let raw = env::var("ATOOLS_EMPTY_TURN_POLL_S").ok().and_then(|s| s.parse::<f64>().ok()).unwrap_or(5.0);
+    if !raw.is_finite() || raw < 0.0 {
+        return 5.0;
+    }
+    raw.min(3_600.0)
 }
 
 pub fn goose_db_path() -> PathBuf {
@@ -103,8 +104,8 @@ pub fn looks_empty_turn_idle(pane: &str, db_empty_sig: &str) -> String {
         if let Some(m) = cost_line_re().find(&tail) {
             return m.as_str().to_string();
         }
-        let n = tail.len();
-        return tail[n.saturating_sub(80)..].to_string();
+        let skip = tail.chars().count().saturating_sub(80);
+        return tail.chars().skip(skip).collect();
     }
     if cost_line_re().is_match(&tail) && !db_empty_sig.is_empty() {
         return db_empty_sig.to_string();

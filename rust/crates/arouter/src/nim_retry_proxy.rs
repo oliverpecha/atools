@@ -69,6 +69,11 @@ pub fn status_after_exhaustion(final_status: i32, statuses: &[i32]) -> i32 {
 }
 
 /// NIM listens on its own bind address and routes `/v1/*` at `upstream_base`.
+fn safe_timeout_secs(raw: u64) -> f64 {
+    const MAX_SECS: u64 = 86_400;
+    raw.min(MAX_SECS) as f64
+}
+
 pub fn runtime_from_nim(cfg: &NimConfig) -> ProxyRuntime {
     let mut upstreams = BTreeMap::new();
     upstreams.insert(
@@ -84,7 +89,7 @@ pub fn runtime_from_nim(cfg: &NimConfig) -> ProxyRuntime {
         upstreams,
         log_path: cfg.log_path.clone(),
         stream_idle_timeout: 180.0,
-        upstream_timeout: cfg.upstream_timeout as f64,
+        upstream_timeout: safe_timeout_secs(cfg.upstream_timeout),
         backoff: cfg.backoff.clone(),
         bind_host: cfg.bind_host.clone(),
         bind_port: cfg.bind_port,
