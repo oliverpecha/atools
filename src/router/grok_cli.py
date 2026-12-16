@@ -16,7 +16,6 @@ ANSI_RE = re.compile(r"\x1b\[[0-9;]*[A-Za-z]")
 LEGACY_MODEL_MAP: Dict[str, str] = {
     "auto": "default",
     "cursor-grok-4.6-medium": "grok-4.7",
-    "grok-4.7-medium": "grok-4.7",
 }
 
 VALID_GROK_REASONING_EFFORTS: Tuple[str, ...] = (
@@ -56,6 +55,33 @@ def normalize_grok_reasoning_effort(effort: Optional[str]) -> Optional[str]:
     if val in VALID_GROK_REASONING_EFFORTS:
         return val
     return None
+
+
+GROK_47_THINKING_LEVELS: Tuple[str, ...] = ("low", "medium", "high", "xhigh")
+_GROK_47_MODEL_RE = re.compile(r"^grok-4\.7(?:-(?:low|medium|high|xhigh))?(-fast)?$", re.IGNORECASE)
+
+
+def expand_grok_discovered_models(models: list[str]) -> list[str]:
+    """Expand base grok-4.7 discovery entry with first-class backend suffixed handles."""
+    expanded = set(models or [])
+    if "grok-4.7" in expanded:
+        for lvl in GROK_47_THINKING_LEVELS:
+            expanded.add(f"grok-4.7-{lvl}")
+            expanded.add(f"grok-4.7-{lvl}-fast")
+    return sorted(expanded)
+
+
+def rewrite_grok_model_for_thinking(model: str, effort: Optional[str]) -> str:
+    """Rewrite grok-4.7* handles to grok-4.7-<effort>[-fast] when effort is supported."""
+    raw = str(model or "").strip()
+    eff = str(effort or "").strip().lower()
+    if not raw or eff not in GROK_47_THINKING_LEVELS:
+        return raw
+    m = _GROK_47_MODEL_RE.match(raw)
+    if not m:
+        return raw
+    is_fast = bool(m.group(1))
+    return f"grok-4.7-{eff}{'-fast' if is_fast else ''}"
 
 
 def load_effective_grok_env(

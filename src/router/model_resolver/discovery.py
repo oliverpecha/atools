@@ -244,7 +244,7 @@ def _discover_openai_models(api_key: str) -> List[str]:
     return sorted({str(m["id"]).strip() for m in items if isinstance(m, dict) and m.get("id")})
 
 def _discover_grok_cli_models(binary: str, env_map: Optional[Dict[str, str]] = None) -> List[str]:
-    from router.grok_cli import parse_grok_models_output
+    from router.grok_cli import expand_grok_discovered_models, parse_grok_models_output
     run_env = dict(_mr_facade().os.environ)
     if env_map:
         run_env.update(env_map)
@@ -261,7 +261,7 @@ def _discover_grok_cli_models(binary: str, env_map: Optional[Dict[str, str]] = N
         return []
     if res.returncode != 0:
         return []
-    return parse_grok_models_output(res.stdout, res.stderr)
+    return expand_grok_discovered_models(parse_grok_models_output(res.stdout, res.stderr))
 
 
 def _discover_cursor_cli_models(binary: str) -> List[str]:

@@ -218,6 +218,7 @@ parse_duration() {
 }
 
 DETACH=0
+unset ATOOLS_DETACHED
 SESSION_LABEL=""
 EXPLICIT_MODEL=""
 EXPLICIT_TIER=""
@@ -229,6 +230,7 @@ while [[ $# -gt 0 ]]; do
     case "$1" in
         --detach)
             DETACH=1
+            export ATOOLS_DETACHED=1
             shift
             ;;
         --label|--name)
@@ -521,6 +523,13 @@ if data.get("fail_fast"):
 else:
     for k, v in (data.get("env") or {}).items():
         print(f"export {k}={shlex.quote(str(v))}")
+    if data.get("dispatch_model"):
+        dm = shlex.quote(str(data["dispatch_model"]))
+        print(f"MODEL={dm}")
+    if data.get("override_tier"):
+        ot = shlex.quote(str(data["override_tier"]))
+        print(f"TARGET={ot}")
+        print(f"export ATOOLS_TIER={ot}")
     if data.get("clamped") and data.get("reason"):
         print(f"echo {shlex.quote("ℹ️ [arouter] " + str(data["reason"]))} >&2")
 ' "$THINKING_JSON")"

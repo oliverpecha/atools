@@ -109,6 +109,9 @@ _MODEL_THINKING_SPECS: List[Tuple[str, str, Dict[str, Any]]] = [
     ("*", "nemotron-3.5-lightning-30b-a3b", {"vendor": "nvidia", "mode": "always_on", "levels": ("high",), "floor": "high", "can_disable": False}),
     ("*", "nemotron-3.5-bolt-e4b", {"vendor": "nvidia", "supported": False, "mode": "none", "levels": (), "floor": None, "can_disable": True}),
     ("*", "deepseek-r1", {"vendor": "deepseek", "mode": "configurable", "levels": ("low", "medium", "high"), "floor": "low", "can_disable": False}),
+    # --- xAI Grok reasoning models ---
+    ("*", "grok-4.7", {"vendor": "x-ai", "mode": "configurable", "levels": ("low", "medium", "high", "xhigh"), "floor": "low", "can_disable": False}),
+    ("*", "grok-4.6", {"vendor": "x-ai", "mode": "configurable", "levels": ("low", "medium", "high", "xhigh"), "floor": "low", "can_disable": False}),
 ]
 
 _DEFAULT_THINKING_SPEC: Dict[str, Any] = {
@@ -296,6 +299,9 @@ def check_engine_thinking_wire(
             f"{prov}:{model} runs always-on reasoning by default with no configurable thinking level control",
         )
 
+    if eng == "grok":
+        return True, ""
+
     if eng != "goose":
         return (
             False,
@@ -417,7 +423,10 @@ def resolve_thinking(
     role_norm = (role or "").strip().upper()
 
     if raw_req:
-        norm = _mr_facade()._THINKING_ALIASES.get(raw_req, raw_req)
+        if raw_req == "xhigh" and "xhigh" in levels:
+            norm = "xhigh"
+        else:
+            norm = _mr_facade()._THINKING_ALIASES.get(raw_req, raw_req)
     elif mode == "opt_in" and spec.get("default_level"):
         norm = str(spec["default_level"])
     elif mode == "always_on":
@@ -456,7 +465,7 @@ def resolve_thinking(
         if eng == "goose":
             env["GOOSE_THINKING_EFFORT"] = "off" if norm == "none" else norm
 
-    return {
+    result: Dict[str, Any] = {
         "engine": eng,
         "provider": prov,
         "vendor": vendor,
@@ -472,6 +481,11 @@ def resolve_thinking(
         "reason": reason,
         "env": env,
     }
+    if eng == "grok" and raw_req and wire_supported:
+        from router.grok_cli import rewrite_grok_model_for_thinking
+        result["dispatch_model"] = rewrite_grok_model_for_thinking(mod, norm)
+        result["override_tier"] = "direct"
+    return result
 
 # Compatibility aliases
 get_reasoning_capability = get_model_thinking_spec
