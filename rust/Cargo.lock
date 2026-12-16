@@ -19,6 +19,7 @@ dependencies = [
 name = "afleet"
 version = "0.1.0"
 dependencies = [
+ "asessions",
  "atools-core",
  "atools-tmux",
  "clap",

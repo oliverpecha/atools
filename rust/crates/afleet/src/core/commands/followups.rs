@@ -12,7 +12,7 @@ use crate::jsonutil::now_epoch;
 use crate::notify::{self, clear_awaiting_prompt_card, react_to_message, send_chat_action};
 use crate::state::session_meta_dir;
 use atools_tmux::pane::{composer_ready_for_inject, composer_ready_for_steer, pane_looks_idle_at_followup, question_overlay_live};
-use atools_tmux::tmux_io::{capture_pane, inject_live_reply, inject_steer_reply, session_alive_for_inject};
+use atools_tmux::tmux_io::{capture_pane, inject_live_reply_for_engine, inject_steer_reply, session_alive_for_inject};
 
 fn header_re() -> &'static Regex {
     static RE: OnceLock<Regex> = OnceLock::new();
@@ -38,7 +38,11 @@ pub fn parse_session_sha_header(text: &str) -> (Option<String>, Option<String>) 
 }
 
 fn pending_path(session: &str) -> std::path::PathBuf {
-    session_meta_dir().join(format!("{session}.pending_followups"))
+    let dir = session_meta_dir();
+    if !crate::state::is_valid_session_key(session) {
+        return dir.join(".invalid-session-key.pending_followups");
+    }
+    dir.join(format!("{session}.pending_followups"))
 }
 
 pub fn save_pending(session: &str, sess: &Map<String, Value>) {
@@ -55,7 +59,7 @@ pub fn save_pending(session: &str, sess: &Map<String, Value>) {
     if let Some(parent) = path.parent() {
         let _ = std::fs::create_dir_all(parent);
     }
-    let _ = std::fs::write(path, serde_json::to_string(&items).unwrap_or_else(|_| "[]".into()));
+    let _ = crate::atomic_file::atomic_write_text(&path, &serde_json::to_string(&items).unwrap_or_else(|_| "[]".into()));
 }
 
 pub fn hydrate_pending(session: &str, sess: &mut Map<String, Value>) {
@@ -125,7 +129,7 @@ pub fn flush_pending_followup(session: &str, sess: &mut Map<String, Value>, _sha
     let goose = is_goose_session(session, &pane_txt);
     let eng = if goose { "goose".into() } else { session_engine(session) };
     let ready = if goose { pane_looks_idle_at_followup(&pane_txt, "goose") } else { composer_ready_for_inject(&pane_txt, &eng) };
-    if !ready || !inject_live_reply(session, &pending) {
+    if !ready || !inject_live_reply_for_engine(session, &pending, Some(eng.as_str())) {
         return false;
     }
     crate::supervisor::fleet_log(&format!("pending followup flushed session={session} len={}", pending.len()));
@@ -148,7 +152,7 @@ pub fn spawn_resume_reply(sha: &str, text: &str, full_id: Option<&str>) -> bool 
     if resolved.is_empty() || resolved == "-" {
         return false;
     }
-    let argv = vec![arouter_bin(), "--detach".into(), "resume".into(), resolved.into(), "--followup".into(), text.into()];
+    let argv = vec![arouter_bin(), "resume".into(), "--detach".into(), resolved.into(), text.into()];
     matches!(run_cmd(&argv, std::time::Duration::from_secs(30), None), Ok((0, _, _)))
 }
 
@@ -183,7 +187,7 @@ pub fn handle_swipe_reply(session: &str, sha: &str, text: &str, message_id: Opti
             return "queued".into();
         }
         arm_live_followup(sess, text);
-        if inject_live_reply(session, text) {
+        if inject_live_reply_for_engine(session, text, Some(eng.as_str())) {
             ack(session, message_id);
             return "live".into();
         }

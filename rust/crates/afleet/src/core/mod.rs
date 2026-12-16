@@ -3,6 +3,9 @@
 //! Command dispatch, the watcher, and the supervisor land in Wave 4C.
 
 pub mod commands;
+mod prod_hooks;
+
+pub use prod_hooks::install_production_hooks;
 pub mod contracts;
 pub mod live_port;
 pub mod port;

@@ -104,7 +104,7 @@ pub fn post_general_readme_card(pin: bool) -> i64 {
         if let Some(parent) = guide_path().parent() {
             let _ = std::fs::create_dir_all(parent);
         }
-        let _ = std::fs::write(guide_path(), format!("{id}\n"));
+        let _ = crate::atomic_file::atomic_write_text(&guide_path(), &format!("{id}\n"));
         if pin {
             let _ = notify::pin_telegram_message(id, None);
         }
@@ -160,7 +160,8 @@ pub fn spawn_pending_general_session(label: &str, message_id: Option<i64>) -> St
         argv.push(tier.clone());
     }
     let timeouts = load_fleet_timeouts(None, false).unwrap_or(DEFAULT_TIMEOUTS);
-    let result = match run_cmd(&argv, std::time::Duration::from_secs_f64(timeouts.spawn_cmd_timeout_s.max(1.0)), None) {
+    let budget = crate::timeouts::safe_duration_f64(timeouts.spawn_cmd_timeout_s).max(std::time::Duration::from_secs(1));
+    let result = match run_cmd(&argv, budget, None) {
         Ok((0, stdout, _)) => {
             let mut state = watch_state::lock_watch();
             let _ = ensure_sess(&mut state, &name);

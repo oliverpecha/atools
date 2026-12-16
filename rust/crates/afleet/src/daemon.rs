@@ -1,17 +1,16 @@
 //! Transport-agnostic fleet daemon loop.
 
 use std::sync::Arc;
-use std::time::{Duration, Instant};
+use std::time::Instant;
 
 use serde_json::{Map, Value};
 
 use crate::core::live_port::LivePort;
 use crate::core::set_reconcile_port;
 use crate::core::watcher::watch_turns_once;
-use crate::hooks::{self, IntegrationHooks};
 use crate::notify::{self, announce_session_started, has_pending_autoclose, mirror_user_turn_if_needed, notify_session_finished};
 use crate::supervisor::fleet_log;
-use crate::timeouts::load_fleet_timeouts;
+use crate::timeouts::{load_fleet_timeouts, safe_duration_f64};
 use crate::transports::{default_transports, set_active_transports, Transport};
 
 pub fn on_session_started(payload: &Map<String, Value>) {
@@ -68,12 +67,7 @@ pub fn on_empty_turn_exhausted(payload: &Map<String, Value>) {
 }
 
 pub fn register_fleet_hooks() {
-    hooks::update_hooks(|h: &mut IntegrationHooks| {
-        h.reasoning_hooks_ready = true;
-        h.forward_thinking_enabled = Some(Arc::new(|session| notify::forward_thinking_enabled(session, None)));
-        h.get_topic_record = Some(Arc::new(|session| notify::get_topic_record(session).map(Value::Object)));
-        h.watch_emitted_thoughts = Some(Arc::new(crate::core::watcher::emitted_thought_count));
-    });
+    crate::core::install_production_hooks();
     notify::set_guide_bumper(Arc::new(|| {
         let _ = crate::core::commands::bump_general_guide();
     }));
@@ -157,8 +151,9 @@ pub fn run_fleet(loop_sleep: Option<f64>, transports: Option<Vec<Arc<dyn Transpo
         if autoclose_active {
             continue;
         }
-        if effective_sleep > 0.0 {
-            std::thread::sleep(Duration::from_secs_f64(effective_sleep));
+        let pause = safe_duration_f64(effective_sleep);
+        if !pause.is_zero() {
+            std::thread::sleep(pause);
         }
     }
 }

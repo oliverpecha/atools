@@ -39,7 +39,7 @@ pub fn record_awaiting_prompt_card(session: &str, message_id: i64) {
     if let Some(parent) = path.parent() {
         let _ = std::fs::create_dir_all(parent);
     }
-    let _ = std::fs::write(path, format!("{message_id}\n"));
+    let _ = crate::atomic_file::atomic_write_text(&path, &format!("{message_id}\n"));
 }
 
 pub fn clear_awaiting_prompt_card(session: &str) -> bool {

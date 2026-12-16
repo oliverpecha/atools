@@ -98,33 +98,79 @@ fn bad(path: &Path, key: &str, val: &Value) -> TimersConfigError {
     ))
 }
 
+const FLOAT_MAX_S: f64 = 31_536_000.0;
+const TTL_HOURS_MIN: f64 = -1.0e9;
+const TTL_HOURS_MAX: f64 = 876_000.0;
+const INT_MAX_S: i64 = 3_600;
+
+fn int_in_range(n: i64) -> bool {
+    (0..=INT_MAX_S).contains(&n)
+}
+
+fn float_in_range(key: &str, f: f64) -> bool {
+    if !f.is_finite() {
+        return false;
+    }
+    if key == "topic_ttl_hours" {
+        (TTL_HOURS_MIN..=TTL_HOURS_MAX).contains(&f)
+    } else {
+        (0.0..=FLOAT_MAX_S).contains(&f)
+    }
+}
+
+fn integral_f64(f: f64) -> Option<i64> {
+    if !f.is_finite() || f < 0.0 || f > INT_MAX_S as f64 {
+        return None;
+    }
+    if f.fract().abs() > 1e-9 {
+        return None;
+    }
+    Some(f as i64)
+}
+
 fn parse_int(key: &str, val: &Value, path: &Path) -> Result<i64, TimersConfigError> {
-    match val {
+    let n = match val {
         Value::Number(n) => {
             if let Some(i) = n.as_i64() {
-                return Ok(i);
+                i
+            } else if let Some(u) = n.as_u64() {
+                i64::try_from(u).map_err(|_| bad(path, key, val))?
+            } else if let Some(f) = n.as_f64() {
+                integral_f64(f).ok_or_else(|| bad(path, key, val))?
+            } else {
+                return Err(bad(path, key, val));
             }
-            if let Some(u) = n.as_u64() {
-                return i64::try_from(u).map_err(|_| bad(path, key, val));
-            }
-            if let Some(f) = n.as_f64() {
-                if f.is_finite() {
-                    return Ok(f as i64);
-                }
-            }
-            Err(bad(path, key, val))
         }
-        Value::String(s) => s.trim().parse::<i64>().map_err(|_| bad(path, key, val)),
-        _ => Err(bad(path, key, val)),
+        Value::String(s) => s.trim().parse::<i64>().map_err(|_| bad(path, key, val))?,
+        _ => return Err(bad(path, key, val)),
+    };
+    if int_in_range(n) {
+        Ok(n)
+    } else {
+        Err(bad(path, key, val))
     }
 }
 
 fn parse_float(key: &str, val: &Value, path: &Path) -> Result<f64, TimersConfigError> {
-    match val {
-        Value::Number(n) => n.as_f64().ok_or_else(|| bad(path, key, val)),
-        Value::String(s) => s.trim().parse::<f64>().map_err(|_| bad(path, key, val)),
-        _ => Err(bad(path, key, val)),
+    let f = match val {
+        Value::Number(n) => n.as_f64().ok_or_else(|| bad(path, key, val))?,
+        Value::String(s) => s.trim().parse::<f64>().map_err(|_| bad(path, key, val))?,
+        _ => return Err(bad(path, key, val)),
+    };
+    if float_in_range(key, f) {
+        Ok(f)
+    } else {
+        Err(bad(path, key, val))
     }
+}
+
+/// Finite, non-negative sleep capped at one year. Non-finite inputs become a zero duration
+/// so `Duration::from_secs_f64` cannot abort the daemon.
+pub fn safe_duration_f64(secs: f64) -> std::time::Duration {
+    if !secs.is_finite() || secs <= 0.0 {
+        return std::time::Duration::from_secs(0);
+    }
+    std::time::Duration::from_secs_f64(secs.min(FLOAT_MAX_S))
 }
 
 pub(crate) fn flatten_and_validate(
@@ -170,11 +216,31 @@ pub(crate) fn parse_env_value(key: &str, raw: &str) -> Result<TimeoutVal, Timers
     })?;
     let trimmed = raw.trim();
     match kind {
-        FieldKind::Int => trimmed.parse::<i64>().map(TimeoutVal::Int).map_err(|_| {
-            TimersConfigError::Contract(format!("Invalid env var ATOOLS_FLEET_{}={raw:?}", key.to_uppercase()))
-        }),
-        FieldKind::Float => trimmed.parse::<f64>().map(TimeoutVal::Float).map_err(|_| {
-            TimersConfigError::Contract(format!("Invalid env var ATOOLS_FLEET_{}={raw:?}", key.to_uppercase()))
-        }),
+        FieldKind::Int => {
+            let n = trimmed.parse::<i64>().map_err(|_| {
+                TimersConfigError::Contract(format!("Invalid env var ATOOLS_FLEET_{}={raw:?}", key.to_uppercase()))
+            })?;
+            if int_in_range(n) {
+                Ok(TimeoutVal::Int(n))
+            } else {
+                Err(TimersConfigError::Contract(format!(
+                    "Invalid env var ATOOLS_FLEET_{}={raw:?}",
+                    key.to_uppercase()
+                )))
+            }
+        }
+        FieldKind::Float => {
+            let f = trimmed.parse::<f64>().map_err(|_| {
+                TimersConfigError::Contract(format!("Invalid env var ATOOLS_FLEET_{}={raw:?}", key.to_uppercase()))
+            })?;
+            if float_in_range(key, f) {
+                Ok(TimeoutVal::Float(f))
+            } else {
+                Err(TimersConfigError::Contract(format!(
+                    "Invalid env var ATOOLS_FLEET_{}={raw:?}",
+                    key.to_uppercase()
+                )))
+            }
+        }
     }
 }

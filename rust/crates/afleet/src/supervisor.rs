@@ -200,7 +200,7 @@ pub fn write_fleet_unit() -> PathBuf {
         exe = exe.display(),
         log = log.display(),
     );
-    let _ = std::fs::write(&unit, body);
+    let _ = crate::atomic_file::atomic_write_text(&unit, &body);
     unit
 }
 

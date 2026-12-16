@@ -1,10 +1,28 @@
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf};
 
 use super::session_meta_dir;
 
+/// Reject empty names, `.`, `..`, and any path separator so joins stay inside the meta dir.
+pub fn is_valid_session_key(session: &str) -> bool {
+    !session.is_empty()
+        && session != "."
+        && session != ".."
+        && !session.contains('/')
+        && !session.contains('\\')
+        && !session.contains('\0')
+        && !session.split('/').any(|seg| seg == "..")
+}
+
 fn in_meta(session_name: &str, suffix: &str, meta_dir: Option<&Path>) -> PathBuf {
     let dir = meta_dir.map(Path::to_path_buf).unwrap_or_else(session_meta_dir);
-    dir.join(format!("{session_name}{suffix}"))
+    if !is_valid_session_key(session_name) || suffix.chars().any(|c| c == '/' || c == '\\' || c == '\0') {
+        return dir.join(".invalid-session-key");
+    }
+    let joined = dir.join(format!("{session_name}{suffix}"));
+    if joined.components().any(|c| matches!(c, Component::ParentDir)) {
+        return dir.join(".invalid-session-key");
+    }
+    joined
 }
 
 pub fn stamp_path(session_name: &str, meta_dir: Option<&Path>) -> PathBuf {
