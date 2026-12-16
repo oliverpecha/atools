@@ -18,8 +18,8 @@ command -v tmux >/dev/null 2>&1 || { echo "FAIL: tmux not installed (environment
 
 unset TMUX
 T="$(mktemp -d /tmp/s0b.XXXXXX)"
-export TMUX_TMPDIR="$T/tmux" ATOOLS_LOG_DIR="$T/logs" ATOOLS_SESSION_DIR="$T/sess"
-mkdir -p "$TMUX_TMPDIR" "$ATOOLS_LOG_DIR" "$ATOOLS_SESSION_DIR" "$T/bin"
+export TMUX_TMPDIR="$T/tmux" ATOOLS_LOG_DIR="$T/logs" ATOOLS_SESSION_DIR="$T/sess" ATOOLS_SESSIONS_ROOT="$T/canon" ATOOLS_GROK_BIN="$T/bin/agent" XAI_API_KEY="dummy" ATOOLS_NOTIFY_DISABLE=1
+mkdir -p "$TMUX_TMPDIR" "$ATOOLS_LOG_DIR" "$ATOOLS_SESSION_DIR" "$ATOOLS_SESSIONS_ROOT" "$T/bin"
 cp "$STUBS/agent" "$STUBS/loginctl" "$T/bin/"; chmod +x "$T/bin/agent" "$T/bin/loginctl"
 export PATH="$T/bin:$PATH"
 trap 'tmux kill-server >/dev/null 2>&1; rm -rf "$T"' EXIT
@@ -33,7 +33,7 @@ check() { local n="$1"; shift
   else echo "Running $n... [FAIL] (see $OUT_DIR/$n.log)"; sed -n '1,3p' "$OUT_DIR/$n.log" | sed 's/^/    /'; FAIL=$((FAIL+1)); fi; }
 wait_gone() { local s="$1" n=$(( ${2:-20} * 10 )); while (( n-- > 0 )); do tmux has-session -t "$s" 2>/dev/null || return 0; sleep 0.1; done; return 1; }
 wait_up()   { local s="$1" n=50; while (( n-- > 0 )); do tmux has-session -t "$s" 2>/dev/null && return 0; sleep 0.1; done; return 1; }
-run_detached() { "$REPO_DIR/bin/arouter" cheap -d -n "$1" -t "$2" "$3" < /dev/null; }
+run_detached() { "$REPO_DIR/bin/arouter" --engine grok cheap --detach --name "$1" --timeout "$2" "$3" < /dev/null; }
 exit_file() { echo "$ATOOLS_SESSION_DIR/$1.exit"; }
 exit_of() { cat "$(exit_file "$1")" 2>/dev/null; }
 need_exit() { [[ -e "$(exit_file "$1")" ]] || { echo "FAIL: $1.exit was not written (S0-R16.1: cleanup must persist the exit status)"; return 1; }; }

@@ -27,6 +27,7 @@ run_check "P0_syntax_validation" bash -c '
 run_check "P1_permissions_and_layout" bash -c '
     set -e
     test -x bin/arouter
+    test -x engines/grok.sh
     test -x engines/cursor-agent.sh
     test -x engines/openai-codex.sh
     test -x engines/claude-code.sh
@@ -36,7 +37,7 @@ run_check "P1_permissions_and_layout" bash -c '
 '
 
 run_check "P2_exit_127_on_missing_bins" bash -c '
-    PATH="/usr/bin:/bin" engines/cursor-agent.sh auto "ping" >/dev/null 2>&1
+    HOME="/nonexistent" GROK_HOME="/nonexistent" PATH="/usr/bin:/bin" engines/grok.sh auto "ping" >/dev/null 2>&1
     [ $? -eq 127 ] || exit 1
     PATH="/usr/bin:/bin" engines/openai-codex.sh auto "ping" >/dev/null 2>&1
     [ $? -eq 127 ] || exit 1
@@ -44,16 +45,16 @@ run_check "P2_exit_127_on_missing_bins" bash -c '
     [ $? -eq 127 ] || exit 1
 '
 
-run_check "P3_cursor_adapter_flags" bash -c '
+run_check "P3_grok_adapter_flags" bash -c '
     TMP_DIR=$(mktemp -d)
-    cat <<EOF > "$TMP_DIR/agent"
+    cat <<EOF > "$TMP_DIR/grok"
 #!/usr/bin/env bash
-echo "AGENT_INVOKED:\$*"
+echo "GROK_INVOKED:\$*"
 EOF
-    chmod +x "$TMP_DIR/agent"
-    OUT=$(PATH="$TMP_DIR:$PATH" engines/cursor-agent.sh test-model "do refactor")
+    chmod +x "$TMP_DIR/grok"
+    OUT=$(HOME="$TMP_DIR" GROK_HOME="$TMP_DIR/.grok" ATOOLS_SKIP_GROK_AUTH_PREFLIGHT=1 PATH="$TMP_DIR:$PATH" engines/grok.sh test-model "do refactor")
     rm -rf "$TMP_DIR"
-    [[ "$OUT" =~ --auto-review ]] && [[ "$OUT" =~ --trust ]] && [[ "$OUT" =~ test-model ]]
+    [[ "$OUT" =~ --permission-mode ]] && [[ "$OUT" =~ auto ]] && [[ "$OUT" =~ test-model ]]
 '
 
 test_p4_dispatch() {
