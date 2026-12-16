@@ -62,10 +62,16 @@ def _tg_token() -> str:
 
 
 def _answer_callback_query(callback_query_id: str) -> None:
+    if os.environ.get("ATOOLS_NOTIFY_DISABLE") == "1":
+        return
     token = _tg_hook("_tg_token", _tg_token)()
     if not token or not callback_query_id:
         return
     url = f"https://api.telegram.org/bot{token}/answerCallbackQuery"
+    from fleet.transports.telegram.api import is_live_outbound_blocked
+
+    if is_live_outbound_blocked(url):
+        return
     body = json.dumps({"callback_query_id": callback_query_id}).encode("utf-8")
     try:
         req = urllib.request.Request(url, data=body, method="POST")
@@ -190,11 +196,17 @@ def _save_tg_offset(offset: int) -> None:
 
 
 def poll_telegram_once(offset: int, timeout: int = 2, apply: bool = True) -> int:
+    if os.environ.get("ATOOLS_NOTIFY_DISABLE") == "1":
+        return offset
     token = _tg_hook("_tg_token", _tg_token)()
     if not token:
         return offset
 
     url = f"https://api.telegram.org/bot{token}/getUpdates"
+    from fleet.transports.telegram.api import is_live_outbound_blocked
+
+    if is_live_outbound_blocked(url):
+        return offset
     payload = {
         "offset": int(offset),
         "timeout": int(timeout),
