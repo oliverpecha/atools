@@ -30,7 +30,7 @@ from router.engines.pane import (
     composer_ready_for_inject,
     composer_ready_for_steer,
     pane_looks_idle_at_followup,
-    parse_cursor_question,
+    parse_grok_question,
     resolve_question_inject_target,
 )
 
@@ -171,7 +171,7 @@ def _tmux_send_keys(session_name: str, *keys: str, literal: bool = False) -> boo
 
 def _live_question(session_name: str) -> Dict[str, Any]:
     pane = _tg_hook("capture_pane", capture_pane)(session_name)
-    return parse_cursor_question(pane) or {}
+    return parse_grok_question(pane) or {}
 
 
 def _question_focus_idx(parsed: Dict[str, Any]) -> int:

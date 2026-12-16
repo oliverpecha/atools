@@ -1,12 +1,12 @@
 # AROUTER Agent Operations Guide
 
-How autonomous agents launch, label, monitor, resume, and orchestrate multi-engine runs (`goose` and `cursor`) via `arouter`.
+How autonomous agents launch, label, monitor, resume, and orchestrate multi-engine runs (`goose` and `grok`) via `arouter`.
 
 ---
 
 ## 1. Execution Model & Canonical Storage
 
-`arouter` spawns CLI agents (`goose` or `cursor`) inside detached tmux sessions with a watchdog timer, a unique **label**, an **engine**, a **tier**, and canonical session artifacts under `/var/log/atools/sessions/<canonical_id>/` (`meta.json`, `transcript.jsonl`, `console.log`, `exit.code`; override root via `ATOOLS_SESSIONS_ROOT`).
+`arouter` spawns CLI agents (`goose` or `grok`) inside detached tmux sessions with a watchdog timer, a unique **label**, an **engine**, a **tier**, and canonical session artifacts under `/var/log/atools/sessions/<canonical_id>/` (`meta.json`, `transcript.jsonl`, `console.log`, `exit.code`; override root via `ATOOLS_SESSIONS_ROOT`).
 
 ---
 
@@ -19,9 +19,9 @@ arouter --engine goose cheap --label audit-db-L2 --actions 15 --timeout 20m --de
 acheap --label hotfix --detach "fix the flaky test"
 ```
 
-- **Engines (`--engine`)**: `goose` (multi-provider via Goose CLI: `nvidia`, `google`, `openrouter`, etc.) or `cursor` (Cursor `agent` CLI). Defaults resolve from `~/.atools/arouter/config.json`.
+- **Engines (`--engine`)**: `goose` (multi-provider via Goose CLI: `nvidia`, `google`, `openrouter`, etc.) or `grok` (Grok CLI). `--engine cursor` is a retired alias that routes to `grok`. Defaults resolve from `~/.atools/arouter/config.json`.
 - **Runtime defaults (`--set-default`)**: `arouter --set-default <key> <value>` (or `arouter --set-default <key>=<value>`) writes `default_engine`, `default_tier`, `default_turns`, or `default_timeout` non-interactively. Code fallbacks when no config file is present are `default_engine` `goose`, `default_tier` `auto`, `default_turns` `50`, and `default_timeout` `30m`. Related config commands: `config` / `--config`, `--show`, `--get`, `--set`, `guide` / `--guide`, `readme` / `--readme`, and `--help`. Tier selection is also available as `--tier`.
-- **Tiers**: `cheap`, `balanced`, `smart` (or shorthand wrappers `acheap`, `abalanced`, `asmart`). `auto` is only valid on engines with an explicit `auto` tier mapping (e.g., `cursor`); passing `auto` to `goose` fails fast with exit code `2`.
+- **Tiers**: `cheap`, `balanced`, `smart` (or shorthand wrappers `acheap`, `abalanced`, `asmart`). `auto` is only valid on engines with an explicit `auto` tier mapping (e.g., `grok`); passing `auto` to `goose` fails fast with exit code `2`.
 - **Budgets, Single-Shot & Watchdog**:
   - `--turns` / `--max-turns` and `--actions` / `--max-actions`: Maximum agent turn/action budget (`0` or `unlimited` omits `--max-turns` for unlimited turns).
   - `--single-shot` and `--instructions <path>`: Run a pure 1-turn, tool-free full-context pass (`goose run --no-session --no-profile --max-turns 1 --instructions <file> -q` using `single_shot.yaml`), bypassing `MAX_ARG_STRLEN` (128 KB) and the 256 KB stdin cap (up to 4 MB), setting `GOOSE_AUTO_COMPACT_THRESHOLD=0.0` (auto-compaction disabled) and `GOOSE_DISABLE_SESSION_NAMING=true`, and recording `exit.code` in canonical storage for both standalone and `-L2` labels.
@@ -38,7 +38,7 @@ acheap --label hotfix --detach "fix the flaky test"
 |---|---|
 | **Label (`--label`)** | Unique arouter session handle (`--name` alias). Default: `arun-<tier>-<epoch>`. Must be unique across active and canonical sessions. |
 | **Canonical ID** | 32-char hex UUID directory under `/var/log/atools/sessions/<id>/` storing `meta.json` and logs. |
-| **Engine Session ID** | Native thread ID (`engine_session_id` / `chat_id` — Goose `YYYYMMDD_NNN` or Cursor UUID) used for thread continuation. |
+| **Engine Session ID** | Native thread ID (`engine_session_id` / `chat_id` — Goose `YYYYMMDD_NNN` or Grok session id; legacy Cursor UUIDs under `~/.cursor` are read-only) used for thread continuation. |
 
 ### Deterministic Exit Codes
 
@@ -71,7 +71,7 @@ When an L1 orchestrator spawns sub-agents, append a depth suffix `-L{n}` (`n >= 
 
 ### Rules for L1 Orchestrators & L2 Workers
 
-1. **Label vs parent provenance**: Append `-L2` (or deeper) only when you want Goose pod isolation. A child that inherits `ATOOLS_CANONICAL_ID` records `parent_id` for lineage and skips its own Forum Topic, but stays host-class `L1` unless the label has `-L{n}` with `n > 1`. Use that for parallel Cursor helpers on the host workspace; use `-L2` plus `FILES:`/`TASK:`/`VERIFY:` for isolated Goose pods.
+1. **Label vs parent provenance**: Append `-L2` (or deeper) only when you want Goose pod isolation. A child that inherits `ATOOLS_CANONICAL_ID` records `parent_id` for lineage and skips its own Forum Topic, but stays host-class `L1` unless the label has `-L{n}` with `n > 1`. Use that for parallel Grok helpers on the host workspace; use `-L2` plus `FILES:`/`TASK:`/`VERIFY:` for isolated Goose pods. `--engine cursor` remains a retired alias that routes to `grok`.
 2. **Single-loop polling (L1)**: Remove stale digest files before dispatch and wait in a single blocking shell loop rather than burning turns polling `arouter ps`/`arouter logs`.
 3. **No git in L2 workspaces**: L2 pods run in isolated non-git copies of allowlisted `FILES`; never invoke `git diff` or `git status` inside L2 tasks.
 4. **Stop on green `VERIFY` (L2)**: Once the host-verified `VERIFY` command exits `0`, emit the 5-line digest immediately without extra verification churn.

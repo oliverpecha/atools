@@ -24,7 +24,7 @@ from fleet.engines.pane import (
     extract_pane_answer,
     extract_pane_error,
     pane_looks_idle_at_followup,
-    parse_cursor_question,
+    parse_grok_question,
 )
 from fleet.core.reconciler import reconcile_forum_topics
 from fleet.supervisor import FLEET_SESSION_NAME, _fleet_log
@@ -225,7 +225,7 @@ def _emit_question_status(
 
     parsed: Optional[Dict[str, Any]] = None
     if _watcher_facade()._question_overlay_live(pane_txt):
-        parsed = _watcher_facade().parse_cursor_question(pane_txt) or None
+        parsed = _watcher_facade().parse_grok_question(pane_txt) or None
     if not parsed:
         sess_state.pop("question_notice_open", None)
         return False

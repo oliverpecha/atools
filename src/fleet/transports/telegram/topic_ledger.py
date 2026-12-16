@@ -81,7 +81,7 @@ def append_topic_ledger(
         tcfg = load_tier_config()
         router_cfg_snapshot = {
             "config_path": str(os.environ.get("ATOOLS_CONFIG") or router_config_path),
-            "engine": str(meta.get("engine") or tcfg.get("default_engine") or "cursor"),
+            "engine": str(meta.get("engine") or tcfg.get("default_engine") or "grok"),
             "tier": str(meta.get("tier") or ""),
             "model": str(meta.get("model") or ""),
             "watchdog_timeout": str(meta.get("watchdog_timeout") or ""),

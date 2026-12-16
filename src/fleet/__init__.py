@@ -61,6 +61,7 @@ from fleet.engines.pane import (
     _question_snippet,
     build_question_keyboard,
     goose_initial_prompt_ready,
+    parse_grok_question,
     parse_cursor_question,
     _approval_snippet,
     _auto_approve_overlays_enabled,

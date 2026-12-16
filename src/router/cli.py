@@ -213,7 +213,7 @@ def main() -> None:
         elif arg in ('ps', 'list'):
             sys.exit(print_sessions())
         elif arg == 'attach':
-            # Default: real Cursor Agent tmux pane. --stream = log proxy.
+            # Default: real Grok / Goose Agent tmux pane. --stream = log proxy.
             force_tmux = None
             for a in sys.argv[2:]:
                 if a == "-S":

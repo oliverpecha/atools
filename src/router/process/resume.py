@@ -196,14 +196,16 @@ def resume_tracked_session(
     if not canonical_id and old.get("id"):
         canonical_id = str(old["id"])
 
+    fpath_norm = str(fpath or "").replace("\\", "/")
     if (fpath and str(fpath).startswith("goose:")) or (full_id and _process_facade().re.fullmatch(r"\d{8}_\d+", full_id)):
         default_engine = "goose"
-    elif fpath and ("/.grok/sessions/" in str(fpath).replace("\\", "/") or "/.grok/agent-host/sessions/" in str(fpath).replace("\\", "/")):
+    elif fpath and ("/.grok/sessions/" in fpath_norm or "/.grok/agent-host/sessions/" in fpath_norm):
         default_engine = str(old.get("engine") or "grok")
-    else:
+    elif "/.cursor/" in fpath_norm:
         default_engine = str(old.get("engine") or "cursor")
+    else:
+        default_engine = str(old.get("engine") or "grok")
     recorded_engine = str(old.get("engine") or "").strip().lower()
-    fpath_norm = str(fpath or "").replace("\\", "/")
     is_historical_cursor = (
         recorded_engine in ("cursor", "cursor-agent")
         or "/.cursor/" in fpath_norm

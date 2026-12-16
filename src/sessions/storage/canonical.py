@@ -107,7 +107,7 @@ def build_canonical_metadata(
         or execution_class_for_label(lbl, engine, parent_id=eff_parent)
     )
 
-    eng_norm = str(engine or base.get("engine") or "cursor").strip().lower()
+    eng_norm = str(engine or base.get("engine") or "grok").strip().lower()
     native_id = (
         engine_session_id
         or extra.get("engine_session_id")
@@ -160,7 +160,7 @@ def build_canonical_metadata(
                 if ":" in str(model or base.get("model") or "")
                 and str(model or base.get("model") or "").split(":", 1)[0].strip().lower()
                 in ("nvidia", "google", "openrouter", "anthropic", "openai", "native")
-                else ("native" if eng_norm in ("cursor", "claude", "codex", "agy") else "")
+                else ("native" if eng_norm in ("grok", "cursor", "claude", "codex", "agy") else "")
             )
         ),
         "engine_session_id": native_id,
@@ -275,7 +275,7 @@ def record_canonical_exit(
         meta = build_canonical_metadata(
             canonical_id=str(meta.get("id") or canonical_id),
             label=str(meta.get("label") or meta.get("session") or canonical_id),
-            engine=str(meta.get("engine") or "cursor"),
+            engine=str(meta.get("engine") or "grok"),
             tier=str(meta.get("tier") or "auto"),
             model=str(meta.get("model") or "auto"),
             cwd=str(meta.get("cwd") or os.getcwd()),

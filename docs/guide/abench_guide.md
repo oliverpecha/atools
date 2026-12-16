@@ -46,7 +46,8 @@ abench index /root/atools/suites/r12_zero_trust_audit.yaml
 | `arouter_goose` | `single-shot`, `agentic-readonly`, `agentic-workspace` | Invokes `arouter --engine goose` (isolated HOME & `compact=0.0` in single-shot; headless L1 `goose run --instructions` in agentic with `{{WORKSPACE}}` substitution, `workspace_dir` meta, `asessions` telemetry, and `git diff --stat`) | Testing Goose harness parity or multi-turn agentic workspace benchmarks |
 | `litellm` | `single-shot` | `litellm.completion(..., stream=True, stream_options={"include_usage": True})`, normalizes `nvidia:` -> `nvidia_nim/`, `google:` -> `gemini/` | Multi-provider tool-free full-context runs with explicit `reasoning_effort` |
 | `direct_openai_sse` | `single-shot` | Pure stdlib `urllib.request` SSE against any `/v1/chat/completions` endpoint (NVIDIA NIM, OpenRouter, OpenAI, vLLM, Ollama) | Zero-dependency zero-tool streaming (proven on NIM `glm-5.3-flash`) |
-| `cursor_cli` | `agentic-readonly`, `agentic-workspace` | Headless `agent -p --output-format json|stream-json` inside isolated workspace copy with hard process-group watchdog | Agentic/codebase benchmarks capturing `duration_ms`, `tool_calls`, and diffs |
+| `grok_cli` | `agentic-readonly`, `agentic-workspace` | Headless Grok CLI (`-p` or `--prompt-file`, `--output-format json|stream-json`) inside an isolated workspace copy with a hard process-group watchdog | Primary agentic adapter capturing `duration_ms`, `tool_calls`, and diffs |
+| `cursor_cli` | `agentic-readonly`, `agentic-workspace` | Deprecated alias of `grok_cli` (`CursorCliAdapter` forwards to `GrokCliAdapter`) | Legacy manifests only |
 
 ## 3. Failure Semantics & Validator Exit Codes
 

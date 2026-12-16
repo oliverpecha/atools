@@ -14,7 +14,7 @@ def display_interactive_menu() -> None:
     while True:
         print()
         print("======================================================================")
-        print("  AVAILABLE CURSOR MODELS (GROUPED BY VENDOR)")
+        print("  AVAILABLE GROK MODELS (GROUPED BY VENDOR)")
         print("======================================================================")
         number_to_model.clear()
         current_idx = 1

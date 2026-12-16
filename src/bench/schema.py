@@ -32,7 +32,7 @@ class ValidatorConfig:
 @dataclass
 class RunSpec:
     slug: str
-    adapter: str  # arouter_goose | litellm | direct_openai_sse | cursor_cli | custom
+    adapter: str  # arouter_goose | litellm | direct_openai_sse | grok_cli | cursor_cli (compat) | custom
     model: str
     out_filename: str
     mode: str = "single-shot"  # single-shot | agentic-readonly | agentic-workspace

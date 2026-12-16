@@ -18,7 +18,7 @@ from fleet.engines.pane import (
     composer_ready_for_steer,
     extract_pane_answer,
     pane_looks_idle_at_followup,
-    parse_cursor_question,
+    parse_grok_question,
 )
 from fleet.core.reconciler import reconcile_forum_topics
 from fleet.supervisor import FLEET_SESSION_NAME, _fleet_log
