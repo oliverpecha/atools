@@ -341,7 +341,7 @@ def test_start_session_passes_capture_output_true_to_subprocess(tmp_path: Path, 
     assert seen.get("capture_output") is True
 
 
-def test_start_session_detach_argv_includes_dash_d_foreground_does_not(
+def test_start_session_detach_argv_includes_detach_flag_foreground_does_not(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     seen: list[list[str]] = []
@@ -354,8 +354,9 @@ def test_start_session_detach_argv_includes_dash_d_foreground_does_not(
     _session_subprocess(monkeypatch, run=fake_run)
     start_session("impl-gap8-001", tmp_path, "implement the feature", mode="detach")
     start_session("impl-gap8-001", tmp_path, "implement the feature", mode="foreground")
-    assert "-d" in seen[0]
-    assert "-d" not in seen[1]
+    assert "--detach" in seen[0]
+    assert "--detach" not in seen[1]
+    assert "-d" not in seen[0]
 
 
 # --- session.wait_session ---
