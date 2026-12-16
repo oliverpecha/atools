@@ -20,13 +20,14 @@ acheap --label hotfix --detach "fix the flaky test"
 ```
 
 - **Engines (`--engine`)**: `goose` (multi-provider via Goose CLI: `nvidia`, `google`, `openrouter`, etc.) or `cursor` (Cursor `agent` CLI). Defaults resolve from `~/.atools/arouter/config.json`.
+- **Runtime defaults (`--set-default`)**: `arouter --set-default <key> <value>` (or `arouter --set-default <key>=<value>`) writes `default_engine`, `default_tier`, `default_turns`, or `default_timeout` non-interactively. Code fallbacks when no config file is present are `default_engine` `goose`, `default_tier` `auto`, `default_turns` `50`, and `default_timeout` `30m`. Related config commands: `config` / `--config`, `--show`, `--get`, `--set`, `guide` / `--guide`, `readme` / `--readme`, and `--help`. Tier selection is also available as `--tier`.
 - **Tiers**: `cheap`, `balanced`, `smart` (or shorthand wrappers `acheap`, `abalanced`, `asmart`). `auto` is only valid on engines with an explicit `auto` tier mapping (e.g., `cursor`); passing `auto` to `goose` fails fast with exit code `2`.
 - **Budgets, Single-Shot & Watchdog**:
   - `--turns` / `--max-turns` and `--actions` / `--max-actions`: Maximum agent turn/action budget (`0` or `unlimited` omits `--max-turns` for unlimited turns).
   - `--single-shot` and `--instructions <path>`: Run a pure 1-turn, tool-free full-context pass (`goose run --no-session --no-profile --max-turns 1 --instructions <file> -q` using `single_shot.yaml`), bypassing `MAX_ARG_STRLEN` (128 KB) and the 256 KB stdin cap (up to 4 MB), setting `GOOSE_AUTO_COMPACT_THRESHOLD=0.0` (auto-compaction disabled) and `GOOSE_DISABLE_SESSION_NAMING=true`, and recording `exit.code` in canonical storage for both standalone and `-L2` labels.
   - `--thinking`: Thinking level (`none`, `minimal`, `low`, `medium`, `high`). Capability-aware: L1 defaults ≥ `medium`, L2 defaults to `low`, clamped to model floor, and omitted on non-thinking models.
   - `--model`: Target a specific `<model>` or `<provider>:<model>` directly.
-  - `--timeout`: Watchdog timeout (default `30m` for new spawns, `8h` for resume; bare integer = minutes; `off` or `0` disables).
+  - `--timeout`: Watchdog timeout. `30m` is the code fallback default for new spawns when `config.json` does not set `default_timeout`. A live `~/.atools/arouter/config.json` value (for example `"default_timeout": "1h"`) overrides the active default at runtime and is shown by `arouter --help`. Resume keeps its own default of `8h` unless `--timeout` is passed explicitly. Bare integer = minutes; `off` or `0` disables.
 - **Quoting Rule**: Avoid unescaped backticks inside double-quoted prompt strings; use single quotes or `printf` when passing shell snippets.
 
 ---

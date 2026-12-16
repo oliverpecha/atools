@@ -33,6 +33,7 @@ def test_show_and_set_default_and_engine_tiers(tmp_path: Path, monkeypatch, caps
         ),
         encoding="utf-8",
     )
+    monkeypatch.delenv("ATOOLS_CONFIG", raising=False)
     monkeypatch.setenv("ATOOLS_ROUTER_CONFIG", str(cfg_path))
 
     cli.print_active_tiers()
