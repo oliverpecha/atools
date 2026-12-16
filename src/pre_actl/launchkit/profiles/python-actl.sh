@@ -6,6 +6,7 @@ ALLOW_DIR_SCOPE=${ALLOW_DIR_SCOPE:-0}
 LOCK=${HEAVY_LOCK:-/tmp/atools-heavy.lock}
 GATE_SUITE=${GATE_SUITE:-full}
 GATE_TEST_DIRS=${GATE_TEST_DIRS:-test/actl}
+# P-S2-18.sh is retained in the default gate suite as a historical Stage 2 gate for launchkit v2.1+
 GATE_PROOFS=${GATE_PROOFS:-proof/stage0/P-S0-02.sh proof/stage2/P-S2-18.sh}
 REQUIRE_ITEM_CHECK=${REQUIRE_ITEM_CHECK:-0}
 PROFILE_SKIP_RE='^\+[^+].*(pytest\.mark\.(skip|xfail)|pytest\.(skip|importorskip)|unittest\.skip|@skip|xfail)'
