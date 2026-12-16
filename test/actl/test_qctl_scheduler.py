@@ -148,7 +148,8 @@ def test_three_plane_wave_publishes_outbox_artifacts_and_alerts(tmp_path, monkey
 
     scheduler.cmd_approve(ctx, argparse.Namespace(all=True, p0=False, workload=None, task_ids=[]))
     assert scheduler.run_tick(ctx, sync_wave=True) == 0
-    assert list(ctx.outbox_dir.glob("wave-*_SUMMARY.md"))
+    assert list(ctx.outbox_dir.glob("wave-*_BUNDLE.md"))
+    assert not list(ctx.outbox_dir.glob("wave-*_SUMMARY.md"))
     assert list(ctx.outbox_dir.glob("wave-*_MERGE_PLAN.sh"))
     assert not list(ctx.alerts_dir.iterdir())
 

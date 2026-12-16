@@ -1061,6 +1061,13 @@ def reconcile_running_waves_locked(
                     ctx.emit_event("FAILED", {"task_id": t["id"], "workload_id": t["workload_id"], "wave_id": wid, "state": "failed", "reason": why, "bundle_path": bundle_path}, callback_path=t.get("callback_path"))
             notes.append(f"RECONCILE {wid}: exit {exit_code} -> passed={len(passed_tasks)} requeued={len(requeued_tasks)} failed={len(failed_tasks)}")
 
+        outbox_bundle = ""
+        if bundle_path and pathlib.Path(bundle_path).is_file():
+            dst_bnd = ctx.outbox_dir / f"{wid}_BUNDLE.md"
+            shutil.copyfile(bundle_path, dst_bnd)
+            os.chmod(dst_bnd, 0o644)
+            outbox_bundle = str(dst_bnd)
+
         outbox_merge_plan = ""
         if merge_plan and pathlib.Path(merge_plan).is_file():
             dst_mp = ctx.outbox_dir / f"{wid}_MERGE_PLAN.sh"
@@ -1068,28 +1075,13 @@ def reconcile_running_waves_locked(
             os.chmod(dst_mp, 0o755)
             outbox_merge_plan = str(dst_mp)
 
-        summary_lines = [
-            f"# Wave Summary: {wid}",
-            "",
-            f"- Completed: {utc_iso()} | Exit: {exit_code} | Profile: {wtasks[0]['profile']}",
-            f"- Repo: {wtasks[0]['repo']} @ {wtasks[0]['base_ref']} ({wtasks[0].get('dispatched_base_sha', '')[:12]})",
-            f"- Passed ({len(passed_tasks)}): {', '.join(passed_tasks) or '(none)'}",
-            f"- Requeued ({len(requeued_tasks)}): {', '.join(requeued_tasks) or '(none)'}",
-            f"- Failed ({len(failed_tasks)}): {', '.join(failed_tasks) or '(none)'}",
-            f"- Local Bundle: {bundle_path or '(none)'}",
-            f"- Merge Plan: {outbox_merge_plan or merge_plan or '(none)'}",
-            "",
-        ]
-        outbox_summary = ctx.outbox_dir / f"{wid}_SUMMARY.md"
-        atomic_write(outbox_summary, "\n".join(summary_lines), 0o644)
-
         if exit_code == 13:
             alert_body = (
                 f"# TAMPER ALERT: {wid}\n\n"
                 f"- Time: {utc_iso()}\n"
                 f"- Action: Queue auto-paused (`TAMPER_DETECTED`)\n"
                 f"- Tasks: {', '.join(t['id'] for t in wtasks)}\n"
-                f"- Local Bundle: {bundle_path or '(none)'}\n"
+                f"- Bundle: {outbox_bundle or bundle_path or '(none)'}\n"
             )
             atomic_write(ctx.alerts_dir / f"{utc_stamp()}_{wid}_TAMPER.md", alert_body, 0o644)
 
@@ -1107,9 +1099,9 @@ def reconcile_running_waves_locked(
                 "passed_tasks": passed_tasks,
                 "failed_tasks": failed_tasks,
                 "requeued_tasks": requeued_tasks,
-                "bundle_path": bundle_path,
+                "bundle_path": outbox_bundle or bundle_path,
+                "storage_bundle_path": bundle_path,
                 "merge_plan": outbox_merge_plan or merge_plan,
-                "summary_path": str(outbox_summary),
                 "gate_sec": min(elapsed_sec, 900),
             },
         )
