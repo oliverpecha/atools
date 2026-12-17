@@ -1,10 +1,32 @@
 import json
 import os
+import re
 import sys
 from pathlib import Path
 from typing import Any, Dict, Optional
 
-CONFIG_PATH = Path(os.environ.get("ATOOLS_CONFIG", Path.home() / ".atools" / "arouter" / "config.json"))
+
+def _config_path_from_environ() -> Path:
+    raw = os.environ.get("ATOOLS_CONFIG") or os.environ.get("ATOOLS_ROUTER_CONFIG")
+    if raw:
+        return Path(os.path.expanduser(raw))
+    return Path.home() / ".atools" / "arouter" / "config.json"
+
+
+CONFIG_PATH = _config_path_from_environ()
+# Identity anchor: pytest monkeypatch replaces CONFIG_PATH; env changes do not.
+_IMPORT_CONFIG_PATH = CONFIG_PATH
+
+
+def get_config_path() -> Path:
+    """Resolve the router config path on each call.
+
+    A monkeypatched ``CONFIG_PATH`` (see test_grok_cli.py) wins. Otherwise
+    ``ATOOLS_CONFIG`` or ``ATOOLS_ROUTER_CONFIG`` is read now, not at import.
+    """
+    if CONFIG_PATH is not _IMPORT_CONFIG_PATH:
+        return Path(CONFIG_PATH)
+    return _config_path_from_environ()
 
 DEFAULT_ENGINES: Dict[str, Dict[str, str]] = {
     "grok": {
@@ -38,10 +60,11 @@ TIER_MAP: Dict[str, str] = {
 
 
 def load_config() -> Dict[str, Any]:
-    if not CONFIG_PATH.is_file():
+    path = get_config_path()
+    if not path.is_file():
         return {"engines": DEFAULT_ENGINES, "default_engine": "goose"}
     try:
-        with open(CONFIG_PATH, "r", encoding="utf-8") as f:
+        with open(path, "r", encoding="utf-8") as f:
             data = json.load(f)
             if not isinstance(data, dict):
                 return {"engines": DEFAULT_ENGINES, "default_engine": "goose"}
@@ -144,8 +167,9 @@ def load_tier_config(engine: Optional[str] = None) -> Dict[str, str]:
 
 
 def save_config(cfg: Dict[str, Any]) -> None:
-    CONFIG_PATH.parent.mkdir(parents=True, exist_ok=True)
-    with open(CONFIG_PATH, "w", encoding="utf-8") as f:
+    path = get_config_path()
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with open(path, "w", encoding="utf-8") as f:
         json.dump(cfg, f, indent=2)
 
 
@@ -180,6 +204,140 @@ def resolve_tier_model(tier: str, engine: str = "grok") -> str:
     return str(DEFAULT_ENGINES.get(engine, {}).get(tier, tier))
 
 
+_RUNTIME_KEY_ALIASES: Dict[str, str] = {
+    "default_engine": "default_engine",
+    "engine": "default_engine",
+    "default_tier": "default_tier",
+    "tier": "default_tier",
+    "default_turns": "default_turns",
+    "turns": "default_turns",
+    "default_timeout": "default_timeout",
+    "timeout": "default_timeout",
+}
+
+_ENGINE_ALIASES: Dict[str, str] = {
+    "cursor": "grok",
+    "cursor-agent": "grok",
+    "grok-cli": "grok",
+}
+
+_VALID_ENGINES = {"goose", "grok", "codex", "claude", "agy", "aider", "vibe"}
+
+_NORMALIZED_DURATION = re.compile(r"^(?:off|\d+(?:\.\d+)?[smhd])$")
+
+
+def _canonical_runtime_key(key: str) -> str:
+    canon = _RUNTIME_KEY_ALIASES.get(str(key or "").strip().lower())
+    if not canon:
+        raise ValueError(
+            f"Unknown runtime default key '{key}'. "
+            "Expected default_engine, default_tier, default_turns, or default_timeout."
+        )
+    return canon
+
+
+def _normalize_engine(value: str) -> str:
+    eng = str(value or "").strip().lower()
+    if not eng:
+        raise ValueError(
+            "default_engine must be a non-empty adapter "
+            "(goose, grok, codex, claude, agy, aider, vibe)."
+        )
+    eng = _ENGINE_ALIASES.get(eng, eng)
+    if eng not in _VALID_ENGINES:
+        raise ValueError(
+            f"Invalid engine '{value}'. Choose goose, grok, codex, claude, agy, aider, or vibe."
+        )
+    return eng
+
+
+def _normalize_tier(value: str, cfg: Dict[str, Any]) -> str:
+    mapped = TIER_MAP.get(str(value or "").strip().lower())
+    if not mapped:
+        raise ValueError(f"Invalid tier '{value}'. Choose cheap, balanced, smart, or auto.")
+    curr = str(cfg.get("default_engine") or "goose").strip().lower()
+    curr = _ENGINE_ALIASES.get(curr, curr)
+    if mapped == "auto" and not supports_auto_tier(curr):
+        raise ValueError(
+            f"Engine '{curr}' does not support tier 'auto'. Choose cheap, balanced, or smart."
+        )
+    return mapped
+
+
+def _normalize_turns(value: str) -> int:
+    text = str(value).strip()
+    if not re.fullmatch(r"\d+", text):
+        raise ValueError("default_turns must be an integer >= 0 (0 means unlimited).")
+    return int(text)
+
+
+def _normalize_timeout(value: str) -> str:
+    raw = str(value or "").strip()
+    if not raw:
+        raise ValueError("default_timeout must be a non-empty duration (30m, 1h, 0, or off).")
+    from core.duration import parse_duration
+
+    try:
+        normalized = parse_duration(raw)
+    except ValueError as exc:
+        raise ValueError(
+            "default_timeout must be a non-empty duration (30m, 1h, 0, or off)."
+        ) from exc
+    if not _NORMALIZED_DURATION.fullmatch(normalized):
+        raise ValueError(
+            f"Invalid timeout '{value}'. Use off, 0, or a duration like 30m, 1h, or 45s."
+        )
+    return normalized
+
+
+def set_runtime_default(key: str, value: str) -> Dict[str, Any]:
+    """Set one runtime default non-interactively and persist it.
+
+    Aliases: engine, tier, turns, timeout. Legacy cursor/cursor-agent/grok-cli
+    engine names normalize to grok. Setting default_engine does not rewrite
+    default_tier or per-engine tier maps.
+    """
+    canon = _canonical_runtime_key(key)
+    cfg = load_config()
+    if canon == "default_engine":
+        cfg["default_engine"] = _normalize_engine(value)
+    elif canon == "default_tier":
+        cfg["default_tier"] = _normalize_tier(value, cfg)
+    elif canon == "default_turns":
+        cfg["default_turns"] = _normalize_turns(value)
+    else:
+        cfg["default_timeout"] = _normalize_timeout(value)
+    save_config(cfg)
+    return cfg
+
+
+def _split_set_default_args(args: list) -> tuple[str, str]:
+    if len(args) == 1 and "=" in str(args[0]):
+        key, value = str(args[0]).split("=", 1)
+        return key, value
+    if len(args) >= 2:
+        return str(args[0]), str(args[1])
+    raise ValueError(
+        "Usage: arouter --set-default <key> <value>  |  arouter --set-default <key>=<value>"
+    )
+
+
+def dispatch_set_default(args: list) -> int:
+    """Handle ``--set-default`` argv. Returns 0 on success and 2 on usage or validation errors."""
+    try:
+        key, value = _split_set_default_args(list(args))
+        updated = set_runtime_default(key, value)
+        canon = _canonical_runtime_key(key)
+        print(f"✅ {canon}={updated[canon]}")
+        return 0
+    except ValueError as exc:
+        sys.stderr.write(f"{exc}\n")
+        return 2
+
+
+# STIGMERGY [doc-coupling: arouter-runtime-defaults]:
+# Default keys/values here are coupled to bin/arouter, src/router/cli.py,
+# and docs/guide/arouter_guide.md (enforced by test/router/test_doc_parity.py).
 def resolve_runtime_defaults() -> Dict[str, Any]:
     cfg = load_config()
     return {
@@ -193,11 +351,11 @@ def resolve_runtime_defaults() -> Dict[str, Any]:
 def configure_interactive(engine: Optional[str] = None) -> None:
     cfg = load_config()
     engines = cfg.setdefault("engines", DEFAULT_ENGINES)
-    available = ["goose", "cursor"]
+    available = ["goose", "grok"]
 
     curr_eng = str(cfg.get("default_engine", "goose"))
     curr_tier = str(cfg.get("default_tier", "auto"))
-    curr_turns = int(cfg.get("default_turns", 25))
+    curr_turns = int(cfg.get("default_turns", 50))
     curr_timeout = str(cfg.get("default_timeout", "30m"))
 
     print()
@@ -248,14 +406,14 @@ def configure_interactive(engine: Optional[str] = None) -> None:
                 curr_timeout = val_timeout
             cfg["default_timeout"] = curr_timeout
 
-            choice = input(f"👉 Edit tier models for which engine? (goose / cursor / [n]one) [{curr_eng}]: ").strip().lower()
+            choice = input(f"👉 Edit tier models for which engine? (goose / grok / [n]one) [{curr_eng}]: ").strip().lower()
         except (EOFError, KeyboardInterrupt):
             print("\nAborted.")
             sys.exit(0)
 
         if choice in ("n", "none", "q", "quit"):
             save_config(cfg)
-            print(f"\n✅ Global defaults saved to {CONFIG_PATH}.\n")
+            print(f"\n✅ Global defaults saved to {get_config_path()}.\n")
             return
         engine = choice if choice in available else curr_eng
 
@@ -272,14 +430,14 @@ def configure_interactive(engine: Optional[str] = None) -> None:
         eng_data[tier] = val if val else curr
 
     save_config(cfg)
-    print(f"\n✅ Configuration saved to {CONFIG_PATH} (default_engine={cfg.get('default_engine')}, edited={engine}).\n")
+    print(f"\n✅ Configuration saved to {get_config_path()} (default_engine={cfg.get('default_engine')}, edited={engine}).\n")
 
 
 if __name__ == "__main__":
     args = sys.argv[1:]
     if args and args[0] == "resolve":
         t = args[1] if len(args) > 1 else "cheap"
-        e = args[2] if len(args) > 2 else "cursor"
+        e = args[2] if len(args) > 2 else "grok"
         try:
             print(resolve_tier_model(t, e))
         except ValueError as exc:
@@ -288,6 +446,8 @@ if __name__ == "__main__":
     elif args and args[0] == "defaults":
         d = resolve_runtime_defaults()
         print(f"{d['default_engine']}|{d['default_tier']}|{d['default_turns']}|{d['default_timeout']}")
+    elif args and args[0] == "set-default":
+        sys.exit(dispatch_set_default(args[1:]))
     elif args and args[0] == "config":
         eng = args[1] if len(args) > 1 and args[1] != "" else None
         configure_interactive(eng)

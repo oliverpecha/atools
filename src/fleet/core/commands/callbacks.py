@@ -19,7 +19,7 @@ from fleet.engines.pane import (
     composer_ready_for_steer,
     extract_pane_answer,
     pane_looks_idle_at_followup,
-    parse_cursor_question,
+    parse_grok_question,
 )
 from fleet.core.reconciler import reconcile_forum_topics
 from fleet.supervisor import FLEET_SESSION_NAME, _fleet_log
@@ -141,7 +141,7 @@ def handle_question_callback(session_name: str, action: str, message_id: Optiona
     """Submit a Cursor AskQuestion option from Telegram (index or Other text)."""
     pane = _commands_facade()._tg_hook("capture_pane", _commands_facade().capture_pane)(session_name)
     from fleet.notify import edit_telegram_reply_markup
-    parsed = _commands_facade().parse_cursor_question(pane) or {}
+    parsed = _commands_facade().parse_grok_question(pane) or {}
     if not _commands_facade()._question_overlay_live(pane):
         if message_id:
             edit_telegram_reply_markup(message_id, keyboard=[])

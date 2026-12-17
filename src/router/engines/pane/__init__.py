@@ -68,6 +68,7 @@ from router.engines.pane.questions import (
     _parse_one_boxed_question,
     _parse_boxed_cursor_question,
     _parse_askquestion_dump,
+    parse_grok_question,
     parse_cursor_question,
     _question_overlay_live,
     _question_prompt_text,

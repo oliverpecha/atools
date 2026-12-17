@@ -1,7 +1,7 @@
 import sys
 import os
 from pathlib import Path
-from router.config import load_tier_config, TIER_MAP
+from router.config import load_tier_config, resolve_runtime_defaults, TIER_MAP
 from router.menu import display_interactive_menu
 from router.process import (
     print_sessions,
@@ -11,12 +11,27 @@ from router.process import (
     resume_tracked_session,
 )
 
+# STIGMERGY [doc-coupling: arouter-cli-options]:
+# CLI flags and defaults rendered here are mechanically checked against
+# bin/arouter and docs/guide/arouter_guide.md by test/router/test_doc_parity.py.
 def print_help() -> None:
-    help_text = """
-CURSOR AGENT ROUTER (arouter) - Help & Reference
+    defs = resolve_runtime_defaults()
+    help_text = f"""
+AGENT ROUTER (arouter) - Help & Reference
 ======================================================================
-The agent router manages dynamic model tiers for Cursor CLI on your VPS,
-routing prompts to appropriate models without requiring manual flags.
+The agent router launches multi-engine runs (goose, grok, and other adapters),
+routing prompts through tier, model, turn, and watchdog defaults.
+
+ACTIVE RUNTIME DEFAULTS:
+  default_engine={defs['default_engine']}
+  default_tier={defs['default_tier']}
+  default_turns={defs['default_turns']}
+  default_timeout={defs['default_timeout']}
+  Code fallback when config.json does not override a key: default_engine=goose,
+  default_tier=auto, default_turns=50, default_timeout=30m. A live
+  ~/.atools/arouter/config.json value (for example "default_timeout": "1h")
+  overrides that code fallback and is what this block shows. Resume keeps its
+  own default of 8h unless --timeout is passed explicitly.
 
 AVAILABLE TIERS:
   acheap    : Fast, high-efficiency model for quick queries & inspection.
@@ -28,7 +43,7 @@ AVAILABLE TIERS:
 
 PROCESS MANAGEMENT & PERSISTENCE:
   arouter ps | list       List running background agent sessions
-  arouter attach <label>  Attach live Cursor Agent (tmux PTY). --stream for
+  arouter attach <label>  Attach live Grok / Goose Agent (tmux PTY). --stream for
                           log proxy (Ctrl+C → shell / resume / kill / asessions)
   arouter logs <session>
   arouter logs <session> --follow
@@ -44,8 +59,9 @@ PROCESS MANAGEMENT & PERSISTENCE:
 EXECUTION OPTIONS:
   --detach                Launch detached (new run or resume)
   --label <tag>           arouter label (tmux/metadata; default: arun-<tier>-<ts>)
-                          Alias: --name. Cursor chat title is NAME, not label.
+                          Alias: --name. Engine session title is NAME, not label.
   --timeout <dur>         Watchdog (e.g. 5s, 30m, 1h, 8h, off; new runs default 30m, resume 8h)
+  --engine <adapter>      Engine adapter (goose, grok, codex, claude, agy, aider, vibe)
   --model <spec>          Target a specific model or <provider>:<model> directly
   --tier <name>           cheap|balanced|smart|auto (alias for positional tier)
   --thinking <level>      Thinking level (none, minimal, low, medium, high; clamped per model)
@@ -56,14 +72,22 @@ EXECUTION OPTIONS:
 
 COMMAND USAGE:
   arouter                 Launch interactive TUI to reassign model tiers
+  arouter config | --config
+                          Interactive engine, tier, turn, and timeout configuration
+  arouter --set-default <key> <value>
+                          Set default_engine, default_tier, default_turns, or default_timeout
+                          Also accepts --set-default <key>=<value>
   arouter --show          Display all active tier assignments
   arouter --show <tier>   Display single tier (e.g. 'arouter --show cheap')
-  arouter --help          Display this help overview
+  arouter --get <tier>    Print the model mapped to a tier
+  arouter --set <tier> <model>
+                          Map a tier to a model
   arouter guide | --guide   Operator / LLM usage guide
   arouter readme | --readme Maintainer extension contract
+  arouter --help          Display this help overview
 
 IDENTITY:
-  NAME    Cursor chat title (semantic)
+  NAME    Engine session title (semantic)
   LABEL   arouter tag for attach/kill/resume/sweep of ephemeral jobs
   TIER    cheap|balanced|smart|auto, or agent (live), or none (resumed agent)
 
@@ -71,7 +95,7 @@ DEVICE NOTIFICATIONS:
   When a run writes ~/.atools/arouter/sessions/<name>.exit, arouter can POST the
   title plus the final agent excerpt to a phone/desktop topic:
     export ATOOLS_NOTIFY_URL=https://ntfy.sh/<your-secret-topic>
-    # or set "notify": {"url": "https://ntfy.sh/<topic>"} in arouter-config.json
+    # or set "notify": {{"url": "https://ntfy.sh/<topic>"}} in arouter-config.json
   Per-turn Bark + Telegram (fleet watcher / swipe-reply):
     export ATOOLS_BARK_URL=https://api.day.app/<device_key>
     export ATOOLS_TG_BOT_TOKEN=<bot-token>
@@ -85,13 +109,17 @@ SHELL WRAPPERS & STDIN PIPING:
     cat file.py | acheap "Explain this module"
     cat requirements.txt | abalanced "What dependencies are missing?"
     git diff | asmart "Review staged changes for regressions"
+
+Short flags -d/-l/-m/-t/-e/-h/-s are unsupported. Use long flags
+(--detach, --label, --model, --timeout, --engine, --help, --show).
 ======================================================================
 """
     print(help_text.strip())
 
 def _load_router_config_dict() -> tuple[Path, dict]:
     import json as _json
-    cfg_path = Path(os.path.expanduser(os.environ.get("ATOOLS_ROUTER_CONFIG") or "~/.atools/arouter/config.json"))
+    from router.config import get_config_path
+    cfg_path = get_config_path()
     data = {}
     if cfg_path.is_file():
         try:
@@ -188,7 +216,7 @@ def main() -> None:
         elif arg in ('ps', 'list'):
             sys.exit(print_sessions())
         elif arg == 'attach':
-            # Default: real Cursor Agent tmux pane. --stream = log proxy.
+            # Default: real Grok / Goose Agent tmux pane. --stream = log proxy.
             force_tmux = None
             for a in sys.argv[2:]:
                 if a == "-S":
@@ -300,6 +328,9 @@ def main() -> None:
                 sys.exit(1)
             set_active_tier(pos[0], pos[1], engine=eng_target)
             sys.exit(0)
+        elif arg == '--set-default':
+            from router.config import dispatch_set_default
+            sys.exit(dispatch_set_default(sys.argv[2:]))
         elif arg == '--get' and len(sys.argv) > 2:
             print_active_tiers(sys.argv[2].lower(), raw=True)
             sys.exit(0)

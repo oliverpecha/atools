@@ -17,7 +17,7 @@ from fleet.engines.pane import (
     composer_ready_for_steer,
     extract_pane_answer,
     pane_looks_idle_at_followup,
-    parse_cursor_question,
+    parse_grok_question,
 )
 from fleet.core.reconciler import reconcile_forum_topics
 from fleet.supervisor import FLEET_SESSION_NAME, _fleet_log
@@ -243,7 +243,10 @@ def _flush_pending_followup(session: str, sess_state: Dict[str, Any], sha: str =
     try:
         from fleet.supervisor import _fleet_log
 
-        _fleet_log(f"pending followup flushed session={session} engine={'goose' if is_goose else 'cursor'} len={len(pending)}")
+        meta_engine = eng if eng not in ("", "cursor", "cursor-agent") else ""
+        _fleet_log(
+            f"pending followup flushed session={session} engine={meta_engine or ('goose' if is_goose else 'grok')} len={len(pending)}"
+        )
     except Exception:
         pass
     q.pop(0)

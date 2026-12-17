@@ -208,7 +208,7 @@ def save_session_metadata(
     session_name: str,
     tier: str,
     model: str,
-    engine: str = "cursor",
+    engine: str = "grok",
     extra: Optional[Dict[str, Any]] = None,
 ) -> Path:
     _process_facade().ensure_environment()

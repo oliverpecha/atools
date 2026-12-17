@@ -201,7 +201,17 @@ def _explorer_row(
     name_tag = pad_visible(rec.get("name") or rec.get("session") or rec.get("uuid") or "-", 16)
     label_tag = pad_visible(rec.get("label") or rec.get("session") or "—", 14)
     elapsed_str = format_duration_cell(rec.get("elapsed") or rec.get("duration") or "")
-    engine_val = rec.get("engine") or ("goose" if "goose" in str(rec.get("model", "")).lower() or "goose" in str(rec.get("uuid", "")).lower() else "cursor")
+    path_blob = " ".join(
+        str(rec.get(k) or "") for k in ("path", "fpath", "file", "uuid", "canonical_dir")
+    ).replace("\\", "/")
+    if rec.get("engine"):
+        engine_val = rec.get("engine")
+    elif "goose" in str(rec.get("model", "")).lower() or "goose" in str(rec.get("uuid", "")).lower():
+        engine_val = "goose"
+    elif "/.cursor/" in path_blob:
+        engine_val = "cursor"
+    else:
+        engine_val = "grok"
     engine_str = pad_visible(engine_val, 7)
     tier_str = pad_visible(rec.get("tier") or "-", 8)
     model_str = pad_visible(_cli.display_model(str(rec.get("model") or "-")), 14)

@@ -216,16 +216,18 @@ def _parse_askquestion_dump(pane_text: str) -> Optional[Dict[str, Any]]:
         "live_form": False,
     }
 
-def parse_cursor_question(pane_text: str) -> Optional[Dict[str, Any]]:
-    """Parse the last Cursor AskQuestion overlay from a tmux pane snapshot."""
+def parse_grok_question(pane_text: str) -> Optional[Dict[str, Any]]:
+    """Parse the last agent AskQuestion overlay from a tmux pane snapshot."""
     boxed = _pane_facade()._parse_boxed_cursor_question(pane_text)
     if boxed:
         return boxed
     return _pane_facade()._parse_askquestion_dump(pane_text)
 
+parse_cursor_question = parse_grok_question
+
 def _question_overlay_live(pane_text: str) -> bool:
-    """True when an unanswered Cursor AskQuestion form is still blocking the turn."""
-    parsed = _pane_facade().parse_cursor_question(pane_text)
+    """True when an unanswered agent AskQuestion form is still blocking the turn."""
+    parsed = _pane_facade().parse_grok_question(pane_text)
     if not parsed:
         return False
     if parsed.get("live_form"):
@@ -292,7 +294,7 @@ def resolve_question_inject_target(parsed: Dict[str, Any], payload: str) -> Dict
     return {"idx": other_idx, "free": raw}
 
 def _question_snippet(pane_text: str) -> str:
-    parsed = _pane_facade().parse_cursor_question(pane_text)
+    parsed = _pane_facade().parse_grok_question(pane_text)
     if not parsed:
         return ""
     formatted = _pane_facade().format_question_telegram(parsed)

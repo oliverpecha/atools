@@ -5,7 +5,7 @@ VENDOR_ORDER: List[Tuple[str, List[str]]] = [
     ('ANTHROPIC', ['claude', 'sonnet', 'opus', 'haiku', 'fable']),
     ('OPENAI', ['gpt', 'o1', 'o3', 'o4']),
     ('GOOGLE', ['gemini', 'flash']),
-    ('CURSOR & XAI', ['grok', 'composer', 'astra', 'auto']),
+    ('GROK & XAI', ['grok', 'composer', 'astra', 'auto']),
     ('OTHER', []),
 ]
 

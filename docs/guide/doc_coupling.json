@@ -1,0 +1,25 @@
+{
+  "version": 1,
+  "trailer_convention": "Docs: <repo-relative-doc-path> | none",
+  "couplings": [
+    {
+      "id": "arouter-cli-options",
+      "sources": ["bin/arouter", "src/router/cli.py"],
+      "docs": ["docs/guide/arouter_guide.md", "docs/guide/arouter_readme.md"],
+      "enforced_flags": [
+        "--detach", "--label", "--name", "--timeout", "--engine",
+        "--tier", "--model", "--thinking", "--turns", "--max-turns",
+        "--actions", "--max-actions", "--single-shot", "--instructions",
+        "--set-default", "--set", "--show", "--get", "--config",
+        "--guide", "--readme", "--help"
+      ]
+    },
+    {
+      "id": "arouter-runtime-defaults",
+      "sources": ["src/router/config.py", "bin/arouter"],
+      "docs": ["docs/guide/arouter_guide.md"],
+      "symbol": "router.config:resolve_runtime_defaults",
+      "enforced_keys": ["default_engine", "default_tier", "default_turns", "default_timeout"]
+    }
+  ]
+}
