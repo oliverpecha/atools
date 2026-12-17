@@ -20,6 +20,7 @@ use super::helpers::{
     auto_approve_overlays_enabled, fingerprint_turn, get_telemetry, is_goose_session, is_prompt_echo, is_usable_turn_text,
     mirror_user_prompt, notify_turn, transcript_still_writing,
 };
+use super::grok_cards::{emit_grok_pane_milestones, grok_milestone_hold};
 use super::milestones::{emit_kind_feedback, emit_native_thoughts, emit_plan_status, emit_processing_feedback, flush_unposted_milestones_before_ready};
 use super::overlays::{emit_approval_status, emit_question_status};
 use super::{pane_since_prompt, rate_limit_backoff};
@@ -97,6 +98,9 @@ pub fn watch_turns_once(
             continue;
         }
         seen.insert(session.clone());
+        if !crate::notify::telegram_transmit_allowed(&session) {
+            continue;
+        }
         let sess = ensure_sess(state, &session);
         crate::core::commands::hydrate_pending(&session, sess);
         let mut eng = gstr(entry, "engine").to_ascii_lowercase();
@@ -157,7 +161,7 @@ pub fn watch_turns_once(
         }
         if (overlay && !pane_approval_rejected(&live_pane)) || question {
             sess.remove("idle_since");
-            busy_tick(&session, sess, &telemetry, &pane_txt, &user_prompt, ts);
+            busy_tick(&session, sess, &telemetry, &pane_txt, &user_prompt, ts, &eng);
             continue;
         }
         if let Some(handled) = rate_limit(&session, sess, &mut telemetry, &pane_txt, &user_prompt, pane_idle, &mut last_role, &mut cur_user_turns, ts, &eng) {
@@ -194,7 +198,7 @@ pub fn watch_turns_once(
                 let _ = flush_watch(&session, sess, &sha);
             }
             sess.remove("idle_since");
-            busy_tick(&session, sess, &telemetry, &pane_txt, &user_prompt, ts);
+            busy_tick(&session, sess, &telemetry, &pane_txt, &user_prompt, ts, &eng);
             continue;
         }
         if sess.get("await_assistant").and_then(|v| v.as_bool()).unwrap_or(false) && idle && !is_prompt_echo(&body_now, &user_prompt) && !turn_not_advanced {
@@ -206,7 +210,7 @@ pub fn watch_turns_once(
                 flush_queued_boot(&session, sess, &sha);
             }
             sess.remove("idle_since");
-            busy_tick(&session, sess, &telemetry, &pane_txt, &user_prompt, ts);
+            busy_tick(&session, sess, &telemetry, &pane_txt, &user_prompt, ts, &eng);
             continue;
         }
         let fp = fingerprint_turn(&telemetry);
@@ -252,6 +256,9 @@ pub fn watch_turns_once(
             let _ = flush_watch(&session, sess, &sha);
             continue;
         }
+        if matches!(eng.as_str(), "grok" | "grok-cli") {
+            let _ = emit_grok_pane_milestones(&session, &pane_txt, sess, &telemetry);
+        }
         flush_unposted_milestones_before_ready(&session, sess, &telemetry, &user_prompt);
         sess.remove("topic_working_icon");
         sess.remove("topic_phase");
@@ -292,7 +299,15 @@ fn mirror_turns(sess: &mut Map<String, Value>, session: &str, cur: i64, init_pro
     }
 }
 
-fn busy_tick(session: &str, sess: &mut Map<String, Value>, telemetry: &Map<String, Value>, pane: &str, user_prompt: &str, ts: f64) {
+pub fn busy_tick(
+    session: &str,
+    sess: &mut Map<String, Value>,
+    telemetry: &Map<String, Value>,
+    pane: &str,
+    user_prompt: &str,
+    ts: f64,
+    engine: &str,
+) {
     let live = pane_since_prompt(pane, user_prompt);
     let mut posted = emit_approval_status(session, &live, sess, telemetry);
     posted = emit_question_status(session, &live, sess, telemetry) || posted;
@@ -309,9 +324,18 @@ fn busy_tick(session: &str, sess: &mut Map<String, Value>, telemetry: &Map<Strin
         posted = emit_native_thoughts(session, sess, telemetry) || posted;
         posted = emit_plan_status(session, sess, telemetry, user_prompt) || posted;
     }
+    let eng = engine.trim().to_ascii_lowercase();
+    if eng == "grok" || eng == "grok-cli" {
+        posted = emit_grok_pane_milestones(session, pane, sess, telemetry) || posted;
+    }
     let kind = gstr(sess, "last_status_kind");
-    if posted && matches!(kind.as_str(), "pretool" | "draft" | "milestone" | "pane" | "approval" | "question") {
+    let overlay_live = approval_overlay_live(&live) || question_overlay_live(&live) || question_overlay_live(pane);
+    let phase_kind = matches!(kind.as_str(), "pretool" | "draft" | "milestone" | "pane" | "approval" | "question");
+    let overlay_kind = matches!(kind.as_str(), "approval" | "question");
+    if (posted && phase_kind) || (overlay_live && overlay_kind) {
         emit_kind_feedback(session, sess, ts, &kind);
+    } else if grok_milestone_hold(&eng, sess, telemetry) {
+        emit_kind_feedback(session, sess, ts, "milestone");
     } else {
         emit_processing_feedback(session, sess, ts);
     }

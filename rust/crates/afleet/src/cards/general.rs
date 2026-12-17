@@ -6,8 +6,8 @@ use crate::jsonutil::py_str;
 fn default_modes() -> Value {
     json!({
         "zero": {"label": "🆓 zero mode", "engine": "goose", "model": "nvidia:mistralai/mistral-large-4-1t-a52b", "description": "Free NVIDIA Mistral on Goose"},
-        "pennies": {"label": "🪙 pennies mode", "engine": "cursor", "model": "auto", "description": "Cursor auto low-cost routing"},
-        "drink": {"label": "🥤 drink mode", "engine": "cursor", "model": "cursor-grok-4.6-medium", "description": "Cursor Grok 4.6 balanced coding"},
+        "pennies": {"label": "🪙 pennies mode", "engine": "grok", "model": "default", "description": "Grok CLI default low-cost routing"},
+        "drink": {"label": "🥤 drink mode", "engine": "grok", "model": "grok-4.7", "description": "Grok 4.7 balanced coding"},
         "lunch": {"label": "🌮 lunch mode", "engine": "goose", "model": "gemini-3.8-flash", "description": "Goose Gemini Neon smart reasoning"},
         "expert": {"label": "🎓 expert mode", "engine": "", "model": "", "description": "Manual engine & tier selection"}
     })
@@ -78,8 +78,8 @@ pub fn format_general_engines_card() -> String {
         "🛠️ Engines",
         "Choose which agent runtime executes your session.",
         "──────",
-        "- ➤ Cursor:",
-        "native Cursor agent CLI with fast code editing and free-tier `auto` routing.",
+        "- ➤ Grok:",
+        "native Grok agent CLI with fast code editing and default routing.",
         "",
         "- 🦆 Goose:",
         "flexible open-source agent runtime supporting NVIDIA, Google Gemini, and OpenRouter models.",
@@ -173,7 +173,7 @@ pub fn format_general_expert_card() -> String {
         "",
         "- 🚩 Launch flags:",
         "  • `--label <name>` (or `--name`): custom topic/session label",
-        "  • `--engine <cursor|goose>`: override default engine",
+        "  • `--engine <grok|goose>`: override default engine",
         "  • `--model <id>`: pin a specific model",
         "",
         "- 💡 Example:",

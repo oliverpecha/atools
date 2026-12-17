@@ -8,7 +8,7 @@ use crate::notify::{forward_thinking_enabled, send_telegram};
 use crate::state::{outbox_has, outbox_record};
 use atools_tmux::pane::{
     approval_overlay_live, approval_snippet, build_approval_keyboard, build_question_keyboard, format_question_telegram,
-    parse_cursor_question, question_overlay_live, question_snippet,
+    parse_grok_question, question_overlay_live, question_snippet,
 };
 
 use super::milestones::status_footer;
@@ -72,7 +72,7 @@ pub fn emit_question_status(session: &str, pane_txt: &str, sess: &mut Map<String
     if !question_overlay_live(pane_txt) {
         return false;
     }
-    let Some(parsed) = parse_cursor_question(pane_txt) else { return false };
+    let Some(parsed) = parse_grok_question(pane_txt) else { return false };
     let sha = py_str(telemetry.get("sha").unwrap_or(&Value::Null));
     let card = format_question_telegram(&parsed);
     let body = if card.header.is_empty() { question_snippet(pane_txt) } else { format!("{}\n{}", card.header, card.body) };

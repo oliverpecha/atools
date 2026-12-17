@@ -39,8 +39,10 @@ fn utf16_edit_and_poll_clamp() {
     let _guard = env_lock();
     let prev_token = std::env::var("ATOOLS_TG_BOT_TOKEN").ok();
     let prev_chat = std::env::var("ATOOLS_TG_CHAT_ID").ok();
+    let prev_disable = std::env::var("ATOOLS_NOTIFY_DISABLE").ok();
     std::env::set_var("ATOOLS_TG_BOT_TOKEN", "123:mock");
     std::env::set_var("ATOOLS_TG_CHAT_ID", "-1001");
+    std::env::remove_var("ATOOLS_NOTIFY_DISABLE");
     let emoji = "\u{1F600}".repeat(2200);
     assert!(utf16_len(&emoji) > 4096);
     for chunk in chunk_text(&emoji, 4096) {
@@ -77,6 +79,7 @@ fn utf16_edit_and_poll_clamp() {
     assert!((*seen.lock().unwrap_or_else(|e| e.into_inner()) - 56.0).abs() < 0.01);
     restore("ATOOLS_TG_BOT_TOKEN", prev_token);
     restore("ATOOLS_TG_CHAT_ID", prev_chat);
+    restore("ATOOLS_NOTIFY_DISABLE", prev_disable);
 }
 
 #[test]

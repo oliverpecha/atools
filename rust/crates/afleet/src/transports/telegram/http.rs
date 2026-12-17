@@ -14,7 +14,10 @@ use super::error::{ApiError, ApiErrorKind};
 use super::wiretap::audit_telegram_wire;
 
 pub fn default_is_pytest() -> bool {
-    if std::env::var_os("PYTEST_CURRENT_TEST").is_some() || std::env::var_os("ATOOLS_RUST_TEST").is_some() {
+    if std::env::var_os("PYTEST_CURRENT_TEST").is_some()
+        || std::env::var_os("ATOOLS_RUST_TEST").is_some()
+        || std::env::var("ATOOLS_TEST_MODE").ok().as_deref() == Some("1")
+    {
         return true;
     }
     if cfg!(test) {
@@ -37,8 +40,24 @@ fn cargo_test_bin_re() -> &'static Regex {
     RE.get_or_init(|| Regex::new(r"-[0-9a-f]{16}$").expect("cargo test bin regex"))
 }
 
-fn live_tg_blocked(url: &str) -> bool {
-    if !url.contains("api.telegram.org") {
+fn url_hostname(url: &str) -> String {
+    let Some(rest) = url.split_once("://").map(|(_, rest)| rest) else {
+        return String::new();
+    };
+    let authority = rest.split(['/', '?', '#']).next().unwrap_or("");
+    let hostport = authority.rsplit_once('@').map(|(_, host)| host).unwrap_or(authority);
+    if let Some(rest) = hostport.strip_prefix('[') {
+        return rest.split(']').next().unwrap_or("").trim().to_ascii_lowercase();
+    }
+    hostport.split(':').next().unwrap_or(hostport).trim().to_ascii_lowercase()
+}
+
+pub fn is_loopback_url(url: &str) -> bool {
+    matches!(url_hostname(url).as_str(), "127.0.0.1" | "localhost" | "::1")
+}
+
+pub fn is_live_outbound_blocked(url: &str) -> bool {
+    if url.is_empty() || is_loopback_url(url) {
         return false;
     }
     if !default_is_pytest() {
@@ -48,8 +67,9 @@ fn live_tg_blocked(url: &str) -> bool {
 }
 
 pub fn post(url: &str, body: &[u8], headers: &HeaderMap, timeout: f64) -> Result<Vec<u8>, ApiError> {
-    if live_tg_blocked(url) {
-        let err = ApiError::url("Live api.telegram.org calls are blocked under pytest");
+    if is_live_outbound_blocked(url) {
+        let target = if url.contains("api.telegram.org") { "api.telegram.org" } else { "outbound notification" };
+        let err = ApiError::url(format!("Live {target} calls are blocked under pytest"));
         audit_telegram_wire(url, body, headers, None, b"", &err.message, "");
         return Err(err);
     }
@@ -81,7 +101,7 @@ pub fn post(url: &str, body: &[u8], headers: &HeaderMap, timeout: f64) -> Result
 }
 
 pub fn get_bytes(url: &str, timeout: f64) -> Result<Vec<u8>, ApiError> {
-    if live_tg_blocked(url) {
+    if is_live_outbound_blocked(url) {
         return Err(ApiError::url("Live api.telegram.org calls are blocked under pytest"));
     }
     let headers = HeaderMap::new();

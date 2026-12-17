@@ -188,6 +188,10 @@ pub fn telegram_transmit_allowed(session_name: &str) -> bool {
         if meta.get("notify_disabled").is_some_and(|v| !py_falsy(v)) {
             return false;
         }
+        let policy = meta.get("notify_policy").map(py_str).unwrap_or_default().trim().to_ascii_lowercase();
+        if matches!(policy.as_str(), "silent" | "rollup" | "escalate_only") {
+            return false;
+        }
         let class = meta
             .get("execution_class")
             .map(py_str)

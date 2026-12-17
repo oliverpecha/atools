@@ -75,7 +75,7 @@ pub fn record_canonical_exit(
         let lbl_str = non_empty_str(meta.get("label"))
             .or_else(|| non_empty_str(meta.get("session")))
             .unwrap_or_else(|| canonical_id.to_string());
-        let eng_str = non_empty_str(meta.get("engine")).unwrap_or_else(|| "cursor".to_string());
+        let eng_str = non_empty_str(meta.get("engine")).unwrap_or_else(|| "grok".to_string());
         let tier_str = non_empty_str(meta.get("tier")).unwrap_or_else(|| "auto".to_string());
         let model_str = non_empty_str(meta.get("model")).unwrap_or_else(|| "auto".to_string());
         let cwd_str = non_empty_str(meta.get("cwd")).unwrap_or_else(|| {

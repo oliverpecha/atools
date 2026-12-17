@@ -28,6 +28,13 @@ pub fn notify_session_finished(session: &str, exit_code: Option<i64>) -> bool {
     if !configured_or_load(Some(&cfg)) {
         return false;
     }
+    let tg_allowed = telegram_transmit_allowed(session);
+    let has_existing_topic_pre = fields::dedicated_topic_id(session).is_some()
+        || fields::get_topic_record(session).is_some_and(|rec| {
+            let state = rec.get("state").and_then(|v| v.as_str()).unwrap_or("");
+            let tid = rec.get("thread_id").and_then(crate::jsonutil::py_int).unwrap_or(0);
+            state != "purged" && tid > 0
+        });
     let stamp = fields::stamp_path(session);
     let flat = fields::session_meta().join(format!("{session}.notified"));
     if stamp.exists() || flat.exists() {
@@ -38,6 +45,9 @@ pub fn notify_session_finished(session: &str, exit_code: Option<i64>) -> bool {
     } else {
         let _ = std::fs::create_dir_all(flat.parent().unwrap_or(std::path::Path::new(".")));
         let _ = crate::atomic_file::atomic_write_text(&flat, "1\n");
+    }
+    if !tg_allowed && !has_existing_topic_pre {
+        return false;
     }
 
     let telemetry = hooks::get_session_turn_telemetry(session).and_then(|v| v.as_object().cloned()).unwrap_or_default();
@@ -106,7 +116,6 @@ pub fn notify_session_finished(session: &str, exit_code: Option<i64>) -> bool {
         }
     }
     let last_u = py_str_or_empty(telemetry.get("last_user_msg"));
-    let tg_allowed = telegram_transmit_allowed(session);
     if !last_u.trim().is_empty() && tg_allowed && !hijacked {
         let _ = api::mirror_user_turn_if_needed(session, last_u.trim(), &sha, None, true, "vps", false);
     }
@@ -135,15 +144,16 @@ pub fn notify_session_finished(session: &str, exit_code: Option<i64>) -> bool {
             let _ = api::send_telegram_documents(session, &sha, &paths, Some(&doc_extra));
         }
     }
-    if send_bark(&title, &excerpt(&body, 500), Some(&map_str(&[("session", session), ("copy", &format!("asessions {target}"))]))) {
-        ok = true;
-    }
-    if cfg.get("url").and_then(|v| v.as_str()).unwrap_or("").trim().is_empty() {
-        return ok;
-    }
-    let tag = if exit_code.is_none() || exit_code == Some(0) { "white_check_mark" } else { "warning" };
-    if send_push(&title, &format!("{body}\n\n{footer}"), Some(&map_str(&[("tags", tag), ("session", session)]))) {
-        ok = true;
+    if tg_allowed {
+        if send_bark(&title, &excerpt(&body, 500), Some(&map_str(&[("session", session), ("copy", &format!("asessions {target}"))]))) {
+            ok = true;
+        }
+        if !cfg.get("url").and_then(|v| v.as_str()).unwrap_or("").trim().is_empty() {
+            let tag = if exit_code.is_none() || exit_code == Some(0) { "white_check_mark" } else { "warning" };
+            if send_push(&title, &format!("{body}\n\n{footer}"), Some(&map_str(&[("tags", tag), ("session", session)]))) {
+                ok = true;
+            }
+        }
     }
     ok
 }

@@ -11,7 +11,10 @@ use crate::core::watcher::{is_goose_session, session_engine, set_topic_phase};
 use crate::jsonutil::now_epoch;
 use crate::notify::{self, clear_awaiting_prompt_card, react_to_message, send_chat_action};
 use crate::state::session_meta_dir;
-use atools_tmux::pane::{composer_ready_for_inject, composer_ready_for_steer, pane_looks_idle_at_followup, question_overlay_live};
+use atools_tmux::pane::{
+    composer_ready_for_inject, composer_ready_for_steer, grok_composer_accepts_followup, pane_looks_idle_at_followup,
+    question_overlay_live,
+};
 use atools_tmux::tmux_io::{capture_pane, inject_live_reply_for_engine, inject_steer_reply, session_alive_for_inject};
 
 fn header_re() -> &'static Regex {
@@ -128,11 +131,28 @@ pub fn flush_pending_followup(session: &str, sess: &mut Map<String, Value>, _sha
     let pane_txt = capture_pane(session);
     let goose = is_goose_session(session, &pane_txt);
     let eng = if goose { "goose".into() } else { session_engine(session) };
-    let ready = if goose { pane_looks_idle_at_followup(&pane_txt, "goose") } else { composer_ready_for_inject(&pane_txt, &eng) };
+    let is_grok = matches!(eng.as_str(), "grok" | "grok-cli");
+    let grok_live = is_grok && grok_composer_accepts_followup(&pane_txt);
+    let ready = if goose || is_grok {
+        pane_looks_idle_at_followup(&pane_txt, if goose { "goose" } else { eng.as_str() }) || grok_live
+    } else {
+        composer_ready_for_inject(&pane_txt, &eng)
+    };
     if !ready || !inject_live_reply_for_engine(session, &pending, Some(eng.as_str())) {
         return false;
     }
-    crate::supervisor::fleet_log(&format!("pending followup flushed session={session} len={}", pending.len()));
+    let meta_engine = if matches!(eng.as_str(), "" | "cursor" | "cursor-agent") { String::new() } else { eng.clone() };
+    let logged = if !meta_engine.is_empty() {
+        meta_engine
+    } else if goose {
+        "goose".into()
+    } else {
+        "grok".into()
+    };
+    crate::supervisor::fleet_log(&format!(
+        "pending followup flushed session={session} engine={logged} len={}",
+        pending.len()
+    ));
     q.remove(0);
     if q.is_empty() {
         sess.remove("pending_followups");
@@ -168,11 +188,15 @@ pub fn handle_swipe_reply(session: &str, sha: &str, text: &str, message_id: Opti
         let pane_txt = capture_pane(session);
         let goose = is_goose_session(session, &pane_txt);
         let eng = if goose { "goose".into() } else { session_engine(session) };
+        let is_grok = matches!(eng.as_str(), "grok" | "grok-cli");
         let question_live = question_overlay_live(&pane_txt);
+        let grok_live = is_grok && grok_composer_accepts_followup(&pane_txt);
         let busy = if question_live {
             false
         } else if goose {
             !pane_looks_idle_at_followup(&pane_txt, "goose")
+        } else if is_grok {
+            !(pane_looks_idle_at_followup(&pane_txt, &eng) || grok_live)
         } else {
             !composer_ready_for_inject(&pane_txt, &eng)
         };

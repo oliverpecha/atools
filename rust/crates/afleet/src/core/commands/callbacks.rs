@@ -3,7 +3,7 @@
 use crate::core::proc::tmux_send_hex;
 use crate::core::watch_state;
 use crate::notify;
-use atools_tmux::pane::{approval_overlay_live, followup_composer_visible, parse_cursor_question, question_overlay_live};
+use atools_tmux::pane::{approval_overlay_live, followup_composer_visible, parse_grok_question, question_overlay_live};
 use atools_tmux::tmux_io::{capture_pane, inject_question_overlay};
 
 pub fn handle_approval_callback(session: &str, action: &str, message_id: Option<i64>) -> String {
@@ -81,7 +81,7 @@ pub fn handle_question_callback(session: &str, action: &str, message_id: Option<
             if let Some(label) = labels.get(idx).and_then(|v| v.as_str()) {
                 answer = label.trim().to_string();
             }
-        } else if let Some(parsed) = parse_cursor_question(&pane) {
+        } else if let Some(parsed) = parse_grok_question(&pane) {
             if let Some(opt) = parsed.options.get(idx) {
                 answer = opt.label.trim().to_string();
             }
