@@ -122,6 +122,13 @@ mkdir -p "$(dirname "$OUT")"
         fi
       done < <(LC_ALL=C sort -u "$RUN/.active_labels" 2>/dev/null || true)
     fi
+    if [ "${MAXPAR:-1}" -gt 1 ] && declare -F profile_cleanup_slot_target >/dev/null 2>&1; then
+      local d
+      for d in "$SCRATCH_ROOT"/s3-clean-"${RUN_TAG}"-*; do
+        [ -e "$d" ] || continue
+        profile_cleanup_slot_target "$d"
+      done
+    fi
     rm -rf "$SCRATCH_ROOT"/s3-clean-"${RUN_TAG}"-* "$SCRATCH_ROOT"/s3-vcwd-"${RUN_TAG}"-* 2>/dev/null || true
   }
   trap 'cleanup' EXIT
@@ -375,6 +382,22 @@ mkdir -p "$(dirname "$OUT")"
     } > "$out"
   }
 
+  oom_adjust_child(){
+    if command -v choom >/dev/null 2>&1; then
+      choom -n +300 -p $$ >/dev/null 2>&1 || true
+    else
+      printf '%s' '300' > /proc/$$/oom_score_adj 2>/dev/null || true
+    fi
+  }
+
+  drop_clean_clone(){
+    local dir=$1
+    if declare -F profile_cleanup_slot_target >/dev/null 2>&1; then
+      profile_cleanup_slot_target "$dir"
+    fi
+    rm -rf "$dir"
+  }
+
   spawn_runner(){
     local id=$1 lbl=$2 wt=$3 brief=$4
     profile_prepare_runner_env
@@ -387,6 +410,7 @@ mkdir -p "$(dirname "$OUT")"
       "GIT_CONFIG_COUNT=1"
       "GIT_CONFIG_KEY_0=remote.origin.pushurl"
       "GIT_CONFIG_VALUE_0=blocked://s3-no-push"
+      "MAXPAR=${MAXPAR:-1}"
     )
     if [ "$RUNNER_ENGINE" = "grok" ]; then
       env_vars+=(
@@ -395,7 +419,7 @@ mkdir -p "$(dirname "$OUT")"
       )
     fi
     log "$id" "spawn runner label=$lbl engine=$RUNNER_ENGINE model=$RUNNER_MODEL perm=$GROK_PERM_MODE cwd=$wt"
-    ( exec 9>&- 8>&- 3>&-; cd "$wt" && env -u ATOOLS_ALLOW_PUSH -u ATOOLS_ALLOW_MAIN "${env_vars[@]}" arouter --detach --label "$lbl" --engine "$RUNNER_ENGINE" --model "$RUNNER_MODEL" \
+    ( exec 9>&- 8>&- 3>&-; oom_adjust_child; cd "$wt" && env -u ATOOLS_ALLOW_PUSH -u ATOOLS_ALLOW_MAIN "${env_vars[@]}" arouter --detach --label "$lbl" --engine "$RUNNER_ENGINE" --model "$RUNNER_MODEL" \
       ${RUNNER_THINKING:+--thinking "$RUNNER_THINKING"} --turns "$RUNNER_TURNS" --timeout "${RUNNER_WAIT}s" \
       --instructions "$brief" </dev/null >> "$RUN/$id.log" 2>&1 )
   }
@@ -403,7 +427,7 @@ mkdir -p "$(dirname "$OUT")"
   spawn_verifier(){
     local id=$1 lbl=$2 vcwd=$3 brief=$4
     log "$id" "spawn verifier label=$lbl engine=$VERIFIER_ENGINE model=$VERIFIER_MODEL timeout=${VERIFY_WAIT}s cwd=$vcwd"
-    ( exec 9>&- 8>&- 3>&-; cd "$vcwd" && env -u ATOOLS_ALLOW_PUSH -u ATOOLS_ALLOW_MAIN ATOOLS_NOTIFY_DISABLE=1 ATOOLS_NOTIFY_POLICY=rollup ATOOLS_GROUP_ID="s3-${RUN_TAG}" ATOOLS_ROLE=verifier \
+    ( exec 9>&- 8>&- 3>&-; oom_adjust_child; cd "$vcwd" && env -u ATOOLS_ALLOW_PUSH -u ATOOLS_ALLOW_MAIN ATOOLS_NOTIFY_DISABLE=1 ATOOLS_NOTIFY_POLICY=rollup ATOOLS_GROUP_ID="s3-${RUN_TAG}" ATOOLS_ROLE=verifier \
       GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=remote.origin.pushurl GIT_CONFIG_VALUE_0=blocked://s3-no-push \
       arouter --detach --label "$lbl" --engine "$VERIFIER_ENGINE" --model "$VERIFIER_MODEL" \
       ${VERIFIER_THINKING:+--thinking "$VERIFIER_THINKING"} --single-shot --timeout "${VERIFY_WAIT}s" \
@@ -470,22 +494,30 @@ mkdir -p "$(dirname "$OUT")"
     rm -rf "$cc"
     if ! ( git clone -q --shared "$R" "$cc" && git -C "$cc" fetch -q "$wt" "$wt_head" && git -C "$cc" checkout -q FETCH_HEAD ); then
       echo "INFRA FAIL: clean clone/checkout setup failed" >> "$fb"
-      rm -rf "$cc"
+      drop_clean_clone "$cc"
       return 2
     fi
     if [ "$(git -C "$cc" rev-parse HEAD 2>/dev/null || echo "")" != "$wt_head" ]; then
       echo "INFRA FAIL: clean clone HEAD mismatch" >> "$fb"
-      rm -rf "$cc"
+      drop_clean_clone "$cc"
       return 2
     fi
-    ( exec 9>&- 8>&- 3>&-; cd "$cc" && profile_run_in_env flock -E 201 -w 3600 "$LOCK" timeout -k 15 "${TEST_WAIT}s" \
+    ( exec 9>&- 8>&- 3>&-; oom_adjust_child; cd "$cc" && profile_run_in_env flock -E 201 -w 3600 "$LOCK" timeout -k 15 "${TEST_WAIT}s" \
       env GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=remote.origin.pushurl GIT_CONFIG_VALUE_0=blocked://s3-no-push \
       bash -c "$testcmd" > "$vdir/tests.out" 2>&1 ) || trc=$?
     if [ "$trc" -eq 201 ]; then
-      rm -rf "$cc"
+      drop_clean_clone "$cc"
       echo "INFRA FAIL: flock wait timed out after 3600s" >> "$fb"
       return 2
-    elif [ "$trc" -eq 124 ] || [ "$trc" -eq 137 ]; then
+    elif [ "$trc" -eq 137 ]; then
+      {
+        echo "OOM/SIGKILL (exit 137)"
+        echo "FAIL tests OOM/SIGKILL (exit 137): $(test_excerpt "$vdir/tests.out" 10 | tr '\n' ' ')"
+        cat "$fb"
+      } > "$fb.oom"
+      mv -f "$fb.oom" "$fb"
+      ok=1
+    elif [ "$trc" -eq 124 ]; then
       echo "FAIL tests timed out after ${TEST_WAIT}s: $(test_excerpt "$vdir/tests.out" 10 | tr '\n' ' ')" >> "$fb"
       ok=1
     elif [ "$trc" -ne 0 ]; then
@@ -495,7 +527,7 @@ mkdir -p "$(dirname "$OUT")"
       local rrc=0
       profile_red_on_base "$cc" "$BASE_SHA" "$changed" "$testcmd" "$mode" "$vdir/red_on_base.out" "$fb" || rrc=$?
       if [ "$rrc" -eq 2 ]; then
-        rm -rf "$cc"; return 2
+        drop_clean_clone "$cc"; return 2
       elif [ "$rrc" -ne 0 ]; then
         ok=1
       fi
@@ -511,7 +543,7 @@ mkdir -p "$(dirname "$OUT")"
       echo "Mode: $mode | RED_ON_BASE=$RED_ON_BASE"
     } > "$vmeta"
 
-    rm -rf "$cc"
+    drop_clean_clone "$cc"
     return "$ok"
   }
 
@@ -558,7 +590,13 @@ mkdir -p "$(dirname "$OUT")"
         status=ESCALATE; break
       fi
       build_runner_brief "$id" "$a" "$prompt" "$scope" "$prev_fb" "$vdir/runner_brief_v${a}.md"
-      if ! spawn_runner "$id" "$albl" "$wt" "$vdir/runner_brief_v${a}.md"; then
+      local src=0
+      spawn_runner "$id" "$albl" "$wt" "$vdir/runner_brief_v${a}.md" || src=$?
+      if [ "$src" -eq 137 ]; then
+        log "$id" "INFRA: runner killed by OOM/SIGKILL (exit 137)"
+        set_reason "$id" "OOM/SIGKILL (exit 137)"
+        status=ESCALATE; break
+      elif [ "$src" -ne 0 ]; then
         log "$id" "INFRA: runner spawn failed"
         set_reason "$id" "INFRA: runner spawn failed"
         status=ESCALATE; break
@@ -582,7 +620,11 @@ mkdir -p "$(dirname "$OUT")"
         OK:0) ;;
         OK:*)
           echo "FAIL runner session exited non-zero (${wres#OK:})" > "$vdir/feedback.txt"
-          record_session_failure_tail "$id" "$albl" "$vdir" "runner exit ${wres#OK:}"
+          if [ "${wres#OK:}" = "137" ]; then
+            record_session_failure_tail "$id" "$albl" "$vdir" "OOM/SIGKILL (exit 137)"
+          else
+            record_session_failure_tail "$id" "$albl" "$vdir" "runner exit ${wres#OK:}"
+          fi
           prev_fb="$vdir/feedback.txt"; continue
           ;;
       esac
@@ -604,7 +646,11 @@ mkdir -p "$(dirname "$OUT")"
         status=ESCALATE; break
       elif [ "$drc" -ne 0 ]; then
         log "$id" "deterministic checks failed (v$a)"
-        set_reason "$id" "det_checks failed: $(head -n 1 "$vdir/feedback.txt" | tr '\t\n' '  ')"
+        if [ -f "$vdir/feedback.txt" ] && [ "$(head -n 1 "$vdir/feedback.txt")" = "OOM/SIGKILL (exit 137)" ]; then
+          set_reason "$id" "OOM/SIGKILL (exit 137)"
+        else
+          set_reason "$id" "det_checks failed: $(head -n 1 "$vdir/feedback.txt" | tr '\t\n' '  ')"
+        fi
         prev_fb="$vdir/feedback.txt"
         continue
       fi

@@ -88,27 +88,21 @@ path_in_scope(){
 
 snap_refs(){
   local r=$1
-  local excl='^refs/(heads/wip/(qctl|s3)-|archive/(qctl|s3)/|(qctl|s3)-archive/)'
-  if [ "${BASE_REF:-main}" != "main" ]; then
-    excl='^refs/(heads/main$|heads/main[[:space:]]|heads/wip/(qctl|s3)-|archive/(qctl|s3)/|(qctl|s3)-archive/)'
-  fi
-  git -C "$r" for-each-ref --format='%(refname) %(objectname)' 2>/dev/null \
-    | grep -Ev "$excl" \
-    | LC_ALL=C sort || true
+  # Code Lock #2a: only the wave target ref, tags, and remotes. Sibling branches
+  # (main while BASE_REF is a stage branch, or other wip/* worktrees) stay out.
+  git -C "$r" for-each-ref --format='%(refname) %(objectname)' "refs/heads/${BASE_REF:-main}" refs/tags refs/remotes 2>/dev/null | LC_ALL=C sort || true
 }
 
 snap_dirty(){
-  local r=$1 gdir=$2 main_wt p
-  main_wt=$(dirname "$gdir")
-  local -a targets=("$r")
-  if [ "${BASE_REF:-main}" = "main" ] && [ -d "$main_wt" ] && [ "$main_wt" != "$r" ]; then
-    targets+=("$main_wt")
-  fi
-  for p in "${targets[@]}"; do
-    [ -d "$p" ] || continue
-    printf '=== %s ===\n' "$p"
-    GIT_OPTIONAL_LOCKS=0 git -C "$p" status --porcelain=v1 --untracked-files=normal 2>/dev/null || true
-  done | sha256sum | awk '{print $1}'
+  local r=$1 gdir=${2:-}
+  : "${gdir:-}"
+  # Dirty state is this wave's REPO worktree only. A sibling checkout must not trip EXIT-13.
+  {
+    printf '=== %s ===\n' "$r"
+    if [ -d "$r" ]; then
+      GIT_OPTIONAL_LOCKS=0 git -C "$r" status --porcelain=v1 --untracked-files=normal 2>/dev/null || true
+    fi
+  } | sha256sum | awk '{print $1}'
 }
 
 snap_remotes(){
