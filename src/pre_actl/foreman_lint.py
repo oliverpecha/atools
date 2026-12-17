@@ -3,7 +3,7 @@
 Header (first 12 lines):  # abash-class: read-only | kit-write | campaign-write | owner-action
   read-only       writes only under /tmp, /var/tmp and its abash receipt; no git writes on the main repo
   kit-write       read-only + writes under /home/syncer/Sync/pre-actl/, /var/lib/pre-actl/, and /root/atools/src/pre_actl/
-  campaign-write  kit-write + campaign namespace in the main repo: refs/s3-archive/*, wip/s3-* branches, *-wt-s3-* worktrees
+  campaign-write  kit-write + campaign namespace in the main repo: refs/qctl-archive/*, refs/s3-archive/*, refs/archive/qctl/*, refs/archive/s3/*, wip/qctl-* and wip/s3-* branches, *-wt-qctl-* and *-wt-s3-* worktrees
   owner-action    anything, but only if the script checks an Owner marker pre-created for its exact sha256 (owner_ok + sha256sum)
 Here-document bodies are data and skipped, unless fed to bash, sh or source.
 A line ending in `# lint-allow: <reason>` is skipped and counted in the receipt.
@@ -29,12 +29,15 @@ def git_calls(s):
         if i < len(toks): yield target, toks[i], toks[i + 1:], opts, m.group(0)
 def allowed_campaign(sub, args, raw):
     a = ' '.join(args)
-    if sub == 'update-ref': return bool(re.search(r'(^|\s)(-d\s+)?refs/s3-archive/', a)) and 'refs/heads' not in a
+    archive = r'(^|\s)(-d\s+)?refs/(qctl-archive/|s3-archive/|archive/(qctl|s3)/)'
+    if sub == 'update-ref': return bool(re.search(archive, a)) and 'refs/heads' not in a
     if sub == 'branch':
-        if re.search(r'(^|\s)(-D|-d|--delete)\b', a) or not a.startswith('-'): return 'wip/s3-' in a and 'main' not in a.split()
+        if re.search(r'(^|\s)(-D|-d|--delete)\b', a) or not a.startswith('-'):
+            return ('wip/qctl-' in a or 'wip/s3-' in a) and 'main' not in a.split()
     if sub == 'worktree':
         if args[:1] == ['prune']: return True
-        if args[:1] in (['remove'], ['add']): return '-wt-s3-' in a or '$wt' in a
+        if args[:1] in (['remove'], ['add']):
+            return '-wt-qctl-' in a or '-wt-s3-' in a or '$wt' in a
     return False
 ALLOWED_LINES = []
 def lint(path, force=None):
