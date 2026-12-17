@@ -541,6 +541,278 @@ def test_dirty_alert_is_deduped_and_cleared(tmp_path, monkeypatch):
     assert not alert.exists()
 
 
+def _install_mock_kit(ctx, body: str) -> None:
+    code = pathlib.Path(os.environ["QCTL_CODE_ROOT"])
+    kit = code / "launchkit"
+    camp_sh = kit / "campaign.sh"
+    camp_sh.write_text(body, encoding="utf-8")
+    os.chmod(camp_sh, 0o755)
+    sums = subprocess.run(
+        ["sha256sum", "campaign.sh", "profiles/python-actl.sh", "profiles/rust-w7.sh"],
+        cwd=str(kit), capture_output=True, text=True, check=True,
+    ).stdout
+    (kit / "SHA256SUMS").write_text(sums, encoding="utf-8")
+    limits = ctx.load_limits()
+    limits["pinned_kit_sha256sums"] = scheduler.sha256_file(kit / "SHA256SUMS")
+    limits["min_mem_mb"] = 1
+    limits["min_mem_per_extra_slot_mb"] = 1
+    limits["min_disk_var_tmp_mb"] = 1
+    scheduler.atomic_write(ctx.limits_path, json.dumps(limits) + "\n")
+
+
+def _pass_campaign_sh() -> str:
+    return (
+        "#!/usr/bin/env bash\n"
+        "set -euo pipefail\n"
+        'CAMP="$1"; OUT="${OUT_DIR:?}"; mkdir -p "$OUT" "$CAMP/bundles"\n'
+        'printf "tag\\tfanout\\tgate\\tbranch\\tsha\\treason\\n" > "$OUT/RESULT.tsv"\n'
+        "while IFS=$'\\t' read -r id slug paths pr ver md; do\n"
+        '  [ -z "$id" ] && continue\n'
+        '  SHA=$(git -C "$REPO" rev-parse HEAD)\n'
+        '  printf "%s\\tAPPROVE\\tPASS\\twip/qctl-%s-%s\\t%s\\t\\n" "$id" "$id" "$slug" "$SHA" >> "$OUT/RESULT.tsv"\n'
+        "done < \"$CAMP/manifest.tsv\"\n"
+        'echo "#!/usr/bin/env bash" > "$OUT/MERGE_PLAN.sh"\n'
+        'echo "# bundle" > "$CAMP/bundles/bundle_BUNDLE.md"\n'
+        'echo "integration: PASS" > "$OUT/REPORT.txt"\n'
+        'echo "0" > "$OUT/EXIT_CODE"\n'
+        "exit 0\n"
+    )
+
+
+def test_concurrent_waves_on_distinct_repos(tmp_path, monkeypatch):
+    repo_a = tmp_path / "repo_a"
+    repo_b = tmp_path / "repo_b"
+    _init_repo(repo_a, {"a.py": "a = 1\n"})
+    _init_repo(repo_b, {"a.py": "b = 1\n"})
+    ctx, camp = _bind_planes(tmp_path, monkeypatch, repo_a)
+    _install_mock_kit(ctx, _pass_campaign_sh())
+    limits = ctx.load_limits()
+    limits["allowed_repos"] = [str(repo_a.resolve()), str(repo_b.resolve())]
+    limits["max_slots"] = 3
+    limits["max_batch_size"] = 1
+    scheduler.atomic_write(ctx.limits_path, json.dumps(limits) + "\n")
+
+    ok, info, _pool = _admit(ctx, camp, repo_a, "wl_wave_a", [
+        _task("WI-WAVE-A1", slug="a1"),
+        _task("WI-WAVE-A2", slug="a2"),
+    ])
+    assert ok, info
+    ok, info, _pool = _admit(ctx, camp, repo_b, "wl_wave_b", [_task("WI-WAVE-B1", slug="b1")])
+    assert ok, info
+    scheduler.cmd_approve(ctx, argparse.Namespace(all=True, p0=False, workload=None, task_ids=[]))
+
+    pool = ctx.load_pool()
+    history = ctx.load_history()
+    limits = ctx.load_limits()
+    meta_a = scheduler.select_and_stage_wave_locked(ctx, pool, history, limits)
+    meta_b = scheduler.select_and_stage_wave_locked(ctx, pool, history, limits)
+    assert meta_a is not None and meta_b is not None
+    assert meta_a["repo"] == str(repo_a.resolve())
+    assert meta_b["repo"] == str(repo_b.resolve())
+    assert meta_a["wave_id"] != meta_b["wave_id"]
+    assert meta_a["campaign_lock"] != meta_b["campaign_lock"]
+    assert pathlib.Path(meta_a["campaign_lock"]).name.startswith("qctl_camp_")
+    assert pathlib.Path(meta_b["campaign_lock"]).name.startswith("qctl_camp_")
+    assert os.environ["CAMPAIGN_LOCK"] not in (meta_a["campaign_lock"], meta_b["campaign_lock"])
+    running = [t for t in pool if t["state"] == "running"]
+    assert {t["id"] for t in running} == {"WI-WAVE-A1", "WI-WAVE-B1"}
+    assert {t["repo"] for t in running} == {str(repo_a.resolve()), str(repo_b.resolve())}
+    parked = next(t for t in pool if t["id"] == "WI-WAVE-A2")
+    assert parked["state"] == "queued"
+    assert scheduler.select_and_stage_wave_locked(ctx, pool, history, limits) is None
+
+    held = os.open(meta_b["campaign_lock"], os.O_CREAT | os.O_RDWR, 0o644)
+    try:
+        import fcntl
+        fcntl.flock(held, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        assert scheduler.is_campaign_lock_free(ctx) is False
+        assert scheduler.is_campaign_lock_free(ctx, repo=str(repo_b.resolve()), base_ref="main") is False
+        assert scheduler.is_campaign_lock_free(ctx, repo=str(repo_a.resolve()), base_ref="main") is True
+    finally:
+        fcntl.flock(held, fcntl.LOCK_UN)
+        os.close(held)
+    assert scheduler.is_campaign_lock_free(ctx) is True
+
+
+def test_oom_exit_137_requeues_without_blocking_dependents(tmp_path, monkeypatch):
+    repo = tmp_path / "repo"
+    _init_repo(repo, {"a.py": "a = 1\n"})
+    ctx, camp = _bind_planes(tmp_path, monkeypatch, repo)
+    mode = tmp_path / "mode.txt"
+    mode.write_text("OOM", encoding="utf-8")
+    script = (
+        "#!/usr/bin/env bash\n"
+        "set -euo pipefail\n"
+        'CAMP="$1"; OUT="${OUT_DIR:?}"; mkdir -p "$OUT" "$CAMP/bundles"\n'
+        f'MODE=$(cat "{mode}")\n'
+        'printf "tag\\tfanout\\tgate\\tbranch\\tsha\\treason\\n" > "$OUT/RESULT.tsv"\n'
+        'if [ "$MODE" = "OOM" ]; then\n'
+        '  echo "runner OOM exit 137" > "$OUT/REPORT.txt"\n'
+        '  echo "137" > "$OUT/EXIT_CODE"\n'
+        "  while IFS=$'\\t' read -r id slug paths pr ver md; do\n"
+        '    [ -z "$id" ] && continue\n'
+        '    BR="wip/qctl-${id}-${slug}"\n'
+        '    git -C "$REPO" branch "$BR" HEAD || true\n'
+        '    git -C "$REPO" worktree add "${REPO}-wt-qctl-${id}" "$BR" || true\n'
+        "  done < \"$CAMP/manifest.tsv\"\n"
+        "  exit 137\n"
+        "fi\n"
+        "while IFS=$'\\t' read -r id slug paths pr ver md; do\n"
+        '  [ -z "$id" ] && continue\n'
+        '  SHA=$(git -C "$REPO" rev-parse HEAD)\n'
+        '  printf "%s\\tAPPROVE\\tPASS\\twip/qctl-%s-%s\\t%s\\t\\n" "$id" "$id" "$slug" "$SHA" >> "$OUT/RESULT.tsv"\n'
+        "done < \"$CAMP/manifest.tsv\"\n"
+        'echo "#!/usr/bin/env bash" > "$OUT/MERGE_PLAN.sh"\n'
+        'echo "# bundle" > "$CAMP/bundles/bundle_BUNDLE.md"\n'
+        'echo "integration: PASS" > "$OUT/REPORT.txt"\n'
+        'echo "0" > "$OUT/EXIT_CODE"\n'
+        "exit 0\n"
+    )
+    _install_mock_kit(ctx, script)
+    ok, info, _pool = _admit(ctx, camp, repo, "wl_oom", [
+        _task("WI-OOM-ONE", slug="one"),
+        _task("WI-OOM-DEP", slug="dep", depends_on=["WI-OOM-ONE"]),
+    ])
+    assert ok, info
+    scheduler.cmd_approve(ctx, argparse.Namespace(all=True, p0=False, workload=None, task_ids=[]))
+    assert scheduler.run_tick(ctx, sync_wave=True) == 137
+    pool = {t["id"]: t for t in ctx.load_pool()}
+    assert pool["WI-OOM-ONE"]["state"] == "queued"
+    assert pool["WI-OOM-ONE"]["infra_retries"] == 1
+    assert pool["WI-OOM-ONE"]["last_note"] == "oom/infra self-heal retry 1/2"
+    assert "wave_id" not in pool["WI-OOM-ONE"]
+    assert pool["WI-OOM-DEP"]["state"] == "queued"
+    events = ctx.load_history()
+    assert any(r.get("event") == "REQUEUED_INFRA" and r.get("task_id") == "WI-OOM-ONE" for r in events)
+    assert not any(r.get("event") == "FAILED" and r.get("task_id") == "WI-OOM-ONE" for r in events)
+    assert not any(r.get("event") == "BLOCKED_DEPENDENCY" and r.get("task_id") == "WI-OOM-DEP" for r in events)
+    assert not pathlib.Path(f"{repo.resolve()}-wt-qctl-WI-OOM-ONE").exists()
+    branches = subprocess.run(
+        ["git", "-C", str(repo), "branch", "--list", "wip/qctl-WI-OOM-ONE-*"],
+        capture_output=True, text=True, check=True, env=_git_env(),
+    ).stdout
+    assert branches.strip() == ""
+
+    mode.write_text("OK", encoding="utf-8")
+    assert scheduler.run_tick(ctx, sync_wave=True) == 0
+    assert scheduler.run_tick(ctx, sync_wave=True) == 0
+    assert ctx.load_pool() == []
+    done = [r for r in ctx.load_history() if r.get("event") == "FINISHED" and r.get("state") == "done"]
+    assert {r["task_id"] for r in done} >= {"WI-OOM-ONE", "WI-OOM-DEP"}
+
+
+def test_auto_merge_staging_wip_only_and_unblocks_dependent(tmp_path, monkeypatch):
+    repo = tmp_path / "repo"
+    g = _init_repo(repo, {"a.py": "a = 1\n"})
+    ctx, camp = _bind_planes(tmp_path, monkeypatch, repo)
+    ok, info, _pool = _admit(
+        ctx, camp, repo, "wl_merge_main",
+        [_task("WI-MERGE-BAD", slug="bad")],
+        auto_merge_staging=True,
+    )
+    assert not ok and "wip/" in info
+    ok, info, _pool = _admit(
+        ctx, camp, repo, "wl_merge_rel",
+        [_task("WI-MERGE-REL", slug="rel")],
+        base_ref="release/1.0",
+        auto_merge_staging=True,
+    )
+    assert not ok and "wip/" in info
+
+    g("checkout", "-b", "wip/stage-test")
+    script = (
+        "#!/usr/bin/env bash\n"
+        "set -euo pipefail\n"
+        'CAMP="$1"; OUT="${OUT_DIR:?}"; mkdir -p "$OUT" "$CAMP/bundles"\n'
+        'printf "tag\\tfanout\\tgate\\tbranch\\tsha\\treason\\n" > "$OUT/RESULT.tsv"\n'
+        "while IFS=$'\\t' read -r id slug paths pr ver md; do\n"
+        '  [ -z "$id" ] && continue\n'
+        '  BR="wip/qctl-${id}-${slug}"\n'
+        '  git -C "$REPO" checkout -B "$BR"\n'
+        '  echo "$id" >> "$REPO/a.py"\n'
+        '  git -C "$REPO" add a.py\n'
+        '  git -C "$REPO" -c core.hooksPath=/dev/null -c commit.gpgsign=false '
+        '-c user.name=test -c user.email=test@local commit -m "feat(actl): scratch ($id)"\n'
+        '  SHA=$(git -C "$REPO" rev-parse HEAD)\n'
+        '  git -C "$REPO" checkout "$BASE_REF"\n'
+        '  git -C "$REPO" worktree add "${REPO}-wt-qctl-${id}" "$BR"\n'
+        '  printf "%s\\tAPPROVE\\tPASS\\t%s\\t%s\\t\\n" "$id" "$BR" "$SHA" >> "$OUT/RESULT.tsv"\n'
+        "done < \"$CAMP/manifest.tsv\"\n"
+        'echo "#!/usr/bin/env bash" > "$OUT/MERGE_PLAN.sh"\n'
+        'echo "# bundle" > "$CAMP/bundles/bundle_BUNDLE.md"\n'
+        'echo "integration: PASS" > "$OUT/REPORT.txt"\n'
+        'echo "0" > "$OUT/EXIT_CODE"\n'
+        "exit 0\n"
+    )
+    _install_mock_kit(ctx, script)
+    ok, info, _pool = _admit(
+        ctx, camp, repo, "wl_merge_wip",
+        [
+            _task("WI-MERGE-ONE", slug="one"),
+            _task("WI-MERGE-DEP", slug="dep", depends_on=["WI-MERGE-ONE"]),
+        ],
+        base_ref="wip/stage-test",
+        auto_merge_staging=True,
+    )
+    assert ok, info
+    assert all(t["auto_merge_staging"] is True for t in ctx.load_pool())
+    scheduler.cmd_approve(ctx, argparse.Namespace(all=True, p0=False, workload=None, task_ids=[]))
+    assert scheduler.run_tick(ctx, sync_wave=True) == 0
+    merged = [r for r in ctx.load_history() if r.get("event") == "AUTO_MERGED_STAGING"]
+    assert len(merged) == 1 and merged[0]["task_id"] == "WI-MERGE-ONE"
+    head = subprocess.run(
+        ["git", "-C", str(repo), "rev-parse", "HEAD"],
+        capture_output=True, text=True, check=True, env=_git_env(),
+    ).stdout.strip()
+    assert merged[0]["commit_sha"] == head
+    assert not pathlib.Path(f"{repo.resolve()}-wt-qctl-WI-MERGE-ONE").exists()
+    branches = subprocess.run(
+        ["git", "-C", str(repo), "branch", "--list", "wip/qctl-WI-MERGE-ONE-*"],
+        capture_output=True, text=True, check=True, env=_git_env(),
+    ).stdout
+    assert branches.strip() == ""
+    waiting = {t["id"]: t for t in ctx.load_pool()}
+    assert waiting["WI-MERGE-DEP"]["state"] == "queued"
+    assert scheduler.run_tick(ctx, sync_wave=True) == 0
+    assert ctx.load_pool() == []
+    assert any(
+        r.get("event") == "AUTO_MERGED_STAGING" and r.get("task_id") == "WI-MERGE-DEP"
+        for r in ctx.load_history()
+    )
+
+
+def test_gc_var_tmp_orphans_prunes_only_stale_qctl_camp(tmp_path, monkeypatch):
+    repo = tmp_path / "repo"
+    _init_repo(repo, {"a.py": "a = 1\n"})
+    ctx, _camp = _bind_planes(tmp_path, monkeypatch, repo)
+    root = tmp_path / "vartmp"
+    root.mkdir()
+    stale = root / "qctl-camp-stale"
+    fresh = root / "qctl-camp-fresh"
+    other = root / "keep-me"
+    owned = root / "qctl-camp-owned"
+    for path in (stale, fresh, other, owned):
+        path.mkdir()
+    old = __import__("time").time() - 4000
+    for path in (stale, other, owned):
+        os.utime(path, (old, old))
+    ctx.save_pool([{
+        "id": "WI-GC-RUN",
+        "state": "running",
+        "wave_id": "wave-owned",
+        "wave_camp_dir": str(owned),
+        "out_dir": str(owned / "out"),
+        "repo": str(repo),
+        "base_ref": "main",
+    }])
+    removed = scheduler.gc_var_tmp_orphans(ctx, max_age_sec=2700, root_dir=str(root))
+    assert removed == 1
+    assert not stale.exists()
+    assert fresh.exists()
+    assert other.exists()
+    assert owned.exists()
+
+
 def test_foreman_lint_accepts_qctl_namespace(tmp_path):
     from pre_actl import foreman_lint
 

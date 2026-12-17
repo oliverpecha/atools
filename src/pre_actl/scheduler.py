@@ -53,7 +53,24 @@ READONLY_GIT_SUBCMDS = {
     "merge-base",
     "config",
     "check-ref-format",
+    "symbolic-ref",
 }
+_VAR_TMP_ORPHAN_PREFIXES = (
+    "s3-camp-",
+    "qctl-camp-",
+    "s3-clean-",
+    "qctl-clean-",
+    "s3-vcwd-",
+    "qctl-vcwd-",
+)
+_INFRA_MARKERS = (
+    "exit 137",
+    "OOM",
+    "INFRA:",
+    "runner timeout",
+    "flock wait timed out",
+    "exit 201",
+)
 
 
 def utc_now() -> dt.datetime:
@@ -313,12 +330,32 @@ class QueueContext:
         self.owner_key_path = pathlib.Path(
             os.environ.get("QCTL_OWNER_KEY", "/root/.config/pre-actl/qctl_owner.key")
         )
-        # Shared host-wide campaign lock so concurrent runs never collide on RAM or target repos
+        # Legacy single-file lock. Multi-repo waves use wave_lock_path_for().
         self.camp_lock_path = pathlib.Path(
             os.environ.get("CAMPAIGN_LOCK", "/tmp/s3_fanout.campaign.lock")
         )
         if init_dirs:
             self.ensure_dirs()
+
+    def wave_lock_path_for(self, repo: str, base_ref: str) -> pathlib.Path:
+        """Per-(repo, base_ref) campaign lock.
+
+        When CAMPAIGN_LOCK is set and limits name a single repo, keep that path so
+        legacy sandbox tests still share one lock. Otherwise derive
+        <camp_lock_dir>/qctl_camp_<sha256(repo:base_ref)[:12]>.lock.
+        """
+        digest = sha256_bytes(f"{repo}:{base_ref}".encode("utf-8"))[:12]
+        explicit = os.environ.get("CAMPAIGN_LOCK")
+        if explicit:
+            camp = pathlib.Path(explicit)
+            try:
+                repos = self.load_limits().get("allowed_repos") or []
+            except Exception:
+                repos = []
+            if len(repos) <= 1:
+                return camp
+            return camp.parent / f"qctl_camp_{digest}.lock"
+        return self.camp_lock_path.parent / f"qctl_camp_{digest}.lock"
 
     def ensure_dirs(self) -> None:
         for d in (
@@ -497,9 +534,9 @@ def host_telemetry_mb(var_tmp_path: str = "/var/tmp") -> Tuple[int, int]:
     return mem_mb, disk_mb
 
 
-def is_campaign_lock_free(ctx: QueueContext) -> bool:
-    ctx.camp_lock_path.parent.mkdir(parents=True, exist_ok=True)
-    fd = os.open(str(ctx.camp_lock_path), os.O_CREAT | os.O_RDWR, 0o644)
+def _lock_file_free(path: pathlib.Path) -> bool:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    fd = os.open(str(path), os.O_CREAT | os.O_RDWR, 0o644)
     try:
         try:
             fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
@@ -509,6 +546,27 @@ def is_campaign_lock_free(ctx: QueueContext) -> bool:
             return False
     finally:
         os.close(fd)
+
+
+def is_campaign_lock_free(
+    ctx: QueueContext,
+    repo: Optional[str] = None,
+    base_ref: Optional[str] = None,
+) -> bool:
+    """True when the requested campaign lock is not held.
+
+    No repo/base_ref: backward-compatible scan. Free only when the legacy
+    CAMPAIGN_LOCK and every qctl_camp_*.lock beside it are free.
+    """
+    if repo is not None and base_ref is not None:
+        return _lock_file_free(ctx.wave_lock_path_for(repo, base_ref))
+    paths = [ctx.camp_lock_path]
+    lock_dir = ctx.camp_lock_path.parent
+    if lock_dir.is_dir():
+        for candidate in sorted(lock_dir.glob("qctl_camp_*.lock")):
+            if candidate not in paths:
+                paths.append(candidate)
+    return all(_lock_file_free(path) for path in paths)
 
 
 def repo_is_clean(ctx: QueueContext, repo: str) -> Tuple[bool, str]:
@@ -529,6 +587,8 @@ def find_done_history(history: List[Dict[str, Any]]) -> Dict[str, Dict[str, Any]
             continue
         if ev == "FINISHED" and rec.get("state") == "done":
             done_map[tid] = rec
+        elif ev == "AUTO_MERGED_STAGING" and tid in done_map and rec.get("commit_sha"):
+            done_map[tid] = {**done_map[tid], "commit_sha": rec["commit_sha"]}
         elif ev in ("CANCELLED", "REJECTED", "FAILED"):
             done_map.pop(tid, None)
     return done_map
@@ -893,6 +953,14 @@ def validate_and_admit_workload(
         return False, "invalid base_ref"
     if ctx.git_ro(repo, ["check-ref-format", "--allow-onelevel", base_ref]).returncode != 0:
         return False, f"invalid git ref format: {base_ref}"
+    if "auto_merge_staging" in data:
+        auto_merge_staging = data.get("auto_merge_staging")
+        if not isinstance(auto_merge_staging, bool):
+            return False, "auto_merge_staging must be a bool"
+        if auto_merge_staging is True and not base_ref.startswith("wip/"):
+            return False, "auto_merge_staging requires a wip/* base_ref"
+    else:
+        auto_merge_staging = False
     rev_res = ctx.git_ro(repo, ["rev-parse", "--verify", f"{base_ref}^{{commit}}"])
     if rev_res.returncode != 0:
         return False, f"base_ref does not resolve to commit: {base_ref}"
@@ -1079,9 +1147,11 @@ def validate_and_admit_workload(
             "depends_on": deps,
             "env_overrides": clean_env,
             "callback_path": callback_path,
+            "auto_merge_staging": auto_merge_staging is True,
             "admitted_at": utc_iso(),
             "state": "awaiting_ok",
             "preflight_retries": 0,
+            "infra_retries": 0,
             "singleton_only": False,
             "last_note": "",
         }
@@ -1238,6 +1308,211 @@ def pid_is_alive(pid: Any) -> bool:
         return False
 
 
+def _git_mutate(repo: str, args: List[str]) -> subprocess.CompletedProcess:
+    env = dict(os.environ)
+    env.pop("ATOOLS_ALLOW_PUSH", None)
+    env.pop("ATOOLS_ALLOW_MAIN", None)
+    env["GIT_OPTIONAL_LOCKS"] = "0"
+    return subprocess.run(["git", "-C", repo, *args], capture_output=True, text=True, env=env)
+
+
+def cleanup_scratch_task_artifacts(repo: str, tid: str) -> None:
+    """Drop leftover scratch worktrees and branches for one task id.
+
+    Only `wip/(qctl|s3)-{tid}-*` and `{repo}-wt-(qctl|s3)-{tid}` are touched.
+    """
+    if not isinstance(tid, str) or not TAG_RE.match(tid):
+        return
+    if not isinstance(repo, str) or not repo or repo.startswith("-"):
+        return
+    repo_path = pathlib.Path(repo)
+    if not repo_path.is_dir():
+        return
+    for kind in ("qctl", "s3"):
+        wt = pathlib.Path(f"{repo}-wt-{kind}-{tid}")
+        if wt.name != f"{repo_path.name}-wt-{kind}-{tid}":
+            continue
+        if wt.exists() or wt.is_symlink():
+            try:
+                _git_mutate(repo, ["worktree", "remove", "--force", str(wt)])
+            except Exception:
+                pass
+            if wt.is_symlink() or wt.exists():
+                try:
+                    if wt.is_symlink() or not wt.is_dir():
+                        wt.unlink()
+                    else:
+                        shutil.rmtree(wt)
+                except OSError:
+                    pass
+            try:
+                _git_mutate(repo, ["worktree", "prune"])
+            except Exception:
+                pass
+        try:
+            listed = _git_mutate(repo, ["branch", "--list", f"wip/{kind}-{tid}-*"])
+        except Exception:
+            continue
+        for ln in (listed.stdout or "").splitlines():
+            name = ln.strip().lstrip("*+").strip()
+            if not re.fullmatch(rf"wip/{kind}-{re.escape(tid)}-.+", name):
+                continue
+            try:
+                _git_mutate(repo, ["branch", "-D", name])
+            except Exception:
+                pass
+
+
+def gc_var_tmp_orphans(ctx: QueueContext, max_age_sec: int = 2700, root_dir: str = "/var/tmp") -> int:
+    """Remove stale campaign scratch dirs under root_dir that no running wave owns."""
+    root = pathlib.Path(root_dir)
+    if not root.is_dir():
+        return 0
+    owned: set = set()
+    running_ids: List[str] = []
+    try:
+        pool = ctx.load_pool()
+    except Exception:
+        pool = []
+    for task in pool:
+        if task.get("state") != "running":
+            continue
+        wave_id = str(task.get("wave_id") or "")
+        if wave_id:
+            running_ids.append(wave_id)
+        for key in ("wave_camp_dir", "out_dir"):
+            raw = task.get(key)
+            if not raw:
+                continue
+            try:
+                owned.add(str(pathlib.Path(str(raw)).resolve()))
+            except OSError:
+                owned.add(str(raw))
+    now = time.time()
+    removed = 0
+    try:
+        children = list(root.iterdir())
+    except OSError:
+        return 0
+    for child in children:
+        try:
+            if child.is_symlink() or not child.is_dir():
+                continue
+            if not any(child.name.startswith(prefix) for prefix in _VAR_TMP_ORPHAN_PREFIXES):
+                continue
+            if (now - child.stat().st_mtime) <= max_age_sec:
+                continue
+            resolved = str(child.resolve())
+        except OSError:
+            continue
+        if any(wave_id and wave_id in child.name for wave_id in running_ids):
+            continue
+        if any(resolved == own or resolved.startswith(own + os.sep) or own.startswith(resolved + os.sep) for own in owned):
+            continue
+        try:
+            shutil.rmtree(child)
+            removed += 1
+        except OSError:
+            pass
+    return removed
+
+
+def _infra_failure(exit_code: int, reason: str, report_txt: str) -> bool:
+    if exit_code == 13 or exit_code == 130:
+        return False
+    if exit_code == 137:
+        return True
+    blob = f"{reason or ''}\n{report_txt or ''}"
+    return any(marker in blob for marker in _INFRA_MARKERS)
+
+
+def unblock_recovered_deps(
+    ctx: QueueContext,
+    pool: List[Dict[str, Any]],
+    history: List[Dict[str, Any]],
+) -> None:
+    """Restore blocked_dependency tasks whose dependencies are runnable or done."""
+    done_map = find_done_history(history)
+    pool_by_id = {t["id"]: t for t in pool}
+    changed = True
+    while changed:
+        changed = False
+        for task in pool:
+            if task.get("state") != "blocked_dependency":
+                continue
+            deps = task.get("depends_on") or []
+            ready = True
+            for dep_id in deps:
+                if dep_id in pool_by_id:
+                    if pool_by_id[dep_id].get("state") not in ("queued", "running", "awaiting_ok"):
+                        ready = False
+                        break
+                elif dep_id not in done_map:
+                    ready = False
+                    break
+            if not ready:
+                continue
+            if ctx.verify_approval_marker(task["id"], str(task.get("task_sha256") or "")):
+                task["state"] = "queued"
+            else:
+                task["state"] = "awaiting_ok"
+            task["last_note"] = ""
+            changed = True
+
+
+def _maybe_auto_merge_staging(
+    ctx: QueueContext,
+    wtasks: List[Dict[str, Any]],
+    passed_tasks: List[str],
+    res_rows: Dict[str, Dict[str, str]],
+    exit_code: int,
+    wave_id: str,
+) -> None:
+    if exit_code != 0 or not passed_tasks:
+        return
+    if not wtasks or not all(t.get("auto_merge_staging") is True for t in wtasks):
+        return
+    repo = str(wtasks[0].get("repo") or "")
+    base_ref = str(wtasks[0].get("base_ref") or "")
+    if not repo or not base_ref.startswith("wip/"):
+        return
+    head = ctx.git_ro(repo, ["symbolic-ref", "--short", "-q", "HEAD"])
+    if head.returncode != 0 or head.stdout.strip() != base_ref:
+        return
+    clean, _why = repo_is_clean(ctx, repo)
+    if clean is not True:
+        return
+    for task in wtasks:
+        if task["id"] not in passed_tasks:
+            continue
+        branch = (res_rows.get(task["id"]) or {}).get("branch") or ""
+        if not re.fullmatch(rf"wip/(qctl|s3)-{re.escape(task['id'])}-.+", branch):
+            continue
+        message = f"Merge branch '{branch}' into {base_ref} ({task['id']})"
+        merged = _git_mutate(repo, ["merge", "--no-ff", branch, "-m", message])
+        if merged.returncode != 0:
+            continue
+        sha = ctx.git_ro(repo, ["rev-parse", "HEAD"])
+        commit_sha = sha.stdout.strip() if sha.returncode == 0 else ""
+        ctx.emit_event(
+            "AUTO_MERGED_STAGING",
+            {
+                "task_id": task["id"],
+                "workload_id": task.get("workload_id"),
+                "wave_id": wave_id,
+                "branch": branch,
+                "base_ref": base_ref,
+                "commit_sha": commit_sha,
+                "state": "done",
+            },
+            callback_path=task.get("callback_path"),
+        )
+        try:
+            cleanup_scratch_task_artifacts(repo, task["id"])
+        except Exception:
+            pass
+
+
 def reconcile_running_waves_locked(
     ctx: QueueContext,
     pool: List[Dict[str, Any]],
@@ -1247,6 +1522,7 @@ def reconcile_running_waves_locked(
     notes: List[str] = []
     running = [t for t in pool if t["state"] == "running"]
     if not running:
+        unblock_recovered_deps(ctx, pool, history)
         return notes
     by_wave: Dict[str, List[Dict[str, Any]]] = {}
     for t in running:
@@ -1254,7 +1530,6 @@ def reconcile_running_waves_locked(
 
     remove_ids: set = set()
     failed_ids: set = set()
-    lock_free = is_campaign_lock_free(ctx)
 
     for wid, wtasks in by_wave.items():
         out_dir = pathlib.Path(wtasks[0].get("out_dir") or "")
@@ -1262,6 +1537,12 @@ def reconcile_running_waves_locked(
         exit_file = out_dir / "EXIT_CODE"
         alive = pid_is_alive(wtasks[0].get("runner_pid"))
         started_ts = parse_iso(wtasks[0].get("started_at") or utc_iso())
+        wave_repo = wtasks[0].get("repo")
+        wave_base = wtasks[0].get("base_ref")
+        if wave_repo and wave_base:
+            lock_free = is_campaign_lock_free(ctx, repo=wave_repo, base_ref=wave_base)
+        else:
+            lock_free = is_campaign_lock_free(ctx)
 
         if wid != force_wave_id:
             if alive or not lock_free:
@@ -1330,6 +1611,7 @@ def reconcile_running_waves_locked(
                     ctx.emit_event("REQUEUED_PREFLIGHT", {"task_id": t["id"], "workload_id": t["workload_id"], "wave_id": wid, "retries": retries}, callback_path=t.get("callback_path"))
             notes.append(f"RECONCILE {wid}: exit 2 -> requeued={len(requeued_tasks)} failed={len(failed_tasks)}")
         else:
+            max_infra = int(ctx.load_limits().get("max_infra_retries", 2))
             for t in wtasks:
                 row = res_rows.get(t["id"], {})
                 item_ok = (row.get("fanout") == "APPROVE" and row.get("gate") == "PASS")
@@ -1346,6 +1628,29 @@ def reconcile_running_waves_locked(
                     passed_tasks.append(t["id"])
                     ctx.remove_marker(t["id"])
                     ctx.emit_event("FINISHED", {"task_id": t["id"], "workload_id": t["workload_id"], "wave_id": wid, "state": "done", "branch": row.get("branch", "-"), "commit_sha": row.get("sha", "-"), "bundle_path": bundle_path, "merge_plan": merge_plan, "bundle_missing": (not bool(bundle_path))}, callback_path=t.get("callback_path"))
+                elif _infra_failure(exit_code, str(row.get("reason") or ""), report_txt) and int(t.get("infra_retries", 0)) < max_infra:
+                    t["infra_retries"] = int(t.get("infra_retries", 0)) + 1
+                    try:
+                        cleanup_scratch_task_artifacts(str(t.get("repo") or ""), t["id"])
+                    except Exception:
+                        pass
+                    for fld in ("wave_id", "wave_camp_dir", "out_dir", "started_at", "runner_pid"):
+                        t.pop(fld, None)
+                    t["state"] = "queued"
+                    t["last_note"] = f"oom/infra self-heal retry {t['infra_retries']}/2"
+                    requeued_tasks.append(t["id"])
+                    ctx.emit_event(
+                        "REQUEUED_INFRA",
+                        {
+                            "task_id": t["id"],
+                            "workload_id": t["workload_id"],
+                            "wave_id": wid,
+                            "infra_retries": t["infra_retries"],
+                            "exit_code": exit_code,
+                            "state": "queued",
+                        },
+                        callback_path=t.get("callback_path"),
+                    )
                 else:
                     remove_ids.add(t["id"])
                     failed_ids.add(t["id"])
@@ -1354,6 +1659,8 @@ def reconcile_running_waves_locked(
                     why = row.get("reason") or ("aborted (exit 130)" if exit_code == 130 else f"wave exit {exit_code}")
                     ctx.emit_event("FAILED", {"task_id": t["id"], "workload_id": t["workload_id"], "wave_id": wid, "state": "failed", "reason": why, "bundle_path": bundle_path}, callback_path=t.get("callback_path"))
             notes.append(f"RECONCILE {wid}: exit {exit_code} -> passed={len(passed_tasks)} requeued={len(requeued_tasks)} failed={len(failed_tasks)}")
+
+        _maybe_auto_merge_staging(ctx, wtasks, passed_tasks, res_rows, exit_code, wid)
 
         outbox_bundle = ""
         if bundle_path and pathlib.Path(bundle_path).is_file():
@@ -1403,6 +1710,7 @@ def reconcile_running_waves_locked(
     if remove_ids:
         pool[:] = [t for t in pool if t["id"] not in remove_ids]
     propagate_blocked_deps(ctx, pool, failed_ids, "failed")
+    unblock_recovered_deps(ctx, pool, ctx.load_history())
     return notes
 
 
@@ -1434,12 +1742,19 @@ def select_and_stage_wave_locked(
     history: List[Dict[str, Any]],
     limits: Dict[str, Any],
 ) -> Optional[Dict[str, Any]]:
+    try:
+        gc_var_tmp_orphans(ctx)
+    except Exception:
+        pass
     if ctx.pause_path.is_file():
         return None
-    if any(t["state"] == "running" for t in pool):
+    running_tasks = [t for t in pool if t["state"] == "running"]
+    used_slots = sum(int(t.get("slots", 1)) for t in running_tasks)
+    free_slots = max(0, int(limits.get("max_slots", 1)) - used_slots)
+    if free_slots <= 0:
         return None
-    if not is_campaign_lock_free(ctx):
-        return None
+    busy_targets = {(t["repo"], t["base_ref"]) for t in running_tasks}
+    busy_repos = {t["repo"] for t in running_tasks}
     kit_ok, kit_msg = verify_kit_integrity(ctx, limits)
     if not kit_ok:
         ctx.emit_event("INTERLOCK_FAIL", {"reason": kit_msg})
@@ -1459,9 +1774,15 @@ def select_and_stage_wave_locked(
     done_map = find_done_history(history)
 
     selected: List[Dict[str, Any]] = []
-    cap = max(1, min(int(limits.get("max_slots", 1)), int(limits.get("max_batch_size", 1))))
+    cap = min(free_slots, int(limits.get("max_batch_size", 1)))
+    if cap <= 0:
+        return None
 
     for cand in queued:
+        if (cand["repo"], cand["base_ref"]) in busy_targets or cand["repo"] in busy_repos:
+            continue
+        if not is_campaign_lock_free(ctx, repo=cand["repo"], base_ref=cand["base_ref"]):
+            continue
         dep_st, _ = dependency_status(ctx, cand, pool_by_id, done_map)
         if dep_st != "READY":
             continue
@@ -1564,6 +1885,7 @@ def select_and_stage_wave_locked(
         "maxpar": len(verified_tasks),
         "env_overrides": lead.get("env_overrides") or {},
         "task_ids": [t["id"] for t in verified_tasks],
+        "campaign_lock": str(ctx.wave_lock_path_for(lead["repo"], lead["base_ref"])),
     }
     atomic_write(ctx.waves_dir / f"{wave_id}.json", json.dumps(wave_meta, indent=2) + "\n", 0o644)
     return wave_meta
@@ -1590,7 +1912,7 @@ def execute_wave_subprocess(ctx: QueueContext, wave_id: str) -> int:
         "WAVE_LANE": str(meta.get("lane", "standard")),
         "OUT_DIR": meta["out_dir"],
         "S3RUN": str(pathlib.Path(meta["wave_camp_dir"]) / "run"),
-        "CAMPAIGN_LOCK": str(ctx.camp_lock_path),
+        "CAMPAIGN_LOCK": str(meta.get("campaign_lock") or ctx.wave_lock_path_for(meta["repo"], meta["base_ref"])),
         "CAMPAIGN_NOTIFY": str(limits.get("default_campaign_notify", "summary")),
         "PYTHONDONTWRITEBYTECODE": "1",
     })
