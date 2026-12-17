@@ -41,8 +41,14 @@ def fence(did, title, sub, text):
 tsv = rd(f"{O}/RESULT.tsv"); tags = [l.split("\t")[0] for l in tsv.splitlines()[1:] if l.startswith("WI-")]
 branches = [l.split("\t")[4] for l in tsv.splitlines()[1:] if l.startswith("WI-") and len(l.split("\t")) > 4 and l.split("\t")[4] not in ("-", "")]
 exitc = rd(f"{O}/EXIT_CODE").strip()
+reason_parts = []
+run_dirs = sorted(glob.glob(f"{C}/run/*/"))
+if run_dirs:
+    latest = run_dirs[-1]
+    for p in sorted(glob.glob(latest + "WI-*/reason.txt")):
+        reason_parts.append((os.path.relpath(p, C), rd(p, cap=4500)))
 doc("RESULT", "Campaign outcome and report tail", f"exit={exitc or 'n/a'}; items: {len(tags)}", ", ".join(tags),
-    [("EXIT_CODE", exitc), ("RESULT.tsv", tsv), ("REPORT.txt (tail 120)", rd(f"{O}/REPORT.txt", tail=120))])
+    reason_parts + [("EXIT_CODE", exitc), ("RESULT.tsv", tsv), ("REPORT.txt (tail 120)", rd(f"{O}/REPORT.txt", tail=120))])
 doc("DIAGNOSIS", "Census and diagnosis notes written during the campaign", "census.txt and diagnosis.txt if present", name,
     [(os.path.basename(p), rd(p, cap=30000)) for p in (f"{C}/census.txt", f"{C}/diagnosis.txt", f"{C}/census2.txt", f"{C}/census3.txt", f"{C}/census4.txt") if os.path.exists(p)])
 parts = [("manifest.tsv", rd(f"{C}/manifest.tsv")), ("KIT_PINS.txt", rd(f"{O}/KIT_PINS.txt"))]
@@ -58,12 +64,15 @@ for rundir in sorted(glob.glob(f"{C}/run/*/")):
     rn = os.path.basename(rundir.rstrip("/"))
     parts.append((f"{rn}/SUMMARY.tsv", rd(rundir + "SUMMARY.tsv")))
     for lg in sorted(glob.glob(rundir + "*.log")): parts.append((f"{rn}/{os.path.basename(lg)}", "\n".join(l[:240] for l in rd(lg).splitlines()[-45:])))
+    for f in sorted(glob.glob(rundir + "WI-*/reason.txt")):
+        parts.append((f"{rn}/{os.path.relpath(f, rundir)}", rd(f, cap=4500)))
     for f in sorted(glob.glob(rundir + "WI-*/v*/*")):
         b = os.path.basename(f)
         if b in ("feedback.txt", "STOP_REPORT.md", "verdict.clean.txt"): parts.append((f"{rn}/{os.path.relpath(f, rundir)}", rd(f, cap=3500)))
+        elif b == "console.tail.txt": parts.append((f"{rn}/{os.path.relpath(f, rundir)}", rd(f, cap=4500)))
 doc("FANOUT", "Fan-out run data: summaries, item logs, feedback, stop reports, verdicts", "runner and verifier loop evidence", ", ".join(tags), parts)
 parts = [(f"{base_ref} and status", sh(f"git rev-parse {base_expr}; git status -sb | head -5; git worktree list")),
-         ("wip branches and archive refs", sh("git for-each-ref --format='%(refname) %(objectname:short) %(subject)' refs/heads/wip refs/s3-archive refs/archive 2>/dev/null | head -60"))]
+         ("wip branches and archive refs", sh("git for-each-ref --format='%(refname) %(objectname:short) %(subject)' refs/heads/wip refs/qctl-archive refs/s3-archive refs/archive 2>/dev/null | head -60"))]
 for b in branches: parts.append((f"{b} commits and stat", sh(f"git log --format='%h %an %s' {base_expr}..{b} | head -20; git diff --stat {base_expr}..{b} | tail -15")))
 doc("REPO", "Repository state and branch summaries", "refs, worktrees, per-branch subjects and diff stats", ", ".join(branches), parts)
 parts = []

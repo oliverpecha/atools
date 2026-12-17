@@ -27,7 +27,6 @@ replace-with = "vendored-sources"
 directory = "/usr/local/share/atools-cargo-vendor"
 
 [build]
-jobs = 1
 incremental = false
 
 [target.x86_64-unknown-linux-gnu]
@@ -42,15 +41,20 @@ export RUSTUP_TOOLCHAIN="stable-x86_64-unknown-linux-gnu"
 export PATH="/usr/local/rustup/toolchains/stable-x86_64-unknown-linux-gnu/bin:${PATH}"
 export CARGO_NET_OFFLINE=true
 export CARGO_INCREMENTAL=0
-export CARGO_BUILD_JOBS=1
 export CARGO_TARGET_DIR="${CARGO_TARGET_DIR:-/var/tmp/atools-w7-target}"
 export CARGO_HOME="${CARGO_HOME:-/var/tmp/atools-w7-cargo-home}"
 mkdir -p "$CARGO_TARGET_DIR" "$CARGO_HOME"
 REAL_CARGO="/usr/local/rustup/toolchains/stable-x86_64-unknown-linux-gnu/bin/cargo"
-if [ "${ATOOLS_CARGO_LOCK_HELD:-0}" = "1" ]; then
-  exec "$REAL_CARGO" "$@"
+if [ "${ATOOLS_CARGO_LOCK_HELD:-0}" != "1" ]; then
+  exec flock -w 1800 /tmp/atools-cargo.lock env ATOOLS_CARGO_LOCK_HELD=1 "$0" "$@"
 fi
-exec flock -w 1800 /tmp/atools-cargo.lock env ATOOLS_CARGO_LOCK_HELD=1 "$REAL_CARGO" "$@"
+avail_mb=$(awk '/^MemAvailable:/ {print int($2/1024)}' /proc/meminfo 2>/dev/null || echo 1200)
+ncpu=$(nproc 2>/dev/null || echo 1)
+cjobs=$(( avail_mb / 1200 ))
+[ "$cjobs" -lt 1 ] && cjobs=1
+[ "$cjobs" -gt "$ncpu" ] && cjobs=$ncpu
+export CARGO_BUILD_JOBS="${CARGO_BUILD_JOBS_OVERRIDE:-$cjobs}"
+exec "$REAL_CARGO" "$@"
 WRAP
   chmod +x "$wdir/cargo.$$"
   mv -f "$wdir/cargo.$$" "$wdir/cargo"
@@ -59,7 +63,7 @@ WRAP
 
 profile_runner_constraints(){
   printf '%s\n' \
-    "- Cargo is wrapped on PATH to serialize on $LOCK with CARGO_BUILD_JOBS=1, CARGO_INCREMENTAL=0, CARGO_NET_OFFLINE=true, CARGO_TARGET_DIR=$CARGO_TARGET_DIR." \
+    "- Cargo is wrapped on PATH to serialize on $LOCK with dynamic CARGO_BUILD_JOBS (MemAvailable/1200, capped by nproc, override CARGO_BUILD_JOBS_OVERRIDE), CARGO_INCREMENTAL=0, CARGO_NET_OFFLINE=true, CARGO_TARGET_DIR=$CARGO_TARGET_DIR." \
     "- NEVER bypass the cargo wrapper or run concurrent rustc/cargo processes (<1.6 GiB free RAM)." \
     "- NEVER leave rust/target or rust/vendor inside the worktree."
 }
@@ -75,7 +79,6 @@ profile_run_in_env(){
     RUSTUP_TOOLCHAIN="$RUSTUP_TOOLCHAIN" \
     CARGO_NET_OFFLINE=true \
     CARGO_INCREMENTAL=0 \
-    CARGO_BUILD_JOBS=1 \
     CARGO_TARGET_DIR="$CARGO_TARGET_DIR" \
     CARGO_HOME="$CARGO_HOME" \
     PATH="$PATH" \
@@ -157,13 +160,22 @@ profile_red_on_base(){
 
 profile_checks_in_clone(){
   local D=$1 tag=$2 OUT=$3 KIT=$4 BASE_SHA=$5
+  local suite=${6:-$GATE_SUITE}
   profile_ensure_cargo_wrapper
   local rc=0
-  if [ "$GATE_SUITE" = full ]; then
+  echo "profile_checks suite=$suite tag=$tag"
+  if [ "$suite" = full ]; then
     ( exec 8>&-; cd "$D" && flock -w 3600 "$LOCK" env -u PYTHONPATH -u ATOOLS_ALLOW_PUSH -u ATOOLS_ALLOW_MAIN -u ATOOLS_TG_BOT_TOKEN -u ATOOLS_TG_CHAT_ID -u ATOOLS_BARK_URL -u ATOOLS_NOTIFY_URL -u ATOOLS_NOTIFY_TOKEN PYTHONDONTWRITEBYTECODE=1 ATOOLS_NOTIFY_DISABLE=1 ATOOLS_CARGO_LOCK_HELD=1 timeout 1800 \
       bash -c 'cargo test --manifest-path rust/Cargo.toml --workspace --offline && cargo clippy --manifest-path rust/Cargo.toml --workspace --all-targets --offline -- -D warnings' \
     ) > "$OUT/suite_${tag}_workspace.txt" 2>&1 || rc=$?
     echo "rust-suite rc=$rc: $(grep -E 'test result:|error\[|warning:' "$OUT/suite_${tag}_workspace.txt" | tail -3 | tr '\n' ' ')"
+    [ "$rc" -eq 0 ] || GOK=0
+  elif [ "$suite" = quick ]; then
+    rc=0
+    ( exec 8>&-; cd "$D" && flock -w 3600 "$LOCK" env -u PYTHONPATH -u ATOOLS_ALLOW_PUSH -u ATOOLS_ALLOW_MAIN -u ATOOLS_TG_BOT_TOKEN -u ATOOLS_TG_CHAT_ID -u ATOOLS_BARK_URL -u ATOOLS_NOTIFY_URL -u ATOOLS_NOTIFY_TOKEN PYTHONDONTWRITEBYTECODE=1 ATOOLS_NOTIFY_DISABLE=1 ATOOLS_CARGO_LOCK_HELD=1 timeout 1800 \
+      cargo check --manifest-path rust/Cargo.toml --workspace --all-targets --offline \
+    ) > "$OUT/suite_${tag}_quick_check.txt" 2>&1 || rc=$?
+    echo "rust-quick rc=$rc: $(tail -1 "$OUT/suite_${tag}_quick_check.txt" | tr '\n' ' ')"
     [ "$rc" -eq 0 ] || GOK=0
   fi
   # Static Wave 7 invariants (unsafe forbid, panic=abort, session_cost_report sqlite3 ban)

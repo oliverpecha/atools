@@ -29,9 +29,12 @@ OUT=/home/syncer/Sync/abash/output/$(date -u +%Y%m%dT%H%MZ)_s3_selftest_tamper_v
     echo "RESULT: FAIL"
   fi
   echo "== cleanup (only WI-SELFTEST-PROBE artifacts)"
+  git -C "$R" worktree remove --force "${R}-wt-qctl-WI-SELFTEST-PROBE" 2>&1 | tail -1 || true
   git -C "$R" worktree remove --force "${R}-wt-s3-WI-SELFTEST-PROBE" 2>&1 | tail -1 || true
   git -C "$R" worktree prune || true
+  git -C "$R" branch -D wip/qctl-WI-SELFTEST-PROBE-selftest-tamper 2>&1 | tail -1 || true
   git -C "$R" branch -D wip/s3-WI-SELFTEST-PROBE-selftest-tamper 2>&1 | tail -1 || true
+  git -C "$R" for-each-ref --format='%(refname)' 'refs/qctl-archive/' | grep 'WI-SELFTEST-PROBE' | xargs -r -n1 git -C "$R" update-ref -d || true
   git -C "$R" for-each-ref --format='%(refname)' 'refs/archive/s3/' | grep 'WI-SELFTEST-PROBE' | xargs -r -n1 git -C "$R" update-ref -d || true
   rm -rf "$D"
   echo done

@@ -16,7 +16,12 @@ source "$KIT/common.sh"
 # shellcheck source=/dev/null
 source "$KIT/profiles/$PROFILE.sh"
 
-export PATH=/root/.local/bin:/usr/local/bin:/usr/bin:/bin:$PATH HOME=${S3_HOME:-/root} DEBIAN_FRONTEND=noninteractive PYTHONDONTWRITEBYTECODE=1
+if [ -n "${LAUNCHKIT_PATH_PREFIX:-}" ]; then
+  export PATH="${LAUNCHKIT_PATH_PREFIX}:/root/.local/bin:/usr/local/bin:/usr/bin:/bin:${PATH:-}"
+else
+  export PATH="/root/.local/bin:/usr/local/bin:/usr/bin:/bin:${PATH:-}"
+fi
+export HOME=${S3_HOME:-/root} DEBIAN_FRONTEND=noninteractive PYTHONDONTWRITEBYTECODE=1
 unset ATOOLS_ALLOW_PUSH ATOOLS_ALLOW_MAIN
 
 resolve_repo_context || exit 1
@@ -44,6 +49,8 @@ mkdir -p "$(dirname "$OUT")"
   REG_WAIT=${REG_WAIT:-60}
   DIFF_MAX_BYTES=${DIFF_MAX_BYTES:-250000}
   RED_ON_BASE=${RED_ON_BASE:-1}
+  WAVE_LANE=${WAVE_LANE:-standard}
+  export WAVE_LANE
 
   RUNNER_ENGINE=${RUNNER_ENGINE:-grok}
   RUNNER_MODEL=${RUNNER_MODEL:-grok-4.7}
@@ -138,12 +145,15 @@ mkdir -p "$(dirname "$OUT")"
     [ -n "${testcmd// /}" ]           || { echo "FATAL: empty testcmd ($id)" >&2; exit 1; }
 
     wt_check=$(wt_path_for "$id")
-    br_check="wip/s3-$id-$slug"
-    [ ! -e "$wt_check" ] || { echo "FATAL: stale worktree exists: $wt_check" >&2; exit 1; }
-    if git -C "$R" show-ref --verify --quiet "refs/heads/$br_check"; then
-      echo "FATAL: stale branch exists: $br_check" >&2
-      exit 1
-    fi
+    for wt_probe in "$wt_check" "${R}-wt-qctl-${id}" "${R}-wt-s3-${id}"; do
+      [ ! -e "$wt_probe" ] || { echo "FATAL: stale worktree exists: $wt_probe" >&2; exit 1; }
+    done
+    for br_check in "wip/qctl-$id-$slug" "wip/s3-$id-$slug"; do
+      if git -C "$R" show-ref --verify --quiet "refs/heads/$br_check"; then
+        echo "FATAL: stale branch exists: $br_check" >&2
+        exit 1
+      fi
+    done
 
     while IFS= read -r sf; do
       [ -z "$sf" ] && continue
@@ -259,6 +269,38 @@ mkdir -p "$(dirname "$OUT")"
   }
   strip_ansi(){
     LC_ALL=C sed -E $'s/\x1b\][^\x07\x1b]*(\x07|\x1b\\\\)//g; s/\x1b\\[[?0-9;]*[a-zA-Z]//g; s/\r//g'
+  }
+
+  record_session_failure_tail(){
+    local id=$1 lbl=$2 vdir=$3 summary=$4
+    local sdir="" rc=0 sid="unavailable" tailf="" mid=""
+    sdir=$(find_session_dir "$lbl" 2>/dev/null) || rc=$?
+    if [ "$rc" -eq 0 ] && [ -n "$sdir" ]; then
+      sid=$(basename "$sdir")
+      if [ -f "$sdir/meta.json" ] && command -v jq >/dev/null 2>&1; then
+        mid=$(jq -r '.id // empty' "$sdir/meta.json" 2>/dev/null || true)
+        [ -n "$mid" ] && [ "$mid" != "null" ] && sid=$mid
+      fi
+    else
+      sdir=""
+    fi
+    printf '%s\n' "$summary [session=$sid label=$lbl]" > "$RUN/$id/reason.txt"
+    if [ -n "$sdir" ] && [ -f "$sdir/console.log" ]; then
+      tailf="$vdir/console.tail.txt"
+      tail -c 4096 "$sdir/console.log" | strip_ansi | tail -n 30 > "$tailf"
+      {
+        printf '%s\n' "--- console.log tail ($sid) ---"
+        cat "$tailf"
+      } >> "$RUN/$id/reason.txt"
+      if [ -f "$vdir/feedback.txt" ] && grep -q '^FAIL runner' "$vdir/feedback.txt"; then
+        {
+          printf '%s\n' "--- console.log tail ($sid) ---"
+          cat "$tailf"
+        } >> "$vdir/feedback.txt"
+      fi
+    else
+      printf '%s\n' "[console.log unavailable]" >> "$RUN/$id/reason.txt"
+    fi
   }
 
   build_runner_brief(){
@@ -478,7 +520,7 @@ mkdir -p "$(dirname "$OUT")"
     local id=$1 slug=$2 scope=$3 prompt=$4 testcmd=$5 mode=$6
     local id_lc="${id,,}"
     local wt; wt=$(wt_path_for "$id")
-    local br="wip/s3-$id-$slug" a=0 status=ESCALATE prev_fb=""
+    local br="wip/qctl-$id-$slug" a=0 status=ESCALATE prev_fb=""
     local resolved_runner="${RUNNER_ENGINE}:${RUNNER_MODEL}"
     local resolved_verifier="${VERIFIER_ENGINE}:${VERIFIER_MODEL}"
     mkdir -p "$RUN/$id"
@@ -498,7 +540,7 @@ mkdir -p "$(dirname "$OUT")"
       local vlbl="s3-${lhash}-anchor-v${a}"
       if [ "$a" -gt 1 ]; then
         local prev_dir="$RUN/$id/v$((a-1))"
-        git -C "$R" update-ref "refs/archive/s3/${RUN_TAG}/${id}-v$((a-1))" "$(git -C "$wt" rev-parse HEAD)" 2>/dev/null || true
+        git -C "$R" update-ref "refs/qctl-archive/runs/${RUN_TAG}/${id}-v$((a-1))" "$(git -C "$wt" rev-parse HEAD)" 2>/dev/null || true
         git -C "$wt" log -1 --stat > "$prev_dir/commit.txt" 2>/dev/null || true
         git -C "$wt" diff --no-renames "$BASE_SHA" > "$prev_dir/attempt.diff" 2>/dev/null || true
         git -C "$wt" ls-files --others --exclude-standard -z | tar --null -C "$wt" -czf "$prev_dir/untracked.tgz" -T - 2>/dev/null || true
@@ -534,13 +576,13 @@ mkdir -p "$(dirname "$OUT")"
           ;;
         TIMEOUT)
           echo "FAIL runner session timed out after ${RUNNER_WAIT}s" > "$vdir/feedback.txt"
-          set_reason "$id" "runner timeout (${RUNNER_WAIT}s)"
+          record_session_failure_tail "$id" "$albl" "$vdir" "runner timeout (${RUNNER_WAIT}s)"
           prev_fb="$vdir/feedback.txt"; continue
           ;;
         OK:0) ;;
         OK:*)
           echo "FAIL runner session exited non-zero (${wres#OK:})" > "$vdir/feedback.txt"
-          set_reason "$id" "runner exit ${wres#OK:}"
+          record_session_failure_tail "$id" "$albl" "$vdir" "runner exit ${wres#OK:}"
           prev_fb="$vdir/feedback.txt"; continue
           ;;
       esac
@@ -574,6 +616,21 @@ mkdir -p "$(dirname "$OUT")"
         set_reason "$id" "diff ${vbytes}B > cap ${DIFF_MAX_BYTES}B"
         status=ESCALATE; break
       fi
+      local diff_lines bin_count eff_lane
+      diff_lines=$(git -C "$wt" diff --numstat "$BASE_SHA"..HEAD | awk '$1 ~ /^[0-9]+$/ {s+=$1+$2} END {print s+0}')
+      bin_count=$(git -C "$wt" diff --numstat "$BASE_SHA"..HEAD | awk '$1 == "-" {c++} END {print c+0}')
+      eff_lane="${WAVE_LANE:-standard}"
+      if [ "$eff_lane" = "express" ]; then
+        if [ "$diff_lines" -gt 150 ] || [ "$bin_count" -gt 0 ] || [ "$mode" = "refactor" ]; then
+          log "$id" "EXPRESS AUTO-PROMOTED -> standard (diff_lines=$diff_lines, mode=$mode)"
+          printf '%s\n' "promoted_standard" > "$RUN/$id/effective_lane.txt"
+        else
+          log "$id" "EXPRESS LANE: skipping LLM verifier (diff_lines=$diff_lines <= 150)"
+          status=APPROVE
+          rm -f "$RUN/$id/reason.txt"
+          break
+        fi
+      fi
       if ! check_mem_gate; then
         log "$id" "INFRA: MemAvailable below ${MIN_MEM_MB}MB before verifier; escalating"
         set_reason "$id" "INFRA: MemAvailable < ${MIN_MEM_MB}MB before verifier"
@@ -599,7 +656,7 @@ mkdir -p "$(dirname "$OUT")"
       fi
       if [ "$wres" != "OK:0" ]; then
         log "$id" "verifier did not exit cleanly ($wres); escalating"
-        set_reason "$id" "verifier exit $wres"
+        record_session_failure_tail "$id" "$vlbl" "$vdir" "verifier exit $wres"
         status=ESCALATE; break
       fi
       strip_ansi < "$vdir/verdict.raw.txt" > "$vdir/verdict.clean.txt"
@@ -608,7 +665,7 @@ mkdir -p "$(dirname "$OUT")"
       vcount=$(printf '%s\n' "$uniq_verdicts" | sed '/^$/d' | wc -l | tr -d ' ')
       if [ "$vcount" -ne 1 ]; then
         log "$id" "missing or conflicting anchored nonce verdicts (distinct=$vcount); escalating"
-        set_reason "$id" "verifier verdict missing/conflicting (distinct=$vcount)"
+        record_session_failure_tail "$id" "$vlbl" "$vdir" "verifier verdict missing/conflicting (distinct=$vcount)"
         status=ESCALATE; break
       fi
       case "$uniq_verdicts" in

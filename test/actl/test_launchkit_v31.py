@@ -1,0 +1,507 @@
+"""Hermetic checks for launchkit v3.1 gates, failure tails, and qctl refs."""
+from __future__ import annotations
+
+import os
+import subprocess
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[2]
+KIT = ROOT / "src" / "pre_actl" / "launchkit"
+
+AROUTER_SRC = r'''#!/usr/bin/env python3
+import json, os, pathlib, re, subprocess, sys
+
+def log(msg):
+    path = os.environ.get("AROUTER_MOCK_LOG")
+    if not path:
+        return
+    with open(path, "a", encoding="utf-8") as fh:
+        fh.write(msg + "\n")
+
+args = sys.argv[1:]
+if args[:1] == ["logs"]:
+    label = args[1] if len(args) > 1 else ""
+    vdir = pathlib.Path(os.environ.get("AROUTER_MOCK_VERDICTS", "."))
+    target = vdir / f"{label}.txt"
+    sys.stdout.write(target.read_text(encoding="utf-8") if target.is_file() else "")
+    raise SystemExit(0)
+if args[:1] == ["kill"]:
+    raise SystemExit(0)
+
+label = instructions = ""
+single = False
+i = 0
+while i < len(args):
+    a = args[i]
+    if a == "--label" and i + 1 < len(args):
+        label = args[i + 1]
+        i += 2
+        continue
+    if a == "--instructions" and i + 1 < len(args):
+        instructions = args[i + 1]
+        i += 2
+        continue
+    if a == "--single-shot":
+        single = True
+    i += 1
+
+shot = os.environ.get("ATOOLS_SINGLE_SHOT", "<unset>")
+log(f"SPAWN single={int(single)} shot={shot} label={label}")
+if not label:
+    log("SPAWN missing label")
+    raise SystemExit(2)
+
+root = pathlib.Path(os.environ["ATOOLS_SESSIONS_ROOT"])
+if os.environ.get("AROUTER_MOCK_SID") and not single:
+    sid = os.environ["AROUTER_MOCK_SID"]
+else:
+    sid = f"sid-{label}"
+sdir = root / sid
+sdir.mkdir(parents=True, exist_ok=True)
+(sdir / "meta.json").write_text(json.dumps({"id": sid, "label": label}), encoding="utf-8")
+
+code = 0 if single else int(os.environ.get("AROUTER_MOCK_EXIT", "0"))
+if os.environ.get("AROUTER_MOCK_CONSOLE") == "long" and not single:
+    lines = []
+    for n in range(1, 41):
+        if n == 20:
+            lines.append("\x1b[31mANSI-MARKER\x1b[0m")
+        else:
+            lines.append(f"line-{n:02d}")
+    (sdir / "console.log").write_text("\n".join(lines) + "\n", encoding="utf-8")
+else:
+    (sdir / "console.log").write_text("console-ok\n", encoding="utf-8")
+
+if single:
+    text = pathlib.Path(instructions).read_text(encoding="utf-8") if instructions else ""
+    match = re.search(r"VERDICT_([0-9a-f]+):", text)
+    if not match:
+        log("verifier brief has no nonce")
+        (sdir / "exit.code").write_text("2", encoding="utf-8")
+        raise SystemExit(0)
+    vdir = pathlib.Path(os.environ["AROUTER_MOCK_VERDICTS"])
+    vdir.mkdir(parents=True, exist_ok=True)
+    (vdir / f"{label}.txt").write_text(f"VERDICT_{match.group(1)}: APPROVE\n", encoding="utf-8")
+elif code == 0 and os.environ.get("AROUTER_MOCK_COMMIT") == "1":
+    brief = pathlib.Path(instructions).read_text(encoding="utf-8")
+    item = re.search(r"^# Runner Brief — (\S+)", brief, re.M).group(1)
+    scope = re.search(r"^Allowed Scope: (\S+)", brief, re.M).group(1)
+    nlines = int(os.environ.get("AROUTER_MOCK_LINES", "1"))
+    target = pathlib.Path.cwd() / scope
+    target.parent.mkdir(parents=True, exist_ok=True)
+    with target.open("a", encoding="utf-8") as fh:
+        for n in range(nlines):
+            fh.write(f"delta-{n}\n")
+    subprocess.check_call(["git", "add", "--", scope])
+    msg = (
+        f"test(actl): lane probe ({item})\n\n"
+        "Why: 1222cae\n\n"
+        "What changed:\n"
+        f"- {scope}: probe\n\n"
+        "Result: pass\n"
+    )
+    subprocess.run(["git", "commit", "-q", "-F", "-"], input=msg, text=True, check=True)
+
+(sdir / "exit.code").write_text(str(code), encoding="utf-8")
+'''
+
+CARGO_SRC = "#!/bin/sh\nprintf '%s\\n' \"$*\" >> \"${CARGO_MOCK_LOG:?}\"\nexit 0\n"
+
+
+def _run(cmd, *, env, cwd=None, check=False):
+    return subprocess.run(
+        cmd,
+        cwd=cwd,
+        env=env,
+        text=True,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.STDOUT,
+        check=check,
+    )
+
+
+def _git(repo, *args, env=None):
+    subprocess.check_call(["git", "-C", str(repo), *args], env=env)
+
+
+def _init_repo(tmp: Path) -> tuple[Path, str, dict]:
+    repo = tmp / "repo"
+    hooks = tmp / "hooks"
+    home = tmp / "home"
+    repo.mkdir()
+    hooks.mkdir()
+    home.mkdir()
+    pre = hooks / "pre-push"
+    pre.write_text("#!/bin/sh\n# ATOOLS_ALLOW_PUSH guard\nexit 1\n", encoding="utf-8")
+    pre.chmod(0o755)
+    env = os.environ.copy()
+    env.pop("ATOOLS_SINGLE_SHOT", None)
+    env.pop("PYTHONPATH", None)
+    env["HOME"] = str(home)
+    env["GIT_CONFIG_GLOBAL"] = str(home / "empty.gitconfig")
+    env["GIT_CONFIG_NOSYSTEM"] = "1"
+    (home / "empty.gitconfig").write_text("", encoding="utf-8")
+    _git(repo, "init", "-q", "-b", "main", env=env)
+    _git(repo, "config", "user.email", "t@local", env=env)
+    _git(repo, "config", "user.name", "t", env=env)
+    _git(repo, "config", "commit.gpgsign", "false", env=env)
+    _git(repo, "config", "core.hooksPath", str(hooks), env=env)
+    (repo / "src").mkdir()
+    (repo / "src" / "a.txt").write_text("base\n", encoding="utf-8")
+    (repo / "src" / "b.txt").write_text("base\n", encoding="utf-8")
+    (repo / "test" / "actl").mkdir(parents=True)
+    (repo / "test" / "actl" / "test_tiny.py").write_text(
+        "def test_ok():\n    assert 1 + 1 == 2\n", encoding="utf-8"
+    )
+    (repo / "proof").mkdir()
+    (repo / "proof" / "ok.sh").write_text("#!/bin/sh\necho OK\n", encoding="utf-8")
+    _git(repo, "add", ".", env=env)
+    _git(repo, "commit", "-qm", "init", env=env)
+    sha = subprocess.check_output(["git", "-C", str(repo), "rev-parse", "HEAD"], text=True, env=env).strip()
+    return repo, sha, env
+
+
+def _install_mocks(tmp: Path, env: dict) -> Path:
+    bindir = tmp / "bin"
+    bindir.mkdir()
+    arouter = bindir / "arouter"
+    arouter.write_text(AROUTER_SRC, encoding="utf-8")
+    arouter.chmod(0o755)
+    cargo = bindir / "cargo"
+    cargo.write_text(CARGO_SRC, encoding="utf-8")
+    cargo.chmod(0o755)
+    env["LAUNCHKIT_PATH_PREFIX"] = str(bindir)
+    env["AROUTER_MOCK_LOG"] = str(tmp / "arouter.log")
+    env["AROUTER_MOCK_VERDICTS"] = str(tmp / "verdicts")
+    env["CARGO_MOCK_LOG"] = str(tmp / "cargo.log")
+    env["ATOOLS_SESSIONS_ROOT"] = str(tmp / "sessions")
+    Path(env["AROUTER_MOCK_VERDICTS"]).mkdir()
+    Path(env["ATOOLS_SESSIONS_ROOT"]).mkdir()
+    Path(env["CARGO_MOCK_LOG"]).write_text("", encoding="utf-8")
+    return bindir
+
+
+def _fanout_env(tmp: Path, repo: Path, sha: str, env: dict, run: Path) -> dict:
+    merged = env.copy()
+    merged.update(
+        {
+            "REPO": str(repo),
+            "R": str(repo),
+            "BASE_REF": "main",
+            "BASE_SHA": sha,
+            "BASE": sha,
+            "RUN": str(run),
+            "FANOUT_OUT": str(run / "fanout.stdout.log"),
+            "WT_ROOT": str(tmp / "wtroot"),
+            "CAMPAIGN_LOCK": str(tmp / "campaign.lock"),
+            "HEAVY_LOCK": str(tmp / "heavy.lock"),
+            "SCRATCH_ROOT": str(tmp / "scratch"),
+            "S3_HOME": str(tmp / "home"),
+            "MAXRERUN": "0",
+            "MAXPAR": "1",
+            "RED_ON_BASE": "0",
+            "RUNNER_WAIT": "12",
+            "VERIFY_WAIT": "12",
+            "TEST_WAIT": "30",
+            "REG_WAIT": "4",
+            "MIN_MEM_MB": "1",
+            "DIFF_MAX_BYTES": "250000",
+            "PROFILE": "python-actl",
+        }
+    )
+    run.mkdir(parents=True, exist_ok=True)
+    return merged
+
+
+def _write_manifest(camp: Path, rows: list[tuple[str, str, str, str]], *, absolute: bool) -> None:
+    prompts = camp / "prompts"
+    prompts.mkdir(parents=True, exist_ok=True)
+    lines = []
+    for item_id, slug, scope, verify in rows:
+        prompt = prompts / f"{item_id}.md"
+        prompt.write_text(f"Implement {{{{TAG}}}} for {item_id}.\n", encoding="utf-8")
+        prompt_field = str(prompt) if absolute else f"prompts/{item_id}.md"
+        lines.append("\t".join([item_id, slug, scope, prompt_field, verify, "default"]))
+    (camp / "manifest.tsv").write_text("\n".join(lines) + "\n", encoding="utf-8")
+
+
+def _run_fanout(tmp, repo, sha, base_env, run, rows, **extra):
+    camp = tmp / "camp"
+    camp.mkdir(exist_ok=True)
+    _write_manifest(camp, rows, absolute=True)
+    env = _fanout_env(tmp, repo, sha, base_env, run)
+    env["MANIFEST"] = str(camp / "manifest.tsv")
+    env.update(extra)
+    proc = _run(["bash", str(KIT / "fanout.sh")], env=env)
+    log = Path(env["AROUTER_MOCK_LOG"]).read_text(encoding="utf-8") if Path(env["AROUTER_MOCK_LOG"]).is_file() else ""
+    return proc, log, env
+
+
+def test_snap_refs_ignore_qctl_scratch_and_scope_rejects_dot_segments(tmp_path):
+    repo, _sha, env = _init_repo(tmp_path)
+    _git(repo, "branch", "wip/qctl-hide", env=env)
+    _git(repo, "branch", "wip/s3-hide", env=env)
+    _git(repo, "branch", "wip/keep-me", env=env)
+    _git(repo, "update-ref", "refs/qctl-archive/hide", "HEAD", env=env)
+    _git(repo, "update-ref", "refs/s3-archive/hide", "HEAD", env=env)
+    _git(repo, "update-ref", "refs/archive/qctl/hide", "HEAD", env=env)
+    _git(repo, "update-ref", "refs/archive/s3/hide", "HEAD", env=env)
+    _git(repo, "update-ref", "refs/heads/other", "HEAD", env=env)
+    script = f'''
+set -u
+source "{KIT / "common.sh"}"
+BASE_REF=main
+snap_refs "{repo}"
+echo "---DEV---"
+BASE_REF=dev
+snap_refs "{repo}"
+echo "---SCOPE---"
+for p in hooks/./x hooks/x a//b ./rel foo/. foo/./bar .. src/ok.py; do
+  if validate_scope_entry "$p"; then echo "ALLOW $p"; else echo "DENY $p"; fi
+done
+'''
+    proc = _run(["bash", "-c", script], env=env)
+    assert proc.returncode == 0, proc.stdout
+    main_txt, rest = proc.stdout.split("---DEV---", 1)
+    dev_txt, scope = rest.split("---SCOPE---", 1)
+    for blob in (main_txt, dev_txt):
+        assert "refs/heads/wip/qctl-hide" not in blob
+        assert "refs/heads/wip/s3-hide" not in blob
+        assert "refs/qctl-archive/hide" not in blob
+        assert "refs/s3-archive/hide" not in blob
+        assert "refs/archive/qctl/hide" not in blob
+        assert "refs/archive/s3/hide" not in blob
+        assert "refs/heads/wip/keep-me" in blob
+        assert "refs/heads/other" in blob
+    assert "refs/heads/main" in main_txt
+    assert "refs/heads/main" not in dev_txt
+    assert "DENY hooks/./x" in scope
+    assert "DENY a//b" in scope
+    assert "DENY ./rel" in scope
+    assert "DENY foo/." in scope
+    assert "DENY foo/./bar" in scope
+    assert "DENY .." in scope
+    assert "ALLOW hooks/x" in scope
+    assert "ALLOW src/ok.py" in scope
+
+
+def test_cargo_build_jobs_are_dynamic():
+    text = (KIT / "profiles" / "rust-w7.sh").read_text(encoding="utf-8")
+    assert "jobs = 1" not in text
+    assert "CARGO_BUILD_JOBS=1" not in text
+    assert "CARGO_BUILD_JOBS_OVERRIDE" in text
+    assert "suite_${tag}_quick_check.txt" in text
+    assert "cargo check --manifest-path rust/Cargo.toml --workspace --all-targets --offline" in text
+    assert "cargo test --manifest-path rust/Cargo.toml --workspace --offline" in text
+    start = text.index("avail_mb=$(awk")
+    end = text.index('export CARGO_BUILD_JOBS="${CARGO_BUILD_JOBS_OVERRIDE:-$cjobs}"')
+    snippet = text[start:end] + '\nprintf "%s\\n" "$cjobs"\n'
+    out = subprocess.check_output(["bash", "-c", snippet], text=True).strip()
+    assert out.isdigit() and int(out) >= 1
+    for script in [
+        "campaign.sh", "fanout.sh", "common.sh", "bundle.sh", "selftest_tamper.sh",
+        "profiles/python-actl.sh", "profiles/rust-w7.sh",
+    ]:
+        subprocess.check_call(["bash", "-n", str(KIT / script)])
+    subprocess.check_call(["sha256sum", "-c", "SHA256SUMS"], cwd=KIT)
+
+
+def test_runner_omits_single_shot_and_express_lane_promotes(tmp_path):
+    repo, sha, env = _init_repo(tmp_path)
+    _install_mocks(tmp_path, env)
+    small_log = tmp_path / "small.log"
+    env["AROUTER_MOCK_LOG"] = str(small_log)
+    proc, log, _ = _run_fanout(
+        tmp_path, repo, sha, env, tmp_path / "run-small",
+        [("WI-V31-SMALL", "small", "src/a.txt", "true")],
+        WAVE_LANE="express", AROUTER_MOCK_COMMIT="1", AROUTER_MOCK_LINES="1", AROUTER_MOCK_EXIT="0",
+    )
+    assert proc.returncode == 0, proc.stdout
+    assert "SPAWN single=0 shot=<unset>" in log
+    assert "single=1" not in log
+    assert "--single-shot" not in log
+    assert "EXPRESS LANE: skipping LLM verifier" in (tmp_path / "run-small" / "WI-V31-SMALL.log").read_text(encoding="utf-8")
+    assert not (tmp_path / "run-small" / "WI-V31-SMALL" / "effective_lane.txt").exists()
+    summary = (tmp_path / "run-small" / "SUMMARY.tsv").read_text(encoding="utf-8")
+    assert "\tAPPROVE\t" in summary
+    assert "wip/qctl-WI-V31-SMALL-small" in summary
+
+    big_log = tmp_path / "big.log"
+    env["AROUTER_MOCK_LOG"] = str(big_log)
+    proc, log, _ = _run_fanout(
+        tmp_path, repo, sha, env, tmp_path / "run-big",
+        [("WI-V31-BIG", "big", "src/b.txt", "true")],
+        WAVE_LANE="express", AROUTER_MOCK_COMMIT="1", AROUTER_MOCK_LINES="160", AROUTER_MOCK_EXIT="0",
+    )
+    assert proc.returncode == 0, proc.stdout
+    spawns = [ln for ln in log.splitlines() if ln.startswith("SPAWN ")]
+    assert spawns[0].startswith("SPAWN single=0 shot=<unset>")
+    assert any(ln.startswith("SPAWN single=1 ") for ln in spawns)
+    item_log = (tmp_path / "run-big" / "WI-V31-BIG.log").read_text(encoding="utf-8")
+    assert "EXPRESS AUTO-PROMOTED -> standard" in item_log
+    assert (tmp_path / "run-big" / "WI-V31-BIG" / "effective_lane.txt").read_text(encoding="utf-8").strip() == "promoted_standard"
+    assert "wip/qctl-WI-V31-BIG-big" in (tmp_path / "run-big" / "SUMMARY.tsv").read_text(encoding="utf-8")
+
+
+def test_nonzero_runner_tail_reaches_bundle(tmp_path):
+    repo, sha, env = _init_repo(tmp_path)
+    _install_mocks(tmp_path, env)
+    camp = tmp_path / "camp"
+    run = camp / "run" / "r1"
+    proc, _log, fenv = _run_fanout(
+        tmp_path, repo, sha, env, run,
+        [("WI-V31-TAIL", "tail", "src/a.txt", "true")],
+        WAVE_LANE="standard",
+        AROUTER_MOCK_COMMIT="0",
+        AROUTER_MOCK_EXIT="7",
+        AROUTER_MOCK_CONSOLE="long",
+        AROUTER_MOCK_SID="canon-v31-tail",
+    )
+    assert proc.returncode != 0
+    reason = (run / "WI-V31-TAIL" / "reason.txt").read_text(encoding="utf-8")
+    rows = reason.splitlines()
+    assert rows[0].startswith("runner exit 7 [session=canon-v31-tail label=")
+    assert "ATOOLS_SINGLE_SHOT" not in rows[0]
+    assert rows[1] == "--- console.log tail (canon-v31-tail) ---"
+    tail = rows[2:]
+    assert tail == [f"line-{n:02d}" if n != 20 else "ANSI-MARKER" for n in range(11, 41)]
+    assert "\x1b" not in reason
+    feedback = (run / "WI-V31-TAIL" / "v1" / "feedback.txt").read_text(encoding="utf-8")
+    assert "--- console.log tail (canon-v31-tail) ---" in feedback
+    assert "ANSI-MARKER" in feedback
+    assert (run / "WI-V31-TAIL" / "v1" / "console.tail.txt").read_text(encoding="utf-8").splitlines() == tail
+
+    out = camp / "output" / "stamp"
+    out.mkdir(parents=True)
+    (out / "EXIT_CODE").write_text("10\n", encoding="utf-8")
+    (out / "REPORT.txt").write_text("tail report\n", encoding="utf-8")
+    (out / "RESULT.tsv").write_text(
+        "tag\tfanout\tgate\tbranch\tsha\treason\nWI-V31-TAIL\tESCALATE\t-\t-\t-\trunner exit 7\n",
+        encoding="utf-8",
+    )
+    _git(repo, "update-ref", "refs/qctl-archive/demo", "HEAD", env=fenv)
+    bundled = _run(["bash", str(KIT / "bundle.sh"), str(camp), str(out)], env=fenv)
+    assert bundled.returncode == 0, bundled.stdout
+    bundle = next((camp / "bundles").glob("*_BUNDLE.md")).read_text(encoding="utf-8")
+    assert "runner exit 7 [session=canon-v31-tail" in bundle
+    assert "ANSI-MARKER" in bundle
+    assert "line-01" not in bundle
+    assert "console.tail.txt" in bundle
+    assert "refs/qctl-archive" in bundle
+
+
+def _run_campaign(tmp, repo, sha, base_env, rows):
+    camp = tmp / "camp"
+    if camp.exists():
+        subprocess.check_call(["rm", "-rf", str(camp)])
+    camp.mkdir()
+    _write_manifest(camp, rows, absolute=False)
+    out = tmp / "out"
+    out.mkdir(exist_ok=True)
+    env = base_env.copy()
+    env.update(
+        {
+            "REPO": str(repo),
+            "R": str(repo),
+            "BASE_REF": "main",
+            "BASE_SHA": sha,
+            "BASE": sha,
+            "CAMPAIGN": str(camp),
+            "OUT_DIR": str(out),
+            "S3RUN": str(camp / "run"),
+            "WT_ROOT": str(tmp / "wtroot"),
+            "CAMPAIGN_LOCK": str(tmp / f"lock-{tmp.name}"),
+            "HEAVY_LOCK": str(tmp / "heavy.lock"),
+            "SCRATCH_ROOT": str(tmp / "scratch"),
+            "S3_HOME": str(tmp / "home"),
+            "GO": "1",
+            "DETACH": "0",
+            "CAMPAIGN_NOTIFY": "off",
+            "GATE_RETRIES": "0",
+            "MAXRERUN": "0",
+            "MAXPAR": "1",
+            "RED_ON_BASE": "0",
+            "WAVE_LANE": "express",
+            "GATE_SUITE": "full",
+            "GATE_TEST_DIRS": "test/actl",
+            "GATE_PROOFS": "proof/ok.sh",
+            "MIN_MEM_MB": "1",
+            "MIN_DISK_MB": "1",
+            "RUNNER_WAIT": "12",
+            "VERIFY_WAIT": "12",
+            "TEST_WAIT": "60",
+            "REG_WAIT": "4",
+            "PROFILE": "python-actl",
+            "PYTEST_DISABLE_PLUGIN_AUTOLOAD": "1",
+            "AROUTER_MOCK_COMMIT": "1",
+            "AROUTER_MOCK_EXIT": "0",
+            "AROUTER_MOCK_LINES": "1",
+            "AROUTER_MOCK_CONSOLE": "short",
+        }
+    )
+    env.pop("AROUTER_MOCK_SID", None)
+    proc = _run(["bash", str(KIT / "campaign.sh"), str(camp)], env=env)
+    report = (out / "REPORT.txt").read_text(encoding="utf-8") if (out / "REPORT.txt").is_file() else proc.stdout
+    return proc, out, report
+
+
+def test_multi_item_quick_gates_and_one_survivor_full_integration(tmp_path):
+    from concurrent.futures import ThreadPoolExecutor
+
+    def survivor():
+        root = tmp_path / "survivor"
+        root.mkdir()
+        repo, sha, env = _init_repo(root)
+        _install_mocks(root, env)
+        bad_verify = 'case "$PWD" in *gate-*) exit 1;; *) exit 0;; esac'
+        proc, out, report = _run_campaign(
+            root, repo, sha, env,
+            [
+                ("WI-V31-OK", "ok", "src/a.txt", "true"),
+                ("WI-V31-BAD", "bad", "src/b.txt", bad_verify),
+            ],
+        )
+        assert proc.returncode == 12, report[-4000:]
+        assert "tamper: 0" in report
+        assert "ITEM_GATE_SUITE=quick" in report
+        assert "WAVE_SIZE=2" in report
+        assert "integration: PASS" in report
+        result = (out / "RESULT.tsv").read_text(encoding="utf-8")
+        assert "WI-V31-OK\tAPPROVE\tPASS\twip/qctl-WI-V31-OK-ok\t" in result
+        assert "WI-V31-BAD\tAPPROVE\tFAIL\twip/qctl-WI-V31-BAD-bad\t" in result
+        assert "profile_checks suite=quick tag=WI-V31-OK" in (out / "gate_WI-V31-OK.txt").read_text(encoding="utf-8")
+        assert "profile_checks suite=full tag=integration" in (out / "gate_integration.txt").read_text(encoding="utf-8")
+        suites = sorted(p.name for p in out.glob("suite_*.txt"))
+        assert suites == ["suite_integration_default.txt", "suite_integration_reversed.txt"]
+        assert "1 passed" in (out / "suite_integration_default.txt").read_text(encoding="utf-8")
+        proofs = sorted(p.name for p in out.glob("proof_*.txt"))
+        assert proofs == ["proof_integration_ok.sh.txt"]
+        ok_logs = list((root / "camp" / "run").glob("*/WI-V31-OK.log"))
+        assert ok_logs and "EXPRESS LANE: skipping LLM verifier" in ok_logs[0].read_text(encoding="utf-8")
+
+    def both_pass():
+        root = tmp_path / "both"
+        root.mkdir()
+        repo, sha, env = _init_repo(root)
+        _install_mocks(root, env)
+        proc, out, report = _run_campaign(
+            root, repo, sha, env,
+            [
+                ("WI-V31-A", "alpha", "src/a.txt", "true"),
+                ("WI-V31-B", "beta", "src/b.txt", "true"),
+            ],
+        )
+        assert proc.returncode == 0, report[-4000:]
+        assert "integration: PASS" in report
+        assert "ITEM_GATE_SUITE=quick" in report
+        assert "profile_checks suite=quick tag=WI-V31-A" in (out / "gate_WI-V31-A.txt").read_text(encoding="utf-8")
+        assert "profile_checks suite=quick tag=WI-V31-B" in (out / "gate_WI-V31-B.txt").read_text(encoding="utf-8")
+        assert "profile_checks suite=full tag=integration" in (out / "gate_integration.txt").read_text(encoding="utf-8")
+        suites = sorted(p.name for p in out.glob("suite_*.txt"))
+        assert suites == ["suite_integration_default.txt", "suite_integration_reversed.txt"]
+        assert Path(env["CARGO_MOCK_LOG"]).read_text(encoding="utf-8") == ""
+
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        futs = [pool.submit(survivor), pool.submit(both_pass)]
+        for fut in futs:
+            fut.result()

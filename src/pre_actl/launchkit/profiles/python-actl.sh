@@ -72,8 +72,10 @@ profile_red_on_base(){
 
 profile_checks_in_clone(){
   local D=$1 tag=$2 OUT=$3 KIT=$4 BASE_SHA=$5
+  local suite=${6:-$GATE_SUITE}
   local order args rc p
-  if [ "$GATE_SUITE" = full ]; then
+  echo "profile_checks suite=$suite tag=$tag"
+  if [ "$suite" = full ]; then
     for order in default reversed; do
       if [ "$order" = default ]; then
         args="$GATE_TEST_DIRS"
@@ -86,24 +88,28 @@ profile_checks_in_clone(){
       [ "$rc" -eq 0 ] || GOK=0
     done
   fi
-  # Self-modifying proof check: proofs must be unmodified over BASE_SHA before declared gate-local deflake
+  # Self-modifying proof check always: proofs must be unmodified over BASE_SHA
   for p in $GATE_PROOFS; do
     if ! git -C "$D" diff --quiet "$BASE_SHA" HEAD -- "$p" 2>/dev/null; then
       echo "FAIL proof modified by branch: $p (self-modifying proofs forbidden)"
       GOK=0
     fi
   done
-  # Declared, hash-pinned exception: gate-local deflake of P-S0-02.sh SIGPIPE race
-  if [ -f "$D/proof/stage0/P-S0-02.sh" ] && [ -f "$KIT/deflake_proof.py" ]; then
-    python3 "$KIT/deflake_proof.py" "$D/proof/stage0/P-S0-02.sh" > "$OUT/deflake_${tag}.txt" 2>&1 || true
-  fi
-  for p in $GATE_PROOFS; do
-    ( exec 8>&-; cd "$D" && flock -w 3600 "$LOCK" env -u PYTHONPATH -u ATOOLS_ALLOW_PUSH -u ATOOLS_ALLOW_MAIN -u ATOOLS_TG_BOT_TOKEN -u ATOOLS_TG_CHAT_ID -u ATOOLS_BARK_URL -u ATOOLS_NOTIFY_URL -u ATOOLS_NOTIFY_TOKEN PYTHONDONTWRITEBYTECODE=1 ATOOLS_NOTIFY_DISABLE=1 timeout 900 bash "$p" ) > "$OUT/proof_${tag}_$(basename "$p").txt" 2>&1
-    rc=$?
-    if [ "$p" = "proof/stage0/P-S0-02.sh" ]; then
-      git -C "$D" checkout -q -- "$p" 2>/dev/null || true
+  # Pytest loops above and GATE_PROOFS execution run only for full.
+  # quick still relies on VERIFY and checks/$id.sh in gate_item.
+  if [ "$suite" = full ]; then
+    # Declared, hash-pinned exception: gate-local deflake of P-S0-02.sh SIGPIPE race
+    if [ -f "$D/proof/stage0/P-S0-02.sh" ] && [ -f "$KIT/deflake_proof.py" ]; then
+      python3 "$KIT/deflake_proof.py" "$D/proof/stage0/P-S0-02.sh" > "$OUT/deflake_${tag}.txt" 2>&1 || true
     fi
-    echo "proof $p rc=$rc: $(grep -E '^(OK|FAIL)' "$OUT/proof_${tag}_$(basename "$p").txt" | tail -1)"
-    { [ "$rc" -eq 0 ] && grep -q '^OK' "$OUT/proof_${tag}_$(basename "$p").txt"; } || GOK=0
-  done
+    for p in $GATE_PROOFS; do
+      ( exec 8>&-; cd "$D" && flock -w 3600 "$LOCK" env -u PYTHONPATH -u ATOOLS_ALLOW_PUSH -u ATOOLS_ALLOW_MAIN -u ATOOLS_TG_BOT_TOKEN -u ATOOLS_TG_CHAT_ID -u ATOOLS_BARK_URL -u ATOOLS_NOTIFY_URL -u ATOOLS_NOTIFY_TOKEN PYTHONDONTWRITEBYTECODE=1 ATOOLS_NOTIFY_DISABLE=1 timeout 900 bash "$p" ) > "$OUT/proof_${tag}_$(basename "$p").txt" 2>&1
+      rc=$?
+      if [ "$p" = "proof/stage0/P-S0-02.sh" ]; then
+        git -C "$D" checkout -q -- "$p" 2>/dev/null || true
+      fi
+      echo "proof $p rc=$rc: $(grep -E '^(OK|FAIL)' "$OUT/proof_${tag}_$(basename "$p").txt" | tail -1)"
+      { [ "$rc" -eq 0 ] && grep -q '^OK' "$OUT/proof_${tag}_$(basename "$p").txt"; } || GOK=0
+    done
+  fi
 }
