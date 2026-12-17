@@ -114,6 +114,48 @@ The command does not create runtime directories, take the queue lock, write `poo
 
 Wave bundles and `*_MERGE_PLAN.sh` still land in `outbox/`. Alerts still land in `outbox/alerts/`.
 
+Running waves are grouped by `wave_id`. Each wave header reads that wave's `output/<wave>/phase.json` and `REPORT.txt`:
+
+```text
+base=<ref> | MAXPAR=<n> | phase=<phase> | last_activity=<age>s ago: "<last milestone>"
+```
+
+`phase` comes from `phase.json` (`phase`, `updated_epoch`, and `items[<task>]["phase"]`). `last_activity` is the age in seconds of the newest `REPORT.txt` or `run/*/WI-*.log` mtime. The milestone is the last non-empty ANSI-stripped line of `REPORT.txt`, clipped to 100 characters. Each running row names the scratch branch and the live item phase:
+
+```text
+P<prio> [<lane>] <id> (base=<ref> -> wip/qctl-<id>-<slug> | auto-merge-><ref>|manual-merge) — phase=<item>, started <ts>, ETA <ts>
+```
+
+Each queued runway row names the same branch and an inline interlock, checked in order: `PAUSED (<reason>)`, `SCOPED_HOLD (<reason>, <rem>s left)`, `SHA256SUMS FAIL`, `waiting_task(...)` / `waiting_merge(...)`, `<repo> DIRTY (<first two porcelain lines>)`, wave busy on that repo, `RAM <have>MB < <min>MB`, `/var/tmp <have>MB < <min>MB`. Example:
+
+```text
+1. P2 [standard] WI-EXAMPLE (python-actl | base=main -> wip/qctl-WI-EXAMPLE-one | manual-merge) — ETA <start> -> <finish> [BLOCKED: atools-rust DIRTY (?? bench/)]
+```
+
+When `state.json` `hold_expires_at` is set, the header `State: PAUSED (...)` line includes `hold_expires_at=<seconds>s`.
+
+## qctl live
+
+```text
+qctl live [wave_id] [--once]
+```
+
+`qctl live --once`, and any non-TTY stdout, prints `qctl status` plus the last 25 lines of each active wave's `REPORT.txt` and exits 0. On an interactive TTY without `--once`, it refreshes the status and the last 15 lines of `REPORT.txt` every 2 seconds until Ctrl+C. Ctrl+C exits 0 and does not abort the wave. Pass `wave_id` to limit the report tail to that wave.
+
+## Stall alerts and stale pause
+
+On each `qctl tick`, a queued task whose dependencies are `READY`, whose target repo has no running wave, and which is held by a hard interlock (`PAUSED`, `DIRTY`, `SHA256SUMS`, `LOW_MEM`, `LOW_DISK`) starts `stall_tracker.json`. After `limits.json` `stall_alert_sec` (default 120) the scheduler writes one `outbox/alerts/QUEUE_STALLED.md`, appends a `QUEUE_STALLED` history event, and sends one `#General` Telegram message (`general_group=bench_alert`). The same blocker fingerprint does not alert again. When a wave dispatches or the queue no longer matches, both the tracker and `QUEUE_STALLED.md` are removed.
+
+A queue that stays `PAUSED` for `stale_pause_alert_sec` (default 600) with at least one queued task writes `outbox/alerts/STALE_PAUSED.md` and a `STALE_PAUSED` event. The alert names the pause reason, pause age, `pause_owner` or `hold_owner` when `state.json` has them, and the remaining `hold_expires_at` TTL. Dedup uses the pause mtime, reason, owner, and the fixed expiration epoch, so a ticking TTL does not re-alert. `qctl resume` removes `STALE_PAUSED.md`.
+
+Telegram is skipped when `ATOOLS_NOTIFY_DISABLE=1` or when `QCTL_ROOT` selects a sandbox. `run_tick` calls `pre_actl.hold_admin.tick_maintenance(ctx)` when that module is installed, so lease expiry and `qctl defer --after-wave` callbacks run on the daemon tick. If the module is absent, the tick continues.
+
+`state.json` `scoped_holds` maps `<canonical-repo>::<ref>` or `<canonical-repo>::*` to `{"expires_at", "reason", "owner"}`. An unexpired hold blocks dispatch of that pair only. Other repos and other refs on the same repo still dispatch.
+
+## auto_merge_refs
+
+`limits.json` may set `"auto_merge_refs": ["wip/*"]`. The default in `load_limits()` is `[]`, so auto-merge stays opt-in for tests. A wave auto-merges back to its base when every task has `auto_merge_staging: true` or when `base_ref` matches a pattern. `main`, `master`, and `release*` never auto-merge, even if a pattern names them. `auto_merge_staging: true` on a workload is still rejected unless `base_ref` starts with `wip/`.
+
 ## 3-rule Clean-Repo and Foreign Crumbs policy
 
 1. **Clean tree to dispatch.** A queued task whose dependencies are ready is staged only when `git status --porcelain=v1 --untracked-files=normal` for its repo is empty. A dirty tree leaves the task queued.
