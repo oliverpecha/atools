@@ -139,6 +139,7 @@ exec bash {_process_facade().shlex.quote(str(runner_path))}
         "ATOOLS_MAX_CONCURRENT_PODS",
         "ATOOLS_MODEL",
         "ATOOLS_SINGLE_SHOT",
+        "ATOOLS_DETACHED",
         "ATOOLS_INSTRUCTIONS_FILE",
         "ATOOLS_SESSIONS_ROOT",
         "ATOOLS_NOTIFY_DISABLE",
@@ -149,7 +150,6 @@ exec bash {_process_facade().shlex.quote(str(runner_path))}
         "ATOOLS_THINKING",
         "GOOSE_THINKING_EFFORT",
         "GOOSE_MODE",
-        "ATOOLS_GROK_PERMISSION_MODE",
         "ATOOLS_GROK_PERMISSION_MODE",
         "GOOSE_AUTO_COMPACT_TOKEN_LIMIT",
         "GOOSE_DISABLE_SESSION_NAMING",
@@ -458,19 +458,30 @@ def spawn_detached_session(
     if preview_banner:
         _process_facade().atomic_write_text(preview_path, preview_banner, mode=0o600)
 
-    boot_path = _process_facade().create_runner_script(
-        session_name=session_name,
-        engine_script=engine_script,
-        dispatch_args=dispatch_args,
-        watchdog_timeout=watchdog_timeout,
-        kill_grace=kill_grace,
-        tier=tier,
-        model=model,
-        engine=engine,
-        log_file=log_file,
-        canonical_dir=cdir,
-        canonical_id=cid,
-    )
+    _prev_detached = _process_facade().os.environ.get("ATOOLS_DETACHED")
+    _force_detached = (not auto_stream) or (_prev_detached == "1")
+    if _force_detached:
+        _process_facade().os.environ["ATOOLS_DETACHED"] = "1"
+    try:
+        boot_path = _process_facade().create_runner_script(
+            session_name=session_name,
+            engine_script=engine_script,
+            dispatch_args=dispatch_args,
+            watchdog_timeout=watchdog_timeout,
+            kill_grace=kill_grace,
+            tier=tier,
+            model=model,
+            engine=engine,
+            log_file=log_file,
+            canonical_dir=cdir,
+            canonical_id=cid,
+        )
+    finally:
+        if _force_detached:
+            if _prev_detached is None:
+                _process_facade().os.environ.pop("ATOOLS_DETACHED", None)
+            else:
+                _process_facade().os.environ["ATOOLS_DETACHED"] = _prev_detached
 
     cols, rows = _process_facade().shutil.get_terminal_size((80, 24))
     cmd = [
