@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""pre-actl v3 (qctl) — Lean Priority Task Scheduler & Dynamic Batcher over untouched launchkit."""
+"""pre-actl v3.1 (qctl) — Lean Priority Task Scheduler & Dynamic Batcher over untouched launchkit."""
 import argparse
 import datetime as dt
 import fcntl
@@ -23,7 +23,26 @@ TAG_RE = re.compile(r"^WI-[A-Z0-9_]+(-[A-Z0-9_]+)+$")
 SLUG_RE = re.compile(r"^[a-z0-9-]+$")
 WID_RE = re.compile(r"^[A-Za-z0-9_.-]{3,128}$")
 CTRL_RE = re.compile(r"[\x00-\x1f\x7f]")
-PINNED_KIT_SUMS_DEFAULT = "82811a949c412f866c12623bd23875b0533baf4cb6bca4e99d755adae7a22367"
+PINNED_KIT_SUMS_DEFAULT = "46563542d39426db70036785e4baff8eb8dc58bf113fee31523e57d0d879ac59"
+LANES = ("express", "standard", "strict")
+DEFAULT_REQUIRE_OWNER_PATHS = [
+    "hooks/",
+    "audit/",
+    "proof/",
+    "bin/qctl",
+    "src/pre_actl/",
+    "install.sh",
+    "systemd/",
+    "engines/",
+]
+DEFAULT_AUTO_APPROVE: Dict[str, Any] = {
+    "enabled": False,
+    "max_backlog_sec": 1800,
+    "max_est_sec": 2700,
+    "max_runner_wait_sec": 3600,
+    "max_reruns": 2,
+    "daily_budget_tasks": 12,
+}
 
 READONLY_GIT_SUBCMDS = {
     "rev-parse",
@@ -100,6 +119,12 @@ def validate_scope_entry(sf: str, allow_dir: bool) -> bool:
         return False
     if sf.startswith("/") or sf in (".", "./") or ".." in sf:
         return False
+    if "//" in sf or sf.startswith("./") or "/./" in sf or sf.endswith("/.") or sf.endswith("/./"):
+        return False
+    body = sf[:-1] if sf.endswith("/") else sf
+    parts = body.split("/")
+    if any(part in ("", ".", "..") for part in parts):
+        return False
     if sf == ".git" or sf.endswith("/.git") or sf.startswith(".git/") or "/.git/" in sf:
         return False
     if any(ch in sf for ch in ("*", "?", "[")):
@@ -107,6 +132,80 @@ def validate_scope_entry(sf: str, allow_dir: bool) -> bool:
     if sf.endswith("/") and not allow_dir:
         return False
     return True
+
+
+def _scope_components(entry: str) -> List[str]:
+    parts: List[str] = []
+    for part in entry.strip("/").split("/"):
+        if part in ("", "."):
+            continue
+        if part == "..":
+            if parts:
+                parts.pop()
+            continue
+        parts.append(part)
+    return parts
+
+
+def scope_touches_sensitive(allowed_paths: str, sensitive_prefixes: List[str]) -> bool:
+    """True when any scope entry's components start with a sensitive prefix."""
+    prefixes: List[List[str]] = []
+    for raw in sensitive_prefixes:
+        if not isinstance(raw, str):
+            continue
+        comps = _scope_components(raw)
+        if comps:
+            prefixes.append(comps)
+    for entry in allowed_paths.split():
+        comps = _scope_components(entry)
+        if not comps:
+            continue
+        for pref in prefixes:
+            if comps[: len(pref)] == pref:
+                return True
+    return False
+
+
+def merged_owner_paths(limits: Dict[str, Any]) -> List[str]:
+    paths = list(DEFAULT_REQUIRE_OWNER_PATHS)
+    extra = limits.get("require_owner_paths") or []
+    if isinstance(extra, list):
+        for item in extra:
+            text = str(item)
+            if text and text not in paths:
+                paths.append(text)
+    return paths
+
+
+def resolve_admission_lane(
+    raw_lane: Any,
+    allowed_paths: str,
+    mode: str,
+    est_sec: int,
+    sensitive_prefixes: List[str],
+) -> Tuple[str, str, str]:
+    """Return (requested_lane, effective_lane, downgrade_reason). Raises ValueError on a bad lane."""
+    requested = raw_lane
+    if not isinstance(requested, str) or requested not in LANES:
+        raise ValueError(str(requested))
+    norm = " ".join(str(allowed_paths).split())
+    if scope_touches_sensitive(norm, sensitive_prefixes):
+        return requested, "strict", ""
+    if requested != "express":
+        return requested, requested, ""
+    reasons: List[str] = []
+    parts = norm.split()
+    if len(parts) > 3:
+        reasons.append("path_count>3")
+    if any(part.endswith("/") for part in parts):
+        reasons.append("directory")
+    if mode == "refactor":
+        reasons.append("mode=refactor")
+    if int(est_sec) > 600:
+        reasons.append("est_sec>600")
+    if reasons:
+        return requested, "standard", "express_downgrade:" + ",".join(reasons)
+    return requested, "express", ""
 
 
 def scopes_disjoint(paths_a: str, paths_b: str) -> bool:
@@ -145,6 +244,7 @@ def compute_task_sha256(task: Dict[str, Any], prompt_bytes: bytes, check_bytes: 
         "allowed_paths": " ".join(task["allowed_paths"].split()),
         "verify": task["verify"],
         "mode": task["mode"],
+        "lane": task.get("lane", "standard"),
         "slots": int(task["slots"]),
         "depends_on": sorted(task.get("depends_on") or []),
         "env_overrides": task.get("env_overrides") or {},
@@ -164,6 +264,7 @@ class QueueContext:
         code_root: Optional[pathlib.Path] = None,
         var_dir: Optional[pathlib.Path] = None,
         sync_dir: Optional[pathlib.Path] = None,
+        init_dirs: bool = True,
     ):
         env_root = os.environ.get("QCTL_ROOT")
         sandbox: Optional[pathlib.Path] = None
@@ -216,7 +317,8 @@ class QueueContext:
         self.camp_lock_path = pathlib.Path(
             os.environ.get("CAMPAIGN_LOCK", "/tmp/s3_fanout.campaign.lock")
         )
-        self.ensure_dirs()
+        if init_dirs:
+            self.ensure_dirs()
 
     def ensure_dirs(self) -> None:
         for d in (
@@ -248,6 +350,7 @@ class QueueContext:
             "allowed_repos": ["/root/atools", "/root/atools-rust"],
             "allowed_profiles": ["python-actl", "rust-w7"],
             "pinned_kit_sha256sums": PINNED_KIT_SUMS_DEFAULT,
+            "auto_approve": dict(DEFAULT_AUTO_APPROVE),
         }
         if self.limits_path.is_file():
             defaults.update(json.loads(self.limits_path.read_text(encoding="utf-8")))
@@ -500,16 +603,58 @@ def recompute_etas(pool: List[Dict[str, Any]], history: List[Dict[str, Any]], li
         t["corrected_eta_finish"] = utc_iso(dt.datetime.fromtimestamp(fin_ts, tz=dt.timezone.utc))
 
 
-def render_status_md(ctx: QueueContext, pool: List[Dict[str, Any]], history: List[Dict[str, Any]], limits: Dict[str, Any]) -> None:
+def repo_dirty_entries(ctx: QueueContext, repo: str) -> List[str]:
+    """Porcelain v1 lines, with size and UTC mtime when the path exists on disk."""
+    if not pathlib.Path(repo).is_dir():
+        return []
+    result = ctx.git_ro(repo, ["status", "--porcelain=v1", "--untracked-files=normal"])
+    if result.returncode != 0:
+        return []
+    lines: List[str] = []
+    for raw in result.stdout.splitlines():
+        if not raw.strip():
+            continue
+        payload = raw[3:] if len(raw) >= 4 else raw
+        if " -> " in payload:
+            payload = payload.split(" -> ", 1)[1]
+        payload = payload.strip()
+        if len(payload) >= 2 and payload[0] == '"' and payload[-1] == '"':
+            try:
+                payload = json.loads(payload)
+            except Exception:
+                payload = payload[1:-1]
+        suffix = ""
+        full = pathlib.Path(repo) / payload
+        try:
+            if payload and full.exists():
+                st = full.stat()
+                mtime = dt.datetime.fromtimestamp(st.st_mtime, tz=dt.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+                suffix = f" (size={st.st_size}B, mtime={mtime})"
+        except OSError:
+            suffix = ""
+        lines.append(f"{raw}{suffix}")
+    return lines
+
+
+def _task_lane(task: Dict[str, Any]) -> str:
+    lane = task.get("lane", "standard")
+    return lane if isinstance(lane, str) else "standard"
+
+
+def render_status_md(ctx: QueueContext, pool: List[Dict[str, Any]], history: List[Dict[str, Any]], limits: Dict[str, Any]) -> str:
     recompute_etas(pool, history, limits)
     kit_ok, kit_msg = verify_kit_integrity(ctx, limits)
     mem_mb, disk_mb = host_telemetry_mb("/var/tmp")
     camp_lock_state = "FREE" if is_campaign_lock_free(ctx) else "BUSY"
     repo_statuses = []
+    dirty_lines: List[str] = []
     for rp in limits.get("allowed_repos", []):
         if pathlib.Path(rp).exists():
             _, st = repo_is_clean(ctx, rp)
             repo_statuses.append(f"{pathlib.Path(rp).name}: {st}")
+            if st == "DIRTY":
+                for entry in repo_dirty_entries(ctx, rp):
+                    dirty_lines.append(f"- {pathlib.Path(rp).name}: {entry}")
     paused = ctx.pause_path.is_file()
     pause_note = f"PAUSED ({ctx.pause_path.read_text(encoding='utf-8').strip() or 'manual'})" if paused else "ACTIVE"
     running = [t for t in pool if t["state"] == "running"]
@@ -536,11 +681,11 @@ def render_status_md(ctx: QueueContext, pool: List[Dict[str, Any]], history: Lis
         lines.append("- (idle)")
     else:
         wid = running[0].get("wave_id", "wave-unknown")
-        lines.append(f"- {wid} ({running[0]['profile']} on {running[0]['repo']} @ {running[0]['base_ref']}, MAXPAR={len(running)})")
+        lines.append(f"- {wid} ({running[0]['profile']} lane={_task_lane(running[0])} on {running[0]['repo']} @ {running[0]['base_ref']}, MAXPAR={len(running)})")
         for t in running:
             sb = t.get("submitted_by") or {}
             who = f"{sb.get('symbol', '?')}/{sb.get('session', '?')}"
-            lines.append(f"  - P{t['priority']} {t['id']} (by {who}) — started {t.get('started_at', '?')}, ETA {t.get('corrected_eta_finish', '?')}")
+            lines.append(f"  - P{t['priority']} lane={_task_lane(t)} {t['id']} (by {who}) — started {t.get('started_at', '?')}, ETA {t.get('corrected_eta_finish', '?')}")
     lines += ["", "## 2. Needs Owner Approval (awaiting_ok)", ""]
     if not awaiting:
         lines.append("- (none)")
@@ -549,7 +694,7 @@ def render_status_md(ctx: QueueContext, pool: List[Dict[str, Any]], history: Lis
             sb = t.get("submitted_by") or {}
             who = f"{sb.get('symbol', '?')}/{sb.get('session', '?')}"
             note = f" [{t['last_note']}]" if t.get("last_note") else ""
-            lines.append(f"- P{t['priority']} {t['id']} ({t['profile']}, est {max(1, int(t['est_sec']) // 60)}m, workload {t['workload_id']}, by {who}){note}")
+            lines.append(f"- P{t['priority']} lane={_task_lane(t)} {t['id']} ({t['profile']}, est {max(1, int(t['est_sec']) // 60)}m, workload {t['workload_id']}, by {who}){note}")
             lines.append(f"  - Approve: qctl approve {t['id']} | Workload: qctl approve --workload {t['workload_id']}")
     lines += ["", "## 3. Approved Runway (queued — Priority + Aging Sorted)", ""]
     if not queued:
@@ -560,11 +705,11 @@ def render_status_md(ctx: QueueContext, pool: List[Dict[str, Any]], history: Lis
             extra = f" [{dep_note}]" if dep_state != "READY" else ""
             if t.get("singleton_only"):
                 extra += " [singleton-retry]"
-            lines.append(f"{idx}. P{t['priority']} {t['id']} ({t['profile']} on {t['base_ref']}) — ETA {t.get('corrected_eta_start', '?')} -> {t.get('corrected_eta_finish', '?')}{extra}")
+            lines.append(f"{idx}. P{t['priority']} lane={_task_lane(t)} {t['id']} ({t['profile']} on {t['base_ref']}) — ETA {t.get('corrected_eta_start', '?')} -> {t.get('corrected_eta_finish', '?')}{extra}")
     if blocked:
         lines += ["", "## 3b. Blocked Dependencies (blocked_dependency)", ""]
         for t in blocked:
-            lines.append(f"- P{t['priority']} {t['id']} — {t.get('last_note', 'dependency cancelled/failed')}")
+            lines.append(f"- P{t['priority']} lane={_task_lane(t)} {t['id']} — {t.get('last_note', 'dependency cancelled/failed')}")
     lines += ["", "## 4. Ready for Review (Latest Bundles)", ""]
     bundles = [r for r in history if r.get("event") == "WAVE_COMPLETED" and r.get("bundle_path")]
     if not bundles:
@@ -577,8 +722,19 @@ def render_status_md(ctx: QueueContext, pool: List[Dict[str, Any]], history: Lis
             lines.append(f"  Bundle: {b.get('bundle_path')}")
             if b.get("merge_plan"):
                 lines.append(f"  Merge plan: {b.get('merge_plan')}")
+    if dirty_lines:
+        lines += ["", "## Dirty repos", ""]
+        lines.extend(dirty_lines)
     lines.append("")
-    atomic_write(ctx.status_path, "\n".join(lines), 0o644)
+    text = "\n".join(lines)
+    if not text.endswith("\n"):
+        text += "\n"
+    try:
+        if ctx.status_path.is_symlink() or ctx.status_path.exists():
+            ctx.status_path.unlink()
+    except OSError:
+        pass
+    return text
 
 
 def reject_inbox_file(ctx: QueueContext, fpath: pathlib.Path, reason: str, wid: str = "", cb: Optional[str] = None) -> None:
@@ -656,6 +812,46 @@ def process_cancel_payload(
     return kept, len(cancelled_ids)
 
 
+def _queue_backlog_sec(pool: List[Dict[str, Any]], history: List[Dict[str, Any]], now_ts: float) -> int:
+    running_rem = 0
+    for task in pool:
+        if task.get("state") != "running":
+            continue
+        started = parse_iso(task.get("started_at") or utc_iso())
+        gate = observed_gate_overhead_sec(history, str(task.get("profile") or ""))
+        rem = int(max(0, started + int(task.get("est_sec", 0)) + gate - now_ts))
+        if rem > running_rem:
+            running_rem = rem
+    queued_sum = 0
+    for task in pool:
+        if task.get("state") != "queued":
+            continue
+        gate = observed_gate_overhead_sec(history, str(task.get("profile") or ""))
+        queued_sum += int(task.get("est_sec", 0)) + gate
+    return running_rem + queued_sum
+
+
+def _auto_approved_today(history: List[Dict[str, Any]]) -> int:
+    day = utc_now().strftime("%Y-%m-%d")
+    return sum(
+        1
+        for rec in history
+        if rec.get("event") == "AUTO_APPROVED" and str(rec.get("ts") or "").startswith(day)
+    )
+
+
+def _lint_check_script(check_path: pathlib.Path, check_bytes: bytes) -> Optional[str]:
+    head = b"\n".join(check_bytes.splitlines()[:12])
+    if b"# abash-class:" not in head:
+        return None
+    from pre_actl.foreman_lint import lint as foreman_lint_lint
+
+    bad = foreman_lint_lint(str(check_path))
+    if not bad:
+        return None
+    return "; ".join(f"line {num}: {msg}" for num, msg in bad[:4])
+
+
 def validate_and_admit_workload(
     ctx: QueueContext,
     fpath: pathlib.Path,
@@ -663,6 +859,8 @@ def validate_and_admit_workload(
     pool: List[Dict[str, Any]],
     history: List[Dict[str, Any]],
     limits: Dict[str, Any],
+    dry_run: bool = False,
+    staged_out: Optional[List[Dict[str, Any]]] = None,
 ) -> Tuple[bool, str]:
     if data.get("schema_version") != 3 or data.get("action") != "submit":
         return False, "invalid schema_version (expected 3) or action"
@@ -770,7 +968,14 @@ def validate_and_admit_workload(
             return False, f"duplicate active task id: {tid}"
         if f"({tid})" in git_subjects:
             return False, f"tag already in git history: {tid}"
-        if ctx.git_ro(repo, ["branch", "--list", f"wip/s3-{tid}-*"]).stdout.strip() or pathlib.Path(f"{repo}-wt-s3-{tid}").exists():
+        leftover_branch = (
+            ctx.git_ro(repo, ["branch", "--list", f"wip/qctl-{tid}-*"]).stdout.strip()
+            or ctx.git_ro(repo, ["branch", "--list", f"wip/s3-{tid}-*"]).stdout.strip()
+        )
+        leftover_worktree = (
+            pathlib.Path(f"{repo}-wt-qctl-{tid}").exists() or pathlib.Path(f"{repo}-wt-s3-{tid}").exists()
+        )
+        if leftover_branch or leftover_worktree:
             return False, f"leftover branch or worktree for {tid}"
         prio = raw_t.get("priority", 2)
         slots = raw_t.get("slots", 1)
@@ -822,13 +1027,33 @@ def validate_and_admit_workload(
             if default_chk.is_symlink() or not default_chk.resolve().is_file():
                 return False, f"profile {profile} requires check script for {tid}"
             check_rel = f"checks/{tid}.sh"
+            check_p = default_chk
             check_bytes = default_chk.resolve().read_bytes()
+        if check_bytes is not None:
+            lint_err = _lint_check_script(check_p.resolve(), check_bytes)
+            if lint_err:
+                return False, f"foreman_lint failed for {tid}: {lint_err}"
         deps = raw_t.get("depends_on") or []
         if not isinstance(deps, list) or any(not isinstance(d, str) or not TAG_RE.match(d) for d in deps):
             return False, f"invalid depends_on for {tid}"
         if len(set(deps)) != len(deps) or tid in deps:
             return False, f"duplicate or self dependency in {tid}"
         pin_base = bool(raw_t.get("pin_base_sha", data.get("pin_base_sha", False)))
+        norm_paths = " ".join(allowed_paths.split())
+        clamped_from: Optional[int] = None
+        if prio == 0:
+            clamped_from = 0
+            prio = 1
+        try:
+            requested_lane, lane, lane_downgrade_reason = resolve_admission_lane(
+                raw_t.get("lane", "standard"),
+                norm_paths,
+                mode,
+                est_sec,
+                merged_owner_paths(limits),
+            )
+        except ValueError:
+            return False, f"invalid lane for {tid}"
         t_obj: Dict[str, Any] = {
             "id": tid,
             "slug": slug,
@@ -842,10 +1067,12 @@ def validate_and_admit_workload(
             "pinned_base_sha": resolved_base_sha if pin_base else None,
             "profile": profile,
             "priority": prio,
+            "requested_lane": requested_lane,
+            "lane": lane,
             "slots": 1,
             "est_sec": est_sec,
             "mode": mode,
-            "allowed_paths": " ".join(allowed_paths.split()),
+            "allowed_paths": norm_paths,
             "prompt": prompt_rel,
             "check": check_rel,
             "verify": verify_cmd,
@@ -858,6 +1085,10 @@ def validate_and_admit_workload(
             "singleton_only": False,
             "last_note": "",
         }
+        if clamped_from is not None:
+            t_obj["priority_clamped_from"] = clamped_from
+        if lane_downgrade_reason:
+            t_obj["lane_downgrade_reason"] = lane_downgrade_reason
         t_obj["task_sha256"] = compute_task_sha256(t_obj, prompt_bytes, check_bytes)
         batch_ids.add(tid)
         staged_tasks.append(t_obj)
@@ -887,9 +1118,72 @@ def validate_and_admit_workload(
     for node in list(adj.keys()):
         if has_cycle(node):
             return False, f"dependency cycle detected involving {node}"
+    if staged_out is not None:
+        staged_out.extend(staged_tasks)
+    if dry_run:
+        return True, f"validated {len(staged_tasks)} task(s) from {wid}"
+    aa = limits.get("auto_approve") if isinstance(limits.get("auto_approve"), dict) else {}
+    auto_on = bool(aa.get("enabled") is True)
+    sensitive_paths = merged_owner_paths(limits)
+    if auto_on:
+        existing_backlog_sec = _queue_backlog_sec(pool, history, time.time())
+        daily_auto_count = _auto_approved_today(history)
+        maxrerun = int(clean_env.get("MAXRERUN", 2))
+        rwait = int(clean_env.get("RUNNER_WAIT", 3600))
+    else:
+        existing_backlog_sec = 0
+        daily_auto_count = 0
+        maxrerun = 2
+        rwait = 3600
     for t in staged_tasks:
         pool.append(t)
-        ctx.emit_event("ADMITTED", {"task_id": t["id"], "workload_id": wid, "priority": t["priority"], "task_sha256": t["task_sha256"], "state": "awaiting_ok"}, callback_path=callback_path)
+        admitted_payload: Dict[str, Any] = {
+            "task_id": t["id"],
+            "workload_id": wid,
+            "priority": t["priority"],
+            "task_sha256": t["task_sha256"],
+            "state": "awaiting_ok",
+            "lane": t.get("lane", "standard"),
+            "requested_lane": t.get("requested_lane", "standard"),
+        }
+        if "priority_clamped_from" in t:
+            admitted_payload["priority_clamped_from"] = t["priority_clamped_from"]
+        if t.get("lane_downgrade_reason"):
+            admitted_payload["lane_downgrade_reason"] = t["lane_downgrade_reason"]
+        ctx.emit_event("ADMITTED", admitted_payload, callback_path=callback_path)
+        if not auto_on:
+            continue
+        if t.get("lane") == "strict" or scope_touches_sensitive(t["allowed_paths"], sensitive_paths):
+            continue
+        if maxrerun > int(aa.get("max_reruns", 2)) or rwait > int(aa.get("max_runner_wait_sec", 3600)):
+            continue
+        if int(t["est_sec"]) > int(aa.get("max_est_sec", 2700)):
+            continue
+        if daily_auto_count >= int(aa.get("daily_budget_tasks", 12)):
+            continue
+        max_backlog = int(aa.get("max_backlog_sec", 1800))
+        if not (existing_backlog_sec == 0 or existing_backlog_sec <= max_backlog):
+            continue
+        try:
+            marker = ctx.sign_approval(t["id"], t["task_sha256"])
+        except RuntimeError:
+            continue
+        atomic_write(ctx.owner_ok_dir / f"{t['id']}.sha256", marker, 0o600)
+        t["state"] = "queued"
+        ctx.emit_event(
+            "AUTO_APPROVED",
+            {
+                "task_id": t["id"],
+                "workload_id": wid,
+                "priority": t["priority"],
+                "lane": t.get("lane", "standard"),
+                "task_sha256": t["task_sha256"],
+                "state": "queued",
+            },
+            callback_path=callback_path,
+        )
+        daily_auto_count += 1
+        existing_backlog_sec += int(t["est_sec"]) + observed_gate_overhead_sec(history, t["profile"])
     fpath.unlink()
     return True, f"admitted {len(staged_tasks)} task(s) from {wid}"
 
@@ -1191,7 +1485,9 @@ def select_and_stage_wave_locked(
         if cand.get("singleton_only"):
             continue
         lead = selected[0]
-        if (cand["repo"], cand["base_ref"], cand["profile"], cand.get("env_overrides") or {}) != (lead["repo"], lead["base_ref"], lead["profile"], lead.get("env_overrides") or {}):
+        cand_key = (cand["repo"], cand["base_ref"], cand["profile"], cand.get("env_overrides") or {}, cand.get("lane", "standard"))
+        lead_key = (lead["repo"], lead["base_ref"], lead["profile"], lead.get("env_overrides") or {}, lead.get("lane", "standard"))
+        if cand_key != lead_key:
             continue
         if mem_mb < min_mem + len(selected) * extra_mem:
             break
@@ -1264,6 +1560,7 @@ def select_and_stage_wave_locked(
         "base_ref": lead["base_ref"],
         "base_sha": base_sha,
         "profile": lead["profile"],
+        "lane": lead.get("lane", "standard"),
         "maxpar": len(verified_tasks),
         "env_overrides": lead.get("env_overrides") or {},
         "task_ids": [t["id"] for t in verified_tasks],
@@ -1290,6 +1587,7 @@ def execute_wave_subprocess(ctx: QueueContext, wave_id: str) -> int:
         "REPO": meta["repo"],
         "BASE_REF": meta["base_ref"],
         "BASE_SHA": meta["base_sha"],
+        "WAVE_LANE": str(meta.get("lane", "standard")),
         "OUT_DIR": meta["out_dir"],
         "S3RUN": str(pathlib.Path(meta["wave_camp_dir"]) / "run"),
         "CAMPAIGN_LOCK": str(ctx.camp_lock_path),
@@ -1310,6 +1608,77 @@ def execute_wave_subprocess(ctx: QueueContext, wave_id: str) -> int:
     return rc
 
 
+def sync_dirty_alerts(ctx: QueueContext, limits: Dict[str, Any], pool: List[Dict[str, Any]]) -> None:
+    """Keep one DIRTY_<repo>.md alert while queued ready work is blocked; drop it when CLEAN."""
+    history = ctx.load_history()
+    pool_by_id = {t["id"]: t for t in pool}
+    done_map = find_done_history(history)
+    seen: set = set()
+    repos: List[str] = []
+    for raw in list(limits.get("allowed_repos") or []) + [t.get("repo") for t in pool]:
+        if not raw:
+            continue
+        try:
+            key = str(pathlib.Path(str(raw)).resolve())
+        except OSError:
+            key = str(raw)
+        if key in seen:
+            continue
+        seen.add(key)
+        repos.append(key)
+    for repo in repos:
+        alert = ctx.alerts_dir / f"DIRTY_{pathlib.Path(repo).name}.md"
+        if not pathlib.Path(repo).is_dir():
+            continue
+        clean, _status = repo_is_clean(ctx, repo)
+        if clean:
+            if alert.is_symlink() or alert.exists():
+                try:
+                    alert.unlink()
+                except OSError:
+                    pass
+            continue
+        blocked = False
+        for task in pool:
+            try:
+                task_repo = str(pathlib.Path(str(task.get("repo") or "")).resolve())
+            except OSError:
+                task_repo = str(task.get("repo") or "")
+            if task_repo != repo or task.get("state") != "queued":
+                continue
+            dep_state, _note = dependency_status(ctx, task, pool_by_id, done_map)
+            if dep_state == "READY":
+                blocked = True
+                break
+        if not blocked:
+            if alert.is_symlink() or alert.exists():
+                try:
+                    alert.unlink()
+                except OSError:
+                    pass
+            continue
+        porcelain = ctx.git_ro(repo, ["status", "--porcelain=v1", "--untracked-files=normal"])
+        raw_text = porcelain.stdout or ""
+        digest = sha256_bytes(raw_text.encode("utf-8"))
+        if alert.is_file() and not alert.is_symlink():
+            previous = alert.read_text(encoding="utf-8", errors="replace")
+            if f"porcelain_sha256: {digest}" in previous:
+                continue
+        entries = repo_dirty_entries(ctx, repo)
+        body = "\n".join(
+            [
+                f"# DIRTY {pathlib.Path(repo).name}",
+                "",
+                f"- repo: {repo}",
+                f"- porcelain_sha256: {digest}",
+                "",
+                *entries,
+                "",
+            ]
+        )
+        atomic_write(alert, body, 0o644)
+
+
 def run_tick(ctx: QueueContext, sync_wave: bool = False) -> int:
     wave_meta: Optional[Dict[str, Any]] = None
     with QueueLock(ctx):
@@ -1320,6 +1689,7 @@ def run_tick(ctx: QueueContext, sync_wave: bool = False) -> int:
         rec_notes = reconcile_running_waves_locked(ctx, pool, history)
         history = ctx.load_history()
         wave_meta = select_and_stage_wave_locked(ctx, pool, history, limits)
+        sync_dirty_alerts(ctx, limits, pool)
         ctx.save_pool(pool)
         render_status_md(ctx, pool, ctx.load_history(), limits)
     for m in msgs + rec_notes:
@@ -1477,10 +1847,23 @@ def cmd_abort(ctx: QueueContext, args: argparse.Namespace) -> int:
         print(n)
     if args.cleanup:
         for t in running:
-            br = ctx.git_ro(t["repo"], ["branch", "--list", f"wip/s3-{t['id']}-*"]).stdout.strip()
-            wt = pathlib.Path(f"{t['repo']}-wt-s3-{t['id']}")
-            if br or wt.exists():
-                print(f"OWNER CLEANUP NEEDED ({t['id']}): git -C {t['repo']} worktree remove --force {wt} ; git -C {t['repo']} branch -D {br}")
+            branches: List[str] = []
+            for pattern in (f"wip/qctl-{t['id']}-*", f"wip/s3-{t['id']}-*"):
+                listed = ctx.git_ro(t["repo"], ["branch", "--list", pattern]).stdout.strip()
+                if listed:
+                    branches.extend(ln.strip() for ln in listed.splitlines() if ln.strip())
+            worktrees = [
+                path
+                for path in (
+                    pathlib.Path(f"{t['repo']}-wt-qctl-{t['id']}"),
+                    pathlib.Path(f"{t['repo']}-wt-s3-{t['id']}"),
+                )
+                if path.exists()
+            ]
+            if branches or worktrees:
+                steps = [f"git -C {t['repo']} worktree remove --force {path}" for path in worktrees]
+                steps.extend(f"git -C {t['repo']} branch -D {branch}" for branch in branches)
+                print(f"OWNER CLEANUP NEEDED ({t['id']}): " + " ; ".join(steps))
     return 0
 
 
@@ -1534,7 +1917,7 @@ def run_selftest() -> int:
             'while IFS=$\'\\t\' read -r id slug paths pr ver md; do',
             '  [ -z "$id" ] && continue',
             '  [ ! -L "$CAMP/$pr" ] || { echo "SYMLINK_PROMPT"; exit 99; }',
-            '  BR="wip/s3-${id}-${slug}"',
+            '  BR="wip/qctl-${id}-${slug}"',
             '  SHA=$(git -C "$REPO" rev-parse HEAD)',
             '  printf "%s\\tAPPROVE\\tPASS\\t%s\\t%s\\t\\n" "$id" "$BR" "$SHA" >> "$OUT/RESULT.tsv"',
             'done < "$CAMP/manifest.tsv"',
@@ -1695,11 +2078,52 @@ def run_selftest() -> int:
     return 0
 
 
+def cmd_validate(path: str) -> int:
+    """Validate a workload file without creating queue state or consuming the file."""
+    fpath = pathlib.Path(path)
+    if not fpath.is_file() or fpath.is_symlink():
+        print(f"INVALID: workload not found: {path}")
+        return 1
+    try:
+        data = json.loads(fpath.read_text(encoding="utf-8"))
+        if not isinstance(data, dict):
+            raise ValueError("JSON root must be object")
+    except Exception as exc:
+        print(f"INVALID: malformed workload.json: {exc}")
+        return 1
+    ctx = QueueContext(init_dirs=False)
+    staged: List[Dict[str, Any]] = []
+    ok, info = validate_and_admit_workload(
+        ctx,
+        fpath,
+        data,
+        ctx.load_pool(),
+        ctx.load_history(),
+        ctx.load_limits(),
+        dry_run=True,
+        staged_out=staged,
+    )
+    if not ok:
+        print(f"INVALID: {info}")
+        return 1
+    print(f"VALID {len(staged)} task(s)")
+    for task in staged:
+        note = task.get("lane_downgrade_reason") or ""
+        extra = f" downgrade={note}" if note else ""
+        print(
+            f"{task['id']} priority={task['priority']} lane={task['lane']} "
+            f"requested_lane={task['requested_lane']}{extra}"
+        )
+    return 0
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(prog="qctl", description="pre-actl v3 (qctl) Control Plane")
     sub = parser.add_subparsers(dest="cmd", required=True)
 
-    sub.add_parser("status", help="Refresh and print queue/STATUS.md")
+    sub.add_parser("status", help="Print live queue status")
+    p_val = sub.add_parser("validate", help="Validate workload.json with no queue side effects")
+    p_val.add_argument("path")
     sub.add_parser("admit", help="Ingest queue/inbox/ without dispatching")
     p_tick = sub.add_parser("tick", help="Ingest, reconcile, and dispatch non-blocking")
     p_tick.add_argument("--sync", action="store_true", help="Run dispatched wave synchronously")
@@ -1739,12 +2163,14 @@ def main() -> int:
     args = parser.parse_args()
     if args.cmd == "selftest":
         return run_selftest()
+    if args.cmd == "validate":
+        return cmd_validate(args.path)
 
     ctx = QueueContext()
     if args.cmd == "status":
         with QueueLock(ctx):
-            render_status_md(ctx, ctx.load_pool(), ctx.load_history(), ctx.load_limits())
-        print(ctx.status_path.read_text(encoding="utf-8"), end="")
+            text = render_status_md(ctx, ctx.load_pool(), ctx.load_history(), ctx.load_limits())
+        print(text, end="")
         return 0
     if args.cmd == "admit":
         with QueueLock(ctx):
