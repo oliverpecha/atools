@@ -8,7 +8,7 @@ use crate::history::list_sessions;
 use crate::out::{err_println, out_println};
 
 const HELP: &str = "\
-CURSOR AGENT SESSIONS (asessions) - Help & Telemetry Reference
+AGENT SESSIONS (asessions) - Help & Telemetry Reference
 ======================================================================
 Usage: asessions [options]
        asessions <session_id | label | row_#> [--summary] [--last N] [--markdown]
@@ -22,7 +22,7 @@ Commands & Modes:
   asessions --list, -l          Display static session history table
   asessions <id | label | #>    View full formatted dialogue & tool calls
   asessions <id> --markdown     Phone-readable markdown transcript (Telegram log attach)
-  asessions --label <label>     View transcript by arouter label (not Cursor title)
+  asessions --label <label>     View transcript by arouter label (not Engine session title)
   asessions <id | #> --summary  View metadata, duration, and token economics
   asessions <id> --depth        Print user/agent/tool turn totals only (not --timeout)
   asessions --resume <id|label> Tracked resume (tmux + ACTIVE, default watchdog 8h)
@@ -32,7 +32,7 @@ Commands & Modes:
   asessions --readme            Maintainer extension contract
 
 Identity:
-  NAME    Cursor chat title (explorer NAME column)
+  NAME    Engine session title (explorer NAME column)
   LABEL   arouter tmux/metadata tag (--label; aliases -n / --name)
   TIER    cheap|balanced|smart|auto, agent (live), or none (resumed agent)
 

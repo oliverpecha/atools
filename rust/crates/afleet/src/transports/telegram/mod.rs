@@ -60,7 +60,7 @@ pub use general_consolidator::{
     general_consolidate_interval_s, plan_group_digest_cards, DigestPlan,
 };
 pub use error::{ApiError, ApiErrorKind};
-pub use http::{default_is_pytest, get_bytes, post, telegram_message_id};
+pub use http::{default_is_pytest, get_bytes, is_live_outbound_blocked, is_loopback_url, post, telegram_message_id};
 pub use icons::{
     clear_forum_icon_cache, fetch_forum_topic_icon_ids, forum_icon_custom_emoji_id, forum_sticker_emoji,
     forum_topic_title, launch_forum_icon_and_suffix, FORUM_ICON_COLOR_GREEN,

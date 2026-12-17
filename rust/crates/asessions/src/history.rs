@@ -252,13 +252,14 @@ pub fn get_all_history_records(limit: Option<usize>, strict: bool) -> Result<Vec
         let (label_disp, tier_disp) = label_and_tier(&session_name, &records);
         let clock = if ended != 0 { format_table_clock(Some(ended)) } else { "N/A".into() };
         let date = if ended != 0 { format_table_utc(Some(ended)) } else { "N/A".into() };
+        let path_s = p.to_string_lossy().replace('\\', "/");
         let engine = records.iter().find_map(|r| {
-            if r.get("session").and_then(|v| v.as_str()) == Some(session_name.as_str()) {
-                Some(r.get("engine").and_then(|v| v.as_str()).unwrap_or("cursor").to_string())
-            } else {
-                None
+            if r.get("session").and_then(|v| v.as_str()) != Some(session_name.as_str()) {
+                return None;
             }
-        }).unwrap_or_else(|| "cursor".into());
+            let eng = r.get("engine").and_then(|v| v.as_str()).unwrap_or("").trim();
+            if eng.is_empty() { None } else { Some(eng.to_string()) }
+        }).unwrap_or_else(|| if path_s.contains("/.cursor/") { "cursor".into() } else { "grok".into() });
         let mut rec = blank_record();
         rec.uuid = uid;
         rec.name = pick_display_name(&session_name, &meta, &full_id);
@@ -380,7 +381,7 @@ pub fn list_sessions() {
         let label = if r.label.is_empty() { "—".into() } else { r.label.clone() };
         let tier = if r.tier.is_empty() { "—".into() } else { r.tier.clone() };
         let model = if r.model.is_empty() { "-".into() } else { r.model.clone() };
-        let eng = if r.engine.is_empty() { "cursor".into() } else { r.engine.clone() };
+        let eng = if r.engine.is_empty() { "grok".into() } else { r.engine.clone() };
         out_println(&format!(
             " {} {} {} {} {} {} {} {} {} {}",
             fit(&r.idx.to_string(), 4),

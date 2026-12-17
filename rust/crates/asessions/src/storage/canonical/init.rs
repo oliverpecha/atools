@@ -144,7 +144,7 @@ pub fn build_canonical_metadata(params: BuildMetadataParams<'_>) -> Result<Map<S
     let eng_raw = if !params.engine.is_empty() {
         params.engine.to_string()
     } else {
-        non_empty_str(base.and_then(|b| b.get("engine"))).unwrap_or_else(|| "cursor".to_string())
+        non_empty_str(base.and_then(|b| b.get("engine"))).unwrap_or_else(|| "grok".to_string())
     };
     let eng_norm = eng_raw.trim().to_lowercase();
 
@@ -254,12 +254,12 @@ pub fn build_canonical_metadata(params: BuildMetadataParams<'_>) -> Result<Map<S
             "nvidia" | "google" | "openrouter" | "anthropic" | "openai" | "native"
         ) {
             p
-        } else if matches!(eng_norm.as_str(), "cursor" | "claude" | "codex" | "agy") {
+        } else if matches!(eng_norm.as_str(), "grok" | "cursor" | "claude" | "codex" | "agy") {
             "native".to_string()
         } else {
             String::new()
         }
-    } else if matches!(eng_norm.as_str(), "cursor" | "claude" | "codex" | "agy") {
+    } else if matches!(eng_norm.as_str(), "grok" | "cursor" | "claude" | "codex" | "agy") {
         "native".to_string()
     } else {
         String::new()

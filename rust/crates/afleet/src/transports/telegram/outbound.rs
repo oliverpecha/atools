@@ -185,7 +185,8 @@ pub fn notify_turn_ready<P: Poster>(session_name: &str, telemetry: &Map<String, 
         let _ = upsert_topic_record(session_name, &ready_fields, &meta_dir());
     }
     let (token, chat_id) = telegram_creds(&cfg);
-    if !token.is_empty() && !chat_id.is_empty() && telegram_transmit_allowed(session_name) {
+    let tg_allowed = telegram_transmit_allowed(session_name);
+    if !token.is_empty() && !chat_id.is_empty() && tg_allowed {
         let _ = update_forum_topic_status(session_name, &tab_icon, &tab_suffix, Some(&cfg), post);
         let mut extra = Map::new();
         extra.insert("mode".into(), Value::String("turn".into()));
@@ -217,39 +218,40 @@ pub fn notify_turn_ready<P: Poster>(session_name: &str, telemetry: &Map<String, 
     let note = |url: &str, body: &[u8], headers: &HashMap<String, String>| {
         super::http::post(url, body, headers, 8.0).map(|_| ()).map_err(|_| NotifierError::Contract("post".into()))
     };
-    let _ = send_bark(
-        &format!("arouter turn: {session_name}"),
-        &excerpt(&raw_msg, 500),
-        Some(&serde_json::json!({"copy": format!("asessions {}", if sha.is_empty() { session_name } else { sha.as_str() })}).as_object().cloned().unwrap_or_default()),
-        load_notify_cfg,
-        note,
-    );
-    if cfg.get("url").and_then(|v| v.as_str()).unwrap_or("").trim().is_empty() {
-        return true;
+    if tg_allowed {
+        let _ = send_bark(
+            &format!("arouter turn: {session_name}"),
+            &excerpt(&raw_msg, 500),
+            Some(&serde_json::json!({"copy": format!("asessions {}", if sha.is_empty() { session_name } else { sha.as_str() })}).as_object().cloned().unwrap_or_default()),
+            load_notify_cfg,
+            note,
+        );
+        if !cfg.get("url").and_then(|v| v.as_str()).unwrap_or("").trim().is_empty() {
+            let note2 = |url: &str, body: &[u8], headers: &HashMap<String, String>| {
+                super::http::post(url, body, headers, 8.0).map(|_| ()).map_err(|_| NotifierError::Contract("post".into()))
+            };
+            let mut push_extra = Map::new();
+            push_extra.insert("tags".into(), Value::String("speech_balloon".into()));
+            push_extra.insert("session".into(), Value::String(session_name.to_string()));
+            let _ = send_push(
+                &format!("arouter turn: {session_name}"),
+                &excerpt(&raw_msg, 700),
+                Some(&push_extra),
+                || cfg.get("url").map(|_| {
+                    let mut o = Map::new();
+                    if let Some(url) = cfg.get("url") {
+                        o.insert("url".into(), url.clone());
+                    }
+                    if let Some(token) = cfg.get("token") {
+                        o.insert("token".into(), token.clone());
+                    }
+                    Value::Object(o)
+                }).unwrap_or(Value::Null),
+                note2,
+            );
+        }
     }
-    let note2 = |url: &str, body: &[u8], headers: &HashMap<String, String>| {
-        super::http::post(url, body, headers, 8.0).map(|_| ()).map_err(|_| NotifierError::Contract("post".into()))
-    };
-    let mut push_extra = Map::new();
-    push_extra.insert("tags".into(), Value::String("speech_balloon".into()));
-    push_extra.insert("session".into(), Value::String(session_name.to_string()));
-    let _ = send_push(
-        &format!("arouter turn: {session_name}"),
-        &excerpt(&raw_msg, 700),
-        Some(&push_extra),
-        || cfg.get("url").map(|_| {
-            let mut o = Map::new();
-            if let Some(url) = cfg.get("url") {
-                o.insert("url".into(), url.clone());
-            }
-            if let Some(token) = cfg.get("token") {
-                o.insert("token".into(), token.clone());
-            }
-            Value::Object(o)
-        }).unwrap_or(Value::Null),
-        note2,
-    );
-    true
+    tg_allowed
 }
 
 fn decorate_error(session_name: &str, telemetry: &Map<String, Value>, mut raw_msg: String) -> String {

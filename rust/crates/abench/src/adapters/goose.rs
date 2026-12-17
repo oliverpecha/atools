@@ -383,6 +383,8 @@ pub fn plan_goose_launch(
             "--quiet".to_string(),
             format!("--unit={unit}"),
             "--property=KillMode=control-group".to_string(),
+            "--property=OOMPolicy=continue".to_string(),
+            "--property=MemoryMax=2500M".to_string(),
             "--".to_string(),
         ];
         wrapped.append(&mut launch);
@@ -450,5 +452,29 @@ fn fail(code: i32, elapsed: f64, err: String, extra: Map<String, Value>) -> Adap
         extra_meta: extra,
         error: Some(err),
         ..AdapterResult::default()
+    }
+}
+
+#[cfg(test)]
+mod oom_tests {
+    use super::*;
+
+    #[test]
+    fn systemd_scope_sets_oom_policy_and_memory_max() {
+        let base = vec!["arouter".to_string()];
+        let (argv, _) = plan_goose_launch(
+            &base,
+            "slug",
+            "010203",
+            7,
+            &[],
+            GooseLaunchOpts { unshare_available: false, systemd_available: true, test_mode: false },
+        );
+        let props = [
+            "--property=KillMode=control-group",
+            "--property=OOMPolicy=continue",
+            "--property=MemoryMax=2500M",
+        ];
+        assert!(argv.windows(3).any(|w| w.iter().map(String::as_str).eq(props)));
     }
 }

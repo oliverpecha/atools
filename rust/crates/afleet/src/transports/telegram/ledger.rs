@@ -157,7 +157,7 @@ fn session_pack(session_name: &str) -> Option<Pack> {
         .filter(|s| !s.is_empty())
         .or_else(|| tmap.and_then(|m| m.get("default_engine")).map(crate::jsonutil::py_str))
         .filter(|s| !s.is_empty())
-        .unwrap_or_else(|| "cursor".into());
+        .unwrap_or_else(|| "grok".into());
     let cfg_path = std::env::var("ATOOLS_CONFIG").unwrap_or_else(|_| router_config_path().display().to_string());
     let mut router_cfg = Map::new();
     router_cfg.insert("config_path".into(), Value::String(cfg_path));

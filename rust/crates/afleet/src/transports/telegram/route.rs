@@ -83,6 +83,9 @@ pub fn save_tg_offset(offset: i64) {
 }
 
 pub fn answer_callback_query<P: Poster>(callback_query_id: &str, post: &P) {
+    if std::env::var("ATOOLS_NOTIFY_DISABLE").ok().as_deref() == Some("1") {
+        return;
+    }
     let token = tg_token();
     if token.is_empty() || callback_query_id.is_empty() {
         return;
@@ -193,6 +196,9 @@ fn split_cmd(text: &str) -> (&str, &str) {
 }
 
 pub fn poll_telegram_once<P: Poster>(offset: i64, timeout: i64, apply: bool, post: &P) -> i64 {
+    if std::env::var("ATOOLS_NOTIFY_DISABLE").ok().as_deref() == Some("1") {
+        return offset;
+    }
     let token = tg_token();
     if token.is_empty() {
         return offset;

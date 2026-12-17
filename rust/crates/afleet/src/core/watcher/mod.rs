@@ -1,5 +1,6 @@
 //! Turn watcher: milestones, overlays, and the idle-to-ready loop.
 
+mod grok_cards;
 mod helpers;
 mod loop_once;
 mod milestones;
@@ -10,7 +11,8 @@ pub use helpers::{
     is_prompt_echo, is_usable_turn_text, mirror_user_prompt, notify_turn, same_turn_answer, session_engine, set_topic_phase,
     transcript_still_writing,
 };
-pub use loop_once::watch_turns_once;
+pub use grok_cards::{emit_grok_pane_milestones, grok_milestone_hold, set_grok_status_card_fn, GrokStatusCardFn};
+pub use loop_once::{busy_tick, watch_turns_once};
 #[cfg(test)]
 pub(crate) use loop_once::{set_watch_capture_fn, set_watch_flush_fn};
 pub use milestones::{
