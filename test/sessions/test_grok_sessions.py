@@ -209,3 +209,22 @@ def test_grok_2_0_15_agent_host_sqlite_and_fd_discovery(tmp_path, monkeypatch) -
     assert msgs[1]["role"] == "assistant" and msgs[1]["message"]["content"][1]["text"] == "Grok CLI is live."
     assert grok_store.grok_session_id_from_fd_path(f"{gh}/agent-host/session-writers/{sid}.lock") == sid
     assert grok_store.grok_session_id_from_fd_path(f"{gh}/agent-host/sessions/{sid}/session.sqlite") == sid
+    conn = sqlite3.connect(str(db))
+    conn.execute(
+        "INSERT INTO cursorDiskKV VALUES (?, ?)",
+        (
+            "k5",
+            json.dumps(
+                {
+                    "role": "system",
+                    "content": "Fleet Telegram delivery: emit .tg_attach /absolute/path",
+                }
+            ).encode("utf-8"),
+        ),
+    )
+    conn.commit()
+    conn.close()
+    msgs = grok_store.read_grok_sqlite_messages(db)
+    assert len(msgs) == 2
+    assert msgs[0]["message"]["content"][0]["text"] == "Hi"
+    assert all(".tg_attach" not in json.dumps(m) for m in msgs)

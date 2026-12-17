@@ -137,6 +137,9 @@ def test_grok_sh_passthrough_turns_single_shot_and_detached(tmp_path):
     assert "--model" in argv1 and argv1[argv1.index("--model") + 1] == "grok-4.7-medium"
     assert "--max-turns" in argv1 and argv1[argv1.index("--max-turns") + 1] == "50"
     assert "-p" in argv1 and argv1[argv1.index("-p") + 1] == "hello"
+    assert "--rules" in argv1
+    assert ".tg_attach" in argv1[argv1.index("--rules") + 1]
+    assert "Fleet Telegram delivery" not in argv1[argv1.index("-p") + 1]
 
     r2 = _run_grok_sh(fake_grok, ["grok-4.7", "hi"], {"ATOOLS_DETACHED": "1", "ATOOLS_MAX_TURNS": "0"})
     assert r2.returncode == 0, r2.stderr

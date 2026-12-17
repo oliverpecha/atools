@@ -121,7 +121,20 @@ ${PIPED_INPUT}"
     fi
 fi
 
-CMD=("$GROK_BIN" "--no-auto-update")
+GROK_SH_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+GROK_TG_RULES="${GROK_SH_DIR}/grok.telegram.rules"
+if [[ ! -r "$GROK_TG_RULES" ]]; then
+    echo "🚨 [ERROR] Missing Grok Telegram attach rules: $GROK_TG_RULES" >&2
+    exit 78
+fi
+GROK_TG_RULES_TEXT="$(<"$GROK_TG_RULES")"
+GROK_TG_RULES_TEXT="${GROK_TG_RULES_TEXT%"${GROK_TG_RULES_TEXT##*[![:space:]]}"}"
+if [[ "$GROK_TG_RULES_TEXT" != *".tg_attach"* ]]; then
+    echo "🚨 [ERROR] Grok Telegram attach rules have no .tg_attach contract: $GROK_TG_RULES" >&2
+    exit 78
+fi
+
+CMD=("$GROK_BIN" "--no-auto-update" "--rules" "$GROK_TG_RULES_TEXT")
 if [[ "${ATOOLS_GROK_ALWAYS_APPROVE:-0}" == "1" ]]; then
     CMD+=("--always-approve")
 else

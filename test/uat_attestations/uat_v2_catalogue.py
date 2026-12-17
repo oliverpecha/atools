@@ -14,7 +14,7 @@ from pathlib import Path
 from typing import Any, Dict, List, Sequence
 
 UAT_CAMPAIGN_NAME = "UAT_decompose_pre_merge_v2"
-UAT_PLAN_VERSION = "uat-v2.0-slug26"
+UAT_PLAN_VERSION = "uat-v2.1-slug34"
 
 GROUPS_ORDER: List[str] = [
     "cli",
@@ -408,6 +408,30 @@ CATALOGUE: List[UatItem] = [
         ),
         expect="Agent emits '.tg_attach /tmp/uat_attach_{ts}.txt' on its own and Telegram delivers the file attachment instead of pasting file contents.",
         pass_if="uat_attach_{ts}.txt arrives as a Telegram file attachment without explicitly naming attach or .tg_attach.",
+    ),
+    UatItem(
+        slug="delivery.tg_attach_implicit_grok",
+        group="delivery",
+        title="Implicit Natural-Language File Attachment on Grok",
+        scope="FULL",
+        tests=(
+            "Verifies a Grok topic emits .tg_attach from a plain file request. "
+            "Separate from delivery.tg_attach_implicit, which is the Goose topic. "
+            "The attach contract is a grok --rules session rule, so it must not appear as the user row in session.sqlite."
+        ),
+        do=(
+            "In a Grok topic launched with arouter --engine grok, send a plain file request with NO mention of attach or .tg_attach:\n"
+            "  I want /tmp/uat_attach_grok_{ts}.txt\n"
+            "The file must already exist. Do not spell the directive in the prompt."
+        ),
+        expect=(
+            "The Grok reply contains a standalone '.tg_attach /tmp/uat_attach_grok_{ts}.txt' line and does not paste the file body. "
+            "Telegram delivers that file once. The user row stored for the turn is the request itself, not the session rule."
+        ),
+        pass_if=(
+            "uat_attach_grok_{ts}.txt arrives as one Telegram document, the reply was not given the directive, "
+            "and session.sqlite's user text for the turn does not contain the Fleet Telegram delivery rule."
+        ),
     ),
     UatItem(
         slug="delivery.long_markdown_code_fences",

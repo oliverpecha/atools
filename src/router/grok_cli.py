@@ -37,6 +37,20 @@ _UNAUTH_MARKERS: Tuple[str, ...] = (
 )
 
 
+def grok_telegram_rules_path() -> Path:
+    """Session rule appended via `grok --rules` (not the user prompt)."""
+    return Path(__file__).resolve().parents[2] / "engines" / "grok.telegram.rules"
+
+
+def load_grok_telegram_rules() -> str:
+    """Text for `--rules`. Stays in the system prompt, out of session.sqlite user rows."""
+    path = grok_telegram_rules_path()
+    text = path.read_text(encoding="utf-8").strip()
+    if ".tg_attach" not in text:
+        raise RuntimeError(f"grok telegram rules missing .tg_attach contract: {path}")
+    return text
+
+
 def strip_ansi(text: str) -> str:
     return ANSI_RE.sub("", text or "")
 

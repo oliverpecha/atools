@@ -100,6 +100,10 @@ def test_resume_grok_session_uses_grok_binary_auth_and_flags(tmp_path, monkeypat
     assert "--permission-mode" in captured["dispatch_args"]
     assert "auto" in captured["dispatch_args"]
     assert "--always-approve" not in captured["dispatch_args"]
+    assert "--rules" in captured["dispatch_args"]
+    rules = captured["dispatch_args"][captured["dispatch_args"].index("--rules") + 1]
+    assert ".tg_attach" in rules
+    assert "continue" not in rules
     assert "--resume" in captured["dispatch_args"]
     assert "0195b111-2222-7000-8000-111122223333" in captured["dispatch_args"]
     assert "continue" in captured["dispatch_args"]

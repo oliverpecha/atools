@@ -91,6 +91,7 @@
 - **Operator Action:** Prompt a session to: 1) stage one explicit `.tg_attach` report file while also mentioning `/etc/hostname` in prose, and 2) emit a >4,500-character response containing fenced code blocks and inline backticks.
 - **Expected Delivery:** Telegram delivers `sendDocument` ONLY for the explicit `.tg_attach` artifact (ignoring prose file mentions) and splits the >4,500-char Markdown cleanly across 2+ messages with balanced code fences and zero HTTP 400 parse failures.
 - **Pass Criteria:** Exact 1 `sendDocument` received with intact content; multi-part long response renders formatted Markdown with zero dropped chunks or buttons.
+- **Grok autonomy is a separate catalogue item.** `delivery.tg_attach_implicit` stays the Goose FULL item. `delivery.tg_attach_implicit_grok` is the Grok FULL item: a plain "I want `<file>`" prompt, one `.tg_attach` line, one `sendDocument`, and the session rule absent from the `session.sqlite` user row. It is not part of this journey and not part of `--only core`.
 
 ### Journey 9 — Turn-Cap / Watchdog Timeout Card & Kill Countdown Ergonomics
 - **Suite:** Lifecycle Controls

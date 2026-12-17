@@ -312,8 +312,8 @@ def resume_tracked_session(
         if follow:
             dispatch_args += ["--message", follow]
     else:
-        from router.grok_cli import normalize_grok_model
-        dispatch_args = ["--no-auto-update"]
+        from router.grok_cli import load_grok_telegram_rules, normalize_grok_model
+        dispatch_args = ["--no-auto-update", "--rules", load_grok_telegram_rules()]
         if _process_facade().os.environ.get("ATOOLS_GROK_ALWAYS_APPROVE") == "1":
             dispatch_args.append("--always-approve")
         else:
