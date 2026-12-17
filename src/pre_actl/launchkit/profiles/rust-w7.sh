@@ -16,7 +16,32 @@ RUST_TOOLCHAIN_BIN="/usr/local/rustup/toolchains/stable-x86_64-unknown-linux-gnu
 PROFILE_SKIP_RE='^\+[^+].*(#\[ignore(\]|[\([:space:]])|#\[allow\(dead_code\)\])'
 export CARGO_TARGET_DIR CARGO_HOME RUSTUP_HOME RUSTUP_TOOLCHAIN
 
+profile_apply_sccache(){
+  if [ "${ATOOLS_DISABLE_SCCACHE:-0}" = "1" ] || ! command -v sccache >/dev/null 2>&1; then
+    unset RUSTC_WRAPPER
+    return 0
+  fi
+  export RUSTC_WRAPPER="$(command -v sccache)"
+  export SCCACHE_DIR="${SCCACHE_DIR:-/var/tmp/atools-sccache}"
+  export SCCACHE_CACHE_SIZE="${SCCACHE_CACHE_SIZE:-1G}"
+  mkdir -p "$SCCACHE_DIR"
+}
+
+profile_cleanup_slot_target(){
+  local dir=$1 slot mp
+  mp=${MAXPAR:-1}
+  [[ "$mp" =~ ^[0-9]+$ ]] && [ "$mp" -gt 1 ] || return 0
+  case "$dir" in
+    */s3-clean-*)
+      slot="/var/tmp/atools-w7-target-$(printf '%s' "$dir" | sha256sum | cut -c1-8)"
+      [ -n "$slot" ] && [ "$slot" != "/var/tmp/atools-w7-target" ] || return 0
+      rm -rf -- "$slot"
+      ;;
+  esac
+}
+
 profile_ensure_cargo_wrapper(){
+  profile_apply_sccache
   local wdir="/var/tmp/s3-cargo-bin"
   mkdir -p "$wdir" "$CARGO_TARGET_DIR" "$CARGO_HOME"
   cat > "$CARGO_HOME/config.toml.$$" << 'CFG'
@@ -41,8 +66,24 @@ export RUSTUP_TOOLCHAIN="stable-x86_64-unknown-linux-gnu"
 export PATH="/usr/local/rustup/toolchains/stable-x86_64-unknown-linux-gnu/bin:${PATH}"
 export CARGO_NET_OFFLINE=true
 export CARGO_INCREMENTAL=0
-export CARGO_TARGET_DIR="${CARGO_TARGET_DIR:-/var/tmp/atools-w7-target}"
 export CARGO_HOME="${CARGO_HOME:-/var/tmp/atools-w7-cargo-home}"
+if [ "${ATOOLS_DISABLE_SCCACHE:-0}" != "1" ] && command -v sccache >/dev/null 2>&1; then
+  export RUSTC_WRAPPER="$(command -v sccache)"
+  export SCCACHE_DIR="${SCCACHE_DIR:-/var/tmp/atools-sccache}"
+  export SCCACHE_CACHE_SIZE="${SCCACHE_CACHE_SIZE:-1G}"
+  mkdir -p "$SCCACHE_DIR"
+else
+  unset RUSTC_WRAPPER
+fi
+_mp="${MAXPAR:-1}"
+if [ "${CARGO_TARGET_DIR_LOCKED:-0}" != "1" ] && [[ "${_mp}" =~ ^[0-9]+$ ]] && [ "${_mp}" -gt 1 ]; then
+  case "$PWD" in
+    *-wt-qctl-*|*-wt-s3-*|*/s3-clean-*)
+      export CARGO_TARGET_DIR="/var/tmp/atools-w7-target-$(printf '%s' "$PWD" | sha256sum | cut -c1-8)"
+      ;;
+  esac
+fi
+export CARGO_TARGET_DIR="${CARGO_TARGET_DIR:-/var/tmp/atools-w7-target}"
 mkdir -p "$CARGO_TARGET_DIR" "$CARGO_HOME"
 REAL_CARGO="/usr/local/rustup/toolchains/stable-x86_64-unknown-linux-gnu/bin/cargo"
 if [ "${ATOOLS_CARGO_LOCK_HELD:-0}" != "1" ]; then
@@ -64,6 +105,8 @@ WRAP
 profile_runner_constraints(){
   printf '%s\n' \
     "- Cargo is wrapped on PATH to serialize on $LOCK with dynamic CARGO_BUILD_JOBS (MemAvailable/1200, capped by nproc, override CARGO_BUILD_JOBS_OVERRIDE), CARGO_INCREMENTAL=0, CARGO_NET_OFFLINE=true, CARGO_TARGET_DIR=$CARGO_TARGET_DIR." \
+    "- When sccache is on PATH (disable with ATOOLS_DISABLE_SCCACHE=1), the wrapper exports RUSTC_WRAPPER, SCCACHE_DIR=${SCCACHE_DIR:-/var/tmp/atools-sccache}, SCCACHE_CACHE_SIZE=${SCCACHE_CACHE_SIZE:-1G}." \
+    "- When MAXPAR>1 inside a worktree or s3-clean clone, cargo uses CARGO_TARGET_DIR=/var/tmp/atools-w7-target-<pwdhash> unless CARGO_TARGET_DIR_LOCKED=1. MAXPAR=1 and integration gates keep $CARGO_TARGET_DIR." \
     "- NEVER bypass the cargo wrapper or run concurrent rustc/cargo processes (<1.6 GiB free RAM)." \
     "- NEVER leave rust/target or rust/vendor inside the worktree."
 }
@@ -74,6 +117,14 @@ profile_prepare_runner_env(){
 
 profile_run_in_env(){
   profile_ensure_cargo_wrapper
+  local -a scache=()
+  if [ -n "${RUSTC_WRAPPER:-}" ]; then
+    scache+=(
+      "RUSTC_WRAPPER=$RUSTC_WRAPPER"
+      "SCCACHE_DIR=$SCCACHE_DIR"
+      "SCCACHE_CACHE_SIZE=$SCCACHE_CACHE_SIZE"
+    )
+  fi
   env -u PYTHONPATH -u ATOOLS_ALLOW_PUSH -u ATOOLS_ALLOW_MAIN -u ATOOLS_TG_BOT_TOKEN -u ATOOLS_TG_CHAT_ID -u ATOOLS_BARK_URL -u ATOOLS_NOTIFY_URL -u ATOOLS_NOTIFY_TOKEN PYTHONDONTWRITEBYTECODE=1 ATOOLS_NOTIFY_DISABLE=1 ATOOLS_CARGO_LOCK_HELD=1 \
     RUSTUP_HOME="$RUSTUP_HOME" \
     RUSTUP_TOOLCHAIN="$RUSTUP_TOOLCHAIN" \
@@ -81,7 +132,9 @@ profile_run_in_env(){
     CARGO_INCREMENTAL=0 \
     CARGO_TARGET_DIR="$CARGO_TARGET_DIR" \
     CARGO_HOME="$CARGO_HOME" \
+    MAXPAR="${MAXPAR:-1}" \
     PATH="$PATH" \
+    "${scache[@]}" \
     "$@"
 }
 

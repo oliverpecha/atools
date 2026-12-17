@@ -271,9 +271,9 @@ done
         assert "refs/s3-archive/hide" not in blob
         assert "refs/archive/qctl/hide" not in blob
         assert "refs/archive/s3/hide" not in blob
-        assert "refs/heads/wip/keep-me" in blob
-        assert "refs/heads/other" in blob
-    assert "refs/heads/main" in main_txt
+        assert "refs/heads/wip/keep-me" not in blob
+        assert "refs/heads/other" not in blob
+    assert "refs/heads/main " in main_txt
     assert "refs/heads/main" not in dev_txt
     assert "DENY hooks/./x" in scope
     assert "DENY a//b" in scope
@@ -388,6 +388,218 @@ def test_nonzero_runner_tail_reaches_bundle(tmp_path):
     assert "line-01" not in bundle
     assert "console.tail.txt" in bundle
     assert "refs/qctl-archive" in bundle
+
+
+def _snap_pair(repo: Path, gdir: str, env: dict) -> tuple[str, str]:
+    script = f'''
+set -u
+source "{KIT / "common.sh"}"
+BASE_REF=wip/rust-w7-stage
+printf '%s\\n' '---REFS---'
+snap_refs "{repo}"
+printf '%s\\n' '---DIRTY---'
+snap_dirty "{repo}" "{gdir}"
+'''
+    proc = _run(["bash", "-c", script], env=env)
+    assert proc.returncode == 0, proc.stdout
+    refs, dirty = proc.stdout.split("---DIRTY---", 1)
+    refs = refs.split("---REFS---", 1)[1].strip()
+    return refs, dirty.strip()
+
+
+def test_snap_refs_ignore_sibling_main_on_stage_worktree(tmp_path):
+    repo, sha, env = _init_repo(tmp_path)
+    _git(repo, "branch", "wip/rust-w7-stage", env=env)
+    _git(repo, "branch", "wip/unrelated", env=env)
+    _git(repo, "update-ref", "refs/remotes/origin/main", sha, env=env)
+    _git(repo, "tag", "stage-pin", sha, env=env)
+    wt = tmp_path / "atools-rust"
+    subprocess.check_call(
+        ["git", "-C", str(repo), "worktree", "add", "-q", str(wt), "wip/rust-w7-stage"],
+        env=env,
+    )
+    gdir = subprocess.check_output(
+        ["git", "-C", str(wt), "rev-parse", "--path-format=absolute", "--git-common-dir"],
+        text=True,
+        env=env,
+    ).strip()
+    refs0, dirty0 = _snap_pair(wt, gdir, env)
+    assert "refs/heads/wip/rust-w7-stage " in refs0
+    assert "refs/tags/stage-pin " in refs0
+    assert "refs/remotes/origin/main " in refs0
+    assert "refs/heads/main " not in refs0
+    assert "refs/heads/wip/unrelated " not in refs0
+
+    (repo / "src" / "a.txt").write_text("main-moved\n", encoding="utf-8")
+    _git(repo, "add", "src/a.txt", env=env)
+    _git(repo, "commit", "-qm", "advance main", env=env)
+    (repo / "src" / "b.txt").write_text("dirty-sibling\n", encoding="utf-8")
+    refs1, dirty1 = _snap_pair(wt, gdir, env)
+    assert refs1 == refs0
+    assert dirty1 == dirty0
+
+    (wt / "src" / "a.txt").write_text("stage-moved\n", encoding="utf-8")
+    _git(wt, "add", "src/a.txt", env=env)
+    _git(wt, "commit", "-qm", "advance stage", env=env)
+    refs2, _dirty2 = _snap_pair(wt, gdir, env)
+    assert refs2 != refs0
+    assert "refs/heads/wip/rust-w7-stage " in refs2
+    assert "refs/heads/main " not in refs2
+
+
+def test_rust_w7_sccache_and_slot_target_dirs(tmp_path):
+    import hashlib
+
+    bindir = tmp_path / "bin"
+    bindir.mkdir()
+    sccache = bindir / "sccache"
+    sccache.write_text("#!/bin/sh\nexit 0\n", encoding="utf-8")
+    sccache.chmod(0o755)
+    mock_cargo = tmp_path / "mock-cargo"
+    mock_cargo.write_text(
+        "#!/bin/sh\n"
+        "printf 'PWD=%s\\n' \"$PWD\"\n"
+        "printf 'RUSTC_WRAPPER=%s\\n' \"${RUSTC_WRAPPER-}\"\n"
+        "printf 'SCCACHE_DIR=%s\\n' \"${SCCACHE_DIR-}\"\n"
+        "printf 'SCCACHE_CACHE_SIZE=%s\\n' \"${SCCACHE_CACHE_SIZE-}\"\n"
+        "printf 'CARGO_TARGET_DIR=%s\\n' \"${CARGO_TARGET_DIR-}\"\n",
+        encoding="utf-8",
+    )
+    mock_cargo.chmod(0o755)
+    wt_a = tmp_path / "repo-wt-qctl-a"
+    wt_b = tmp_path / "repo-wt-s3-b"
+    clean = tmp_path / "scratch" / "s3-clean-item"
+    plain = tmp_path / "plain"
+    for path in (wt_a, wt_b, clean, plain):
+        path.mkdir(parents=True)
+    wrap = tmp_path / "cargo-wrap"
+    home = tmp_path / "home"
+    home.mkdir()
+    cargo_bin = Path("/var/tmp/s3-cargo-bin/cargo")
+    cfg = Path("/var/tmp/atools-w7-cargo-home/config.toml")
+    cargo_bak = cargo_bin.read_bytes() if cargo_bin.is_file() else None
+    cfg_bak = cfg.read_bytes() if cfg.is_file() else None
+    env = os.environ.copy()
+    env["HOME"] = str(home)
+    env["PATH"] = f"{bindir}:{env.get('PATH', '')}"
+    for key in (
+        "RUSTC_WRAPPER", "SCCACHE_DIR", "SCCACHE_CACHE_SIZE", "ATOOLS_DISABLE_SCCACHE",
+        "CARGO_TARGET_DIR", "CARGO_HOME", "CARGO_TARGET_DIR_LOCKED", "MAXPAR",
+        "ATOOLS_CARGO_LOCK_HELD",
+    ):
+        env.pop(key, None)
+    script = f'''
+set -euo pipefail
+source "{KIT / "profiles" / "rust-w7.sh"}"
+echo "===RUNENV==="
+profile_run_in_env bash -c 'printf "RUSTC_WRAPPER=%s\\nSCCACHE_DIR=%s\\nSCCACHE_CACHE_SIZE=%s\\n" "$RUSTC_WRAPPER" "$SCCACHE_DIR" "$SCCACHE_CACHE_SIZE"'
+cp -f /var/tmp/s3-cargo-bin/cargo "{wrap}"
+sed -i 's#^REAL_CARGO=.*#REAL_CARGO="{mock_cargo}"#' "{wrap}"
+run_one() {{
+  local dir=$1 mp=$2 locked=$3
+  echo "===SLOT==="
+  if [ "$locked" = 1 ]; then
+    ( cd "$dir" && env PATH="$PATH" MAXPAR="$mp" CARGO_TARGET_DIR_LOCKED=1 ATOOLS_CARGO_LOCK_HELD=1 "{wrap}" )
+  else
+    ( cd "$dir" && env PATH="$PATH" MAXPAR="$mp" ATOOLS_CARGO_LOCK_HELD=1 "{wrap}" )
+  fi
+}}
+run_one "{wt_a}" 2 0
+run_one "{wt_b}" 2 0
+run_one "{clean}" 2 0
+run_one "{wt_a}" 1 0
+run_one "{plain}" 2 0
+run_one "{wt_a}" 2 1
+echo "===OFF==="
+ATOOLS_DISABLE_SCCACHE=1 profile_run_in_env bash -c 'if [ -n "${{RUSTC_WRAPPER+x}}" ]; then echo SET; else echo UNSET; fi'
+slot="/var/tmp/atools-w7-target-$(printf '%s' "{clean}" | sha256sum | cut -c1-8)"
+mkdir -p "$slot"
+MAXPAR=2 profile_cleanup_slot_target "{clean}"
+if [ -d "$slot" ]; then echo CLEAN_FAIL; else echo CLEAN_OK; fi
+mkdir -p "$slot"
+MAXPAR=1 profile_cleanup_slot_target "{clean}"
+if [ -d "$slot" ]; then echo KEEP_OK; else echo KEEP_FAIL; fi
+rm -rf "$slot"
+'''
+    try:
+        proc = _run(["flock", "-w", "60", "/tmp/atools-cargo.lock", "bash", "-c", script], env=env)
+        assert proc.returncode == 0, proc.stdout
+        text = proc.stdout
+        runenv = text.split("===RUNENV===", 1)[1].split("===SLOT===", 1)[0]
+        assert f"RUSTC_WRAPPER={sccache}" in runenv
+        assert "SCCACHE_DIR=/var/tmp/atools-sccache" in runenv
+        assert "SCCACHE_CACHE_SIZE=1G" in runenv
+        slots = text.split("===SLOT===")[1:]
+        parsed = []
+        for block in slots:
+            body = block.split("===", 1)[0]
+            fields = {}
+            for line in body.splitlines():
+                if "=" in line:
+                    key, val = line.split("=", 1)
+                    fields[key] = val
+            parsed.append(fields)
+        assert len(parsed) == 6
+        for fields in parsed:
+            assert fields["RUSTC_WRAPPER"] == str(sccache)
+            assert fields["SCCACHE_DIR"] == "/var/tmp/atools-sccache"
+            assert fields["SCCACHE_CACHE_SIZE"] == "1G"
+
+        def expect_slot(fields):
+            digest = hashlib.sha256(fields["PWD"].encode()).hexdigest()[:8]
+            return f"/var/tmp/atools-w7-target-{digest}"
+
+        assert parsed[0]["CARGO_TARGET_DIR"] == expect_slot(parsed[0])
+        assert parsed[1]["CARGO_TARGET_DIR"] == expect_slot(parsed[1])
+        assert parsed[2]["CARGO_TARGET_DIR"] == expect_slot(parsed[2])
+        assert parsed[0]["CARGO_TARGET_DIR"] != parsed[1]["CARGO_TARGET_DIR"]
+        assert parsed[3]["CARGO_TARGET_DIR"] == "/var/tmp/atools-w7-target"
+        assert parsed[4]["CARGO_TARGET_DIR"] == "/var/tmp/atools-w7-target"
+        assert parsed[5]["CARGO_TARGET_DIR"] == "/var/tmp/atools-w7-target"
+        assert "UNSET" in text.split("===OFF===", 1)[1]
+        assert "CLEAN_OK" in text
+        assert "KEEP_OK" in text
+        for fields in parsed[:3]:
+            target = Path(fields["CARGO_TARGET_DIR"])
+            if target.is_dir():
+                target.rmdir()
+    finally:
+        if cargo_bak is None:
+            cargo_bin.unlink(missing_ok=True)
+        else:
+            cargo_bin.parent.mkdir(parents=True, exist_ok=True)
+            cargo_bin.write_bytes(cargo_bak)
+        if cfg_bak is None:
+            cfg.unlink(missing_ok=True)
+        else:
+            cfg.parent.mkdir(parents=True, exist_ok=True)
+            cfg.write_bytes(cfg_bak)
+
+
+def test_exit_137_records_oom_sigkill_reason(tmp_path):
+    repo, sha, env = _init_repo(tmp_path)
+    _install_mocks(tmp_path, env)
+    proc, _log, _fenv = _run_fanout(
+        tmp_path, repo, sha, env, tmp_path / "run-runner-137",
+        [("WI-V31-OOMR", "oomr", "src/a.txt", "true")],
+        WAVE_LANE="standard",
+        AROUTER_MOCK_COMMIT="0",
+        AROUTER_MOCK_EXIT="137",
+    )
+    assert proc.returncode != 0
+    reason = (tmp_path / "run-runner-137" / "WI-V31-OOMR" / "reason.txt").read_text(encoding="utf-8")
+    assert reason.splitlines()[0].startswith("OOM/SIGKILL (exit 137)")
+
+    proc, _log, _fenv = _run_fanout(
+        tmp_path, repo, sha, env, tmp_path / "run-tests-137",
+        [("WI-V31-OOMT", "oomt", "src/a.txt", "exit 137")],
+        WAVE_LANE="standard",
+        AROUTER_MOCK_COMMIT="0",
+        AROUTER_MOCK_EXIT="0",
+    )
+    assert proc.returncode != 0
+    reason = (tmp_path / "run-tests-137" / "WI-V31-OOMT" / "reason.txt").read_text(encoding="utf-8")
+    assert reason.splitlines()[0] == "OOM/SIGKILL (exit 137)"
 
 
 def _run_campaign(tmp, repo, sha, base_env, rows):
