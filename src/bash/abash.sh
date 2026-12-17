@@ -80,6 +80,8 @@ abash_main() {
   local subcmd="${1:-}"
   case "$subcmd" in
     __worker)
+      # Keep the bridge daemon off the OOM killer's shortlist.
+      printf '%s' '-900' > /proc/$$/oom_score_adj 2>/dev/null || true
       cmd_worker
       ;;
     __status_frame)
@@ -250,4 +252,132 @@ COMMIT_REMINDER
       fi
       ;;
   esac
+}
+
+# Opt-in OOM retry + child sacrifice. Job spawn lives in lib/executor.sh; this
+# wrapper stays inside the allowed abash.sh surface and intercepts `bash`
+# invocations (foreground stdbuf/bash and detached tmux runners) via PATH.
+_ABASH_REAL_BASH="$(command -v bash || printf '%s' /bin/bash)"
+
+eval "$(declare -f execute_file | sed '1s/^execute_file/_abash_execute_file_orig/')"
+
+_abash_write_oom_shim() {
+  local dest="$1"
+  cat > "$dest" << 'EOF'
+#!/bin/bash
+if command -v choom >/dev/null 2>&1; then choom -n +300 -p $$ >/dev/null 2>&1 || true; else printf '%s' '300' > /proc/$$/oom_score_adj 2>/dev/null || true; fi
+real="${ABASH_REAL_BASH:-/bin/bash}"
+if [ "$#" -eq 0 ] || [[ "${1:-}" == -* ]] || [ ! -f "${1:-}" ]; then
+  exec "$real" "$@"
+fi
+oom_retry=0
+_line=$(head -n 5 "$1" 2>/dev/null | grep -oE 'oom-retry=[0-9]+' | head -n 1 || true)
+if [ -n "$_line" ]; then
+  oom_retry="${_line#oom-retry=}"
+fi
+case "$oom_retry" in
+  0|1|2) ;;
+  *)
+    if [ "$oom_retry" -gt 2 ] 2>/dev/null; then oom_retry=2; else oom_retry=0; fi
+    ;;
+esac
+attempt=0
+while :; do
+  "$real" "$@"
+  rc=$?
+  if [ "$rc" -eq 137 ] && [ "$attempt" -lt "$oom_retry" ]; then
+    attempt=$((attempt + 1))
+    printf '%s\n' "[abash] OOM_KILLED (rc=137) — waiting for MemAvailable >= 800MB before oom-retry ${attempt}/${oom_retry}"
+    _elapsed=0
+    _sleep="${ABASH_OOM_BACKOFF_SEC:-5}"
+    while [ "$_elapsed" -lt 60 ]; do
+      _avail=$(awk '/^MemAvailable:/ { print $2; exit }' /proc/meminfo 2>/dev/null || echo 0)
+      [ "${_avail:-0}" -ge 819200 ] && break
+      sleep "$_sleep"
+      case "$_sleep" in 0|0.* ) break ;; esac
+      _elapsed=$((_elapsed + ${_sleep%%.*}))
+    done
+    continue
+  fi
+  if [ "$rc" -eq 137 ]; then
+    printf '%s\n' "[OOM_KILLED rc=137]"
+    if [ -n "${ABASH_OOM_MARK_DIR:-}" ]; then
+      mkdir -p "$ABASH_OOM_MARK_DIR" 2>/dev/null || true
+      printf '%s\n' 137 > "$ABASH_OOM_MARK_DIR/hit" 2>/dev/null || true
+    fi
+    _pp=$(ps -o args= -p "$PPID" 2>/dev/null || true)
+    case "$_pp" in
+      *.runner.sh*)
+        _bn=$(basename -- "$1")
+        _i=0
+        while [ "$_i" -lt 50 ]; do
+          if [ -n "${LOG_INDEX:-}" ] && [ -f "$LOG_INDEX" ] && grep -F "$_bn" "$LOG_INDEX" >/dev/null 2>&1; then
+            if ! grep -F "$_bn" "$LOG_INDEX" | grep -q '\[OOM_KILLED rc=137\]'; then
+              awk -v bn="$_bn" '
+                index($0, bn) && index($0, "[OOM_KILLED rc=137]") == 0 { print $0 "\t[OOM_KILLED rc=137]"; next }
+                { print }
+              ' "$LOG_INDEX" > "$LOG_INDEX.oom.$$" && mv -f "$LOG_INDEX.oom.$$" "$LOG_INDEX"
+            fi
+            break
+          fi
+          sleep 0.05
+          _i=$((_i + 1))
+        done
+        ;;
+    esac
+  fi
+  exit "$rc"
+done
+EOF
+  chmod +x "$dest"
+}
+
+_abash_annotate_oom() {
+  local sha="$1"
+  [ -n "$sha" ] || return 0
+  local log="$OUTPUT_DIR/$sha.log"
+  if [ -f "$log" ]; then
+    if ! grep -q '\[OOM_KILLED rc=137\]' "$log"; then
+      printf '%s\n' "[OOM_KILLED rc=137]" >> "$log"
+    fi
+  fi
+  if [ -f "$LOG_INDEX" ]; then
+    if ! grep -F "$sha" "$LOG_INDEX" | grep -q '\[OOM_KILLED rc=137\]'; then
+      awk -v id="$sha" '
+        $1 == id && index($0, "[OOM_KILLED rc=137]") == 0 { print $0 "\t[OOM_KILLED rc=137]"; next }
+        { print }
+      ' "$LOG_INDEX" > "$LOG_INDEX.oom.$$" && mv -f "$LOG_INDEX.oom.$$" "$LOG_INDEX"
+    fi
+  fi
+  if [ -f "$LIVE_STREAM" ]; then
+    if ! grep -q '\[OOM_KILLED rc=137\]' "$LIVE_STREAM"; then
+      printf '%s\n' "[OOM_KILLED rc=137]" >> "$LIVE_STREAM"
+    fi
+  fi
+}
+
+execute_file() {
+  local shim out rc sha markdir old_path
+  mkdir -p "$ABASH_DIR/oom-shim" "$ABASH_DIR/oom-marks"
+  shim="$ABASH_DIR/oom-shim"
+  markdir=$(mktemp -d "$ABASH_DIR/oom-marks/m.XXXXXX")
+  _abash_write_oom_shim "$shim/bash"
+  old_path="$PATH"
+  export PATH="$shim:$PATH"
+  export ABASH_REAL_BASH="$_ABASH_REAL_BASH"
+  export ABASH_OOM_MARK_DIR="$markdir"
+  export LOG_INDEX
+  set +e
+  out=$(_abash_execute_file_orig "$@")
+  rc=$?
+  set -e
+  export PATH="$old_path"
+  unset ABASH_OOM_MARK_DIR
+  if [ -s "$markdir/hit" ]; then
+    sha=$(printf '%s\n' "$out" | tail -n 1 | tr -d '[:space:]')
+    _abash_annotate_oom "$sha"
+  fi
+  rm -rf "$markdir"
+  printf '%s\n' "$out"
+  return "$rc"
 }
