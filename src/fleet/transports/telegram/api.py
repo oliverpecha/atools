@@ -16,7 +16,31 @@ _REACTION_EMOJI = ("⚡", "🔥", "👍", "👀", "❤", "🎉")
 
 
 def _default_is_pytest() -> bool:
-    return bool(os.environ.get("PYTEST_CURRENT_TEST") or "pytest" in sys.modules)
+    return bool(
+        os.environ.get("PYTEST_CURRENT_TEST")
+        or os.environ.get("ATOOLS_TEST_MODE") == "1"
+        or os.environ.get("ATOOLS_RUST_TEST") == "1"
+        or "pytest" in sys.modules
+    )
+
+
+def _is_loopback_url(url: str) -> bool:
+    from urllib.parse import urlsplit
+
+    host = (urlsplit(url).hostname or "").strip().lower()
+    return host in ("127.0.0.1", "localhost", "::1")
+
+
+def is_live_outbound_blocked(
+    url: str,
+    *,
+    is_pytest_fn: Callable[[], bool] = _default_is_pytest,
+) -> bool:
+    if not url or _is_loopback_url(url):
+        return False
+    if not is_pytest_fn():
+        return False
+    return os.environ.get("ATOOLS_ALLOW_LIVE_TG_IN_PYTEST") != "1"
 
 
 def telegram_creds(cfg: Dict[str, Any]) -> Tuple[str, str]:
@@ -39,9 +63,9 @@ def post(
     *,
     is_pytest_fn: Callable[[], bool] = _default_is_pytest,
 ) -> bytes:
-    if "api.telegram.org" in url and is_pytest_fn():
-        if os.environ.get("ATOOLS_ALLOW_LIVE_TG_IN_PYTEST") != "1":
-            raise urllib.error.URLError("Live api.telegram.org calls are blocked under pytest")
+    if is_live_outbound_blocked(url, is_pytest_fn=is_pytest_fn):
+        target = "api.telegram.org" if "api.telegram.org" in url else "outbound notification"
+        raise urllib.error.URLError(f"Live {target} calls are blocked under pytest")
     req = urllib.request.Request(url, data=body, method="POST")
     for k, v in headers.items():
         req.add_header(k, v)

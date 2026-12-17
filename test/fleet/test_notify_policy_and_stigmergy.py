@@ -166,3 +166,64 @@ def test_stigmergy_repo_shell_detached_arouter_declares_notify_intent():
         "FIX: Export ATOOLS_NOTIFY_DISABLE=1 (or ATOOLS_NOTIFY_POLICY=silent|rollup|topic), "
         "or annotate '# notify-intent: interactive' if dedicated Telegram Forum Topics are intended."
     )
+
+
+def test_wire_layer_blocks_non_loopback_bark_and_push_under_test_modes(monkeypatch):
+    import urllib.error
+    from fleet.notify import _post
+    from fleet.transports.telegram import api as tg_api
+
+    monkeypatch.delenv("ATOOLS_ALLOW_LIVE_TG_IN_PYTEST", raising=False)
+    for url in (
+        "https://api.telegram.org/botFAKE/sendMessage",
+        "https://api.day.app/fake-device-key",
+        "https://ntfy.sh/fake-topic",
+    ):
+        with pytest.raises(urllib.error.URLError, match="blocked under pytest"):
+            _post(url, b"{}", {"Content-Type": "application/json"})
+
+    assert tg_api.is_live_outbound_blocked("http://127.0.0.1:9/push") is False
+    assert tg_api.is_live_outbound_blocked("http://localhost:9/push") is False
+    assert tg_api.is_live_outbound_blocked("http://[::1]:9/push") is False
+    assert tg_api.is_live_outbound_blocked("https://127.0.0.1.evil.test/push") is True
+
+
+def test_standalone_subprocess_test_mode_blocks_abench_and_telegram_endpoints(tmp_path):
+    import os
+    import pathlib
+    import subprocess
+    import sys
+
+    cfg = tmp_path / "router-config.json"
+    cfg.write_text(
+        '{"notify":{"bark":"https://api.day.app/fake","url":"https://ntfy.sh/fake","telegram":{"bot_token":"123:FAKE","chat_id":"-1001"}}}',
+        encoding="utf-8",
+    )
+    code = (
+        "import sys, urllib.error\n"
+        "assert 'pytest' not in sys.modules\n"
+        "from bench.notify import notify_telegram_best_effort\n"
+        "from fleet.notify import send_bark, send_push\n"
+        "from fleet.transports import telegram as tg\n"
+        "from fleet.transports.telegram import attachments\n"
+        "assert notify_telegram_best_effort('HARD STOP test', 's1') is False\n"
+        "assert send_bark('T', 'M') is False\n"
+        "assert send_push('T', 'M') is False\n"
+        "tg._answer_callback_query('cb1')\n"
+        "assert tg.poll_telegram_once(0, timeout=0) == 0\n"
+        "try:\n"
+        "    attachments.get_bytes('https://api.telegram.org/file/bot123:FAKE/doc.txt')\n"
+        "    raise AssertionError('get_bytes did not block')\n"
+        "except urllib.error.URLError as exc:\n"
+        "    assert 'blocked under pytest' in str(exc)\n"
+        "print('SUBPROCESS_GUARD_OK')\n"
+    )
+    for flag in ("ATOOLS_TEST_MODE", "ATOOLS_RUST_TEST"):
+        env = {k: v for k, v in os.environ.items() if k not in ("PYTEST_CURRENT_TEST", "ATOOLS_NOTIFY_DISABLE", "ATOOLS_ALLOW_LIVE_TG_IN_PYTEST")}
+        env["PYTHONPATH"] = str(pathlib.Path(__file__).resolve().parents[2] / "src")
+        env["ATOOLS_ROUTER_CONFIG"] = str(cfg)
+        env["ATOOLS_CONFIG"] = str(cfg)
+        env[flag] = "1"
+        res = subprocess.run([sys.executable, "-c", code], env=env, capture_output=True, text=True, timeout=15)
+        assert res.returncode == 0, f"{flag} failed: rc={res.returncode} stderr={res.stderr}"
+        assert "SUBPROCESS_GUARD_OK" in res.stdout

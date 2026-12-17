@@ -489,6 +489,10 @@ def send_telegram_documents(
 
 
 def get_bytes(url: str, timeout: float = 20.0) -> bytes:
+    from fleet.transports.telegram.api import is_live_outbound_blocked
+
+    if is_live_outbound_blocked(url):
+        raise urllib.error.URLError("Live api.telegram.org calls are blocked under pytest")
     req = urllib.request.Request(url, method="GET")
     with urllib.request.urlopen(req, timeout=timeout) as resp:
         return resp.read()

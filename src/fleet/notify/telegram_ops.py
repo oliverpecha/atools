@@ -73,7 +73,13 @@ def _notify_fail(msg: str) -> None:
 TOPIC_LEDGER_PATH = Path("/var/log/atools/telegram_topics_ledger.jsonl")
 
 def _is_pytest_running() -> bool:
-    return bool(_notify_facade().os.environ.get("PYTEST_CURRENT_TEST") or "pytest" in sys.modules)
+    env = _notify_facade().os.environ
+    return bool(
+        env.get("PYTEST_CURRENT_TEST")
+        or env.get("ATOOLS_TEST_MODE") == "1"
+        or env.get("ATOOLS_RUST_TEST") == "1"
+        or "pytest" in sys.modules
+    )
 
 def _append_topic_ledger(
     event: str,
