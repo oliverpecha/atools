@@ -64,6 +64,10 @@ from fleet.core.watcher.helpers import (
     _same_turn_answer,
 )
 
+from fleet.core.watcher.grok_cards import (
+    _emit_grok_pane_milestones,
+)
+
 from fleet.core.watcher.milestones import (
     _STATUS_PHASE,
     _STATUS_FOOTER,

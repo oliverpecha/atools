@@ -81,6 +81,12 @@ from router.engines.pane.questions import (
     build_question_keyboard,
 )
 
+from router.engines.pane.grok_live import (
+    grok_composer_accepts_followup,
+    grok_composer_draft,
+    grok_visible_thoughts,
+)
+
 from router.engines.pane.adapters import (
     BasePaneAdapter,
     GrokPaneAdapter,

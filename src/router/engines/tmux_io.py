@@ -29,6 +29,7 @@ from router.engines.pane import (
     composer_draft_from_pane,
     composer_ready_for_inject,
     composer_ready_for_steer,
+    grok_composer_accepts_followup,
     pane_looks_idle_at_followup,
     parse_grok_question,
     resolve_question_inject_target,
@@ -332,7 +333,10 @@ def inject_live_reply(session_name: str, text: str) -> bool:
             return r2.returncode == 0
         eng = str(_tg_hook("_session_engine", lambda s: "")(session_name) or "").strip().lower()
         if eng in ("grok", "grok-cli"):
-            if not pane_looks_idle_at_followup(pane_before, engine="grok"):
+            # The boxed composer takes keys during a turn. Idle is false while
+            # the HUD spinner is up, which is exactly when the TUI still accepts
+            # a follow-up.
+            if not pane_looks_idle_at_followup(pane_before, engine="grok") and not grok_composer_accepts_followup(pane_before):
                 return False
             flat_payload = " ".join(ln.strip() for ln in payload.splitlines() if ln.strip())
             if not flat_payload:

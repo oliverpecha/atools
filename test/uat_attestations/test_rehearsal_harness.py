@@ -450,3 +450,81 @@ def test_carry_forward_resets_non_skippable_skip_to_pending() -> None:
     assert st["items"]["cleanup.quota_gate_optional"]["status"] == "PENDING"
     assert st["items"]["cleanup.remove_all_cancel_timeout"]["status"] == "PENDING"
     assert st["items"]["general.clear_and_guide"]["status"] == "PASS"
+
+
+def test_grok_attach_item_stays_pending_on_carry_forward_of_prior_pass(tmp_path: Path) -> None:
+    """A new FULL slug is not inherited from an older campaign yaml.
+
+    Carry-forward copies PASS rows by slug. The approved uat-v2.0 run has no
+    delivery.tg_attach_implicit_grok row, so the next full pass leaves it PENDING
+    and cannot satisfy require_full_suite until that item is attested. Timing
+    history is append-only per slug and simply has no average for the new slug.
+    """
+    import attest_playbook as ap
+    from reconcile_rehearsal import check_attestation_completeness
+    from uat_v2_catalogue import CATALOGUE, UAT_PLAN_VERSION
+
+    assert len(CATALOGUE) == 34
+    assert UAT_PLAN_VERSION == "uat-v2.1-slug34"
+    assert "delivery.tg_attach_implicit_grok" in {it.slug for it in CATALOGUE}
+    grok_item = next(it for it in CATALOGUE if it.slug == "delivery.tg_attach_implicit_grok")
+    goose_item = next(it for it in CATALOGUE if it.slug == "delivery.tg_attach_implicit")
+    assert grok_item.scope == "FULL"
+    assert grok_item.slug != goose_item.slug
+    assert "Goose" in goose_item.tests
+
+    prior_items = {
+        it.slug: {"status": "PASS", "note": "", "group": it.group, "title": it.title}
+        for it in CATALOGUE
+        if it.slug != "delivery.tg_attach_implicit_grok"
+    }
+    st = ap._build_initial_state(
+        campaign="UAT_decompose_pre_merge_v2",
+        candidate_ref="12-branch-candidate",
+        candidate_sha="054db91",
+        owner="root",
+        only_raw="",
+        selected_slugs=[it.slug for it in ap.ordered_catalogue()],
+        carry_from={"plan_version": "uat-v2.0-slug26", "items": prior_items},
+    )
+    assert st["plan_version"] == "uat-v2.1-slug34"
+    assert st["items"]["delivery.tg_attach_implicit"]["status"] == "PASS"
+    assert st["items"]["delivery.tg_attach_implicit_grok"]["status"] == "PENDING"
+    assert "delivery.tg_attach_implicit_grok" not in (st.get("archived_results") or {})
+    assert ap._load_timing_averages(tmp_path / "no-history.jsonl").get("delivery.tg_attach_implicit_grok") is None
+
+    import yaml
+
+    old_dir = tmp_path / "old"
+    new_dir = tmp_path / "new"
+    old_dir.mkdir()
+    new_dir.mkdir()
+    old_slugs = [it.slug for it in CATALOGUE if it.slug != "delivery.tg_attach_implicit_grok"]
+    (old_dir / "UAT_old.yaml").write_text(
+        yaml.safe_dump(
+            {
+                "only_raw": "",
+                "selected_slugs": old_slugs,
+                "skippable_slugs": [],
+                "items": {slug: {"status": "PASS"} for slug in old_slugs},
+            }
+        ),
+        encoding="utf-8",
+    )
+    ok_old, notes_old = check_attestation_completeness(old_dir, require_full_suite=True)
+    assert ok_old, notes_old
+    (new_dir / "UAT_new.yaml").write_text(
+        yaml.safe_dump(
+            {
+                "only_raw": "",
+                "selected_slugs": st["selected_slugs"],
+                "skippable_slugs": st["skippable_slugs"],
+                "items": st["items"],
+            }
+        ),
+        encoding="utf-8",
+    )
+    ok_new, notes_new = check_attestation_completeness(new_dir, require_full_suite=True)
+    assert ok_new is False
+    assert any("delivery.tg_attach_implicit_grok" in n and "PENDING" in n for n in notes_new)
+    # A new full pass that lists it and leaves it PENDING does not.

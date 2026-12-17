@@ -96,6 +96,9 @@ echo "GROK_ARGS:$*"
     assert "--model default" in res.stdout
     assert "--reasoning-effort high" in res.stdout
     assert "fix bug" in res.stdout
+    assert "--rules" in res.stdout
+    assert ".tg_attach" in res.stdout
+    assert res.stdout.rstrip().endswith("fix bug")
 
     res_empty = subprocess.run([str(GROK_SH), "cursor-grok-4.6-medium"], env=env, capture_output=True, text=True, check=False)
     assert res_empty.returncode == 0
