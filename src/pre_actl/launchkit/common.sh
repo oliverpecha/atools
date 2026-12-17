@@ -21,7 +21,7 @@ resolve_repo_context(){
   local base_input="${BASE_SHA:-${BASE:-$BASE_REF}}"
   BASE_SHA=$(git -C "$R" rev-parse --verify "${base_input}^{commit}" 2>/dev/null) || { echo "FATAL: invalid BASE_SHA/BASE_REF: $base_input" >&2; return 2; }
   BASE="$BASE_SHA"
-  WT_ROOT=${WT_ROOT:-"${R}-wt-s3"}
+  WT_ROOT=${WT_ROOT:-"${R}-wt-qctl"}
   export REPO="$R" R S3_GIT_COMMON_DIR BASE_REF BASE_SHA BASE WT_ROOT
 }
 
@@ -59,7 +59,7 @@ validate_scope_entry(){
   local sf=$1 allow_dir=${2:-0}
   [ -n "$sf" ] || return 1
   case "$sf" in
-    /*|.|./|*'..'*|.git|*/.git|.git/*|*/.git/*|*[\*\?\[]*) return 1 ;;
+    /*|.|./|*'..'*|.git|*/.git|.git/*|*/.git/*|*[\*\?\[]*|*//*|./?*|*/./*|*/.) return 1 ;;
   esac
   if [[ "$sf" == */ ]]; then
     [ "$allow_dir" = "1" ] || return 1
@@ -88,9 +88,9 @@ path_in_scope(){
 
 snap_refs(){
   local r=$1
-  local excl='^refs/(heads/wip/s3-|archive/s3/|s3-archive/)'
+  local excl='^refs/(heads/wip/(qctl|s3)-|archive/(qctl|s3)/|(qctl|s3)-archive/)'
   if [ "${BASE_REF:-main}" != "main" ]; then
-    excl='^refs/(heads/main$|heads/wip/s3-|archive/s3/|s3-archive/)'
+    excl='^refs/(heads/main$|heads/main[[:space:]]|heads/wip/(qctl|s3)-|archive/(qctl|s3)/|(qctl|s3)-archive/)'
   fi
   git -C "$r" for-each-ref --format='%(refname) %(objectname)' 2>/dev/null \
     | grep -Ev "$excl" \

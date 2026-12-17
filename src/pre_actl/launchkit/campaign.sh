@@ -46,6 +46,8 @@ REGATE=${REGATE:-0}
 KEEP_CLONES=${KEEP_CLONES:-0}
 CAMPAIGN_NOTIFY=${CAMPAIGN_NOTIFY:-summary}
 export CAMPAIGN_NOTIFY
+WAVE_LANE=${WAVE_LANE:-standard}
+export WAVE_LANE
 export RUNNER_WAIT=${RUNNER_WAIT:-7200} RUNNER_TURNS=${RUNNER_TURNS:-200} MAXRERUN=${MAXRERUN:-2} MAXPAR=${MAXPAR:-1}
 export RUNNER_ENGINE RUNNER_MODEL RUNNER_THINKING VERIFIER_ENGINE VERIFIER_MODEL VERIFIER_THINKING
 export VERIFY_WAIT TEST_WAIT DIFF_MAX_BYTES RED_ON_BASE PROFILE ALLOW_DIR_SCOPE LOCK HEAVY_LOCK="$LOCK"
@@ -77,6 +79,16 @@ while IFS=$'\t' read -r id slug paths prompt verify mode extra || [ -n "${id:-}"
   IDS+=("$id"); SLUG[$id]=$slug; ALLOWED[$id]=$paths; PROMPT[$id]=$prompt; VERIFY[$id]=$verify; MODE[$id]=$mode
   ST[$id]=MISSING; GR[$id]=-; WHY[$id]=""
 done < "$CAMP/manifest.tsv"
+# Immutable wave size: per-item suite is quick on multi-item waves unless the lane is strict.
+# express still runs VERIFY, checks/$id.sh, and profile_checks_in_clone (quick when WAVE_SIZE>1,
+# full on a single item unless GATE_SUITE is overridden).
+WAVE_SIZE=${#IDS[@]}
+if [ "${WAVE_LANE:-standard}" = "strict" ] || [ "$WAVE_SIZE" -le 1 ]; then
+  ITEM_GATE_SUITE="$GATE_SUITE"
+else
+  ITEM_GATE_SUITE="quick"
+fi
+export WAVE_SIZE ITEM_GATE_SUITE
 
 fail=0
 chk(){
@@ -106,7 +118,7 @@ if [ "$PROFILE" = "python-actl" ] && [ "$R" = "/root/atools" ]; then
   chk "reference-transaction hook installed + executable" test -x "$HOOKDIR/reference-transaction"
   chk "git config atools.guardMain = true" bash -c '[ "$(git -C "$1" config --bool atools.guardMain 2>/dev/null || echo false)" = "true" ]' _ "$R"
 fi
-chk "base checkout: no tracked changes" bash -c '[ -z "$(git -C "$1" status --porcelain --untracked-files=no)" ]' _ "$R"
+chk "base checkout: clean working tree" bash -c '[ -z "$(git -C "$1" status --porcelain=v1 --untracked-files=normal)" ]' _ "$R"
 chk "fanout exists + bash -n" bash -c '[ -f "$1" ] && bash -n "$1"' _ "$FANOUT"
 chk "fanout has v5+ guards" bash -c 'grep -q "RED_ON_BASE" "$1" && grep -q "TAMPER_SELFTEST" "$1" && grep -q "test_excerpt" "$1"' _ "$FANOUT"
 chk "fanout declares silent/rollup batch notify policy" bash -c '[ "$(grep -c "ATOOLS_NOTIFY_POLICY=rollup" "$1")" -ge 2 ] && [ "$(grep -c "ATOOLS_NOTIFY_DISABLE=1" "$1")" -ge 2 ]' _ "$FANOUT"
@@ -129,7 +141,7 @@ for id in "${IDS[@]}"; do
     done
   ' _ "${ALLOWED[$id]}" "${VERIFY[$id]}" "$KIT" "$ALLOW_DIR_SCOPE" "$R"
   chk "[$id] prompt present, has {{TAG}}" bash -c '[ -s "$1" ] && grep -qF "{{TAG}}" "$1"' _ "$CAMP/${PROMPT[$id]}"
-  chk "[$id] no leftover branch/worktree" bash -c '{ [ "${REGATE:-0}" = 1 ] && cut -f1 "$4/regate.tsv" 2>/dev/null | grep -qx "$2"; } || { ! git -C "$1" branch --list "wip/s3-$2-*" | grep -q . && [ ! -e "$3" ]; }' _ "$R" "$id" "$(wt_path_for "$id")" "$CAMP"
+  chk "[$id] no leftover branch/worktree" bash -c '{ [ "${REGATE:-0}" = 1 ] && cut -f1 "$4/regate.tsv" 2>/dev/null | grep -qx "$2"; } || { ! git -C "$1" branch --list "wip/qctl-$2-*" | grep -q . && ! git -C "$1" branch --list "wip/s3-$2-*" | grep -q . && [ ! -e "$1-wt-qctl-$2" ] && [ ! -e "$1-wt-s3-$2" ] && [ ! -e "$3" ]; }' _ "$R" "$id" "$(wt_path_for "$id")" "$CAMP"
   if [ "$REQUIRE_ITEM_CHECK" = "1" ]; then
     chk "[$id] required checks/$id.sh executable" test -x "$CAMP/checks/$id.sh"
   fi
@@ -138,14 +150,14 @@ done
 
 free -m | sed -n '1,3p'; echo "load: $(cut -d' ' -f1-3 /proc/loadavg)"
 echo "tags: ${IDS[*]}"
-echo "caps: PROFILE=$PROFILE ALLOW_DIR_SCOPE=$ALLOW_DIR_SCOPE RUNNER=${RUNNER_ENGINE}:${RUNNER_MODEL} VERIFIER=${VERIFIER_ENGINE}:${VERIFIER_MODEL} RUNNER_WAIT=$RUNNER_WAIT RUNNER_TURNS=$RUNNER_TURNS MAXRERUN=$MAXRERUN MAXPAR=$MAXPAR GATE_RETRIES=$GATE_RETRIES GATE_SUITE=$GATE_SUITE DIFF_MAX_BYTES=$DIFF_MAX_BYTES"
+echo "caps: PROFILE=$PROFILE ALLOW_DIR_SCOPE=$ALLOW_DIR_SCOPE RUNNER=${RUNNER_ENGINE}:${RUNNER_MODEL} VERIFIER=${VERIFIER_ENGINE}:${VERIFIER_MODEL} RUNNER_WAIT=$RUNNER_WAIT RUNNER_TURNS=$RUNNER_TURNS MAXRERUN=$MAXRERUN MAXPAR=$MAXPAR GATE_RETRIES=$GATE_RETRIES GATE_SUITE=$GATE_SUITE ITEM_GATE_SUITE=$ITEM_GATE_SUITE WAVE_LANE=$WAVE_LANE WAVE_SIZE=$WAVE_SIZE DIFF_MAX_BYTES=$DIFF_MAX_BYTES"
 
 # Dump resolved config for deterministic detached tmux & KIT_PINS auditability
 declare -p R REPO S3_GIT_COMMON_DIR BASE_REF BASE_SHA BASE WT_ROOT CAMPAIGN FANOUT S3RUN OUTROOT HOOKDIR \
   LOCK HEAVY_LOCK CAMPLOCK PROFILE ALLOW_DIR_SCOPE GATE_RETRIES GATE_SUITE GATE_TEST_DIRS GATE_PROOFS \
   REQUIRE_ITEM_CHECK MIN_MEM_MB MIN_DISK_MB RUNNER_WAIT RUNNER_TURNS RUNNER_ENGINE RUNNER_MODEL \
   RUNNER_THINKING VERIFIER_ENGINE VERIFIER_MODEL VERIFIER_THINKING VERIFY_WAIT TEST_WAIT MAXRERUN \
-  MAXPAR DIFF_MAX_BYTES RED_ON_BASE REGATE KEEP_CLONES > "$OUT/run.env"
+  MAXPAR DIFF_MAX_BYTES RED_ON_BASE REGATE KEEP_CLONES WAVE_LANE WAVE_SIZE ITEM_GATE_SUITE > "$OUT/run.env"
 
 {
   echo "# tool versions used by this campaign run ($(date -u +%FT%TZ))"
@@ -181,6 +193,7 @@ launch(){
     BASE_REF="$BASE_REF" BASE_SHA="$BASE_SHA" BASE="$BASE_SHA" WT_ROOT="$WT_ROOT" PROFILE="$PROFILE" \
     ALLOW_DIR_SCOPE="$ALLOW_DIR_SCOPE" HEAVY_LOCK="$LOCK" MANIFEST="$mf" MAXPAR="$MAXPAR" \
     RED_ON_BASE="$RED_ON_BASE" DIFF_MAX_BYTES="$DIFF_MAX_BYTES" CAMPAIGN_LOCK_HELD=1 \
+    WAVE_LANE="$WAVE_LANE" \
     bash "$FANOUT" </dev/null ); FANRC=$?
   local s=""; [ -f "$rd/SUMMARY.tsv" ] && s="$rd/SUMMARY.tsv"
   if [ -z "$s" ] && [ -d "$S3RUN_LEGACY" ]; then
@@ -212,7 +225,7 @@ make_clone(){
 }
 
 gate_item(){
-  local id=$1 br=${BRN[$1]:-} D=$W/gate-$1 f n s tip_full
+  local id=$1 suite=${2:-${ITEM_GATE_SUITE:-${GATE_SUITE:-full}}} br=${BRN[$1]:-} D=$W/gate-$1 f n s tip_full
   GOK=1
   {
     echo "== GATE $id branch=$br sha=${SHA[$id]:-}"
@@ -239,7 +252,7 @@ gate_item(){
       if [ "$GOK" = 1 ]; then
         ( exec 8>&- 3>&-; cd "$D" && profile_run_in_env flock -w 3600 "$LOCK" timeout 900 bash -c "${VERIFY[$id]}" </dev/null ) > "$OUT/verify_$id.txt" 2>&1
         n=$?; echo "item verify rc=$n"; [ "$n" -eq 0 ] || GOK=0
-        profile_checks_in_clone "$D" "$id" "$OUT" "$KIT" "$BASE_SHA"
+        profile_checks_in_clone "$D" "$id" "$OUT" "$KIT" "$BASE_SHA" "$suite"
         if [ -x "$CAMP/checks/$id.sh" ]; then
           ( exec 8>&- 3>&-; cd "$D" && profile_run_in_env flock -w 3600 "$LOCK" env CLONE="$D" BR="$br" BASE="$BASE_SHA" BASE_SHA="$BASE_SHA" bash "$CAMP/checks/$id.sh" </dev/null ) > "$OUT/check_$id.txt" 2>&1
           n=$?; echo "item check rc=$n"; [ "$n" -eq 0 ] || GOK=0
@@ -256,7 +269,7 @@ gate_item(){
 retry_item(){
   local id=$1 ts br=${BRN[$1]} wt=${WT[$1]}
   ts=$(date -u +%Y%m%dT%H%M%S)
-  git -C "$R" update-ref "refs/s3-archive/$id-$ts" "$br" && echo "archived $br -> refs/s3-archive/$id-$ts"
+  git -C "$R" update-ref "refs/qctl-archive/$id-$ts" "$br" && echo "archived $br -> refs/qctl-archive/$id-$ts"
   git -C "$R" worktree remove --force "$wt" 2>/dev/null || true
   git -C "$R" branch -D "$br" >/dev/null 2>&1 || true
   # PA-10: NEVER mutate $W/prompts/$id.md (shared with verifier). Write gate feedback to .gate_fb for runner only.
@@ -305,23 +318,62 @@ while [ ${#todo[@]} -gt 0 ]; do
   todo=("${redo[@]}"); attempt=$((attempt+1)); echo "== relaunch after gate failure: ${todo[*]}"
 done
 
-PASSED=(); for id in "${IDS[@]}"; do [ "${GR[$id]}" = PASS ] && PASSED+=("$id"); done
-INTEG=-
-if [ "$TAMPER" = 0 ] && [ ${#PASSED[@]} -gt 1 ]; then
-  echo "== INTEGRATION gate: all passed items merged together"
-  brs=(); for id in "${PASSED[@]}"; do brs+=("${BRN[$id]}"); done; GOK=1; D=$W/gate-integration
+run_integration(){
+  local id D
+  local -a brs=()
+  for id in "${PASSED[@]}"; do brs+=("${BRN[$id]}"); done
+  GOK=1
+  D=$W/gate-integration
   {
+    echo "== INTEGRATION gate: all passed items merged together"
     make_clone "$D" "${brs[@]}" || GOK=0
     if [ "$GOK" = 1 ]; then
       for id in "${PASSED[@]}"; do
         ( exec 8>&- 3>&-; cd "$D" && profile_run_in_env flock -w 3600 "$LOCK" timeout 900 bash -c "${VERIFY[$id]}" </dev/null ) >/dev/null 2>&1 || { echo "verify[$id] failed in merged tree"; GOK=0; }
       done
-      profile_checks_in_clone "$D" integration "$OUT" "$KIT" "$BASE_SHA"
+      profile_checks_in_clone "$D" integration "$OUT" "$KIT" "$BASE_SHA" full
     fi
     echo "== INTEGRATION => $([ "$GOK" = 1 ] && echo PASS || echo FAIL)"
   } > "$OUT/gate_integration.txt" 2>&1
-  sed 's/^/   /' "$OUT/gate_integration.txt"; [ "${KEEP_CLONES:-0}" = 1 ] || rm -rf "$D"
+  sed 's/^/   /' "$OUT/gate_integration.txt"
+  [ "${KEEP_CLONES:-0}" = 1 ] || rm -rf "$D"
   [ "$GOK" = 1 ] && INTEG=PASS || INTEG=FAIL
+}
+
+PASSED=(); for id in "${IDS[@]}"; do [ "${GR[$id]}" = PASS ] && PASSED+=("$id"); done
+INTEG=-
+# Full integration on every multi-pass wave, including a single survivor of a quick per-item gate.
+if [ "$TAMPER" = 0 ] && { [ "${#PASSED[@]}" -gt 1 ] || { [ "$WAVE_SIZE" -gt 1 ] && [ "${#PASSED[@]}" -eq 1 ] && [ "$ITEM_GATE_SUITE" = "quick" ]; }; }; then
+  run_integration
+  if [ "$INTEG" = FAIL ] && [ "${#PASSED[@]}" -gt 1 ]; then
+    survivors=()
+    failed_solo=0
+    bisect_ids=("${PASSED[@]}")
+    for id in "${bisect_ids[@]}"; do
+      echo "== bisect solo full gate $id"
+      if gate_item "$id" full; then
+        survivors+=("$id")
+      else
+        failed_solo=1
+        GR[$id]=FAIL
+        WHY[$id]="gate(bisect): solo full-suite failed"
+      fi
+    done
+    if [ "$failed_solo" = 0 ]; then
+      echo "interaction failure across branches"
+      INTEG=FAIL
+    else
+      PASSED=()
+      if [ "${#survivors[@]}" -ge 1 ]; then
+        PASSED=("${survivors[@]}")
+        run_integration
+        if [ "$INTEG" = FAIL ] && [ "${#PASSED[@]}" -gt 1 ]; then
+          echo "interaction failure across branches"
+          INTEG=FAIL
+        fi
+      fi
+    fi
+  fi
 fi
 
 [ "$(git -C "$R" rev-parse "$BASE_REF")" = "$BASE_SHA" ] || { echo "!! $BASE_REF changed"; TAMPER=1; }
