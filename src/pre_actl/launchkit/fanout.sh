@@ -348,7 +348,6 @@ mkdir -p "$(dirname "$OUT")"
     )
     if [ "$RUNNER_ENGINE" = "grok" ]; then
       env_vars+=(
-        "ATOOLS_SINGLE_SHOT=1"
         "ATOOLS_THINKING=${RUNNER_THINKING:-medium}"
         "ATOOLS_GROK_PERMISSION_MODE=$GROK_PERM_MODE"
       )
