@@ -1,0 +1,3 @@
+# tag<TAB>slug<TAB>allowed paths (space separated; trailing / = directory prefix)<TAB>prompt file (relative to the campaign folder)<TAB>verify command
+# tag = WI-<CAMPAIGN>-<AREA>[-<n>]; the area names the concern, -<n> only for rework. Real example (first campaign):
+WI-ACTL_S3W0-FORBID	forbid-exec-names	src/actl/guards/g6_forbidden.py test/actl/test_s3w0_g6_exec_names.py	prompts/WI-ACTL_S3W0-FORBID.md	env -u PYTHONPATH python3 -m pytest -q -p no:cacheprovider test/actl/test_s3w0_g6_exec_names.py test/actl/test_s0_gap9_g6_forbidden_r1d_seed20261102.py

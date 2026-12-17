@@ -1,6 +1,8 @@
 #!/usr/bin/env bash
 # Authored-by: Gemini 3.1 Pro (Google), model family: Gemini
 # proof/stage2/P-S2-18.sh - Stage 2 per-stage additions & untracked files gate (S2-R13, D-41, F-02, R4-08).
+# Historical (launchkit v2.1+): retained in the default gate suite for backward compatibility;
+# enforces the frozen Stage 2 file allowlist and is non-authoritative for post-Stage-2 paths.
 set -euo pipefail
 REPO_DIR="${ACTL_REPO:-$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)}"
 cd "$REPO_DIR"

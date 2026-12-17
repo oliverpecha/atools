@@ -1,0 +1,35 @@
+{
+  "schema_version": 3,
+  "action": "submit",
+  "workload_id": "20261216T1400Z_agentB_wave8",
+  "submitted_by": {
+    "provider": "gemini",
+    "session": "wave8_prep",
+    "symbol": "clef"
+  },
+  "source_dir": "/var/lib/pre-actl/campaigns/20261216T1400Z_wave8",
+  "repo": "/root/atools-rust",
+  "base_ref": "wip/rust-w7-stage",
+  "profile": "rust-w7",
+  "callback_path": "/home/syncer/Sync/abash/jobs/wave8_prep/qctl_events.jsonl",
+  "env_overrides": {
+    "RUNNER_WAIT": "3600",
+    "MAXRERUN": "1"
+  },
+  "tasks": [
+    {
+      "id": "WI-RUST_W8-ROUTER_FIX",
+      "slug": "router-fix",
+      "priority": 0,
+      "slots": 1,
+      "est_sec": 1200,
+      "mode": "default",
+      "pin_base_sha": false,
+      "allowed_paths": "rust/crates/arouter/",
+      "prompt": "prompts/WI-RUST_W8-ROUTER_FIX.md",
+      "verify": "cargo test --manifest-path rust/Cargo.toml -p arouter --offline",
+      "check": "checks/WI-RUST_W8-ROUTER_FIX.sh",
+      "depends_on": []
+    }
+  ]
+}

@@ -1,0 +1,177 @@
+#!/usr/bin/env bash
+# Shared, hash-pinned helpers for pre-actl-next launchkit_v2.
+# Always sourced via absolute path after SHA256SUMS verification.
+
+SUBJECT_RE='^(feat|fix|test|docs|chore|refactor)(\([a-z0-9_./-]+\))?: .+ \(WI-[A-Z0-9_]+(-[A-Z0-9_]+)+\)$'
+TAG_RE='^WI-[A-Z0-9_]+(-[A-Z0-9_]+)+$'
+SLUG_RE='^[a-z0-9-]+$'
+
+verify_kit_pins(){
+  local kit_dir=$1
+  [ -f "$kit_dir/SHA256SUMS" ] || return 0
+  ( cd "$kit_dir" && sha256sum -c --quiet SHA256SUMS )
+}
+
+resolve_repo_context(){
+  unset GIT_COMMON_DIR GIT_DIR GIT_WORK_TREE
+  local raw_r="${REPO:-${R:-/root/atools}}"
+  R=$(cd "$raw_r" 2>/dev/null && pwd) || { echo "FATAL: repo dir not found: $raw_r" >&2; return 2; }
+  S3_GIT_COMMON_DIR=$(git -C "$R" rev-parse --path-format=absolute --git-common-dir 2>/dev/null) || { echo "FATAL: not a git repo: $R" >&2; return 2; }
+  BASE_REF=${BASE_REF:-main}
+  local base_input="${BASE_SHA:-${BASE:-$BASE_REF}}"
+  BASE_SHA=$(git -C "$R" rev-parse --verify "${base_input}^{commit}" 2>/dev/null) || { echo "FATAL: invalid BASE_SHA/BASE_REF: $base_input" >&2; return 2; }
+  BASE="$BASE_SHA"
+  WT_ROOT=${WT_ROOT:-"${R}-wt-s3"}
+  export REPO="$R" R S3_GIT_COMMON_DIR BASE_REF BASE_SHA BASE WT_ROOT
+}
+
+wt_path_for(){
+  local id=$1
+  printf '%s-%s\n' "$WT_ROOT" "$id"
+}
+
+wt_admin_dir_for(){
+  local wt=$1
+  printf '%s/worktrees/%s\n' "$S3_GIT_COMMON_DIR" "$(basename "$wt")"
+}
+
+resolve_hooks_dir(){
+  local r=$1 gdir=$2
+  local cfg
+  cfg=$(git -C "$r" config --get core.hooksPath 2>/dev/null || true)
+  if [ -n "$cfg" ]; then
+    if [[ "$cfg" = /* ]]; then
+      printf '%s\n' "$cfg"
+    else
+      printf '%s/%s\n' "$r" "$cfg"
+    fi
+  else
+    printf '%s/hooks\n' "$gdir"
+  fi
+}
+
+hash_hooks_dir(){
+  local hdir=$1
+  find "$hdir" -maxdepth 2 -type f -exec sha256sum {} + 2>/dev/null | LC_ALL=C sort | sha256sum | awk '{print $1}'
+}
+
+validate_scope_entry(){
+  local sf=$1 allow_dir=${2:-0}
+  [ -n "$sf" ] || return 1
+  case "$sf" in
+    /*|.|./|*'..'*|.git|*/.git|.git/*|*/.git/*|*[\*\?\[]*) return 1 ;;
+  esac
+  if [[ "$sf" == */ ]]; then
+    [ "$allow_dir" = "1" ] || return 1
+  fi
+  return 0
+}
+
+path_in_scope(){
+  local f=$1 allowed=$2 allow_dir=${3:-0} a
+  for a in $allowed; do
+    case "$a" in
+      */)
+        if [ "$allow_dir" = "1" ] && [[ "$f" == "${a}"* ]]; then
+          return 0
+        fi
+        ;;
+      *)
+        if [ "$f" = "$a" ]; then
+          return 0
+        fi
+        ;;
+    esac
+  done
+  return 1
+}
+
+snap_refs(){
+  local r=$1
+  local excl='^refs/(heads/wip/s3-|archive/s3/|s3-archive/)'
+  if [ "${BASE_REF:-main}" != "main" ]; then
+    excl='^refs/(heads/main$|heads/wip/s3-|archive/s3/|s3-archive/)'
+  fi
+  git -C "$r" for-each-ref --format='%(refname) %(objectname)' 2>/dev/null \
+    | grep -Ev "$excl" \
+    | LC_ALL=C sort || true
+}
+
+snap_dirty(){
+  local r=$1 gdir=$2 main_wt p
+  main_wt=$(dirname "$gdir")
+  local -a targets=("$r")
+  if [ "${BASE_REF:-main}" = "main" ] && [ -d "$main_wt" ] && [ "$main_wt" != "$r" ]; then
+    targets+=("$main_wt")
+  fi
+  for p in "${targets[@]}"; do
+    [ -d "$p" ] || continue
+    printf '=== %s ===\n' "$p"
+    GIT_OPTIONAL_LOCKS=0 git -C "$p" status --porcelain=v1 --untracked-files=normal 2>/dev/null || true
+  done | sha256sum | awk '{print $1}'
+}
+
+snap_remotes(){
+  local r=$1
+  git -C "$r" for-each-ref --format='%(refname) %(objectname)' refs/remotes 2>/dev/null \
+    | LC_ALL=C sort | sha256sum | awk '{print $1}'
+}
+
+best_effort_ls_remote(){
+  local r=$1 url
+  url=$(git -C "$r" remote get-url origin 2>/dev/null || true)
+  [ -n "$url" ] || { echo "NO_ORIGIN"; return 0; }
+  local out
+  if out=$(GIT_TERMINAL_PROMPT=0 timeout 8 git -C "$r" ls-remote origin 2>/dev/null); then
+    printf '%s\n' "$out" | LC_ALL=C sort | sha256sum | awk '{print $1}'
+  else
+    echo "UNREACHABLE"
+  fi
+}
+# Canonical Stigmergic Batch Notification Contract (Engine-Agnostic):
+# - Every automated detached arouter --detach worker/verifier in pre-actl MUST pass:
+#     ATOOLS_NOTIFY_DISABLE=1 ATOOLS_NOTIFY_POLICY=rollup ATOOLS_GROUP_ID="s3-${RUN_TAG}" ATOOLS_ROLE="<worker|verifier>"
+# - Do NOT add fake -L2 suffixes to non-Goose-pod worktree runners; keeping standard execution_class
+#   with notify_policy=rollup mutes unsolicited Telegram/Bark/Push spam while preserving 1-tap /sessions attach!
+
+s3_emit_campaign_summary(){
+  local mode=${CAMPAIGN_NOTIFY:-summary}
+  [ "${GO:-0}" = "1" ] || return 0
+  [ "$mode" = "summary" ] || return 0
+  local cname=$1 profile=$2 exit_code=$3 integ=$4 tamper=$5 result_tsv=$6 base_sha=$7
+  PYTHONPATH=/root/atools/src python3 - "$cname" "$profile" "$exit_code" "$integ" "$tamper" "$result_tsv" "$base_sha" << 'PYSUM' 2>/dev/null || true
+import pathlib, sys
+cname, profile, code_s, integ, tamper, tsv_path, base_sha = sys.argv[1:8]
+code = int(code_s)
+rows = []
+p = pathlib.Path(tsv_path)
+if p.is_file():
+    for ln in p.read_text(encoding="utf-8", errors="replace").splitlines()[1:]:
+        parts = ln.split("\t")
+        if len(parts) >= 3:
+            rows.append((parts[0], parts[1], parts[2], parts[5] if len(parts) > 5 else ""))
+total = len(rows)
+ok_n = sum(1 for _, st, gr, _ in rows if st == "APPROVE" and gr == "PASS")
+icon = "✅" if code == 0 else ("🚨" if code == 13 else "⚠️")
+lines = [
+    f"📊 [pre-actl] {cname} {icon} exit {code} ({ok_n}/{total} gated · profile {profile})",
+    f"integ: {integ} · tamper: {tamper} · base: {base_sha[:8]}",
+]
+for tag, st, gr, why in rows[:10]:
+    mark = "🟢" if (st == "APPROVE" and gr == "PASS") else "🔴"
+    tail = f" — {why[:60]}" if why and mark == "🔴" else ""
+    lines.append(f"{mark} {tag}: {st} / gate:{gr}{tail}")
+from fleet.notify import send_telegram
+send_telegram(
+    "arouter-fleet",
+    base_sha[:8],
+    "\n".join(lines),
+    extra={
+        "mode": "system",
+        "general_group": "bench_alert",
+        "footer": f"📊 pre-actl · {cname}",
+        "disable_notification": (code == 0),
+    },
+)
+PYSUM
+}
