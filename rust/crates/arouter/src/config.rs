@@ -27,9 +27,11 @@ impl std::fmt::Display for ConfigError {
 }
 
 pub fn config_path() -> PathBuf {
-    if let Some(p) = env::var_os("ATOOLS_CONFIG") {
-        if !p.is_empty() {
-            return PathBuf::from(p);
+    for key in ["ATOOLS_CONFIG", "ATOOLS_ROUTER_CONFIG"] {
+        if let Some(p) = env::var_os(key) {
+            if !p.is_empty() {
+                return PathBuf::from(p);
+            }
         }
     }
     let mut home = env::var_os("HOME").map(PathBuf::from).unwrap_or_else(|| PathBuf::from("."));
@@ -300,6 +302,8 @@ pub fn resolve_tier_model(tier: &str, engine: &str) -> Result<String, ConfigErro
     Ok(tier.to_string())
 }
 
+// STIGMERGY [doc-coupling: arouter-runtime-defaults]:
+// Default keys/values here are coupled to bin/arouter and docs/guide/arouter_guide.md.
 pub fn resolve_runtime_defaults() -> Value {
     let cfg = load_config();
     let turns = cfg
@@ -320,7 +324,7 @@ pub use crate::config_interactive::configure_interactive_from;
 pub fn config_main(args: &[String]) -> i32 {
     if args.first().map(|s| s.as_str()) == Some("resolve") {
         let t = args.get(1).map(|s| s.as_str()).unwrap_or("cheap");
-        let e = args.get(2).map(|s| s.as_str()).unwrap_or("cursor");
+        let e = args.get(2).map(|s| s.as_str()).unwrap_or("grok");
         match resolve_tier_model(t, e) {
             Ok(model) => writeln_stdout(&model),
             Err(err) => {
@@ -337,6 +341,8 @@ pub fn config_main(args: &[String]) -> i32 {
             d["default_turns"].as_i64().unwrap_or(0),
             d["default_timeout"].as_str().unwrap_or("")
         ))
+    } else if args.first().map(|s| s.as_str()) == Some("set-default") {
+        crate::config_defaults::dispatch_set_default(&args[1..])
     } else if args.first().map(|s| s.as_str()) == Some("config") {
         let eng = args.get(1).filter(|s| !s.is_empty()).map(|s| s.as_str());
         let stdin = io::stdin();

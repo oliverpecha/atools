@@ -1,6 +1,7 @@
 //! Detached tmux session lifecycle.
 
 pub mod agents;
+mod notify_meta;
 pub mod resume;
 pub mod script;
 pub mod spawn;
@@ -10,7 +11,8 @@ mod stream_live_format;
 pub mod stream_live;
 
 pub use agents::{chat_id_from_agent_argv, chat_id_from_fd_path, format_active_tier, is_cursor_agent_argv, tick_session_clocks};
-pub use resume::{classify_resume_engine, ids_match, resume_tier_and_model, resume_tracked_session, resolve_resume_session_name};
+pub use notify_meta::notify_emit_allowed;
+pub use resume::{build_resume_dispatch, classify_resume_engine, ids_match, resume_tier_and_model, resume_tracked_session, resolve_resume_session_name};
 pub use spawn::{
     execution_class_for_session, goose_default_provider, parse_max_turns_env, prompt_from_dispatch, resolve_goose_auto_compact_threshold, spawn_detached_session,
     SpawnRequest, RESUME_WATCHDOG_DEFAULT,

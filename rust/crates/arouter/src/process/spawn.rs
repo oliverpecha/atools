@@ -166,6 +166,7 @@ pub fn spawn_detached_session(req: SpawnRequest<'_>) -> i32 {
             meta_extra["thinking"] = json!(thinking.trim());
         }
     }
+    super::notify_meta::inject_env_notify_metadata(&mut meta_extra);
     if let Some(extra) = req.extra.as_ref().and_then(|v| v.as_object()) {
         if let Some(obj) = meta_extra.as_object_mut() {
             for (k, v) in extra {
@@ -240,7 +241,21 @@ pub fn spawn_detached_session(req: SpawnRequest<'_>) -> i32 {
     if !preview_banner.is_empty() {
         let _ = atomic_write_text(&preview, &preview_banner, 0o600);
     }
-    let Ok(boot) = create_runner_script(req.session_name, req.engine_script, &dispatch, req.watchdog_timeout, req.kill_grace, req.tier, &resolved_model, req.engine, cdir.as_deref(), Some(&cid)) else {
+    let boot_result = with_runner_detached(req.auto_stream, || {
+        create_runner_script(
+            req.session_name,
+            req.engine_script,
+            &dispatch,
+            req.watchdog_timeout,
+            req.kill_grace,
+            req.tier,
+            &resolved_model,
+            req.engine,
+            cdir.as_deref(),
+            Some(&cid),
+        )
+    });
+    let Ok(boot) = boot_result else {
         let _ = writeln_stderr("🚨 [ERROR] Failed to write runner script.");
         return 1;
     };
@@ -275,7 +290,7 @@ pub fn spawn_detached_session(req: SpawnRequest<'_>) -> i32 {
     if env::var("ATOOLS_NEVER_RELEASE_GATE").ok().as_deref() != Some("1") {
         let _ = atomic_write_text(&gate, "1\n", 0o600);
     }
-    if env::var("ATOOLS_NOTIFY_DISABLE").ok().as_deref() != Some("1") {
+    if super::notify_meta::notify_emit_allowed() {
         let origin = req.extra.as_ref().and_then(|v| v.get("origin")).and_then(|v| v.as_str()).unwrap_or("");
         let resumed = req.extra.as_ref().and_then(|v| v.get("resumed_from")).and_then(|v| v.as_str()).unwrap_or("");
         let prompt = req.extra.as_ref().and_then(|v| v.get("prompt")).and_then(|v| v.as_str()).unwrap_or(&prompt_text);
@@ -313,6 +328,27 @@ pub fn spawn_detached_session(req: SpawnRequest<'_>) -> i32 {
         let _ = writeln_stdout(&format!("📋 [arouter] Prompt: {flat}"));
     }
     0
+}
+
+/// `ATOOLS_DETACHED=1` when the launch is headless or the caller already detached.
+pub fn runner_should_export_detached(auto_stream: bool) -> bool {
+    !auto_stream || env::var("ATOOLS_DETACHED").ok().as_deref() == Some("1")
+}
+
+fn with_runner_detached<T>(auto_stream: bool, body: impl FnOnce() -> T) -> T {
+    let prev = env::var("ATOOLS_DETACHED").ok();
+    let force = runner_should_export_detached(auto_stream);
+    if force {
+        env::set_var("ATOOLS_DETACHED", "1");
+    }
+    let out = body();
+    if force {
+        match prev {
+            Some(value) => env::set_var("ATOOLS_DETACHED", value),
+            None => env::remove_var("ATOOLS_DETACHED"),
+        }
+    }
+    out
 }
 
 fn terminal_size() -> (u16, u16) {

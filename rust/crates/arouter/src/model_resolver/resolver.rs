@@ -184,7 +184,7 @@ pub fn resolve_model(
     Err(ModelResolverError::Contract(msg))
 }
 
-fn thinking_shell_script(res: &Value) -> String {
+pub fn thinking_shell_script(res: &Value) -> String {
     if res.get("fail_fast").and_then(|v| v.as_bool()).unwrap_or(false) {
         let err = res.get("error").and_then(|v| v.as_str()).unwrap_or("");
         let msg = if err.is_empty() {
@@ -204,6 +204,12 @@ fn thinking_shell_script(res: &Value) -> String {
             };
             out.push_str(&format!("export {key}={}\n", shell_quote(&rendered)));
         }
+    }
+    if let Some(model) = res.get("dispatch_model").and_then(|v| v.as_str()).filter(|s| !s.is_empty()) {
+        out.push_str(&format!("MODEL={}\n", shell_quote(model)));
+    }
+    if let Some(tier) = res.get("override_tier").and_then(|v| v.as_str()).filter(|s| !s.is_empty()) {
+        out.push_str(&format!("TARGET={}\nexport ATOOLS_TIER={}\n", shell_quote(tier), shell_quote(tier)));
     }
     if res.get("clamped").and_then(|v| v.as_bool()).unwrap_or(false) {
         if let Some(reason) = res.get("reason").and_then(|v| v.as_str()).filter(|s| !s.is_empty()) {
@@ -342,7 +348,7 @@ mod tests {
         assert!(script.contains("export GOOSE_THINKING_EFFORT=low\n"), "{script}");
         assert!(script.contains("echo "), "{script}");
         assert!(script.contains(">&2\n"), "{script}");
-        let blocked = resolve_thinking("google", "gemini-3.8-flash", "cheap", Some("high"), None, "cursor");
+        let blocked = resolve_thinking("google", "gemini-3.8-flash", "cheap", Some("high"), None, "codex");
         assert!(blocked["fail_fast"].as_bool().unwrap());
         let err = blocked["error"].as_str().unwrap();
         let expected = format!("echo {} >&2\nexit 2\n", shell_quote(&format!("🚨 [ERROR] {err}")));

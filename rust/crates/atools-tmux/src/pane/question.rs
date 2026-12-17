@@ -261,6 +261,10 @@ fn parse_askquestion_dump(pane_text: &str) -> Option<CursorQuestion> {
 }
 
 pub fn parse_cursor_question(pane_text: &str) -> Option<CursorQuestion> {
+    parse_grok_question(pane_text)
+}
+
+pub fn parse_grok_question(pane_text: &str) -> Option<CursorQuestion> {
     parse_boxed_cursor_question(pane_text).or_else(|| parse_askquestion_dump(pane_text))
 }
 
@@ -305,7 +309,7 @@ fn askquestion_dump_dismissed(pane_text: &str) -> bool {
 }
 
 pub fn question_overlay_live(pane_text: &str) -> bool {
-    let Some(parsed) = parse_cursor_question(&bottom_lines(pane_text, 30)) else {
+    let Some(parsed) = parse_grok_question(&bottom_lines(pane_text, 30)) else {
         return false;
     };
     if parsed.live_form == Some(true) {
@@ -381,7 +385,7 @@ pub fn format_question_telegram(parsed: &CursorQuestion) -> TelegramQuestionCard
 }
 
 pub fn question_snippet(pane_text: &str) -> String {
-    let Some(parsed) = parse_cursor_question(pane_text) else {
+    let Some(parsed) = parse_grok_question(pane_text) else {
         return String::new();
     };
     let card = format_question_telegram(&parsed);

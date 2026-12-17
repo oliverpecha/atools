@@ -29,7 +29,8 @@ fn temp_dir(label: &str) -> PathBuf {
 
 #[test]
 fn grok_model_map_auth_and_fail_closed_binary() {
-    assert_eq!(normalize_grok_model("grok-4.7-medium"), "grok-4.7");
+    assert_eq!(normalize_grok_model("cursor-grok-4.6-medium"), "grok-4.7");
+    assert_eq!(normalize_grok_model("grok-4.7-medium"), "grok-4.7-medium");
     assert_eq!(normalize_grok_model("auto"), "default");
     assert!(parse_grok_models_output("grok-4.7\n", "not logged in").is_empty());
     assert!(parse_grok_models_output("This is prose only.", "").is_empty());

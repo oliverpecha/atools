@@ -2,6 +2,16 @@
 
 `abench` is a deterministic, zero-orchestrator-token benchmarking harness integrated into `/root/atools` (`/root/.local/bin/abench`, `/usr/local/bin/abench`). It runs versioned YAML/JSON benchmark suites across multiple engines with SHA-256 tamper protection, auto-resume, 30s streaming heartbeats, structured failure classification, and Telegram alerts via `fleet.notify`.
 
+## 0. Downstream Task Routing Map (READ FIRST)
+
+If the user asks to **launch** or **audit** a Rust migration benchmark (even with a short/vague prompt like *"audit sonnet 5.5"* or *"run wave1b"*), jump straight to the matching downstream guide—do **not** browse `runs/` or `_archive/` first:
+
+| User Intent | Downstream Guide (Read First) | Canonical Entry Point / Directories |
+| :--- | :--- | :--- |
+| **Launch a wave benchmark** (`wave1a`, `wave1b`, `wave2`, `wave3a`) | `/home/syncer/Sync/atools-bench/README.md` | `bash /home/syncer/Sync/atools-bench/tools/run_wave_bench.sh --guide` (2-turn launch; wraps `abench` + 5 `hide_paths` + `pod-cargo` + `finalize_wave_run.py`) |
+| **Audit finished run(s)** (e.g., Sonnet 5.5, Neon, Hydrogen, Kimi) | `/home/syncer/Sync/atools-bench/AUDIT_PLAYBOOK.md` | `/home/syncer/Sync/atools-bench/REGISTRY.md` (run ledger) & `/home/syncer/Sync/atools-bench/runs/<wave>/<UTC>_<slug>/` (patches, `turn_telemetry.json`, `cost_rollup.md`); write reports to `/home/syncer/Sync/atools-bench/memos/` |
+| **Reconcile billing / live rates** | `/home/syncer/Sync/atools-bench/README.md` | `PYTHONPATH=/root/atools/src python3 -m router.session_cost_report header --model "<prov>:<mod>"` & `/home/syncer/Sync/atools-bench/tools/cost_ledger.py` |
+
 ## 1. CLI Reference
 
 ```bash
@@ -36,7 +46,8 @@ abench index /root/atools/suites/r12_zero_trust_audit.yaml
 | `arouter_goose` | `single-shot`, `agentic-readonly`, `agentic-workspace` | Invokes `arouter --engine goose` (isolated HOME & `compact=0.0` in single-shot; headless L1 `goose run --instructions` in agentic with `{{WORKSPACE}}` substitution, `workspace_dir` meta, `asessions` telemetry, and `git diff --stat`) | Testing Goose harness parity or multi-turn agentic workspace benchmarks |
 | `litellm` | `single-shot` | `litellm.completion(..., stream=True, stream_options={"include_usage": True})`, normalizes `nvidia:` -> `nvidia_nim/`, `google:` -> `gemini/` | Multi-provider tool-free full-context runs with explicit `reasoning_effort` |
 | `direct_openai_sse` | `single-shot` | Pure stdlib `urllib.request` SSE against any `/v1/chat/completions` endpoint (NVIDIA NIM, OpenRouter, OpenAI, vLLM, Ollama) | Zero-dependency zero-tool streaming (proven on NIM `glm-5.3-flash`) |
-| `cursor_cli` | `agentic-readonly`, `agentic-workspace` | Headless `agent -p --output-format json|stream-json` inside isolated workspace copy with hard process-group watchdog | Agentic/codebase benchmarks capturing `duration_ms`, `tool_calls`, and diffs |
+| `grok_cli` | `agentic-readonly`, `agentic-workspace` | Headless Grok CLI (`-p` or `--prompt-file`, `--output-format json|stream-json`) inside an isolated workspace copy with a hard process-group watchdog | Primary agentic adapter capturing `duration_ms`, `tool_calls`, and diffs |
+| `cursor_cli` | `agentic-readonly`, `agentic-workspace` | Deprecated alias of `grok_cli` (`CursorCliAdapter` forwards to `GrokCliAdapter`) | Legacy manifests only |
 
 ## 3. Failure Semantics & Validator Exit Codes
 
@@ -115,8 +126,9 @@ runs:
 
 | Track / Suite | Mode & Adapter | Manifest & Reference Files |
 | :--- | :--- | :--- |
-| **Track 1: R12 Single-Shot Zero-Trust Audit** | `single-shot` (`arouter_goose`, `litellm`, `direct_openai_sse`, `cursor_cli`) | **Suite:** `/root/atools/suites/r12_zero_trust_audit.yaml`<br>**Artifact:** `/home/syncer/Sync/20261120T0100Z_R12_bundle.txt` (SHA-256 `e3699d8280e5134fdd77fa7fc05b19b5560896bec4d1b42fa3515ea866c8d542`)<br>**Outputs & Index:** `/home/syncer/Sync/bundle-audit/` (`INDEX.md`, `single-shot/wave1_scored/`, `single-shot/wave2_nim_scored/`, `memos/`) |
+| **Track 1: R12 Single-Shot Zero-Trust Audit** | `single-shot` (`arouter_goose`, `litellm`, `direct_openai_sse`, `cursor_cli`) | **Suite:** `/root/atools/suites/r12_zero_trust_audit.yaml`<br>**Artifact:** `/home/syncer/Sync/20261120T0100Z_R12_bundle.txt` (SHA-256 `e3699d8280e5134fdd77fa7fc05b19b5560896bec4d1b42fa3515ea866c8d542`)<br>**Outputs & Index:** `/home/syncer/Sync/bundle-audit/` (`REGISTRY.md`, `single-shot/wave1_scored/`, `single-shot/wave2_nim_scored/`, `memos/`) |
 | **Track 2: XC4-7 Multi-Turn Tool-Calling** | `agentic-workspace` (`arouter_goose`, headless L1, `cooldown_sec: 60`) | **Suite:** `/root/atools/suites/xc47_nim_toolcall.yaml`<br>**Brief:** `/home/syncer/Sync/20261120T0050Z_PS5-3_to_XC4-7_DOCS_BRIEF.md`<br>**Workspace Template (pre-XC4-7, 335 rows):** `/home/syncer/Sync/bundle-audit/xc47-toolcall/workspace_template/`<br>**Read-Only Worktree (`d3da26c`):** `/tmp/xc47-wt-d3da26c`<br>**Wave 1 Baseline Memo:** `/home/syncer/Sync/bundle-audit/memos/PS5-3-XC4-7_MODEL_BENCHMARK_MEMO.md`<br>**Wave 2 Outputs:** `/home/syncer/Sync/bundle-audit/xc47-toolcall/wave2_nim_clean/` (workspaces in `/tmp/abench-xc47_nim_toolcall/runs/<slug>/workspace`) |
+| **Track 3: `atools` Rust Migration (`wave1a`–`wave3a`)** | `agentic-workspace` (`arouter_goose` via `tools/run_wave_bench.sh`) | **Guide:** `/home/syncer/Sync/atools-bench/README.md`<br>**Audit Protocol:** `/home/syncer/Sync/atools-bench/AUDIT_PLAYBOOK.md`<br>**Index & Runs:** `/home/syncer/Sync/atools-bench/REGISTRY.md`, `/home/syncer/Sync/atools-bench/runs/<wave>/`<br>**Memos:** `/home/syncer/Sync/atools-bench/memos/` |
 | **Smoke Rehearsal (Multi-Engine)** | `single-shot` + `agentic-readonly` | **Suite:** `/root/atools/suites/rehearsal_r46_smoke.yaml`<br>**Fixture:** `/root/atools/fixtures/bench/r46_mini_evidence.txt` |
 
 ## 7. Using `abench` via `abash`

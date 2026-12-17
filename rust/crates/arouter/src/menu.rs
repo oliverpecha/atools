@@ -18,7 +18,7 @@ pub fn render_menu(models: &[String], tier_config: &BTreeMap<String, String>) ->
     }
     let mut text = String::new();
     text.push_str("\n======================================================================\n");
-    text.push_str("  AVAILABLE CURSOR MODELS (GROUPED BY VENDOR)\n");
+    text.push_str("  AVAILABLE GROK MODELS (GROUPED BY VENDOR)\n");
     text.push_str("======================================================================\n");
     let mut number_to_model = BTreeMap::new();
     let mut idx = 1usize;
@@ -110,7 +110,7 @@ mod tests {
         let models = vec!["gpt-4o".into(), "grok-4.7".into(), "mystery".into()];
         let (text, map) = render_menu(&models, &tiers);
         assert!(text.contains("--- OPENAI ---"));
-        assert!(text.contains("--- CURSOR & XAI ---"));
+        assert!(text.contains("--- GROK & XAI ---"));
         assert!(text.contains("--- OTHER ---"));
         assert_eq!(map.get("1").map(String::as_str), Some("gpt-4o"));
         let mut input = Cursor::new(b"nope\nq\n");

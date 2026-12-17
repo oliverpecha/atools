@@ -15,8 +15,9 @@ use regex::Regex;
 const LEGACY_MODEL_MAP: &[(&str, &str)] = &[
     ("auto", "default"),
     ("cursor-grok-4.6-medium", "grok-4.7"),
-    ("grok-4.7-medium", "grok-4.7"),
 ];
+
+pub const GROK_47_THINKING_LEVELS: &[&str] = &["low", "medium", "high", "xhigh"];
 
 const VALID_EFFORTS: &[&str] = &["none", "minimal", "low", "medium", "high", "xhigh", "max"];
 
@@ -36,6 +37,94 @@ fn ansi_re() -> &'static Regex {
 fn model_token_re() -> &'static Regex {
     static RE: OnceLock<Regex> = OnceLock::new();
     RE.get_or_init(|| Regex::new(r"^[A-Za-z0-9][A-Za-z0-9._:/-]{0,127}$").expect("model token"))
+}
+
+fn grok_47_model_re() -> Option<&'static Regex> {
+    static RE: OnceLock<Result<Regex, ()>> = OnceLock::new();
+    RE.get_or_init(|| {
+        Regex::new(r"(?i)^grok-4\.7(?:-(?:low|medium|high|xhigh))?(-fast)?$").map_err(|_| ())
+    })
+    .as_ref()
+    .ok()
+}
+
+pub fn grok_telegram_rules_path() -> PathBuf {
+    let mut roots = Vec::new();
+    for key in ["ATOOLS_REPO", "ATOOLS_DOCS_ROOT"] {
+        if let Ok(raw) = env::var(key) {
+            let raw = raw.trim();
+            if !raw.is_empty() {
+                roots.push(PathBuf::from(raw));
+            }
+        }
+    }
+    if let Ok(cwd) = env::current_dir() {
+        let mut dir = Some(cwd.as_path());
+        while let Some(current) = dir {
+            roots.push(current.to_path_buf());
+            dir = current.parent();
+        }
+    }
+    if let Ok(exe) = env::current_exe() {
+        let mut dir = exe.parent();
+        while let Some(current) = dir {
+            roots.push(current.to_path_buf());
+            dir = current.parent();
+        }
+    }
+    roots.push(PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../.."));
+    for root in &roots {
+        let path = root.join("engines").join("grok.telegram.rules");
+        if path.is_file() {
+            return path;
+        }
+    }
+    PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../../engines/grok.telegram.rules")
+}
+
+pub fn load_grok_telegram_rules() -> Result<String, String> {
+    let path = grok_telegram_rules_path();
+    let text = fs::read_to_string(&path)
+        .map_err(|err| format!("grok telegram rules unreadable: {path}: {err}", path = path.display()))?;
+    let text = text.trim().to_string();
+    if !text.contains(".tg_attach") {
+        return Err(format!(
+            "grok telegram rules missing .tg_attach contract: {}",
+            path.display()
+        ));
+    }
+    Ok(text)
+}
+
+pub fn expand_grok_discovered_models(models: &[String]) -> Vec<String> {
+    let mut expanded: BTreeSet<String> = models.iter().cloned().collect();
+    if expanded.contains("grok-4.7") {
+        for lvl in GROK_47_THINKING_LEVELS {
+            expanded.insert(format!("grok-4.7-{lvl}"));
+            expanded.insert(format!("grok-4.7-{lvl}-fast"));
+        }
+    }
+    expanded.into_iter().collect()
+}
+
+pub fn rewrite_grok_model_for_thinking(model: &str, effort: &str) -> String {
+    let raw = model.trim();
+    let eff = effort.trim().to_ascii_lowercase();
+    if raw.is_empty() || !GROK_47_THINKING_LEVELS.contains(&eff.as_str()) {
+        return raw.to_string();
+    }
+    let Some(re) = grok_47_model_re() else {
+        return raw.to_string();
+    };
+    let Some(caps) = re.captures(raw) else {
+        return raw.to_string();
+    };
+    let is_fast = caps.get(1).is_some();
+    if is_fast {
+        format!("grok-4.7-{eff}-fast")
+    } else {
+        format!("grok-4.7-{eff}")
+    }
 }
 
 pub fn strip_ansi(text: &str) -> String {
@@ -282,5 +371,8 @@ pub fn discover_grok_cli_models() -> Vec<String> {
     let Ok(out) = out else {
         return Vec::new();
     };
-    parse_grok_models_output(&String::from_utf8_lossy(&out.stdout), &String::from_utf8_lossy(&out.stderr))
+    expand_grok_discovered_models(&parse_grok_models_output(
+        &String::from_utf8_lossy(&out.stdout),
+        &String::from_utf8_lossy(&out.stderr),
+    ))
 }

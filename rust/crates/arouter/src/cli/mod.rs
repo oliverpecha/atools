@@ -310,6 +310,9 @@ pub fn run_from(argv: &[String]) -> i32 {
         if arg == "--get" {
             return tiers::cmd_get(tail, lead_engine);
         }
+        if let Some(code) = crate::config_defaults::try_dispatch_set_default(raw, tail) {
+            return code;
+        }
         if arg == "record-exit" {
             return cmd_record_exit(tail);
         }
@@ -429,7 +432,7 @@ fn cmd_logs(args: &[String]) -> i32 {
 
 fn cmd_config(rest: &[String]) -> i32 {
     match rest.first().map(|s| s.as_str()) {
-        Some("resolve") | Some("defaults") => return crate::config::config_main(rest),
+        Some("resolve") | Some("defaults") | Some("set-default") => return crate::config::config_main(rest),
         _ => {}
     }
     let mut eng = None;

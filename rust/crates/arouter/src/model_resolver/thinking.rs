@@ -51,6 +51,8 @@ fn rules() -> &'static [Rule] {
         Rule { prov: "*", sub: "nemotron-3.5-lightning-30b-a3b", vendor: "nvidia", mode: "always_on", levels: &["high"], floor: Some("high"), can_disable: false, default_level: None, supported: None },
         Rule { prov: "*", sub: "nemotron-3.5-bolt-e4b", vendor: "nvidia", mode: "none", levels: &[], floor: None, can_disable: true, default_level: None, supported: Some(false) },
         Rule { prov: "*", sub: "deepseek-r1", vendor: "deepseek", mode: "configurable", levels: &["low", "medium", "high"], floor: Some("low"), can_disable: false, default_level: None, supported: None },
+        Rule { prov: "*", sub: "grok-4.7", vendor: "x-ai", mode: "configurable", levels: &["low", "medium", "high", "xhigh"], floor: Some("low"), can_disable: false, default_level: None, supported: None },
+        Rule { prov: "*", sub: "grok-4.6", vendor: "x-ai", mode: "configurable", levels: &["low", "medium", "high", "xhigh"], floor: Some("low"), can_disable: false, default_level: None, supported: None },
     ]
 }
 
@@ -299,6 +301,9 @@ pub fn check_engine_thinking_wire(engine: &str, provider: &str, vendor: &str, mo
     if mode == "always_on" {
         return (false, format!("{prov}:{model} runs always-on reasoning by default with no configurable thinking level control"));
     }
+    if eng == "grok" {
+        return (true, String::new());
+    }
     if eng != "goose" {
         return (false, format!("engine '{eng}' does not have a verified --thinking wire adapter for {prov}:{model}"));
     }
@@ -380,7 +385,11 @@ pub fn resolve_thinking(provider: &str, model: &str, tier: &str, requested: Opti
     let role_norm = role.unwrap_or("").trim().to_ascii_uppercase();
     let aliases = thinking_aliases();
     let mut norm = if !raw_req.is_empty() {
-        aliases.get(raw_req.as_str()).copied().unwrap_or(raw_req.as_str()).to_string()
+        if raw_req == "xhigh" && levels.iter().any(|level| level == "xhigh") {
+            "xhigh".to_string()
+        } else {
+            aliases.get(raw_req.as_str()).copied().unwrap_or(raw_req.as_str()).to_string()
+        }
     } else if mode == "opt_in" && spec.get("default_level").and_then(|v| v.as_str()).is_some() {
         spec["default_level"].as_str().unwrap_or("none").to_string()
     } else if mode == "always_on" {
@@ -425,11 +434,16 @@ pub fn resolve_thinking(provider: &str, model: &str, tier: &str, requested: Opti
             env_map.insert("GOOSE_THINKING_EFFORT".into(), json!(effort));
         }
     }
-    json!({
+    let mut result = json!({
         "engine": eng, "provider": prov, "vendor": vendor, "model": model_s, "mode": mode,
         "thinking": norm, "effort": norm, "supported": true, "wire_supported": wire_supported,
         "fail_fast": fail_fast, "error": error, "clamped": clamped, "reason": reason, "env": env_map
-    })
+    });
+    if eng == "grok" && !raw_req.is_empty() && wire_supported {
+        result["dispatch_model"] = json!(crate::grok_cli::rewrite_grok_model_for_thinking(&model_s, &norm));
+        result["override_tier"] = json!("direct");
+    }
+    result
 }
 
 pub fn get_reasoning_capability(provider: &str, model: &str, catalog_path: Option<&Path>) -> Value {
