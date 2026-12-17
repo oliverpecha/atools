@@ -6,7 +6,7 @@ pub const VENDOR_ORDER: &[(&str, &[&str])] = &[
     ("ANTHROPIC", &["claude", "sonnet", "opus", "haiku", "fable"]),
     ("OPENAI", &["gpt", "o1", "o3", "o4"]),
     ("GOOGLE", &["gemini", "flash"]),
-    ("CURSOR & XAI", &["grok", "composer", "astra", "auto"]),
+    ("GROK & XAI", &["grok", "composer", "astra", "auto"]),
     ("OTHER", &[]),
 ];
 
@@ -95,7 +95,7 @@ mod tests {
         assert_eq!(categorize_model("claude-opus-5"), "ANTHROPIC");
         assert_eq!(categorize_model("o3-mini"), "OPENAI");
         assert_eq!(categorize_model("gemini-2.5-flash"), "GOOGLE");
-        assert_eq!(categorize_model("composer-2.5"), "CURSOR & XAI");
+        assert_eq!(categorize_model("composer-2.5"), "GROK & XAI");
         assert_eq!(categorize_model("mistral-large"), "OTHER");
     }
 }

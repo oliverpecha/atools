@@ -3,7 +3,7 @@
 Internal rules for `asessions` (`bin/asessions`, `src/sessions/`).
 
 > **MANDATORY DIRECTIVE FOR ALL AI AGENTS:**
-> If you change explorer columns, resume, delete-active, or identity (Cursor title vs arouter **label**), update `docs/guide/asessions_guide.md`, `docs/guide/asessions_readme.md`, and keep arouter docs (`docs/guide/arouter_*.md`) consistent.
+> If you change explorer columns, resume, delete-active, or identity (engine session title vs arouter **label**), update `docs/guide/asessions_guide.md`, `docs/guide/asessions_readme.md`, and keep arouter docs (`docs/guide/arouter_*.md`) consistent. Goose and Grok are the active engines; `~/.cursor` transcripts are read-only legacy.
 
 ---
 
@@ -17,7 +17,7 @@ Internal rules for `asessions` (`bin/asessions`, `src/sessions/`).
 | Tracked resume | `src/router/process.py` `resume_tracked_session` |
 | Docs | `docs/guide/asessions_{guide,readme}.md` |
 
-Identity resolution order for display: Cursor `title` → non-generated arouter **label** → uuid prefix. Generated prefixes (`resume-`, `agent-resumed-`, `none-`) are not friendly names.
+Identity resolution order for display: engine session title (Grok or Goose) → non-generated arouter **label** → uuid prefix. Legacy Cursor `title` under `~/.cursor` is read-only. Generated prefixes (`resume-`, `agent-resumed-`, `none-`) are not friendly names.
 
 Depth (`-Ln` on the arouter label, same parser as `router.notify.label_depth_level`): unlabeled / `-L0` / `-L1` are **main**; `-L2`+ are **sub**. Explorer ACTIVE, Last Main 5, and `[h]` default to main. Full-table `→` is sub only; `←` is unfiltered.
 

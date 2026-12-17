@@ -100,7 +100,7 @@ shift || true
 
 case "$(printf '%s' "$RAW_MODEL" | tr '[:upper:]' '[:lower:]')" in
     ""|auto) MODEL="default" ;;
-    cursor-grok-4.6-medium|grok-4.7-medium) MODEL="grok-4.7" ;;
+    cursor-grok-4.6-medium) MODEL="grok-4.7" ;;
     *) MODEL="$RAW_MODEL" ;;
 esac
 
@@ -121,7 +121,20 @@ ${PIPED_INPUT}"
     fi
 fi
 
-CMD=("$GROK_BIN" "--no-auto-update")
+GROK_SH_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+GROK_TG_RULES="${GROK_SH_DIR}/grok.telegram.rules"
+if [[ ! -r "$GROK_TG_RULES" ]]; then
+    echo "🚨 [ERROR] Missing Grok Telegram attach rules: $GROK_TG_RULES" >&2
+    exit 78
+fi
+GROK_TG_RULES_TEXT="$(<"$GROK_TG_RULES")"
+GROK_TG_RULES_TEXT="${GROK_TG_RULES_TEXT%"${GROK_TG_RULES_TEXT##*[![:space:]]}"}"
+if [[ "$GROK_TG_RULES_TEXT" != *".tg_attach"* ]]; then
+    echo "🚨 [ERROR] Grok Telegram attach rules have no .tg_attach contract: $GROK_TG_RULES" >&2
+    exit 78
+fi
+
+CMD=("$GROK_BIN" "--no-auto-update" "--rules" "$GROK_TG_RULES_TEXT")
 if [[ "${ATOOLS_GROK_ALWAYS_APPROVE:-0}" == "1" ]]; then
     CMD+=("--always-approve")
 else
@@ -137,12 +150,41 @@ if [[ -n "${ATOOLS_THINKING:-}" ]]; then
     esac
 fi
 
+RAW_TURNS="${ATOOLS_MAX_ACTIONS:-${ATOOLS_MAX_TURNS:-}}"
+RESOLVED_MAX_TURNS=""
+if [[ -n "$RAW_TURNS" ]]; then
+    RAW_TURNS_LOW="$(printf '%s' "$RAW_TURNS" | tr '[:upper:]' '[:lower:]')"
+    if [[ "$RAW_TURNS_LOW" == "0" || "$RAW_TURNS_LOW" == "unlimited" ]]; then
+        RESOLVED_MAX_TURNS=""
+    elif [[ "$RAW_TURNS" =~ ^[1-9][0-9]{0,8}$ ]]; then
+        RESOLVED_MAX_TURNS="$((10#$RAW_TURNS))"
+    else
+        echo "🚨 [ERROR] Invalid ATOOLS_MAX_TURNS/ATOOLS_MAX_ACTIONS value: '$RAW_TURNS'" >&2
+        exit 65
+    fi
+fi
+
 if [[ "${ATOOLS_SINGLE_SHOT:-0}" == "1" ]]; then
     if [[ -z "$PROMPT" ]]; then
         echo "🚨 [ERROR] Grok single-shot mode requires a non-empty prompt." >&2
         exit 64
     fi
-    CMD+=("--no-memory")
+    CMD+=("--no-memory" "--tools" "" "--max-turns" "1")
+    if [[ -n "${ATOOLS_GROK_OUTPUT_FORMAT:-}" ]]; then
+        CMD+=("--output-format" "${ATOOLS_GROK_OUTPUT_FORMAT}")
+    fi
+    exec "${CMD[@]}" -p "$PROMPT" </dev/null
+fi
+
+if [[ -n "$RESOLVED_MAX_TURNS" ]]; then
+    CMD+=("--max-turns" "$RESOLVED_MAX_TURNS")
+fi
+
+if [[ "${ATOOLS_DETACHED:-0}" == "1" ]]; then
+    if [[ -z "$PROMPT" ]]; then
+        echo "🚨 [ERROR] Grok detached mode requires a non-empty prompt." >&2
+        exit 64
+    fi
     if [[ -n "${ATOOLS_GROK_OUTPUT_FORMAT:-}" ]]; then
         CMD+=("--output-format" "${ATOOLS_GROK_OUTPUT_FORMAT}")
     fi

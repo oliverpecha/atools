@@ -2,6 +2,7 @@
 
 pub mod cli;
 pub mod config;
+pub mod config_defaults;
 pub mod config_interactive;
 pub mod discovery;
 pub mod empty_turn_guard;

@@ -4,6 +4,7 @@ mod adapter;
 mod composer;
 mod engine;
 mod extract;
+mod grok_live;
 mod hud;
 mod question;
 mod regexes;
@@ -19,6 +20,9 @@ pub use composer::{
     goose_initial_prompt_ready, goose_tui_idle_composer,
 };
 pub use engine::PaneEngine;
+pub use grok_live::{
+    grok_composer_accepts_followup, grok_composer_draft, grok_visible_thoughts, GrokVisibleThought,
+};
 pub use extract::{
     extract_answer as extract_answer_for, extract_error, is_retryable_rate_limit_error,
     pane_chrome_excerpt, pane_progress_line, rate_limit_backoff_schedule,
@@ -30,7 +34,7 @@ pub use hud::{
 };
 pub use question::{
     askquestion_payload_from_tool_block, build_approval_keyboard, build_question_keyboard,
-    format_question_telegram, parse_askquestion_tool_input, parse_cursor_question,
+    format_question_telegram, parse_askquestion_tool_input, parse_cursor_question, parse_grok_question,
     question_overlay_live, question_snippet, question_stable_key, resolve_question_inject_target,
     CursorQuestion, KeyboardButton, QuestionInjectTarget, QuestionOption, TelegramQuestionCard,
 };

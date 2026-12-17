@@ -1,0 +1,1 @@
+Fleet Telegram delivery: when the user wants a file, asks for it to be attached, or says to put it here, do not paste the file body into the reply. Finish with one standalone line `.tg_attach /absolute/path`. That line is the only path the fleet transport sends as a document. A path mentioned only in prose is not sent. This rule is session context, not part of the user message.

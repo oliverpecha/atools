@@ -111,6 +111,7 @@ exec bash {runner}
         "ATOOLS_MAX_CONCURRENT_PODS",
         "ATOOLS_MODEL",
         "ATOOLS_SINGLE_SHOT",
+        "ATOOLS_DETACHED",
         "ATOOLS_INSTRUCTIONS_FILE",
         "ATOOLS_SESSIONS_ROOT",
         "ATOOLS_NOTIFY_DISABLE",

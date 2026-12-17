@@ -120,7 +120,8 @@ pub fn build_resume_dispatch(engine: &str, model: &str, full_id: &str, follow: &
         }
         return args;
     }
-    let mut args = vec!["--no-auto-update".into()];
+    let mut args = vec!["--no-auto-update".into(), "--rules".into()];
+    args.push(crate::grok_cli::load_grok_telegram_rules().unwrap_or_default());
     if env::var("ATOOLS_GROK_ALWAYS_APPROVE").ok().as_deref() == Some("1") {
         args.push("--always-approve".into());
     } else {
@@ -146,8 +147,10 @@ pub fn classify_resume_engine(recorded: &str, fpath: &str, full_id: &str, explic
         "goose".to_string()
     } else if fpath_norm.contains("/.grok/sessions/") || fpath_norm.contains("/.grok/agent-host/sessions/") {
         if recorded.is_empty() { "grok".into() } else { recorded.clone() }
+    } else if fpath_norm.contains("/.cursor/") {
+        if recorded.is_empty() { "cursor".into() } else { recorded.clone() }
     } else if recorded.is_empty() {
-        "cursor".into()
+        "grok".into()
     } else {
         recorded.clone()
     };
@@ -360,7 +363,7 @@ mod tests {
         let args = build_resume_dispatch("goose", "google:gemini-3", "20260101_1", "continue", "pod-L2", true, false);
         assert!(!args.iter().any(|a| a == "--history"));
         assert!(args.iter().any(|a| a == "20260101_1"));
-        let args = build_resume_dispatch("grok", "grok-4.7-medium", "uuid", "", "job", true, false);
+        let args = build_resume_dispatch("grok", "cursor-grok-4.6-medium", "uuid", "", "job", true, false);
         assert!(args.windows(2).any(|w| w[0] == "--model" && w[1] == "grok-4.7"));
         assert!(args.windows(2).any(|w| w[0] == "--permission-mode" && w[1] == "auto"));
         assert!(classify_resume_engine("cursor", "", "abc", Some("grok")).is_err());

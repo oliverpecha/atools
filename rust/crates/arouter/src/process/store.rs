@@ -372,6 +372,9 @@ pub fn wait_pids_gone(pids: &[String], timeout: Duration) -> bool {
 
 pub fn save_session_metadata(session_name: &str, tier: &str, model: &str, engine: &str, extra: Option<&Value>) -> Result<PathBuf, ProcessError> {
     ensure_environment();
+    let mut owned_extra = extra.cloned().unwrap_or_else(|| json!({}));
+    super::notify_meta::inject_env_notify_metadata(&mut owned_extra);
+    let extra = Some(&owned_extra);
     let now = crate::io_util::now_epoch();
     if is_legacy_flat_test_mode() {
         let mut data = json!({

@@ -3,7 +3,7 @@ set -euo pipefail
 
 if ! pwd -P >/dev/null 2>&1; then
     case "${1:-}" in
-        ""|ps|list|attach|logs|kill|resume|fleet|notify|config|--config|--show|show|--get|--help|help|--guide|guide|--readme|readme)
+        ""|ps|list|attach|logs|kill|resume|fleet|notify|config|--config|--show|show|--get|--help|help|--guide|guide|--readme|readme|--set-default|--set-default=*)
             cd /
             ;;
         *)
@@ -32,6 +32,9 @@ elif [[ -f "$HOME/.atools/arouter/config.json" ]]; then
 else
     CONFIG_FILE="$HOME/.atools/arouter-config.json"
 fi
+# STIGMERGY [doc-coupling: arouter-cli-options / arouter-runtime-defaults]:
+# Any change to CLI flags or fallback defaults MUST update src/router/cli.py,
+# docs/guide/arouter_guide.md, and pass pytest test/router/test_doc_parity.py.
 ENGINE="${ATOOLS_ENGINE:-grok}"
 export ATOOLS_CONFIG="$CONFIG_FILE"
 export PYTHONPATH="$REPO_DIR/src:${PYTHONPATH:-}"
@@ -42,6 +45,9 @@ _use_rust_arouter() {
 }
 
 show_help() {
+    if _use_rust_arouter; then
+        exec /usr/local/libexec/atools/arouter --help
+    fi
     cat <<'EOF'
 AGENT ROUTER (arouter) - Help & Reference
 ======================================================================
@@ -120,7 +126,7 @@ fi
 
 if _use_rust_arouter && [[ "${1:-}" == "--engine" && -n "${2:-}" ]]; then
     case "${3:-}" in
-        --show|--set|--get) exec /usr/local/libexec/atools/arouter "$@" ;;
+        show|--show|--set|--get) exec /usr/local/libexec/atools/arouter "$@" ;;
     esac
 fi
 case "${1:-}" in
@@ -180,10 +186,19 @@ case "${1:-}" in
         if _use_rust_arouter; then exec /usr/local/libexec/atools/arouter config "$@"; fi
         exec python3 -m router.cli config "$@"
         ;;
-    --show)
+    show|--show)
         shift
         if _use_rust_arouter; then exec /usr/local/libexec/atools/arouter --show "$@"; fi
         exec python3 -m router.cli --show "$@"
+        ;;
+    --set-default)
+        shift
+        if _use_rust_arouter; then exec /usr/local/libexec/atools/arouter --set-default "$@"; fi
+        exec python3 -m router.cli --set-default "$@"
+        ;;
+    --set-default=*)
+        if _use_rust_arouter; then exec /usr/local/libexec/atools/arouter "$1"; fi
+        exec python3 -m router.cli --set-default "${1#--set-default=}"
         ;;
     --get)
         if _use_rust_arouter; then exec /usr/local/libexec/atools/arouter "$@"; fi
@@ -203,7 +218,7 @@ except Exception:
         exec python3 -m router.cli --set "$@"
         ;;
     --engine)
-        if [[ "${3:-}" == "--show" || "${3:-}" == "show" || "${3:-}" == "--set" ]]; then
+        if [[ "${3:-}" == "--show" || "${3:-}" == "show" || "${3:-}" == "--set" || "${3:-}" == "--get" ]]; then
             if _use_rust_arouter; then exec /usr/local/libexec/atools/arouter "$@"; fi
             ENG_ARG="${2:-}"
             SUB_CMD="${3:-}"
@@ -255,6 +270,7 @@ parse_duration() {
 }
 
 DETACH=0
+unset ATOOLS_DETACHED
 SESSION_LABEL=""
 EXPLICIT_MODEL=""
 EXPLICIT_TIER=""
@@ -262,10 +278,14 @@ SINGLE_SHOT="${ATOOLS_SINGLE_SHOT:-0}"
 INSTRUCTIONS_FILE="${ATOOLS_INSTRUCTIONS_FILE:-}"
 FILTERED_ARGS=()
 
+# STIGMERGY [doc-coupling: arouter-cli-options / arouter-runtime-defaults]:
+# Any change to CLI flags or fallback defaults MUST update src/router/cli.py,
+# docs/guide/arouter_guide.md, and pass pytest test/router/test_doc_parity.py.
 while [[ $# -gt 0 ]]; do
     case "$1" in
         --detach)
             DETACH=1
+            export ATOOLS_DETACHED=1
             shift
             ;;
         --label|--name)
@@ -359,6 +379,15 @@ while [[ $# -gt 0 ]]; do
             INSTRUCTIONS_FILE="${1#*=}"
             shift
             ;;
+        --set-default)
+            shift
+            if _use_rust_arouter; then exec /usr/local/libexec/atools/arouter --set-default "$@"; fi
+            exec python3 -m router.cli --set-default "$@"
+            ;;
+        --set-default=*)
+            if _use_rust_arouter; then exec /usr/local/libexec/atools/arouter "$1"; fi
+            exec python3 -m router.cli --set-default "${1#--set-default=}"
+            ;;
         -d)
             echo "🚨 [ERROR] Short flag '-d' is not supported. Use --detach instead of -d." >&2
             exit 2
@@ -441,7 +470,7 @@ if [[ ${#FILTERED_ARGS[@]} -gt 0 && "${FILTERED_ARGS[0]}" == "resume" ]]; then
     RESUME_CMD_ARGS=()
     [[ "$DETACH" -eq 1 ]] && RESUME_CMD_ARGS+=(--detach)
     [[ -n "${EXPLICIT_ENGINE:-}" ]] && RESUME_CMD_ARGS+=(--engine "$EXPLICIT_ENGINE")
-    [[ -n "${WATCHDOG_TIMEOUT:-}" && "${WATCHDOG_TIMEOUT}" != "30m" ]] && RESUME_CMD_ARGS+=(--timeout "$WATCHDOG_TIMEOUT")
+    [[ -n "${EXPLICIT_TIMEOUT:-}" && -n "${WATCHDOG_TIMEOUT:-}" ]] && RESUME_CMD_ARGS+=(--timeout "$WATCHDOG_TIMEOUT")
     if [[ -n "$SESSION_LABEL" ]]; then
         RESUME_CMD_ARGS+=(--label "$SESSION_LABEL")
     fi
@@ -589,6 +618,13 @@ if data.get("fail_fast"):
 else:
     for k, v in (data.get("env") or {}).items():
         print(f"export {k}={shlex.quote(str(v))}")
+    if data.get("dispatch_model"):
+        dm = shlex.quote(str(data["dispatch_model"]))
+        print(f"MODEL={dm}")
+    if data.get("override_tier"):
+        ot = shlex.quote(str(data["override_tier"]))
+        print(f"TARGET={ot}")
+        print(f"export ATOOLS_TIER={ot}")
     if data.get("clamped") and data.get("reason"):
         print(f"echo {shlex.quote("ℹ️ [arouter] " + str(data["reason"]))} >&2")
 ' "$THINKING_JSON")"

@@ -8,7 +8,7 @@ use serde_json::{Map, Value};
 use crate::pane::{
     approval_overlay_live, composer_draft_from_pane, composer_ready_for_inject,
     composer_ready_for_steer, followups_panel_open, hud_looks_busy, pane_looks_idle_at_followup,
-    parse_cursor_question, question_overlay_live, resolve_question_inject_target, CursorQuestion,
+    parse_grok_question, question_overlay_live, resolve_question_inject_target, CursorQuestion,
     PaneEngine,
 };
 
@@ -124,7 +124,7 @@ pub fn dismiss_followups_panel(session_name: &str) {
 }
 
 fn live_question(session_name: &str) -> Option<CursorQuestion> {
-    parse_cursor_question(&capture_pane(session_name))
+    parse_grok_question(&capture_pane(session_name))
 }
 
 fn option_label(opt: &crate::pane::QuestionOption) -> String {
@@ -342,7 +342,9 @@ pub fn inject_live_reply_for_engine(session_name: &str, text: &str, engine: Opti
         return inject_goose_reply(session_name, payload);
     }
     if route == LiveReplyRoute::Grok {
-        if !pane_looks_idle_at_followup(&pane_before, "grok") {
+        if !pane_looks_idle_at_followup(&pane_before, "grok")
+            && !crate::pane::grok_composer_accepts_followup(&pane_before)
+        {
             return false;
         }
         return inject_goose_reply(session_name, payload);

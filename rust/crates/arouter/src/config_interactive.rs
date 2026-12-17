@@ -31,7 +31,7 @@ pub fn configure_interactive_from(engine: Option<&str>, reader: &mut dyn BufRead
     let available = ["grok", "goose"];
     let mut curr_eng = canonical_engine_name(cfg.get("default_engine").and_then(|v| v.as_str()).unwrap_or(DEFAULT_ENGINE));
     let mut curr_tier = cfg.get("default_tier").and_then(|v| v.as_str()).unwrap_or("auto").to_string();
-    let mut curr_turns = cfg.get("default_turns").and_then(|v| v.as_i64()).unwrap_or(25);
+    let mut curr_turns = cfg.get("default_turns").and_then(|v| v.as_i64()).unwrap_or(50);
     let mut curr_timeout = cfg.get("default_timeout").and_then(|v| v.as_str()).unwrap_or("30m").to_string();
 
     let _ = writeln_stdout("");
