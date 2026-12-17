@@ -602,7 +602,7 @@ def test_exit_137_records_oom_sigkill_reason(tmp_path):
     assert reason.splitlines()[0] == "OOM/SIGKILL (exit 137)"
 
 
-def _run_campaign(tmp, repo, sha, base_env, rows):
+def _run_campaign(tmp, repo, sha, base_env, rows, **extra):
     camp = tmp / "camp"
     if camp.exists():
         subprocess.check_call(["rm", "-rf", str(camp)])
@@ -651,6 +651,7 @@ def _run_campaign(tmp, repo, sha, base_env, rows):
             "AROUTER_MOCK_CONSOLE": "short",
         }
     )
+    env.update(extra)
     env.pop("AROUTER_MOCK_SID", None)
     proc = _run(["bash", str(KIT / "campaign.sh"), str(camp)], env=env)
     report = (out / "REPORT.txt").read_text(encoding="utf-8") if (out / "REPORT.txt").is_file() else proc.stdout
@@ -717,3 +718,85 @@ def test_multi_item_quick_gates_and_one_survivor_full_integration(tmp_path):
         futs = [pool.submit(survivor), pool.submit(both_pass)]
         for fut in futs:
             fut.result()
+
+
+def test_phase_json_transitions_and_merge_target_banners(tmp_path):
+    import json
+
+    phase_dir = tmp_path / "phases"
+    phase_dir.mkdir()
+    script = f'''
+set -u
+source "{KIT / "common.sh"}"
+OUT="{phase_dir}"
+unset PHASE_FILE
+write_wave_phase "fanout:forge(s3-abc-forge-v1)" "WI-V33-PHASE" "attempt v1"
+cp "$OUT/phase.json" "$OUT/step-forge.json"
+MAXPAR=3
+write_wave_phase "fanout:det_checks" "WI-V33-OTHER" "verify + red-on-base v1" &
+write_wave_phase "gate:verify" "WI-V33-PHASE" "running item verify" &
+wait
+cp "$OUT/phase.json" "$OUT/step-gate.json"
+write_wave_phase "bundle" "" "exit=0"
+cp "$OUT/phase.json" "$OUT/step-bundle.json"
+'''
+    proc = _run(["bash", "-c", script], env=os.environ.copy())
+    assert proc.returncode == 0, proc.stdout
+    forge = json.loads((phase_dir / "step-forge.json").read_text(encoding="utf-8"))
+    gate = json.loads((phase_dir / "step-gate.json").read_text(encoding="utf-8"))
+    bundle = json.loads((phase_dir / "step-bundle.json").read_text(encoding="utf-8"))
+    assert forge["phase"] == "fanout:forge(s3-abc-forge-v1)"
+    assert forge["items"]["WI-V33-PHASE"]["phase"] == "fanout:forge(s3-abc-forge-v1)"
+    assert forge["items"]["WI-V33-PHASE"]["detail"] == "attempt v1"
+    assert isinstance(forge["updated_epoch"], int)
+    assert gate["items"]["WI-V33-PHASE"]["phase"] == "gate:verify"
+    assert gate["items"]["WI-V33-OTHER"]["phase"] == "fanout:det_checks"
+    assert bundle["phase"] == "bundle"
+    assert bundle["detail"] == "exit=0"
+    assert bundle["items"]["WI-V33-PHASE"]["phase"] == "gate:verify"
+    assert bundle["items"]["WI-V33-OTHER"]["phase"] == "fanout:det_checks"
+
+    noop = _run(
+        ["bash", "-c", f'set -u; source "{KIT / "common.sh"}"; unset PHASE_FILE OUT; write_wave_phase preflight "" "checking interlocks"'],
+        env=os.environ.copy(),
+    )
+    assert noop.returncode == 0, noop.stdout
+
+    protected = tmp_path / "protected"
+    protected.mkdir()
+    repo, sha, env = _init_repo(protected)
+    _install_mocks(protected, env)
+    proc, out, report = _run_campaign(
+        protected, repo, sha, env,
+        [("WI-V33-PHASE", "phase", "src/a.txt", "true")],
+        GATE_SUITE="quick",
+    )
+    assert proc.returncode == 0, report[-4000:]
+    live = json.loads((out / "phase.json").read_text(encoding="utf-8"))
+    assert live["phase"] == "bundle"
+    assert live["detail"] == "exit=0"
+    assert live["items"]["WI-V33-PHASE"]["phase"] == "gate:verify"
+    plan = (out / "MERGE_PLAN.sh").read_text(encoding="utf-8")
+    assert "TARGET CLASS: PROTECTED BRANCH (main)" in plan
+    assert "MANUAL OWNER MERGE ONLY" in plan
+    assert f"Flow: base=main ({sha}) <- branch=wip/qctl-WI-V33-PHASE-phase" in plan
+    assert 'qctl with-hold --ttl 5m --repo' in plan
+    assert 'bash <this_plan.sh>' in plan
+
+    staging = tmp_path / "staging"
+    staging.mkdir()
+    repo, sha, env = _init_repo(staging)
+    _install_mocks(staging, env)
+    _git(repo, "branch", "wip/stage-ux", env=env)
+    proc, out, report = _run_campaign(
+        staging, repo, sha, env,
+        [("WI-V33-STAGE", "stage", "src/a.txt", "true")],
+        BASE_REF="wip/stage-ux",
+        GATE_SUITE="quick",
+    )
+    assert proc.returncode == 0, report[-4000:]
+    plan = (out / "MERGE_PLAN.sh").read_text(encoding="utf-8")
+    assert "TARGET CLASS: STAGING BRANCH (wip/stage-ux)" in plan
+    assert "auto_merge_staging/auto_merge_refs" in plan
+    assert "PROTECTED BRANCH" not in plan
+    assert f"Flow: base=wip/stage-ux ({sha}) <- branch=wip/qctl-WI-V33-STAGE-stage" in plan

@@ -122,6 +122,62 @@ best_effort_ls_remote(){
     echo "UNREACHABLE"
   fi
 }
+
+# Live wave heartbeat. No-op unless PHASE_FILE's directory exists, or OUT is a directory.
+# Sibling keys under "items" are preserved so MAXPAR>1 fanout pipelines can update different ids.
+write_wave_phase(){
+  local phase_badge=${1:-}
+  local item_id=${2:-}
+  local detail=${3:-}
+  local dest parent tmp
+  if [ -n "${PHASE_FILE:-}" ]; then
+    dest=$PHASE_FILE
+    parent=$(dirname -- "$dest")
+    [ -d "$parent" ] || return 0
+  elif [ -n "${OUT:-}" ] && [ -d "${OUT}" ]; then
+    dest="${OUT}/phase.json"
+    parent=$OUT
+  else
+    return 0
+  fi
+  tmp="${parent}/phase.json.tmp.$$"
+  (
+    flock -w 5 9 || exit 0
+    PHASE_BADGE=$phase_badge PHASE_ITEM=$item_id PHASE_DETAIL=$detail \
+      PHASE_DEST=$dest PHASE_TMP=$tmp python3 - << 'PY' && mv -f "$tmp" "$dest"
+import json, os, time
+from datetime import datetime, timezone
+dest = os.environ["PHASE_DEST"]
+tmp = os.environ["PHASE_TMP"]
+badge = os.environ.get("PHASE_BADGE", "")
+item = os.environ.get("PHASE_ITEM", "")
+detail = os.environ.get("PHASE_DETAIL", "")
+now = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+epoch = int(time.time())
+items = {}
+if os.path.isfile(dest):
+    try:
+        with open(dest, encoding="utf-8") as fh:
+            prev = json.load(fh)
+        if isinstance(prev, dict) and isinstance(prev.get("items"), dict):
+            items = prev["items"]
+    except Exception:
+        items = {}
+if item:
+    items[item] = {"phase": badge, "updated_at": now, "detail": detail}
+doc = {
+    "updated_at": now,
+    "updated_epoch": epoch,
+    "phase": badge,
+    "detail": detail,
+    "items": items,
+}
+with open(tmp, "w", encoding="utf-8") as fh:
+    json.dump(doc, fh, ensure_ascii=False, separators=(",", ":"))
+    fh.write("\n")
+PY
+  ) 9>/tmp/atools-git-wt.lock || true
+}
 # Canonical Stigmergic Batch Notification Contract (Engine-Agnostic):
 # - Every automated detached arouter --detach worker/verifier in pre-actl MUST pass:
 #     ATOOLS_NOTIFY_DISABLE=1 ATOOLS_NOTIFY_POLICY=rollup ATOOLS_GROUP_ID="s3-${RUN_TAG}" ATOOLS_ROLE="<worker|verifier>"

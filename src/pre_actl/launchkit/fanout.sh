@@ -559,6 +559,7 @@ mkdir -p "$(dirname "$OUT")"
     if ! ( exec 9>&- 8>&- 3>&-; flock -w 60 "$GIT_LOCK" git -C "$R" worktree add -q -b "$br" "$wt" "$BASE_SHA" ) 2>>"$RUN/$id.log"; then
       log "$id" "worktree add failed"
       set_reason "$id" "worktree add failed"
+      write_wave_phase "fanout:$status" "$id" "v$a"
       append_summary "$(printf '%s\tESCALATE\t0\t-\t%s\t%s\t%s\t%s\t%s|%s\t%s' "$id" "$br" "$wt" "$RUNNER_ID" "$VERIFIER_ID" "$resolved_runner" "$resolved_verifier" "$BASE_SHA")"
       return 2
     fi
@@ -591,6 +592,7 @@ mkdir -p "$(dirname "$OUT")"
       fi
       build_runner_brief "$id" "$a" "$prompt" "$scope" "$prev_fb" "$vdir/runner_brief_v${a}.md"
       local src=0
+      write_wave_phase "fanout:forge($albl)" "$id" "attempt v$a"
       spawn_runner "$id" "$albl" "$wt" "$vdir/runner_brief_v${a}.md" || src=$?
       if [ "$src" -eq 137 ]; then
         log "$id" "INFRA: runner killed by OOM/SIGKILL (exit 137)"
@@ -635,6 +637,7 @@ mkdir -p "$(dirname "$OUT")"
         status=ESCALATE; break
       fi
       local drc=0
+      write_wave_phase "fanout:det_checks" "$id" "verify + red-on-base v$a"
       det_checks "$id" "$wt" "$br" "$scope" "$testcmd" "$mode" "$vdir"
       drc=$?
       if ! check_tamper_gate "$id" "post-tests-v$a"; then
@@ -687,6 +690,7 @@ mkdir -p "$(dirname "$OUT")"
       build_verifier_brief "$id" "$a" "$nonce" "$prompt" "$scope" "$vdir/verifier.diff" "$vdir/tests.out" "$vdir/verifier_meta.txt" "$vdir/verifier_brief_v${a}.md"
       local vcwd="$SCRATCH_ROOT/s3-vcwd-${RUN_TAG}-${id_lc}-v${a}"
       mkdir -p "$vcwd"
+      write_wave_phase "fanout:anchor($vlbl)" "$id" "verifier v$a"
       if ! spawn_verifier "$id" "$vlbl" "$vcwd" "$vdir/verifier_brief_v${a}.md"; then
         rm -rf "$vcwd"
         log "$id" "INFRA: verifier spawn failed"
@@ -740,6 +744,7 @@ mkdir -p "$(dirname "$OUT")"
       status=ESCALATE
     fi
     # Full 40-char SHA for tip verification in gate_item
+    write_wave_phase "fanout:$status" "$id" "v$a"
     local tip; tip=$(git -C "$wt" rev-parse HEAD 2>/dev/null || echo "-")
     append_summary "$(printf '%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s|%s\t%s' "$id" "$status" "$a" "$tip" "$br" "$wt" "$RUNNER_ID" "$VERIFIER_ID" "$resolved_runner" "$resolved_verifier" "$BASE_SHA")"
   }
