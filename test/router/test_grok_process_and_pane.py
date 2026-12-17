@@ -162,6 +162,89 @@ def test_inject_live_reply_grok_tui_sends_keys(monkeypatch) -> None:
     ]
 
 
+def test_inject_live_reply_grok_busy_composer_still_sends_keys(monkeypatch) -> None:
+    import subprocess
+
+    from router.engines import tmux_io
+    from router.engines.pane import grok_composer_accepts_followup, pane_looks_idle_at_followup
+
+    pane = (
+        "⠙ Reading the router  1.2s\n"
+        "╭──────────────────────────────────────╮\n"
+        "│ ❯                                      │\n"
+        "╰──────────────── Grok 4.7 · auto-review ─╯\n"
+        "Shift+Tab:mode\n"
+    )
+    assert pane_looks_idle_at_followup(pane, engine="grok") is False
+    assert grok_composer_accepts_followup(pane) is True
+    sent_cmds = []
+    monkeypatch.setattr(tmux_io.shutil, "which", lambda name: "/usr/bin/tmux")
+    monkeypatch.setattr(
+        tmux_io,
+        "_tg_hook",
+        lambda name, default: (
+            (lambda s: pane)
+            if name == "capture_pane"
+            else ((lambda s, p="": False) if name == "_is_goose_session" else ((lambda s: "grok") if name == "_session_engine" else default))
+        ),
+    )
+    monkeypatch.setattr(
+        tmux_io.subprocess,
+        "run",
+        lambda cmd, **kw: sent_cmds.append(cmd) or subprocess.CompletedProcess(cmd, 0, stdout="", stderr=""),
+    )
+    monkeypatch.setattr(tmux_io.time, "sleep", lambda _s: None)
+
+    assert tmux_io.inject_live_reply("uat-08_grok", "continue from telegram") is True
+    assert sent_cmds[0][-1] == "continue from telegram"
+    assert sent_cmds[1][-1] == "C-m"
+
+
+def test_grok_composer_with_draft_does_not_accept_followup() -> None:
+    from router.engines.pane import grok_composer_accepts_followup
+
+    pane = "⠙ Reading  1s\n│ ❯ already typing │\n"
+    assert grok_composer_accepts_followup(pane) is False
+
+
+def test_grok_visible_thoughts_keep_answer_out_of_collapsed_header() -> None:
+    from router.engines.pane import grok_visible_thoughts
+
+    open_pane = (
+        "❯ do the thing\n"
+        "Thinking...\n"
+        "The cutover branch is on f8219f2 and follow-ups stay queued.\n"
+        "│ ❯ │\n"
+    )
+    open_blocks = grok_visible_thoughts(open_pane)
+    assert len(open_blocks) == 1
+    assert open_blocks[0]["closed"] is False
+    assert "f8219f2" in str(open_blocks[0]["text"])
+
+    closed_pane = (
+        "❯ do the thing\n"
+        "Thinking...\n"
+        "The cutover branch is on f8219f2 and follow-ups stay queued.\n"
+        "⠙ shell ls  1.2s\n"
+        "│ ❯ │\n"
+    )
+    closed_blocks = grok_visible_thoughts(closed_pane)
+    assert closed_blocks[0]["closed"] is True
+    assert "f8219f2" in str(closed_blocks[0]["text"])
+
+    collapsed = (
+        "❯ do the thing\n"
+        "◆ Thought for 1.2s\n"
+        "The final answer is ready.\n"
+        "Worked for 4s\n"
+        "│ ❯ │\n"
+    )
+    collapsed_blocks = grok_visible_thoughts(collapsed)
+    assert collapsed_blocks[0]["collapsed"] is True
+    assert collapsed_blocks[0]["text"] == ""
+    assert all("final answer" not in str(b["text"]) for b in collapsed_blocks)
+
+
 def test_grok_pane_adapter_promptless_welcome_is_idle() -> None:
     from router.engines.pane import pane_looks_idle_at_followup
 

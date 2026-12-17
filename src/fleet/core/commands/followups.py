@@ -16,6 +16,7 @@ from fleet.engines.pane import (
     composer_ready_for_inject,
     composer_ready_for_steer,
     extract_pane_answer,
+    grok_composer_accepts_followup,
     pane_looks_idle_at_followup,
     parse_cursor_question,
 )
@@ -231,8 +232,12 @@ def _flush_pending_followup(session: str, sess_state: Dict[str, Any], sha: str =
     is_goose = _commands_facade()._is_goose_session(session, pane_txt)
     eng = "goose" if is_goose else _commands_facade()._session_engine(session)
     is_grok = eng in ("grok", "grok-cli")
+    grok_live = bool(is_grok and _commands_facade().grok_composer_accepts_followup(pane_txt))
     ready = (
-        _commands_facade().pane_looks_idle_at_followup(pane_txt, engine="goose" if is_goose else eng)
+        (
+            _commands_facade().pane_looks_idle_at_followup(pane_txt, engine="goose" if is_goose else eng)
+            or grok_live
+        )
         if (is_goose or is_grok)
         else _commands_facade().composer_ready_for_inject(pane_txt, engine=eng)
     )
@@ -280,10 +285,15 @@ def handle_swipe_reply(session_name: str, sha: str, text: str, message_id: Optio
         eng = "goose" if is_goose else _commands_facade()._session_engine(session_name)
         is_grok = eng in ("grok", "grok-cli")
         question_live = _commands_facade()._question_overlay_live(pane_txt)
+        grok_live = bool(is_grok and _commands_facade().grok_composer_accepts_followup(pane_txt))
         if question_live:
             busy = False
-        elif is_goose or is_grok:
-            busy = not _commands_facade().pane_looks_idle_at_followup(pane_txt, engine="goose" if is_goose else eng)
+        elif is_goose:
+            busy = not _commands_facade().pane_looks_idle_at_followup(pane_txt, engine="goose")
+        elif is_grok:
+            busy = not (
+                _commands_facade().pane_looks_idle_at_followup(pane_txt, engine=eng) or grok_live
+            )
         else:
             busy = not _commands_facade().composer_ready_for_inject(pane_txt, engine=eng)
         if busy:

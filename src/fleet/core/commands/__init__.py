@@ -17,6 +17,7 @@ from fleet.engines.pane import (
     composer_ready_for_inject,
     composer_ready_for_steer,
     extract_pane_answer,
+    grok_composer_accepts_followup,
     pane_looks_idle_at_followup,
     parse_cursor_question,
 )

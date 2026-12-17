@@ -58,8 +58,13 @@ def _busy_tick(
     pane_txt: str,
     user_prompt: str,
     ts: float,
+    engine: str = "",
 ) -> None:
-    """Working only when we actually post text; otherwise stay on vibing."""
+    """Working only when we actually post text; otherwise stay on vibing.
+
+    Grok keeps 📍 Milestone for the rest of the turn after a thought card,
+    instead of falling back to vibing on the next quiet tick.
+    """
     live_pane = _watcher_facade()._pane_since_prompt(pane_txt, user_prompt)
     posted = False
     posted = _watcher_facade()._emit_approval_status(session, live_pane, sess_state, telemetry) or posted
@@ -77,16 +82,26 @@ def _busy_tick(
     if topic_ready:
         posted = _watcher_facade()._emit_native_thoughts(session, sess_state, telemetry) or posted
         posted = _watcher_facade()._emit_plan_status(session, sess_state, telemetry, user_prompt) or posted
+    eng = str(engine or "").strip().lower()
+    if eng in ("grok", "grok-cli"):
+        posted = _watcher_facade()._emit_grok_pane_milestones(session, pane_txt, sess_state, telemetry) or posted
     kind = str(sess_state.get("last_status_kind") or "")
     overlay_live = bool(
         _watcher_facade()._approval_overlay_live(live_pane)
         or _watcher_facade()._question_overlay_live(live_pane)
         or _watcher_facade()._question_overlay_live(pane_txt)
     )
+    grok_hold = (
+        eng in ("grok", "grok-cli")
+        and bool(sess_state.get("grok_milestone_fps"))
+        and sess_state.get("grok_milestone_turn") == (telemetry.get("user_turns") or 0)
+    )
     if posted and kind in _watcher_facade()._STATUS_PHASE and kind != "thought":
         _watcher_facade()._emit_kind_feedback(session, sess_state, ts, kind)
     elif overlay_live and kind in ("approval", "question"):
         _watcher_facade()._emit_kind_feedback(session, sess_state, ts, kind)
+    elif grok_hold:
+        _watcher_facade()._emit_kind_feedback(session, sess_state, ts, "milestone")
     else:
         _watcher_facade()._emit_processing_feedback(session, sess_state, ts)
 
@@ -205,11 +220,11 @@ def watch_turns_once(
             _watcher_facade()._unstall_approval_prompt(session, sess_state)
         if overlay and not _watcher_facade()._pane_approval_rejected(live_pane):
             sess_state.pop("idle_since", None)
-            _watcher_facade()._busy_tick(session, sess_state, telemetry, pane_txt, user_prompt, ts)
+            _watcher_facade()._busy_tick(session, sess_state, telemetry, pane_txt, user_prompt, ts, engine=eng_hint)
             continue
         if question:
             sess_state.pop("idle_since", None)
-            _watcher_facade()._busy_tick(session, sess_state, telemetry, pane_txt, user_prompt, ts)
+            _watcher_facade()._busy_tick(session, sess_state, telemetry, pane_txt, user_prompt, ts, engine=eng_hint)
             continue
 
         # Detect live CLI/API errors (e.g. rate limits / spending caps) when pane drops back to idle prompt
@@ -313,7 +328,7 @@ def watch_turns_once(
                 sess_state.pop("await_assistant", None)
                 _watcher_facade()._tg_hook("_flush_pending_followup", lambda *a, **k: False)(session, sess_state, str(telemetry.get("sha") or ""))
             sess_state.pop("idle_since", None)
-            _watcher_facade()._busy_tick(session, sess_state, telemetry, pane_txt, user_prompt, ts)
+            _watcher_facade()._busy_tick(session, sess_state, telemetry, pane_txt, user_prompt, ts, engine=eng_hint)
             continue
         if sess_state.get("await_assistant") and idle and not _watcher_facade()._is_prompt_echo(body_now, user_prompt) and not turn_not_advanced:
             sess_state.pop("await_assistant", None)
@@ -329,7 +344,7 @@ def watch_turns_once(
                         session, sess_state, str(telemetry.get("sha") or "")
                     )
             sess_state.pop("idle_since", None)
-            _watcher_facade()._busy_tick(session, sess_state, telemetry, pane_txt, user_prompt, ts)
+            _watcher_facade()._busy_tick(session, sess_state, telemetry, pane_txt, user_prompt, ts, engine=eng_hint)
             continue
 
         fp = _watcher_facade().fingerprint_turn(telemetry)
@@ -389,6 +404,11 @@ def watch_turns_once(
             _watcher_facade()._emit_native_thoughts(session, sess_state, telemetry)
         except Exception:
             pass
+        if is_grok_now:
+            try:
+                _watcher_facade()._emit_grok_pane_milestones(session, pane_txt, sess_state, telemetry)
+            except Exception:
+                pass
         try:
             _watcher_facade()._flush_unposted_milestones_before_ready(session, sess_state, telemetry, user_prompt)
         except Exception:
