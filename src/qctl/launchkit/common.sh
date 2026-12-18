@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Shared, hash-pinned helpers for pre-actl-next launchkit_v2.
+# Shared, hash-pinned helpers for qctl-next launchkit_v2.
 # Always sourced via absolute path after SHA256SUMS verification.
 
 SUBJECT_RE='^(feat|fix|refactor|perf|test|proof|audit|eval|spec|chore|docs)(\([a-z0-9_./-]+\))?: [^ ].* \(WI-[A-Za-z0-9_-]+\)$'
@@ -233,7 +233,7 @@ PY
   ) 9>/tmp/atools-git-wt.lock || true
 }
 # Canonical Stigmergic Batch Notification Contract (Engine-Agnostic):
-# - Every automated detached arouter --detach worker/verifier in pre-actl MUST pass:
+# - Every automated detached arouter --detach worker/verifier in qctl MUST pass:
 #     ATOOLS_NOTIFY_DISABLE=1 ATOOLS_NOTIFY_POLICY=rollup ATOOLS_GROUP_ID="s3-${RUN_TAG}" ATOOLS_ROLE="<worker|verifier>"
 # - Do NOT add fake -L2 suffixes to non-Goose-pod worktree runners; keeping standard execution_class
 #   with notify_policy=rollup mutes unsolicited Telegram/Bark/Push spam while preserving 1-tap /sessions attach!
@@ -258,7 +258,7 @@ total = len(rows)
 ok_n = sum(1 for _, st, gr, _ in rows if st == "APPROVE" and gr == "PASS")
 icon = "✅" if code == 0 else ("🚨" if code == 13 else "⚠️")
 lines = [
-    f"📊 [pre-actl] {cname} {icon} exit {code} ({ok_n}/{total} gated · profile {profile})",
+    f"📊 [qctl] {cname} {icon} exit {code} ({ok_n}/{total} gated · profile {profile})",
     f"integ: {integ} · tamper: {tamper} · base: {base_sha[:8]}",
 ]
 for tag, st, gr, why in rows[:10]:
@@ -273,7 +273,7 @@ send_telegram(
     extra={
         "mode": "system",
         "general_group": "bench_alert",
-        "footer": f"📊 pre-actl · {cname}",
+        "footer": f"📊 qctl · {cname}",
         "disable_notification": (code == 0),
     },
 )

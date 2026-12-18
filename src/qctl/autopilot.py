@@ -16,7 +16,7 @@ import sys
 import time
 from typing import Any, Dict, List, Optional, Sequence, Tuple
 
-from pre_actl import hold_admin, scheduler
+from qctl import hold_admin, scheduler
 
 _DURATION_RE = re.compile(r"^(\d+(?:\.\d+)?)([smh]?)$")
 _WIP_RE = re.compile(r"^wip/[A-Za-z0-9._][A-Za-z0-9._/-]*$")
@@ -431,7 +431,7 @@ def cmd_wait(ctx: scheduler.QueueContext, args: argparse.Namespace) -> int:
 
 
 def _kit_dir(repo: pathlib.Path) -> pathlib.Path:
-    return repo / "src" / "pre_actl" / "launchkit"
+    return repo / "src" / "qctl" / "launchkit"
 
 
 def _repo_head_branch(repo: str) -> str:
@@ -489,7 +489,7 @@ def cmd_sync_pin(ctx: scheduler.QueueContext, args: argparse.Namespace) -> int:
     old_pin = str(doc.get("pinned_kit_sha256sums") or ctx.load_limits().get("pinned_kit_sha256sums") or "")
     doc["pinned_kit_sha256sums"] = new_pin
     scheduler.atomic_write(ctx.limits_path, json.dumps(doc, indent=2, sort_keys=True) + "\n")
-    readme = repo / "src" / "pre_actl" / "README.md"
+    readme = repo / "src" / "qctl" / "README.md"
     if readme.is_file() and not readme.is_symlink():
         dest = ctx.sync_dir / "README.md"
         if not dest.is_symlink():
@@ -507,7 +507,7 @@ def _passing_branches(history: Sequence[Dict[str, Any]], wave_id: str, passed: S
             continue
         branch = str(rec.get("branch") or "")
         task_id = str(rec.get("task_id") or "")
-        if task_id and (branch.startswith("wip/qctl-") or branch.startswith("wip/s3-")):
+        if task_id and branch.startswith("wip/qctl-"):
             finished[task_id] = branch
     branches: List[str] = []
     for task_id in passed:
@@ -717,7 +717,7 @@ def record_lesson_if_needed(ctx: scheduler.QueueContext, wave_event: Dict[str, A
 
 def cmd_lessons(ctx: scheduler.QueueContext, args: argparse.Namespace) -> int:
     try:
-        from pre_actl import lessons as lessons_mod
+        from qctl import lessons as lessons_mod
     except ImportError:
         lessons_mod = None
     delegated = getattr(lessons_mod, "cmd_lessons", None) if lessons_mod is not None else None
@@ -780,7 +780,7 @@ def cmd_cutover(ctx: scheduler.QueueContext, argv: Any) -> int:
         detail = (log.stderr or stat.stderr or names.stderr or "git diff failed").strip()
         print(f"REFUSED: {detail[:300]}", file=sys.stderr)
         return 1
-    sums = "src/pre_actl/launchkit/SHA256SUMS"
+    sums = "src/qctl/launchkit/SHA256SUMS"
     changed = sums in (names.stdout or "").splitlines()
     print(f"CUTOVER {wip} ahead of {target} ({repo})")
     print("ahead:")

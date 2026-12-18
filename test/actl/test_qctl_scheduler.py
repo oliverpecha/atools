@@ -1,4 +1,4 @@
-"""Unit tests for pre-actl (qctl) 3-plane scheduler and foreman_lint."""
+"""Unit tests for qctl 3-plane scheduler and foreman_lint."""
 import argparse
 import json
 import os
@@ -6,7 +6,7 @@ import pathlib
 import subprocess
 import sys
 
-from pre_actl import scheduler
+from qctl import scheduler
 
 
 def test_three_plane_context_and_sandbox_override(tmp_path, monkeypatch):
@@ -172,9 +172,9 @@ def test_three_plane_wave_publishes_outbox_artifacts_and_alerts(tmp_path, monkey
 
 def test_foreman_lint_passes_on_qctl_scripts():
     repo_root = pathlib.Path(__file__).resolve().parents[2]
-    lint_py = repo_root / "src" / "pre_actl" / "foreman_lint.py"
+    lint_py = repo_root / "src" / "qctl" / "foreman_lint.py"
     qctl_sh = repo_root / "bin" / "qctl"
-    daemon_sh = repo_root / "src" / "pre_actl" / "daemon.sh"
+    daemon_sh = repo_root / "src" / "qctl" / "daemon.sh"
     res = subprocess.run([sys.executable, str(lint_py), str(qctl_sh), str(daemon_sh)], capture_output=True, text=True)
     assert res.returncode == 0, res.stdout + res.stderr
 
@@ -286,7 +286,7 @@ def test_scope_evasion_and_sensitive_prefix():
     assert scheduler.validate_scope_entry("src/a.py", False) is True
     prefixes = scheduler.DEFAULT_REQUIRE_OWNER_PATHS
     assert scheduler.scope_touches_sensitive("hooks/x src/ok.py", prefixes) is True
-    assert scheduler.scope_touches_sensitive("src/pre_actl/scheduler.py", prefixes) is True
+    assert scheduler.scope_touches_sensitive("src/qctl/scheduler.py", prefixes) is True
     assert scheduler.scope_touches_sensitive("src/other.py", prefixes) is False
 
 
@@ -334,7 +334,7 @@ def test_p0_clamp_and_lane_rules(tmp_path, monkeypatch):
 
     for wid, tid, paths in (
         ("wl_hooks", "WI-LANE-HOOKS", "hooks/x"),
-        ("wl_pre", "WI-LANE-PRE", "src/pre_actl/scheduler.py"),
+        ("wl_pre", "WI-LANE-PRE", "src/qctl/scheduler.py"),
     ):
         ok, info, pool = _admit(ctx, camp, repo, wid, [_task(tid, slug=tid.split("-")[-1].lower(), lane="express", allowed_paths=paths)])
         assert ok, info
@@ -814,7 +814,7 @@ def test_gc_var_tmp_orphans_prunes_only_stale_qctl_camp(tmp_path, monkeypatch):
 
 
 def test_foreman_lint_accepts_qctl_namespace(tmp_path):
-    from pre_actl import foreman_lint
+    from qctl import foreman_lint
 
     script = tmp_path / "qctl_job.sh"
     script.write_text(
@@ -822,13 +822,18 @@ def test_foreman_lint_accepts_qctl_namespace(tmp_path):
         "git branch wip/qctl-WI-LINT-QCTL-demo\n"
         "git update-ref refs/qctl-archive/WI-LINT-QCTL deadbeef\n"
         "git update-ref refs/archive/qctl/WI-LINT-QCTL deadbeef\n"
-        "git worktree add ../repo-wt-qctl-WI-LINT-QCTL wip/qctl-WI-LINT-QCTL-demo\n"
-        "git branch -D wip/s3-WI-LINT-S3-demo\n"
-        "git worktree remove ../repo-wt-s3-WI-LINT-S3\n"
-        "git update-ref refs/s3-archive/WI-LINT-S3 deadbeef\n",
+        "git worktree add ../repo-wt-qctl-WI-LINT-QCTL wip/qctl-WI-LINT-QCTL-demo\n",
         encoding="utf-8",
     )
     assert foreman_lint.lint(str(script)) == []
+    legacy = tmp_path / "legacy_s3_job.sh"
+    legacy.write_text(
+        "# abash-class: campaign-write\n"
+        "git branch -D wip/s3-WI-LINT-S3-demo\n"
+        "git worktree remove ../repo-wt-s3-WI-LINT-S3\n",
+        encoding="utf-8",
+    )
+    assert len(foreman_lint.lint(str(legacy))) == 2
 
 
 def _running_task(tid, wave_id, out_dir, repo, **extra):

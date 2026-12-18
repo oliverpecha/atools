@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # abash: detach
-# pre-actl-next v2 campaign orchestrator.
+# qctl-next v2 campaign orchestrator.
 # One generation: preflight -> fanout -> per-item gate -> integration gate -> report.
 # NEVER merges or pushes. Exit: 0 all approved+gated | 2 preflight | 10 item escalated | 11 item missing | 12 gate red | 13 tamper | 130 aborted
 set -u
@@ -145,7 +145,7 @@ for id in "${IDS[@]}"; do
     done
   ' _ "${ALLOWED[$id]}" "${VERIFY[$id]}" "$KIT" "$ALLOW_DIR_SCOPE" "$R"
   chk "[$id] prompt present, has {{TAG}}" bash -c '[ -s "$1" ] && grep -qF "{{TAG}}" "$1"' _ "$CAMP/${PROMPT[$id]}"
-  chk "[$id] no leftover branch/worktree" bash -c '{ [ "${REGATE:-0}" = 1 ] && cut -f1 "$4/regate.tsv" 2>/dev/null | grep -qx "$2"; } || { ! git -C "$1" branch --list "wip/qctl-$2-*" | grep -q . && ! git -C "$1" branch --list "wip/s3-$2-*" | grep -q . && [ ! -e "$1-wt-qctl-$2" ] && [ ! -e "$1-wt-s3-$2" ] && [ ! -e "$3" ]; }' _ "$R" "$id" "$(wt_path_for "$id")" "$CAMP"
+  chk "[$id] no leftover branch/worktree" bash -c '{ [ "${REGATE:-0}" = 1 ] && cut -f1 "$4/regate.tsv" 2>/dev/null | grep -qx "$2"; } || { ! git -C "$1" branch --list "wip/qctl-$2-*" | grep -q . && [ ! -e "$1-wt-qctl-$2" ] && [ ! -e "$3" ]; }' _ "$R" "$id" "$(wt_path_for "$id")" "$CAMP"
   if [ "$REQUIRE_ITEM_CHECK" = "1" ]; then
     chk "[$id] required checks/$id.sh executable" test -x "$CAMP/checks/$id.sh"
   fi
@@ -418,11 +418,22 @@ done
     echo "# TARGET CLASS: PROTECTED BRANCH ($BASE_REF) — MANUAL OWNER MERGE ONLY (requires Owner key after reviewing BUNDLE.md; qctl NEVER auto-merges into $BASE_REF)."
   fi
   echo "# Safe execution wrapper: qctl with-hold --ttl 5m --repo \"$REPO\" --ref \"$BASE_REF\" -- bash <this_plan.sh>"
-  printf 'set -e; cd %q && test "$(git rev-parse %q)" = %s\n' "$R" "$BASE_REF" "$BASE_SHA"
-  for id in "${PASSED[@]}"; do
-    printf '# Flow: base=%s (%s) <- branch=%s\n' "$BASE_REF" "$BASE_SHA" "${BRN[$id]}"
-    printf 'git merge --no-ff %q -m %q\n' "${BRN[$id]}" "Merge branch '${BRN[$id]}' into ${BASE_REF} (${id})"
-  done
+  if [ "$INTEG" = FAIL ]; then
+    echo "# WARNING: INTEGRATION FAILED (INTEG=FAIL) — DO NOT EXECUTE MULTI-MERGE."
+    echo "# Inspect REPORT.txt and integration logs, then merge a single branch manually if desired."
+    echo "exit 1"
+    printf '# set -e; cd %q && test "$(git rev-parse %q)" = %s\n' "$R" "$BASE_REF" "$BASE_SHA"
+    for id in "${PASSED[@]}"; do
+      printf '# Flow: base=%s (%s) <- branch=%s\n' "$BASE_REF" "$BASE_SHA" "${BRN[$id]}"
+      printf '# [BLOCKED: INTEG=FAIL] git merge --no-ff %q -m %q\n' "${BRN[$id]}" "Merge branch '${BRN[$id]}' into ${BASE_REF} (${id})"
+    done
+  else
+    printf 'set -e; cd %q && test "$(git rev-parse %q)" = %s\n' "$R" "$BASE_REF" "$BASE_SHA"
+    for id in "${PASSED[@]}"; do
+      printf '# Flow: base=%s (%s) <- branch=%s\n' "$BASE_REF" "$BASE_SHA" "${BRN[$id]}"
+      printf 'git merge --no-ff %q -m %q\n' "${BRN[$id]}" "Merge branch '${BRN[$id]}' into ${BASE_REF} (${id})"
+    done
+  fi
   echo "# after merging: re-run this campaign's proofs on $BASE_REF; push is manual and requires the Owner key"
   for id in "${PASSED[@]}"; do
     printf '# cleanup: git worktree remove %q && git branch -d %q\n' "${WT[$id]}" "${BRN[$id]}"

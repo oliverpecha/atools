@@ -2,8 +2,8 @@
 """foreman_lint.py: refuse Foreman-delivered abash scripts that act on the main repo beyond their declared class.
 Header (first 12 lines):  # abash-class: read-only | kit-write | campaign-write | owner-action
   read-only       writes only under /tmp, /var/tmp and its abash receipt; no git writes on the main repo
-  kit-write       read-only + writes under /home/syncer/Sync/pre-actl/, /var/lib/pre-actl/, and /root/atools/src/pre_actl/
-  campaign-write  kit-write + campaign namespace in the main repo: refs/qctl-archive/*, refs/s3-archive/*, refs/archive/qctl/*, refs/archive/s3/*, wip/qctl-* and wip/s3-* branches, *-wt-qctl-* and *-wt-s3-* worktrees
+  kit-write       read-only + writes under /home/syncer/Sync/qctl/, /var/lib/qctl/, and /root/atools/src/qctl/
+  campaign-write  kit-write + campaign namespace in the main repo: refs/qctl-archive/*, refs/archive/qctl/*, wip/qctl-* branches, *-wt-qctl-* worktrees
   owner-action    anything, but only if the script checks an Owner marker pre-created for its exact sha256 (owner_ok + sha256sum)
 Here-document bodies are data and skipped, unless fed to bash, sh or source.
 A line ending in `# lint-allow: <reason>` is skipped and counted in the receipt.
@@ -33,11 +33,11 @@ def allowed_campaign(sub, args, raw):
     if sub == 'update-ref': return bool(re.search(archive, a)) and 'refs/heads' not in a
     if sub == 'branch':
         if re.search(r'(^|\s)(-D|-d|--delete)\b', a) or not a.startswith('-'):
-            return ('wip/qctl-' in a or 'wip/s3-' in a) and 'main' not in a.split()
+            return 'wip/qctl-' in a and 'main' not in a.split()
     if sub == 'worktree':
         if args[:1] == ['prune']: return True
         if args[:1] in (['remove'], ['add']):
-            return '-wt-qctl-' in a or '-wt-s3-' in a or '$wt' in a
+            return '-wt-qctl-' in a or '$wt' in a
     return False
 ALLOWED_LINES = []
 def lint(path, force=None):

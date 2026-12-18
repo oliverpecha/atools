@@ -10,7 +10,7 @@ import time
 
 import pytest
 
-from pre_actl import hold_admin, scheduler
+from qctl import hold_admin, scheduler
 
 ROOT = pathlib.Path(__file__).resolve().parents[2]
 QCTL = ROOT / "bin" / "qctl"

@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# pre-actl campaign bundle: one RAG-friendly Markdown file per campaign run.
+# qctl campaign bundle: one RAG-friendly Markdown file per campaign run.
 # Usage: bundle.sh <campaign dir> [<output dir>]    (output dir defaults to the newest campaign output/<stamp>)
 # Writes <campaign dir>/bundles/<stamp>_<campaign>_BUNDLE.md (the only file visible there); older bundles move to bundles/archives/. Read-only on the repo.
 set -u
@@ -72,7 +72,7 @@ for rundir in sorted(glob.glob(f"{C}/run/*/")):
         elif b == "console.tail.txt": parts.append((f"{rn}/{os.path.relpath(f, rundir)}", rd(f, cap=4500)))
 doc("FANOUT", "Fan-out run data: summaries, item logs, feedback, stop reports, verdicts", "runner and verifier loop evidence", ", ".join(tags), parts)
 parts = [(f"{base_ref} and status", sh(f"git rev-parse {base_expr}; git status -sb | head -5; git worktree list")),
-         ("wip branches and archive refs", sh("git for-each-ref --format='%(refname) %(objectname:short) %(subject)' refs/heads/wip refs/qctl-archive refs/s3-archive refs/archive 2>/dev/null | head -60"))]
+         ("wip branches and archive refs", sh("git for-each-ref --format='%(refname) %(objectname:short) %(subject)' refs/heads/wip refs/qctl-archive refs/archive 2>/dev/null | head -60"))]
 for b in branches: parts.append((f"{b} commits and stat", sh(f"git log --format='%h %an %s' {base_expr}..{b} | head -20; git diff --stat {base_expr}..{b} | tail -15")))
 doc("REPO", "Repository state and branch summaries", "refs, worktrees, per-branch subjects and diff stats", ", ".join(branches), parts)
 parts = []
@@ -81,7 +81,7 @@ doc("DIFFS", "Full diffs of each campaign branch (bulk)", "code and tests as aut
 parts = []
 for p in sorted(glob.glob(f"{O}/suite_*.txt")) + sorted(glob.glob(f"{O}/proof_*.txt")): parts.append((os.path.basename(p), rd(p, tail=6)))
 doc("SUITES", "Suite and proof tails per gate (bulk)", "pass counts and proof verdicts", ", ".join(tags), parts)
-out = [f"# BUNDLE: {name}", f"BUNDLE: pre-actl campaign {name} | run {os.path.basename(O)} | built {stamp}", "Docs: " + " | ".join(f"DOC-{i+1:02d} {d[0]}" for i, d in enumerate(docs)), ""]
+out = [f"# BUNDLE: {name}", f"BUNDLE: qctl campaign {name} | run {os.path.basename(O)} | built {stamp}", "Docs: " + " | ".join(f"DOC-{i+1:02d} {d[0]}" for i, d in enumerate(docs)), ""]
 for i, (title, role, summary, ent, parts) in enumerate(docs, 1):
     did = f"DOC-{i:02d}"
     out += [f"# {did}: {title}", f"ROLE: {role}", f"DATE: {now.strftime('%Y-%m-%d')}", f"ENTITIES: {ent[:300]}", f"SUMMARY: {summary}", ""]

@@ -7,7 +7,7 @@
     "session": "wave8_prep",
     "symbol": "clef"
   },
-  "source_dir": "/var/lib/pre-actl/campaigns/20261216T1400Z_wave8",
+  "source_dir": "/var/lib/qctl/campaigns/20261216T1400Z_wave8",
   "repo": "/root/atools-rust",
   "base_ref": "wip/rust-w7-stage",
   "profile": "rust-w7",

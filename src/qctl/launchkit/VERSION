@@ -1,4 +1,4 @@
-launchkit v2.1 (unified pre-actl release, 2026-12-15)
+launchkit v2.1 (unified qctl release, 2026-12-15)
 Base: 2026-12-15T14:44Z launchkit_v1_final (REGATE, RUNNER_*, deflake_proof.py, bundle.sh)
 Added: common.sh, profiles/{python-actl.sh,rust-w7.sh}, rust_revert_prod.py, README.md
 Hardening: Foreman sign-off items 1-6 (ATOOLS_ALLOW_MAIN unset, ATOOLS_ALLOW_* runner guard,
