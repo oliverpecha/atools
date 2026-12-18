@@ -298,7 +298,7 @@ class QueueContext:
             self.var_dir = (var_dir or sandbox).resolve()
             self.sync_dir = (sync_dir or sandbox).resolve()
         else:
-            default_code = pathlib.Path(__file__).resolve().parent
+            default_code = pathlib.Path(__file__).resolve().parents[1]
             self.code_root = (
                 code_root or pathlib.Path(os.environ.get("QCTL_CODE_ROOT", str(default_code)))
             ).resolve()

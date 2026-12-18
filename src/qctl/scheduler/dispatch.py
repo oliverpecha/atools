@@ -352,7 +352,7 @@ def run_tick(ctx: QueueContext, sync_wave: bool = False) -> int:
         log_path = pathlib.Path(wave_meta["wave_camp_dir"]) / "qctl_runner.log"
         with open(log_path, "a", encoding="utf-8") as lfh:
             proc = subprocess.Popen(
-                [sys.executable, "-u", str(pathlib.Path(__file__).resolve()), "run-wave", wid],
+                [sys.executable, "-u", "-m", "qctl.scheduler", "run-wave", wid],
                 stdin=subprocess.DEVNULL,
                 stdout=lfh,
                 stderr=subprocess.STDOUT,
