@@ -1,0 +1,156 @@
+#!/usr/bin/env python3
+"""qctl entrypoint. Lease commands stay here; everything else goes to scheduler.main."""
+from __future__ import annotations
+
+import argparse
+import contextlib
+import io
+import pathlib
+import sys
+from typing import List, Optional, Sequence
+
+if __package__ in (None, ""):
+    sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[1]))
+
+from pre_actl import hold_admin, scheduler
+
+_INTERCEPTED = {"hold", "resume", "with-hold", "ref-ff", "wt-prune", "defer", "tick", "daemon"}
+_EXTRA_HELP = """
+lease admin:
+  with-hold            Acquire a hold, run a command, always release
+  ref-ff               Zero-wait fast-forward of a disjoint ref
+  wt-prune             Zero-wait prune of a merged disjoint worktree
+  defer                Run a command after a wave completes
+"""
+
+
+def _scheduler_help() -> str:
+    buf = io.StringIO()
+    argv = sys.argv
+    try:
+        sys.argv = ["qctl", "--help"]
+        with contextlib.redirect_stdout(buf):
+            try:
+                scheduler.main()
+            except SystemExit:
+                pass
+    finally:
+        sys.argv = argv
+    return buf.getvalue()
+
+
+def _print_help() -> None:
+    text = _scheduler_help().rstrip()
+    print(text)
+    print(_EXTRA_HELP.rstrip())
+
+
+def _hold_parser(prog: str) -> argparse.ArgumentParser:
+    parser = argparse.ArgumentParser(prog=prog)
+    parser.add_argument("--ttl", default="5m")
+    parser.add_argument("--timeout", type=int, default=600)
+    parser.add_argument("--wait-timeout", dest="wait_timeout", type=int, default=None)
+    parser.add_argument("--repo", default=None)
+    parser.add_argument("--ref", default=None)
+    parser.add_argument("--reason", dest="reason_flag", default=None)
+    parser.add_argument("--force-ttl", action="store_true")
+    parser.add_argument("reason_pos", nargs="*")
+    return parser
+
+
+def _reason(ns: argparse.Namespace) -> str:
+    parts: List[str] = []
+    if ns.reason_flag:
+        parts.append(str(ns.reason_flag))
+    if ns.reason_pos:
+        parts.append(" ".join(ns.reason_pos))
+    return " ".join(parts).strip()
+
+
+def _bind_hold(ns: argparse.Namespace) -> argparse.Namespace:
+    ns.reason = _reason(ns)
+    ns.ttl = ns.ttl
+    return ns
+
+
+def _split_command(argv: Sequence[str]) -> tuple:
+    items = list(argv)
+    if "--" in items:
+        index = items.index("--")
+        return items[:index], items[index + 1 :]
+    return items, []
+
+
+def _parse(parser: argparse.ArgumentParser, argv: Sequence[str]) -> Optional[argparse.Namespace]:
+    try:
+        return parser.parse_args(list(argv))
+    except SystemExit as exc:
+        code = exc.code
+        raise SystemExit(0 if code is None else code)
+
+
+def _dispatch(cmd: str, argv: List[str]) -> int:
+    if cmd == "tick":
+        return int(scheduler.main())
+    ctx = scheduler.QueueContext()
+    if cmd == "daemon":
+        return hold_admin.cmd_daemon(ctx)
+    if cmd == "hold":
+        ns = _bind_hold(_parse(_hold_parser("qctl hold"), argv))
+        return hold_admin.cmd_hold(ctx, ns)
+    if cmd == "resume":
+        parser = argparse.ArgumentParser(prog="qctl resume")
+        parser.add_argument("--repo", default=None)
+        parser.add_argument("--ref", default=None)
+        return hold_admin.cmd_resume(ctx, _parse(parser, argv))
+    if cmd == "with-hold":
+        opt, command = _split_command(argv)
+        ns = _bind_hold(_parse(_hold_parser("qctl with-hold"), opt))
+        return hold_admin.cmd_with_hold(ctx, ns, command)
+    if cmd == "ref-ff":
+        parser = argparse.ArgumentParser(prog="qctl ref-ff")
+        parser.add_argument("repo")
+        parser.add_argument("target_ref")
+        parser.add_argument("source_ref")
+        return hold_admin.cmd_ref_ff(ctx, _parse(parser, argv))
+    if cmd == "wt-prune":
+        parser = argparse.ArgumentParser(prog="qctl wt-prune")
+        parser.add_argument("--merged-into", dest="merged_into", default="HEAD")
+        parser.add_argument("repo")
+        parser.add_argument("targets", nargs="+")
+        return hold_admin.cmd_wt_prune(ctx, _parse(parser, argv))
+    if cmd == "defer":
+        opt, command = _split_command(argv)
+        parser = argparse.ArgumentParser(prog="qctl defer")
+        parser.add_argument("--after-wave", dest="after_wave", default=None)
+        parser.add_argument("--id", dest="label", default=None)
+        parser.add_argument("--run-on-any-exit", action="store_true")
+        parser.add_argument("--list", action="store_true")
+        ns = _parse(parser, opt)
+        return hold_admin.cmd_defer(ctx, ns, command)
+    print(f"FATAL: unhandled command {cmd}", file=sys.stderr)
+    return 2
+
+
+def main(argv: Optional[Sequence[str]] = None) -> int:
+    hold_admin.install_lock_wrapper()
+    if argv is not None:
+        sys.argv = ["qctl", *list(argv)]
+    args = list(sys.argv[1:])
+    if not args or args[0] in ("-h", "--help"):
+        _print_help()
+        return 0
+    cmd = args[0]
+    try:
+        if cmd in _INTERCEPTED:
+            return _dispatch(cmd, args[1:])
+        return int(scheduler.main())
+    except SystemExit as exc:
+        code = exc.code
+        if code is None:
+            return 0
+        return int(code)
+
+
+if __name__ == "__main__":
+    sys.exit(main())
