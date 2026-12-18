@@ -2,9 +2,63 @@
 # Shared, hash-pinned helpers for pre-actl-next launchkit_v2.
 # Always sourced via absolute path after SHA256SUMS verification.
 
-SUBJECT_RE='^(feat|fix|test|docs|chore|refactor)(\([a-z0-9_./-]+\))?: .+ \(WI-[A-Z0-9_]+(-[A-Z0-9_]+)+\)$'
+SUBJECT_RE='^(feat|fix|refactor|perf|test|proof|audit|eval|spec|chore|docs)(\([a-z0-9_./-]+\))?: [^ ].* \(WI-[A-Za-z0-9_-]+\)$'
 TAG_RE='^WI-[A-Z0-9_]+(-[A-Z0-9_]+)+$'
 SLUG_RE='^[a-z0-9-]+$'
+
+# Delegate to the canonical commit-msg hook when one is installed.
+# Order: core.hooksPath/commit-msg (host copy), else $REPO/hooks/commit-msg.
+# External repos with neither fall back to SUBJECT_RE plus the three body sections.
+validate_commit_msg_canonical(){
+  local wt_dir=$1 expected_id=$2 rev=${3:-HEAD}
+  (
+    tmp_msg=$(mktemp)
+    trap 'rm -f "$tmp_msg"' EXIT
+    if ! git -C "$wt_dir" log -1 --format=%B "$rev" > "$tmp_msg"; then
+      printf '%s\n' "FAIL commit message unreadable"
+      exit 1
+    fi
+    subj=$(git -C "$wt_dir" log -1 --format=%s "$rev") || {
+      printf '%s\n' "FAIL commit subject unreadable"
+      exit 1
+    }
+    if ! grep -qF "($expected_id)" <<<"$subj"; then
+      printf "FAIL subject lacks (%s): '%s'\n" "$expected_id" "$subj"
+      exit 1
+    fi
+    hooks_dir=$(git -C "$wt_dir" config --get core.hooksPath || true)
+    if [ -n "$hooks_dir" ]; then
+      hook_bin="${hooks_dir}/commit-msg"
+    else
+      hook_bin="${REPO:-$wt_dir}/hooks/commit-msg"
+    fi
+    if [ -x "$hook_bin" ] && [ ! -L "$hook_bin" ]; then
+      hook_out=$("$hook_bin" "$tmp_msg" 2>&1) && hook_rc=0 || hook_rc=$?
+      if [ "$hook_rc" -ne 0 ]; then
+        printf '%s\n' "FAIL commit-msg hook:"
+        printf '%s\n' "$hook_out" | awk '
+          /^VIOLATIONS:/ {show=1}
+          show {print}
+        '
+        exit 1
+      fi
+      exit 0
+    fi
+    if [[ ! "$subj" =~ $SUBJECT_RE ]]; then
+      printf "FAIL subject format: '%s' (expected: <type>(<scope>): <summary> (%s) with type in feat|fix|refactor|perf|test|proof|audit|eval|spec|chore|docs)\n" "$subj" "$expected_id"
+      exit 1
+    fi
+    body=$(git -C "$wt_dir" log -1 --format=%b "$rev")
+    miss=0
+    for k in "Why" "What changed" "Result"; do
+      if ! grep -Fq "$k" <<<"$body"; then
+        printf 'FAIL commit body missing section: %s\n' "$k"
+        miss=1
+      fi
+    done
+    exit "$miss"
+  )
+}
 
 verify_kit_pins(){
   local kit_dir=$1

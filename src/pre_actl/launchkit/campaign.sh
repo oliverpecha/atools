@@ -229,7 +229,7 @@ make_clone(){
 }
 
 gate_item(){
-  local id=$1 suite=${2:-${ITEM_GATE_SUITE:-${GATE_SUITE:-full}}} br=${BRN[$1]:-} D=$W/gate-$1 f n s tip_full
+  local id=$1 suite=${2:-${ITEM_GATE_SUITE:-${GATE_SUITE:-full}}} br=${BRN[$1]:-} D=$W/gate-$1 f n s tip_full csha
   GOK=1
   {
     echo "== GATE $id branch=$br sha=${SHA[$id]:-}"
@@ -241,10 +241,10 @@ gate_item(){
       [ "$(git -C "$R" merge-base "$BASE_SHA" "$br")" = "$BASE_SHA" ] || { echo "branch not based on BASE_SHA"; GOK=0; }
       [ "$(git -C "$R" rev-list --count "$BASE_SHA..$br")" -eq 1 ] || { echo "expected exactly 1 commit over BASE_SHA"; GOK=0; }
       [ "$(git -C "$R" rev-list --merges --count "$BASE_SHA..$br")" = 0 ] || { echo "merge commits in branch"; GOK=0; }
-      while read -r s; do
-        [[ "$s" =~ $SUBJECT_RE ]] || { echo "BAD SUBJECT: $s"; GOK=0; }
-      done < <(git -C "$R" log --format=%s "$BASE_SHA..$br")
-      grep -qF "($id)" <(git -C "$R" log --format=%s "$BASE_SHA..$br") || { echo "subject lacks ($id)"; GOK=0; }
+      while read -r csha; do
+        [ -z "$csha" ] && continue
+        validate_commit_msg_canonical "$R" "$id" "$csha" || GOK=0
+      done < <(git -C "$R" rev-list "$BASE_SHA..$br")
       while read -r f; do
         [ -z "$f" ] && continue
         path_in_scope "$f" "${ALLOWED[$id]}" "$ALLOW_DIR_SCOPE" || { echo "SCOPE VIOLATION: $f"; GOK=0; }

@@ -311,7 +311,7 @@ mkdir -p "$(dirname "$OUT")"
   }
 
   build_runner_brief(){
-    local id=$1 a=$2 prompt=$3 scope=$4 fb=$5 out=$6 gate_fb="${prompt}.gate_fb" lf
+    local id=$1 a=$2 prompt=$3 scope=$4 fb=$5 out=$6 gate_fb="${prompt}.gate_fb" lf rendered qctl_bin
     {
       printf '%s\n' \
         "# Runner Brief — $id (v$a | $RUNNER_ID)" \
@@ -326,11 +326,21 @@ mkdir -p "$(dirname "$OUT")"
         "- NEVER set any ATOOLS_ALLOW_* variable, NEVER pass --no-verify, and NEVER override core.hooksPath." \
         "- If a precondition makes the item impossible/invalid on BASE, write the diagnosis to STOP_REPORT.md in the worktree root and exit 0 without committing." \
         ""
-      lf=${QCTL_LESSONS_FILE:-/var/lib/pre-actl/lessons.md}
-      if [ -f "$lf" ] && [ ! -L "$lf" ] && [ -s "$lf" ]; then
+      if [ -n "${QCTL_LESSONS_FILE+x}" ] && [ -f "$QCTL_LESSONS_FILE" ] && [ ! -L "$QCTL_LESSONS_FILE" ] && [ -s "$QCTL_LESSONS_FILE" ]; then
         printf '%s\n' "## Stigmergic Repo Lessons (Auto-Injected)"
-        head -n 40 -- "$lf" | head -c 4096 || true
+        head -n 40 -- "$QCTL_LESSONS_FILE" | head -c 4096 || true
         printf '\n\n'
+      else
+        rendered=""
+        qctl_bin="${REPO:-$R}/bin/qctl"
+        if [ -x "$qctl_bin" ]; then
+          rendered=$("$qctl_bin" lessons --render --profile "${PROFILE:-*}" 2>/dev/null || true)
+        fi
+        if [ -n "$rendered" ]; then
+          printf '%s\n' "## Stigmergic Repo Lessons (Ranked by Recurrence)"
+          printf '%s\n' "$rendered" | head -n 40 | head -c 4096 || true
+          printf '\n\n'
+        fi
       fi
       cat "$prompt"
       if [ -s "$gate_fb" ]; then
@@ -470,13 +480,7 @@ mkdir -p "$(dirname "$OUT")"
         [ -z "$cf" ] && continue
         path_in_scope "$cf" "$scope" "$ALLOW_DIR_SCOPE" || { echo "FAIL scope: file outside allowed scope: $cf" >> "$fb"; ok=1; }
       done <<< "$changed"
-      local subj; subj=$(git -C "$wt" log -1 --format=%s)
-      [[ "$subj" =~ $SUBJECT_RE ]] || { echo "FAIL subject format: '$subj'" >> "$fb"; ok=1; }
-      grep -qF "($id)" <<<"$subj" || { echo "FAIL subject lacks ($id)" >> "$fb"; ok=1; }
-      local body; body=$(git -C "$wt" log -1 --format=%b)
-      for k in "Why" "What changed" "Result"; do
-        grep -Fq "$k" <<<"$body" || { echo "FAIL commit body missing section: $k" >> "$fb"; ok=1; }
-      done
+      validate_commit_msg_canonical "$wt" "$id" >> "$fb" || ok=1
       if [ -n "${PROFILE_SKIP_RE:-}" ] && grep -Eq "$PROFILE_SKIP_RE" "$diff_file"; then
         echo "FAIL added skip/xfail/ignore marker" >> "$fb"
         ok=1
