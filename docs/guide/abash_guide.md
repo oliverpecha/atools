@@ -1,5 +1,5 @@
 # ABASH Bridge Specification & Agent Prompting Guide
-_Guide Version: 2026-12-06 | Runtime copy: `/var/log/abash/guide.md`_
+_Guide Version: 2026-12-18 | Runtime copy: `/var/log/abash/guide.md`_
 
 ## 1. Architecture & Lifecycle
 - **Transfer:** User drops `[YYYYMMDD]T[HHMM]Z_<purpose>.sh` (valid UTC `0000Z`–`2359Z`) or `gemini-code-<epoch_ms>.sh` into `~/Sync` (Syncthing -> `/home/syncer/Sync/` on `MochiClaw`).
@@ -25,10 +25,17 @@ _Guide Version: 2026-12-06 | Runtime copy: `/var/log/abash/guide.md`_
 - **Pre-Commit Protocol (`abash guide --commit`):** Whenever you plan to make git commits in the next step, run `abash guide --commit` inside your read-only repository probe script so the full commit topology, message style, and staging rules are printed into your output before generating the commit script.
 - **Patching:** Prefer anchored multi-pass Python/regex inline patches with assertions over full-file rewrites or raw unified diffs (`git apply`/`patch`).
 
+  - **Non-Root `bot` Sandbox:** `abash __worker` runs as unprivileged `bot` (`uid=1001`, groups `bot,syncer`); `/root/atools` is read-only. Work in `/home/bot/atools` on `wip/*` branches and push to local bare repo `/srv/git/atools.git` (protected branches reject `uid != 0`; stale `wip/*` deletion stays Owner-only). If `git push` fails with `unable to create directory for ./refs/heads/wip/...`, do not re-edit—report to Owner as a pruned `wip/` directory.
+  - **Pre-Execution Guard & Owner Split:** `abash_guard_script()` in `src/bash/lib/executor.sh` blocks forbidden override/bypass tokens (allow-env overrides, `--no-verify`, hook config overrides, direct `main`/`master` git merge/checkout/switch, hook edits) and strips allow-env vars. To branch cleanly without tripping the regex on `origin/main`, run `git branch wip/<name> origin/main && git switch wip/<name>`. Protected merges, bare-repo `main` pushes, `systemctl`, and `/var/lib/qctl/limits.json` edits belong in manual root SSH blocks.
+  - **Heavy Tests & Modular Hygiene:** Serialize heavy suites on this 3.8GB VPS with `flock -w 300 /tmp/atools-heavy.lock pytest -q ...`. Outside a freeze (not `src/qctl/` or `bin/qctl` during the 7-day freeze), split touched `>600L` Python files into `<pkg>/<slice>.py` (`<=600L/slice`) with `__init__.py` facade re-exports per `rules/modular-hygiene.md`.
+
 ## 4. Follow-Up Commands
 - **Inspect:** `abash` (latest), `abash -N` (last N), `abash <id>` (specific/detached run).
 - **Live Stream (From Line 1):** `abash live` or `abash live <id>` (`Ctrl+C` or `q` detaches viewer without killing the job).
 - **Control:** `abash status` (1s live explorer: Running + 10-line preview, Pending, Last 10 Recent), `abash run <id|range>`, `abash flush <id|range>`, `abash cat <id>`, `abash retry [id]`, `abash kill [id]`.
+
+  - **Registry:** `abash close <symbol>` and `abash list` (backed by `/root/atools/bin/abash-registry`).
+  - **Restart Worker as `bot` (Owner SSH):** `su -s /bin/bash - bot -c 'ABASH_RUNTIME_DIR=/var/log/abash /root/atools/bin/abash start'` (must use `ABASH_RUNTIME_DIR`, not `ABASH_DIR`, or `src/bash/abash.sh` falls back to `$HOME/.abash`).
 
 ## 5. `.md policy` (UI Formatting Protection)
 > **Sticky Note — `.md policy`:** Web chat UIs break on nested Markdown fences and long heredocs. Whenever generating code that writes Markdown or shell scripts:
