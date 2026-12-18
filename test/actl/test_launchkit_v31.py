@@ -93,8 +93,9 @@ elif code == 0 and os.environ.get("AROUTER_MOCK_COMMIT") == "1":
         for n in range(nlines):
             fh.write(f"delta-{n}\n")
     subprocess.check_call(["git", "add", "--", scope])
+    kind = os.environ.get("AROUTER_MOCK_TYPE", "test")
     msg = (
-        f"test(actl): lane probe ({item})\n\n"
+        f"{kind}(actl): lane probe ({item})\n\n"
         "Why: 1222cae\n\n"
         "What changed:\n"
         f"- {scope}: probe\n\n"
@@ -979,3 +980,209 @@ cp "$OUT/phase.json" "$OUT/step-bundle.json"
     assert "auto_merge_staging/auto_merge_refs" in plan
     assert "PROTECTED BRANCH" not in plan
     assert f"Flow: base=wip/stage-ux ({sha}) <- branch=wip/qctl-WI-V33-STAGE-stage" in plan
+
+
+def test_perf_subject_passes_det_checks_and_campaign_gate(tmp_path):
+    fan = tmp_path / "fan"
+    fan.mkdir()
+    repo, sha, env = _init_repo(fan)
+    _install_mocks(fan, env)
+    proc, _log, _fenv = _run_fanout(
+        fan, repo, sha, env, fan / "run-perf",
+        [("WI-V36-PERF", "perf", "src/a.txt", "true")],
+        WAVE_LANE="express",
+        AROUTER_MOCK_COMMIT="1",
+        AROUTER_MOCK_LINES="1",
+        AROUTER_MOCK_EXIT="0",
+        AROUTER_MOCK_TYPE="perf",
+    )
+    assert proc.returncode == 0, proc.stdout
+    summary = (fan / "run-perf" / "SUMMARY.tsv").read_text(encoding="utf-8")
+    assert "WI-V36-PERF\tAPPROVE\t" in summary
+    feedback = (fan / "run-perf" / "WI-V36-PERF" / "v1" / "feedback.txt").read_text(encoding="utf-8")
+    assert "FAIL subject" not in feedback
+    assert "FAIL commit body" not in feedback
+
+    camp_root = tmp_path / "camp"
+    camp_root.mkdir()
+    repo, sha, env = _init_repo(camp_root)
+    _install_mocks(camp_root, env)
+    proc, out, report = _run_campaign(
+        camp_root, repo, sha, env,
+        [("WI-V36-PERF", "perf", "src/a.txt", "true")],
+        AROUTER_MOCK_TYPE="perf",
+        GATE_SUITE="quick",
+    )
+    assert proc.returncode == 0, report[-4000:]
+    gate = (out / "gate_WI-V36-PERF.txt").read_text(encoding="utf-8")
+    assert "FAIL subject" not in gate
+    assert "BAD SUBJECT" not in gate
+    assert "== GATE WI-V36-PERF => PASS" in gate
+    result = (out / "RESULT.tsv").read_text(encoding="utf-8")
+    assert "WI-V36-PERF\tAPPROVE\tPASS\twip/qctl-WI-V36-PERF-perf\t" in result
+
+
+def test_validate_commit_msg_canonical_delegates_to_hook(tmp_path):
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    home = tmp_path / "home"
+    home.mkdir()
+    env = os.environ.copy()
+    env.pop("PYTHONPATH", None)
+    env["HOME"] = str(home)
+    env["GIT_CONFIG_GLOBAL"] = str(home / "empty.gitconfig")
+    env["GIT_CONFIG_NOSYSTEM"] = "1"
+    env["REPO"] = str(repo)
+    (home / "empty.gitconfig").write_text("", encoding="utf-8")
+    _git(repo, "init", "-q", "-b", "main", env=env)
+    _git(repo, "config", "user.email", "t@local", env=env)
+    _git(repo, "config", "user.name", "t", env=env)
+    _git(repo, "config", "commit.gpgsign", "false", env=env)
+    (repo / "src").mkdir()
+    (repo / "src" / "a.txt").write_text("base\n", encoding="utf-8")
+    _git(repo, "add", ".", env=env)
+    _git(repo, "commit", "-qm", "init", env=env)
+
+    hook = repo / "hooks" / "commit-msg"
+    hook.parent.mkdir()
+    hook.write_text("#!/bin/sh\nexit 0\n", encoding="utf-8")
+    hook.chmod(0o755)
+    (repo / "src" / "a.txt").write_text("delegated\n", encoding="utf-8")
+    _git(repo, "add", "src/a.txt", env=env)
+    msg = tmp_path / "ok.msg"
+    msg.write_text(
+        "notatype(actl): delegated accept (WI-HOOK-OK)\n\n"
+        "Why: 3468bbc\n\n"
+        "What changed:\n"
+        "- src/a.txt: probe\n\n"
+        "Result: hook accepts a type the fallback regex rejects\n",
+        encoding="utf-8",
+    )
+    _git(repo, "commit", "-q", "-F", str(msg), env=env)
+
+    def _invoke(item_id: str) -> subprocess.CompletedProcess[str]:
+        script = f'''
+set -u
+source "{KIT / "common.sh"}"
+export REPO="{repo}"
+if validate_commit_msg_canonical "{repo}" "{item_id}"; then
+  printf '%s\\n' 'HELPER_RC:0'
+else
+  printf '%s\\n' 'HELPER_RC:1'
+fi
+'''
+        return _run(["bash", "-c", script], env=env)
+
+    accepted = _invoke("WI-HOOK-OK")
+    assert accepted.returncode == 0, accepted.stdout
+    assert "HELPER_RC:0" in accepted.stdout
+    assert "FAIL subject format" not in accepted.stdout
+
+    hook.write_text(
+        "#!/bin/sh\n"
+        "printf '%s\\n' 'COMMIT_REJECTED errors=2' >&2\n"
+        "printf '%s\\n' 'INPUT: ignored' >&2\n"
+        "printf '%s\\n' 'VIOLATIONS:' >&2\n"
+        "printf '%s\\n' '  - E_HEADER: unique-canon-violation' >&2\n"
+        "printf '%s\\n' '  - E_SECTION_WHY: Missing or empty Why:' >&2\n"
+        "printf '%s\\n' 'TEMPLATE: one-shot-retry' >&2\n"
+        "exit 1\n",
+        encoding="utf-8",
+    )
+    rejected = _invoke("WI-HOOK-OK")
+    assert rejected.returncode == 0, rejected.stdout
+    assert "HELPER_RC:1" in rejected.stdout
+    assert "FAIL commit-msg hook:" in rejected.stdout
+    assert "COMMIT_REJECTED" not in rejected.stdout
+    assert "VIOLATIONS:" in rejected.stdout
+    assert "  - E_HEADER: unique-canon-violation" in rejected.stdout
+    assert "  - E_SECTION_WHY: Missing or empty Why:" in rejected.stdout
+    assert "TEMPLATE: one-shot-retry" in rejected.stdout
+
+    host = tmp_path / "host-hooks"
+    host.mkdir()
+    host_hook = host / "commit-msg"
+    host_hook.write_text(
+        "#!/bin/sh\n"
+        "printf '%s\\n' 'VIOLATIONS:' >&2\n"
+        "printf '%s\\n' '  - E_HEADER: host-hook-violation' >&2\n"
+        "exit 1\n",
+        encoding="utf-8",
+    )
+    host_hook.chmod(0o755)
+    _git(repo, "config", "core.hooksPath", str(host), env=env)
+    hosted = _invoke("WI-HOOK-OK")
+    assert "HELPER_RC:1" in hosted.stdout
+    assert "  - E_HEADER: host-hook-violation" in hosted.stdout
+    assert "unique-canon-violation" not in hosted.stdout
+
+    decoy = tmp_path / "decoy-hook.sh"
+    decoy.write_text(
+        "#!/bin/sh\n"
+        "printf '%s\\n' 'VIOLATIONS:' >&2\n"
+        "printf '%s\\n' '  - E_HEADER: symlink-hook-must-not-run' >&2\n"
+        "exit 1\n",
+        encoding="utf-8",
+    )
+    decoy.chmod(0o755)
+    host_hook.unlink()
+    host_hook.symlink_to(decoy)
+    skipped = _invoke("WI-HOOK-OK")
+    assert "HELPER_RC:1" in skipped.stdout
+    assert "symlink-hook-must-not-run" not in skipped.stdout
+    assert "FAIL subject format:" in skipped.stdout
+    assert "notatype(actl): delegated accept (WI-HOOK-OK)" in skipped.stdout
+
+
+def test_runner_brief_renders_live_qctl_lessons(tmp_path):
+    repo, sha, env = _init_repo(tmp_path)
+    _install_mocks(tmp_path, env)
+    env.pop("QCTL_LESSONS_FILE", None)
+    qctl = repo / "bin" / "qctl"
+    qctl.parent.mkdir()
+    qctl.write_text(
+        "#!/bin/sh\n"
+        "printf '%s\\n' \"$*\" >> \"${QCTL_MOCK_LOG:?}\"\n"
+        "printf '%s\\n' \"LIVE_LESSON profile=$4\"\n"
+        "exit 0\n",
+        encoding="utf-8",
+    )
+    qctl.chmod(0o755)
+    qlog = tmp_path / "qctl.log"
+    env["QCTL_MOCK_LOG"] = str(qlog)
+    env["AROUTER_MOCK_LOG"] = str(tmp_path / "arouter-live.log")
+    proc, _log, _fenv = _run_fanout(
+        tmp_path, repo, sha, env, tmp_path / "run-live",
+        [("WI-V36-LIVE", "live", "src/a.txt", "true")],
+        WAVE_LANE="express",
+        AROUTER_MOCK_COMMIT="0",
+        AROUTER_MOCK_EXIT="7",
+    )
+    assert proc.returncode != 0
+    brief = (tmp_path / "run-live" / "WI-V36-LIVE" / "v1" / "runner_brief_v1.md").read_text(encoding="utf-8")
+    header = "## Stigmergic Repo Lessons (Ranked by Recurrence)"
+    assert brief.index(header) < brief.index("Implement {{TAG}}")
+    assert "LIVE_LESSON profile=python-actl" in brief
+    assert "lessons --render --profile python-actl" in qlog.read_text(encoding="utf-8")
+
+    short = tmp_path / "lessons-explicit.md"
+    short.write_text("EXPLICIT_LESSON_FILE\n", encoding="utf-8")
+    qlog2 = tmp_path / "qctl-explicit.log"
+    env["QCTL_MOCK_LOG"] = str(qlog2)
+    env["AROUTER_MOCK_LOG"] = str(tmp_path / "arouter-explicit.log")
+    proc, _log, _fenv = _run_fanout(
+        tmp_path, repo, sha, env, tmp_path / "run-explicit",
+        [("WI-V36-FILE", "file", "src/b.txt", "true")],
+        WAVE_LANE="express",
+        AROUTER_MOCK_COMMIT="0",
+        AROUTER_MOCK_EXIT="7",
+        QCTL_LESSONS_FILE=str(short),
+    )
+    assert proc.returncode != 0
+    brief = (tmp_path / "run-explicit" / "WI-V36-FILE" / "v1" / "runner_brief_v1.md").read_text(encoding="utf-8")
+    file_header = "## Stigmergic Repo Lessons (Auto-Injected)"
+    assert file_header in brief
+    assert "EXPLICIT_LESSON_FILE" in brief
+    assert "LIVE_LESSON" not in brief
+    assert header not in brief
+    assert not qlog2.exists()
