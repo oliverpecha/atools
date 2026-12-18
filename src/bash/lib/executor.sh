@@ -2,6 +2,44 @@
 # Snippet execution engine and worker loop (sourced by src/bash/abash.sh)
 # shellcheck shell=bash
 
+abash_guard_script() {
+  local script_path="$1"
+  [ -f "$script_path" ] || return 0
+  local stripped
+  stripped=$(grep -v '^[[:space:]]*#' "$script_path" 2>/dev/null || true)
+  [ -n "$stripped" ] || return 0
+
+  if printf '%s\n' "$stripped" | grep -Eq '(^|[^A-Za-z0-9_])(ATOOLS_ALLOW_MAIN|ATOOLS_ALLOW_PUSH)([^A-Za-z0-9_]|$)'; then
+    echo "blocked token: ATOOLS_ALLOW_MAIN / ATOOLS_ALLOW_PUSH"
+    return 1
+  fi
+  if printf '%s\n' "$stripped" | grep -Eq '(^|[[:space:]"'"'"'])--no-verify([[:space:]"'"'"';|&]|$)'; then
+    echo "blocked flag: --no-verify"
+    return 1
+  fi
+  if printf '%s\n' "$stripped" | grep -Eq 'core\.hooksPath'; then
+    echo "blocked git config override: core.hooksPath"
+    return 1
+  fi
+  if printf '%s\n' "$stripped" | grep -Eq '(^|[[:space:];|&(])git([[:space:]]+[^;|&]+)?[[:space:]]+(merge|checkout|switch)[[:space:]]+([^;|&]*[[:space:]])?(refs/heads/)?(main|master)([[:space:];|&"'"'"')]|$)'; then
+    echo "blocked direct main/master git merge/checkout/switch"
+    return 1
+  fi
+  if printf '%s\n' "$stripped" | grep -Eq '(^|[[:space:];|&(])git([[:space:]]+[^;|&]+)?[[:space:]]+update-ref[[:space:]]+([^;|&]*[[:space:]])?refs/heads/(main|master)([[:space:];|&"'"'"')]|$)'; then
+    echo "blocked direct refs/heads/main|master update-ref"
+    return 1
+  fi
+  if printf '%s\n' "$stripped" | grep -Eq '\.git/hooks/'; then
+    echo "blocked access to .git/hooks/"
+    return 1
+  fi
+  if printf '%s\n' "$stripped" | grep -E '(^|[/[:space:]"'"'"'])hooks/(commit-msg|pre-commit|pre-push|pre-receive|post-commit|update)([[:space:]"'"'"';|&)]|$)' | grep -Eq '(>|tee[[:space:]]|sed[[:space:]]+-i|mv[[:space:]]|cp[[:space:]]|rm[[:space:]]|chmod[[:space:]]|install[[:space:]]|write_text|open\()'; then
+    echo "blocked edit to repository git hooks"
+    return 1
+  fi
+  return 0
+}
+
 execute_file() {
   local filepath="$1"
   ensure_runtime_dirs
@@ -67,6 +105,18 @@ execute_file() {
   start_s=$(date +%s)
   : > "$OUTPUT_DIR/$sha.log"
 
+  local guard_reason=""
+  if ! guard_reason=$(abash_guard_script "$destpath"); then
+    local guard_msg="[BLOCKED] abash pre-execution guard rejected '$archived_fname': ${guard_reason:-policy violation}"
+    printf "%s\n" "$guard_msg" >> "$OUTPUT_DIR/$sha.log"
+    printf "${RED}%s${RESET}\n" "$guard_msg" >> "$LIVE_STREAM"
+    printf "%s\t%s\tFAIL\t%s\n" "$sha" "$ts_utc" "$archived_fname" >> "$LOG_INDEX"
+    flock -u "$lock_fd" 2>/dev/null || true
+    eval "exec ${lock_fd}>&-"
+    echo "$sha"
+    return 0
+  fi
+
   local detach_label=""
   if detach_label=$(parse_detach_directive "$destpath"); then
     if ! command -v tmux >/dev/null 2>&1; then
@@ -96,7 +146,8 @@ DETACHED_DIR="$7"
 SCRIPT_OUTPUT_DIR="$8"
 DECLARED_STEM="$9"
 
-DEBIAN_FRONTEND=noninteractive bash "$DESTPATH" < /dev/null >> "$OUT_LOG" 2>&1
+unset ATOOLS_ALLOW_MAIN ATOOLS_ALLOW_PUSH
+env -u ATOOLS_ALLOW_MAIN -u ATOOLS_ALLOW_PUSH DEBIAN_FRONTEND=noninteractive bash "$DESTPATH" < /dev/null >> "$OUT_LOG" 2>&1
 RC=$?
 END_S=$(date +%s)
 DUR=$((END_S - START_S))
@@ -181,9 +232,9 @@ WRAP_EOF
   local tee_pid=$!
 
   if command -v stdbuf >/dev/null 2>&1; then
-    DEBIAN_FRONTEND=noninteractive stdbuf -oL -eL bash "$destpath" < /dev/null > "$fifo" 2>&1 &
+    env -u ATOOLS_ALLOW_MAIN -u ATOOLS_ALLOW_PUSH DEBIAN_FRONTEND=noninteractive stdbuf -oL -eL bash "$destpath" < /dev/null > "$fifo" 2>&1 &
   else
-    DEBIAN_FRONTEND=noninteractive bash "$destpath" < /dev/null > "$fifo" 2>&1 &
+    env -u ATOOLS_ALLOW_MAIN -u ATOOLS_ALLOW_PUSH DEBIAN_FRONTEND=noninteractive bash "$destpath" < /dev/null > "$fifo" 2>&1 &
   fi
   local child_pid=$!
   echo "$child_pid" > "$ACTIVE_PID_FILE"
