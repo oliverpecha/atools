@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Foreman autopilot: submit, wait, sync-pin, stage-stack, and lessons.
+"""Foreman autopilot: submit, wait, sync-pin, stage-stack, cutover, and lessons.
 
 Does not modify scheduler or hold_admin. Merges never override core.hooksPath.
 """
@@ -80,6 +80,14 @@ def stage_stack_parser(prog: str = "qctl stage-stack") -> argparse.ArgumentParse
 def lessons_parser(prog: str = "qctl lessons") -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(prog=prog)
     parser.add_argument("--add", default=None)
+    return parser
+
+
+def cutover_parser(prog: str = "qctl cutover") -> argparse.ArgumentParser:
+    parser = argparse.ArgumentParser(prog=prog)
+    parser.add_argument("wip_branch")
+    parser.add_argument("--repo", default=None)
+    parser.add_argument("--target", default="main")
     return parser
 
 
@@ -542,8 +550,16 @@ def cmd_stage_stack(ctx: scheduler.QueueContext, args: argparse.Namespace) -> in
         exit_code = int(event.get("exit_code"))
     except (TypeError, ValueError):
         exit_code = 1
-    if exit_code != 0:
+    integ_fail = bool(event.get("integ_fail"))
+    passed = [str(item) for item in (event.get("passed_tasks") or [])]
+    if exit_code not in (0, 10):
         print(f"REFUSED: {wave_id} exit_code={exit_code}", file=sys.stderr)
+        return 1
+    if integ_fail:
+        print(f"REFUSED: {wave_id} integ_fail", file=sys.stderr)
+        return 1
+    if not passed:
+        print(f"REFUSED: {wave_id} passed_tasks is empty", file=sys.stderr)
         return 1
     repo = str(args.repo or event.get("repo") or "")
     if not repo or not pathlib.Path(repo).is_dir():
@@ -558,7 +574,6 @@ def cmd_stage_stack(ctx: scheduler.QueueContext, args: argparse.Namespace) -> in
     if into in active:
         print(f"REFUSED: {into} is in use by an active wave", file=sys.stderr)
         return 1
-    passed = [str(item) for item in (event.get("passed_tasks") or [])]
     branches, err = _passing_branches(history, wave_id, passed)
     if err:
         print(f"REFUSED: {err}", file=sys.stderr)
@@ -700,6 +715,13 @@ def record_lesson_if_needed(ctx: scheduler.QueueContext, wave_event: Dict[str, A
 
 
 def cmd_lessons(ctx: scheduler.QueueContext, args: argparse.Namespace) -> int:
+    try:
+        from pre_actl import lessons as lessons_mod
+    except ImportError:
+        lessons_mod = None
+    delegated = getattr(lessons_mod, "cmd_lessons", None) if lessons_mod is not None else None
+    if callable(delegated):
+        return int(delegated(ctx, args))
     path = lessons_path(ctx)
     if path.is_symlink():
         print("REFUSED: lessons path is a symlink", file=sys.stderr)
@@ -711,4 +733,67 @@ def cmd_lessons(ctx: scheduler.QueueContext, args: argparse.Namespace) -> int:
         return code
     if path.is_file():
         sys.stdout.write(path.read_text(encoding="utf-8"))
+    return 0
+
+
+def cmd_cutover(ctx: scheduler.QueueContext, argv: Any) -> int:
+    """Read-only preview of commits ahead of target and the Owner cutover command.
+
+    `argv` is either a list of arguments or an argparse.Namespace.
+    """
+    if isinstance(argv, argparse.Namespace):
+        args = argv
+    else:
+        try:
+            args = cutover_parser().parse_args(list(argv))
+        except SystemExit as exc:
+            code = exc.code
+            return 0 if code is None else int(code)
+    wip = str(getattr(args, "wip_branch", "") or "").strip()
+    target = str(getattr(args, "target", None) or "main").strip()
+    if not _WIP_RE.fullmatch(wip) or ".." in wip.split("/"):
+        print(f"REFUSED: cutover ref must match ^wip/: {wip}", file=sys.stderr)
+        return 1
+    repo = str(getattr(args, "repo", None) or "").strip()
+    if not repo:
+        try:
+            for item in ctx.load_limits().get("allowed_repos") or []:
+                if pathlib.Path(str(item)).is_dir():
+                    repo = str(item)
+                    break
+        except Exception:
+            repo = ""
+    if not repo or not pathlib.Path(repo).is_dir():
+        print(f"REFUSED: repo not found: {repo}", file=sys.stderr)
+        return 1
+    repo = str(pathlib.Path(repo).resolve())
+    for label, rev in ((target, target), (wip, wip)):
+        seen = _git(repo, ["rev-parse", "--verify", f"{rev}^{{commit}}"])
+        if seen.returncode != 0:
+            print(f"REFUSED: {label} does not resolve in {repo}", file=sys.stderr)
+            return 1
+    log = _git(repo, ["log", "--oneline", f"{target}..{wip}"])
+    stat = _git(repo, ["diff", "--stat", f"{target}..{wip}"])
+    names = _git(repo, ["diff", "--name-only", f"{target}..{wip}"])
+    if log.returncode != 0 or stat.returncode != 0 or names.returncode != 0:
+        detail = (log.stderr or stat.stderr or names.stderr or "git diff failed").strip()
+        print(f"REFUSED: {detail[:300]}", file=sys.stderr)
+        return 1
+    sums = "src/pre_actl/launchkit/SHA256SUMS"
+    changed = sums in (names.stdout or "").splitlines()
+    print(f"CUTOVER {wip} ahead of {target} ({repo})")
+    print("ahead:")
+    sys.stdout.write(log.stdout or "")
+    if log.stdout and not log.stdout.endswith("\n"):
+        print()
+    print("diffstat:")
+    sys.stdout.write(stat.stdout or "")
+    if stat.stdout and not stat.stdout.endswith("\n"):
+        print()
+    print("SHA256SUMS: " + ("changed" if changed else "unchanged"))
+    print(
+        "owner: qctl with-hold --ttl 5m "
+        f"--repo {repo} --ref {target} -- "
+        f"env ATOOLS_ALLOW_MAIN=1 git -C {repo} merge --no-ff {wip} && qctl sync-pin"
+    )
     return 0
