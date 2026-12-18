@@ -418,11 +418,22 @@ done
     echo "# TARGET CLASS: PROTECTED BRANCH ($BASE_REF) — MANUAL OWNER MERGE ONLY (requires Owner key after reviewing BUNDLE.md; qctl NEVER auto-merges into $BASE_REF)."
   fi
   echo "# Safe execution wrapper: qctl with-hold --ttl 5m --repo \"$REPO\" --ref \"$BASE_REF\" -- bash <this_plan.sh>"
-  printf 'set -e; cd %q && test "$(git rev-parse %q)" = %s\n' "$R" "$BASE_REF" "$BASE_SHA"
-  for id in "${PASSED[@]}"; do
-    printf '# Flow: base=%s (%s) <- branch=%s\n' "$BASE_REF" "$BASE_SHA" "${BRN[$id]}"
-    printf 'git merge --no-ff %q -m %q\n' "${BRN[$id]}" "Merge branch '${BRN[$id]}' into ${BASE_REF} (${id})"
-  done
+  if [ "$INTEG" = FAIL ]; then
+    echo "# WARNING: INTEGRATION FAILED (INTEG=FAIL) — DO NOT EXECUTE MULTI-MERGE."
+    echo "# Inspect REPORT.txt and integration logs, then merge a single branch manually if desired."
+    echo "exit 1"
+    printf '# set -e; cd %q && test "$(git rev-parse %q)" = %s\n' "$R" "$BASE_REF" "$BASE_SHA"
+    for id in "${PASSED[@]}"; do
+      printf '# Flow: base=%s (%s) <- branch=%s\n' "$BASE_REF" "$BASE_SHA" "${BRN[$id]}"
+      printf '# [BLOCKED: INTEG=FAIL] git merge --no-ff %q -m %q\n' "${BRN[$id]}" "Merge branch '${BRN[$id]}' into ${BASE_REF} (${id})"
+    done
+  else
+    printf 'set -e; cd %q && test "$(git rev-parse %q)" = %s\n' "$R" "$BASE_REF" "$BASE_SHA"
+    for id in "${PASSED[@]}"; do
+      printf '# Flow: base=%s (%s) <- branch=%s\n' "$BASE_REF" "$BASE_SHA" "${BRN[$id]}"
+      printf 'git merge --no-ff %q -m %q\n' "${BRN[$id]}" "Merge branch '${BRN[$id]}' into ${BASE_REF} (${id})"
+    done
+  fi
   echo "# after merging: re-run this campaign's proofs on $BASE_REF; push is manual and requires the Owner key"
   for id in "${PASSED[@]}"; do
     printf '# cleanup: git worktree remove %q && git branch -d %q\n' "${WT[$id]}" "${BRN[$id]}"

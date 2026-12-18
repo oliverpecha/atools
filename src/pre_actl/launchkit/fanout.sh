@@ -481,6 +481,12 @@ mkdir -p "$(dirname "$OUT")"
         path_in_scope "$cf" "$scope" "$ALLOW_DIR_SCOPE" || { echo "FAIL scope: file outside allowed scope: $cf" >> "$fb"; ok=1; }
       done <<< "$changed"
       validate_commit_msg_canonical "$wt" "$id" >> "$fb" || ok=1
+      local expected_author="${RUNNER_ENGINE}:${RUNNER_MODEL} (qctl-runner) <runner+${RUNNER_ENGINE}@atools.local>"
+      local actual_author; actual_author=$(git -C "$wt" log -1 --format='%an <%ae>' 2>/dev/null || echo "")
+      if [ "$actual_author" != "$expected_author" ]; then
+        echo "FAIL author: expected '$expected_author', got '$actual_author'" >> "$fb"
+        ok=1
+      fi
       if [ -n "${PROFILE_SKIP_RE:-}" ] && grep -Eq "$PROFILE_SKIP_RE" "$diff_file"; then
         echo "FAIL added skip/xfail/ignore marker" >> "$fb"
         ok=1
@@ -566,9 +572,16 @@ mkdir -p "$(dirname "$OUT")"
     local resolved_runner="${RUNNER_ENGINE}:${RUNNER_MODEL}"
     local resolved_verifier="${VERIFIER_ENGINE}:${VERIFIER_MODEL}"
     mkdir -p "$RUN/$id"
-    if ! ( exec 9>&- 8>&- 3>&-; flock -w 60 "$GIT_LOCK" git -C "$R" worktree add -q -b "$br" "$wt" "$BASE_SHA" ) 2>>"$RUN/$id.log"; then
+    if ! ( exec 9>&- 8>&- 3>&-; flock -w 60 "$GIT_LOCK" bash -c 'git -C "$1" config extensions.worktreeConfig true && git -C "$1" worktree add -q -b "$2" "$3" "$4"' _ "$R" "$br" "$wt" "$BASE_SHA" ) 2>>"$RUN/$id.log"; then
       log "$id" "worktree add failed"
       set_reason "$id" "worktree add failed"
+      write_wave_phase "fanout:$status" "$id" "v$a"
+      append_summary "$(printf '%s\tESCALATE\t0\t-\t%s\t%s\t%s\t%s\t%s|%s\t%s' "$id" "$br" "$wt" "$RUNNER_ID" "$VERIFIER_ID" "$resolved_runner" "$resolved_verifier" "$BASE_SHA")"
+      return 2
+    fi
+    if ! ( git -C "$wt" config --worktree user.name "${RUNNER_ENGINE}:${RUNNER_MODEL} (qctl-runner)" && git -C "$wt" config --worktree user.email "runner+${RUNNER_ENGINE}@atools.local" ) 2>>"$RUN/$id.log"; then
+      log "$id" "worktree git identity config failed"
+      set_reason "$id" "worktree git identity config failed"
       write_wave_phase "fanout:$status" "$id" "v$a"
       append_summary "$(printf '%s\tESCALATE\t0\t-\t%s\t%s\t%s\t%s\t%s|%s\t%s' "$id" "$br" "$wt" "$RUNNER_ID" "$VERIFIER_ID" "$resolved_runner" "$resolved_verifier" "$BASE_SHA")"
       return 2
