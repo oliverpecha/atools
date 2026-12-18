@@ -12,15 +12,26 @@ from typing import List, Optional, Sequence
 if __package__ in (None, ""):
     sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[1]))
 
-from pre_actl import hold_admin, scheduler
+from pre_actl import autopilot, hold_admin, scheduler
 
-_INTERCEPTED = {"hold", "resume", "with-hold", "ref-ff", "wt-prune", "defer", "tick", "daemon"}
+_INTERCEPTED = {
+    "hold", "resume", "with-hold", "ref-ff", "wt-prune", "defer", "tick", "daemon",
+    "submit", "wait", "sync-pin", "stage-stack", "lessons", "recover",
+}
 _EXTRA_HELP = """
 lease admin:
   with-hold            Acquire a hold, run a command, always release
   ref-ff               Zero-wait fast-forward of a disjoint ref
   wt-prune             Zero-wait prune of a merged disjoint worktree
   defer                Run a command after a wave completes
+
+autopilot:
+  submit               Validate, admit, optionally approve, dispatch, and wait
+  wait                 Stream wave phase transitions until WAVE_COMPLETED
+  sync-pin             Re-pin launchkit SHA256SUMS into limits.json
+  stage-stack          Merge a wave's passing branches into a wip/* ref
+  lessons              Print or append stigmergic one-line rules
+  recover              Recover helper (disjoint module; clear message if absent)
 """
 
 
@@ -89,10 +100,44 @@ def _parse(parser: argparse.ArgumentParser, argv: Sequence[str]) -> Optional[arg
         raise SystemExit(0 if code is None else code)
 
 
+def _cmd_recover(argv: List[str]) -> int:
+    try:
+        from pre_actl import recover
+    except ImportError:
+        print("qctl recover: pre_actl.recover is not merged yet", file=sys.stderr)
+        return 1
+    if recover is None:
+        print("qctl recover: pre_actl.recover is not merged yet", file=sys.stderr)
+        return 1
+    cmd_fn = getattr(recover, "cmd_recover", None)
+    if callable(cmd_fn):
+        return int(cmd_fn(scheduler.QueueContext(), argv))
+    main = getattr(recover, "main", None)
+    if not callable(main):
+        print("qctl recover: pre_actl.recover.cmd_recover is missing", file=sys.stderr)
+        return 1
+    try:
+        return int(main(argv))
+    except TypeError:
+        return int(main())
+
+
 def _dispatch(cmd: str, argv: List[str]) -> int:
     if cmd == "tick":
         return int(scheduler.main())
+    if cmd == "recover":
+        return _cmd_recover(argv)
     ctx = scheduler.QueueContext()
+    if cmd == "submit":
+        return autopilot.cmd_submit(ctx, _parse(autopilot.submit_parser(), argv))
+    if cmd == "wait":
+        return autopilot.cmd_wait(ctx, _parse(autopilot.wait_parser(), argv))
+    if cmd == "sync-pin":
+        return autopilot.cmd_sync_pin(ctx, _parse(autopilot.sync_pin_parser(), argv))
+    if cmd == "stage-stack":
+        return autopilot.cmd_stage_stack(ctx, _parse(autopilot.stage_stack_parser(), argv))
+    if cmd == "lessons":
+        return autopilot.cmd_lessons(ctx, _parse(autopilot.lessons_parser(), argv))
     if cmd == "daemon":
         return hold_admin.cmd_daemon(ctx)
     if cmd == "hold":
