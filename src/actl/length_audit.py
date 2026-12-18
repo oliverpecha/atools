@@ -164,11 +164,6 @@ def format_report(repo_root: Path, use_color: bool = True) -> str:
         "(e.g., not src/qctl/ or bin/qctl during freeze), extract a <pkg>/<slice>.py package "
         "(<=600L/slice) with __init__.py facade re-exports in the same WI. See rules/modular-hygiene.md."
     )
-    lines.append(
-        f"\n{b_on}Hint:{b_off} If your diff modifies a >600L Python file outside a freeze "
-        "(e.g., not src/qctl/ or bin/qctl during freeze), extract a <pkg>/<slice>.py package "
-        "(<=600L/slice) with __init__.py facade re-exports in the same WI. See rules/modular-hygiene.md."
-    )
     return "\n".join(lines) + "\n"
 
 
