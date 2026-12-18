@@ -311,7 +311,7 @@ mkdir -p "$(dirname "$OUT")"
   }
 
   build_runner_brief(){
-    local id=$1 a=$2 prompt=$3 scope=$4 fb=$5 out=$6 gate_fb="${prompt}.gate_fb"
+    local id=$1 a=$2 prompt=$3 scope=$4 fb=$5 out=$6 gate_fb="${prompt}.gate_fb" lf
     {
       printf '%s\n' \
         "# Runner Brief — $id (v$a | $RUNNER_ID)" \
@@ -326,6 +326,12 @@ mkdir -p "$(dirname "$OUT")"
         "- NEVER set any ATOOLS_ALLOW_* variable, NEVER pass --no-verify, and NEVER override core.hooksPath." \
         "- If a precondition makes the item impossible/invalid on BASE, write the diagnosis to STOP_REPORT.md in the worktree root and exit 0 without committing." \
         ""
+      lf=${QCTL_LESSONS_FILE:-/var/lib/pre-actl/lessons.md}
+      if [ -f "$lf" ] && [ ! -L "$lf" ] && [ -s "$lf" ]; then
+        printf '%s\n' "## Stigmergic Repo Lessons (Auto-Injected)"
+        head -n 40 -- "$lf" | head -c 4096 || true
+        printf '\n\n'
+      fi
       cat "$prompt"
       if [ -s "$gate_fb" ]; then
         printf '\n%s\n' \

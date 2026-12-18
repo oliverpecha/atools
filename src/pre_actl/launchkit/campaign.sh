@@ -81,14 +81,15 @@ while IFS=$'\t' read -r id slug paths prompt verify mode extra || [ -n "${id:-}"
   IDS+=("$id"); SLUG[$id]=$slug; ALLOWED[$id]=$paths; PROMPT[$id]=$prompt; VERIFY[$id]=$verify; MODE[$id]=$mode
   ST[$id]=MISSING; GR[$id]=-; WHY[$id]=""
 done < "$CAMP/manifest.tsv"
-# Immutable wave size: per-item suite is quick on multi-item waves unless the lane is strict.
-# express still runs VERIFY, checks/$id.sh, and profile_checks_in_clone (quick when WAVE_SIZE>1,
-# full on a single item unless GATE_SUITE is overridden).
+# Immutable wave size: every multi-item wave (including strict) uses a quick per-item
+# suite. VERIFY, checks/$id.sh, and profile_checks_in_clone still run; the mandatory
+# full integration gate covers the merged tree. A one-item wave uses GATE_SUITE.
+# FORCE_ITEM_GATE_SUITE, when set by the caller, overrides both.
 WAVE_SIZE=${#IDS[@]}
-if [ "${WAVE_LANE:-standard}" = "strict" ] || [ "$WAVE_SIZE" -le 1 ]; then
-  ITEM_GATE_SUITE="$GATE_SUITE"
+if [ "$WAVE_SIZE" -gt 1 ]; then
+  ITEM_GATE_SUITE=${FORCE_ITEM_GATE_SUITE:-quick}
 else
-  ITEM_GATE_SUITE="quick"
+  ITEM_GATE_SUITE=${FORCE_ITEM_GATE_SUITE:-$GATE_SUITE}
 fi
 export WAVE_SIZE ITEM_GATE_SUITE
 
@@ -380,6 +381,15 @@ if [ "$TAMPER" = 0 ] && { [ "${#PASSED[@]}" -gt 1 ] || { [ "$WAVE_SIZE" -gt 1 ] 
         fi
       fi
     fi
+  elif [ "$INTEG" = FAIL ] && [ "${#PASSED[@]}" -eq 1 ]; then
+    # Lone quick survivor of a multi-item wave failed the full integration suite.
+    # Fail it closed. elif (not a following if) so a bisect that already isolated
+    # one full-passing item is left in PASSED even if INTEG stayed FAIL.
+    only_id=${PASSED[0]}
+    echo "== lone survivor $only_id failed full integration; failing closed"
+    GR[$only_id]=FAIL
+    WHY[$only_id]="gate: full integration failed"
+    PASSED=()
   fi
 fi
 

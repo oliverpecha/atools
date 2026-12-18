@@ -720,6 +720,185 @@ def test_multi_item_quick_gates_and_one_survivor_full_integration(tmp_path):
             fut.result()
 
 
+def test_strict_multi_item_quick_gate_force_and_single_item_full(tmp_path):
+    root = tmp_path / "strict"
+    root.mkdir()
+    repo, sha, env = _init_repo(root)
+    _install_mocks(root, env)
+    proc, out, report = _run_campaign(
+        root, repo, sha, env,
+        [
+            ("WI-V34-A", "alpha", "src/a.txt", "true"),
+            ("WI-V34-B", "beta", "src/b.txt", "true"),
+        ],
+        WAVE_LANE="strict",
+    )
+    assert proc.returncode == 0, report[-4000:]
+    assert "ITEM_GATE_SUITE=quick" in report
+    assert "WAVE_LANE=strict" in report
+    assert "WAVE_SIZE=2" in report
+    assert "integration: PASS" in report
+    assert "profile_checks suite=quick tag=WI-V34-A" in (out / "gate_WI-V34-A_a0.txt").read_text(encoding="utf-8")
+    assert "profile_checks suite=quick tag=WI-V34-B" in (out / "gate_WI-V34-B_a0.txt").read_text(encoding="utf-8")
+    assert "profile_checks suite=full tag=integration" in (out / "gate_integration.txt").read_text(encoding="utf-8")
+
+    forced = tmp_path / "forced"
+    forced.mkdir()
+    repo, sha, env = _init_repo(forced)
+    _install_mocks(forced, env)
+    proc, out, report = _run_campaign(
+        forced, repo, sha, env,
+        [
+            ("WI-V34-C", "gamma", "src/a.txt", "true"),
+            ("WI-V34-D", "delta", "src/b.txt", "true"),
+        ],
+        WAVE_LANE="strict",
+        FORCE_ITEM_GATE_SUITE="full",
+    )
+    assert proc.returncode == 0, report[-4000:]
+    assert "ITEM_GATE_SUITE=full" in report
+    assert "WAVE_SIZE=2" in report
+    assert "profile_checks suite=full tag=WI-V34-C" in (out / "gate_WI-V34-C_a0.txt").read_text(encoding="utf-8")
+    assert "profile_checks suite=full tag=integration" in (out / "gate_integration.txt").read_text(encoding="utf-8")
+
+    single = tmp_path / "single"
+    single.mkdir()
+    repo, sha, env = _init_repo(single)
+    _install_mocks(single, env)
+    proc, out, report = _run_campaign(
+        single, repo, sha, env,
+        [("WI-V34-ONE", "one", "src/a.txt", "true")],
+        WAVE_LANE="strict",
+    )
+    assert proc.returncode == 0, report[-4000:]
+    assert "ITEM_GATE_SUITE=full" in report
+    assert "WAVE_SIZE=1" in report
+    assert "integration: -" in report
+    assert "profile_checks suite=full tag=WI-V34-ONE" in (out / "gate_WI-V34-ONE.txt").read_text(encoding="utf-8")
+    assert not (out / "gate_integration.txt").exists()
+
+
+def test_bisect_keeps_full_passing_survivor_after_integration_fail(tmp_path):
+    root = tmp_path / "bisect"
+    root.mkdir()
+    repo, sha, env = _init_repo(root)
+    _install_mocks(root, env)
+    proc, out, report = _run_campaign(
+        root, repo, sha, env,
+        [
+            ("WI-V34-KEEP", "keep", "src/a.txt", "true"),
+            ("WI-V34-BREAK", "break", "test/actl/test_tiny.py", "true"),
+        ],
+        WAVE_LANE="strict",
+    )
+    assert proc.returncode == 12, report[-4000:]
+    assert "ITEM_GATE_SUITE=quick" in report
+    assert "bisect solo full gate WI-V34-KEEP" in report
+    assert "bisect solo full gate WI-V34-BREAK" in report
+    assert "integration: PASS" in report
+    assert "profile_checks suite=quick tag=WI-V34-KEEP" in (out / "gate_WI-V34-KEEP_a0.txt").read_text(encoding="utf-8")
+    assert "profile_checks suite=full tag=WI-V34-KEEP" in (out / "gate_WI-V34-KEEP.txt").read_text(encoding="utf-8")
+    result = (out / "RESULT.tsv").read_text(encoding="utf-8")
+    assert "WI-V34-KEEP\tAPPROVE\tPASS\twip/qctl-WI-V34-KEEP-keep\t" in result
+    assert "WI-V34-BREAK\tAPPROVE\tFAIL\twip/qctl-WI-V34-BREAK-break\t" in result
+    plan = (out / "MERGE_PLAN.sh").read_text(encoding="utf-8")
+    assert "git merge --no-ff wip/qctl-WI-V34-KEEP-keep " in plan
+    assert "WI-V34-BREAK" not in plan
+    assert "lone survivor" not in report
+
+
+def test_lone_survivor_full_integration_fails_closed(tmp_path):
+    root = tmp_path / "lone"
+    root.mkdir()
+    repo, sha, env = _init_repo(root)
+    _install_mocks(root, env)
+    bad_verify = 'case "$PWD" in *gate-*) exit 1;; *) exit 0;; esac'
+    proc, out, report = _run_campaign(
+        root, repo, sha, env,
+        [
+            ("WI-V34-LONE", "lone", "test/actl/test_tiny.py", "true"),
+            ("WI-V34-DROP", "drop", "src/b.txt", bad_verify),
+        ],
+        WAVE_LANE="strict",
+    )
+    assert proc.returncode == 12, report[-4000:]
+    assert "ITEM_GATE_SUITE=quick" in report
+    assert "WAVE_SIZE=2" in report
+    assert "lone survivor WI-V34-LONE failed full integration" in report
+    assert "integration: FAIL" in report
+    assert "bisect solo full gate" not in report
+    assert "profile_checks suite=quick tag=WI-V34-LONE" in (out / "gate_WI-V34-LONE.txt").read_text(encoding="utf-8")
+    assert "profile_checks suite=full tag=integration" in (out / "gate_integration.txt").read_text(encoding="utf-8")
+    result = (out / "RESULT.tsv").read_text(encoding="utf-8")
+    assert "WI-V34-LONE\tAPPROVE\tFAIL\t" in result
+    assert "full integration failed" in result
+    assert "WI-V34-DROP\tAPPROVE\tFAIL\t" in result
+    plan = (out / "MERGE_PLAN.sh").read_text(encoding="utf-8")
+    assert "git merge" not in plan
+
+
+def test_runner_brief_injects_lessons_file_and_skips_symlink(tmp_path):
+    repo, sha, env = _init_repo(tmp_path)
+    _install_mocks(tmp_path, env)
+    short = tmp_path / "lessons-short.md"
+    short.write_text("LESSON_ALPHA\nLESSON_BETA\n", encoding="utf-8")
+    proc, _log, _fenv = _run_fanout(
+        tmp_path, repo, sha, env, tmp_path / "run-short",
+        [("WI-V34-LESSON", "lesson", "src/a.txt", "true")],
+        WAVE_LANE="express",
+        AROUTER_MOCK_COMMIT="0",
+        AROUTER_MOCK_EXIT="7",
+        QCTL_LESSONS_FILE=str(short),
+    )
+    assert proc.returncode != 0
+    brief = (tmp_path / "run-short" / "WI-V34-LESSON" / "v1" / "runner_brief_v1.md").read_text(encoding="utf-8")
+    header = "## Stigmergic Repo Lessons (Auto-Injected)"
+    assert brief.index(header) < brief.index("Implement {{TAG}}")
+    injected = brief.split(header, 1)[1].split("Implement {{TAG}}", 1)[0]
+    assert "LESSON_ALPHA" in injected
+    assert "LESSON_BETA" in injected
+
+    lines = [f"LESSON_{i:02d} " + ("x" * 180) for i in range(45)]
+    long_file = tmp_path / "lessons-long.md"
+    long_file.write_text("\n".join(lines) + "\n", encoding="utf-8")
+    capped = ("\n".join(lines[:40]) + "\n").encode()[:4096].decode()
+    env["AROUTER_MOCK_LOG"] = str(tmp_path / "arouter-long.log")
+    proc, _log, _fenv = _run_fanout(
+        tmp_path, repo, sha, env, tmp_path / "run-long",
+        [("WI-V34-LONG", "long", "src/b.txt", "true")],
+        WAVE_LANE="express",
+        AROUTER_MOCK_COMMIT="0",
+        AROUTER_MOCK_EXIT="7",
+        QCTL_LESSONS_FILE=str(long_file),
+    )
+    assert proc.returncode != 0
+    brief = (tmp_path / "run-long" / "WI-V34-LONG" / "v1" / "runner_brief_v1.md").read_text(encoding="utf-8")
+    assert brief.index(header) < brief.index("Implement {{TAG}}")
+    injected = brief.split(header, 1)[1].split("Implement {{TAG}}", 1)[0]
+    assert injected.startswith("\n" + capped)
+    assert injected[len("\n" + capped):].strip("\n") == ""
+    assert len(capped.encode()) == 4096
+    assert "LESSON_40" not in brief
+    assert "LESSON_00" in brief
+
+    link = tmp_path / "lessons-link.md"
+    link.symlink_to(short)
+    env["AROUTER_MOCK_LOG"] = str(tmp_path / "arouter-link.log")
+    proc, _log, _fenv = _run_fanout(
+        tmp_path, repo, sha, env, tmp_path / "run-link",
+        [("WI-V34-LINK", "link", "src/a.txt", "true")],
+        WAVE_LANE="express",
+        AROUTER_MOCK_COMMIT="0",
+        AROUTER_MOCK_EXIT="7",
+        QCTL_LESSONS_FILE=str(link),
+    )
+    assert proc.returncode != 0
+    brief = (tmp_path / "run-link" / "WI-V34-LINK" / "v1" / "runner_brief_v1.md").read_text(encoding="utf-8")
+    assert header not in brief
+    assert "LESSON_ALPHA" not in brief
+    assert "Implement {{TAG}}" in brief
+
+
 def test_phase_json_transitions_and_merge_target_banners(tmp_path):
     import json
 
