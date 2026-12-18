@@ -2285,6 +2285,8 @@ def reconcile_running_waves_locked(
                 row = res_rows.get(t["id"], {})
                 item_ok = (row.get("fanout") == "APPROVE" and row.get("gate") == "PASS")
                 if exit_code == 12 and integ_fail and item_ok:
+                    from pre_actl.recover import archive_integ_fail_requeue
+                    archive_integ_fail_requeue(ctx, t, passed_tasks, res_rows)
                     for fld in ("wave_id", "wave_camp_dir", "out_dir", "started_at", "runner_pid"):
                         t.pop(fld, None)
                     t["state"] = "queued"
@@ -3164,6 +3166,10 @@ def main() -> int:
     p_abt = sub.add_parser("abort", help="Abort active wave via SIGTERM to campaign process group")
     p_abt.add_argument("--cleanup", action="store_true")
 
+    p_rec = sub.add_parser("recover", help="Read-only recovery scan; prune only with --wave")
+    p_rec.add_argument("--prune", action="store_true")
+    p_rec.add_argument("--wave", default=None)
+
     sub.add_parser("selftest", help="Run 10-case isolated /tmp sandbox selftest")
 
     args = parser.parse_args()
@@ -3211,6 +3217,9 @@ def main() -> int:
         return cmd_hold(ctx, args)
     if args.cmd == "abort":
         return cmd_abort(ctx, args)
+    if args.cmd == "recover":
+        from pre_actl.recover import cmd_recover
+        return cmd_recover(ctx, args)
     return 2
 
 
