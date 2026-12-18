@@ -442,7 +442,8 @@ def _repo_head_branch(repo: str) -> str:
 
 
 def cmd_sync_pin(ctx: scheduler.QueueContext, args: argparse.Namespace) -> int:
-    repo = pathlib.Path(args.repo or str(ctx.code_root)).resolve()
+    default_repo = ctx.code_root.parents[1] if (ctx.code_root / 'launchkit').is_dir() else ctx.code_root
+    repo = pathlib.Path(args.repo or str(default_repo)).resolve()
     if not repo.is_dir() or repo.is_symlink():
         print(f"REFUSED: repo not found: {repo}", file=sys.stderr)
         return 1

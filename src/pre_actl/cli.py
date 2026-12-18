@@ -12,11 +12,11 @@ from typing import List, Optional, Sequence
 if __package__ in (None, ""):
     sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[1]))
 
-from pre_actl import autopilot, hold_admin, scheduler
+from pre_actl import autopilot, hold_admin, scheduler, tui
 
 _INTERCEPTED = {
     "hold", "resume", "with-hold", "ref-ff", "wt-prune", "defer", "tick", "daemon",
-    "submit", "wait", "sync-pin", "stage-stack", "lessons", "recover",
+    "submit", "wait", "sync-pin", "stage-stack", "lessons", "recover", "cutover",
 }
 _EXTRA_HELP = """
 lease admin:
@@ -32,6 +32,7 @@ autopilot:
   stage-stack          Merge a wave's passing branches into a wip/* ref
   lessons              Print or append stigmergic one-line rules
   recover              Recover helper (disjoint module; clear message if absent)
+  cutover              Read-only preview & Owner command for wip/* -> main cutover
 """
 
 
@@ -138,6 +139,8 @@ def _dispatch(cmd: str, argv: List[str]) -> int:
         return autopilot.cmd_stage_stack(ctx, _parse(autopilot.stage_stack_parser(), argv))
     if cmd == "lessons":
         return autopilot.cmd_lessons(ctx, _parse(autopilot.lessons_parser(), argv))
+    if cmd == "cutover":
+        return autopilot.cmd_cutover(ctx, argv)
     if cmd == "daemon":
         return hold_admin.cmd_daemon(ctx)
     if cmd == "hold":
@@ -187,6 +190,14 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         return 0
     cmd = args[0]
     try:
+        if cmd == "status":
+            rc = tui.cmd_status(scheduler.QueueContext(), args[1:])
+            if rc is not None:
+                return rc
+        elif cmd == "live":
+            rc = tui.cmd_live(scheduler.QueueContext(), args[1:])
+            if rc is not None:
+                return rc
         if cmd in _INTERCEPTED:
             return _dispatch(cmd, args[1:])
         return int(scheduler.main())
