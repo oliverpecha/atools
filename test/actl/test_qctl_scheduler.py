@@ -830,3 +830,319 @@ def test_foreman_lint_accepts_qctl_namespace(tmp_path):
     )
     assert foreman_lint.lint(str(script)) == []
 
+
+def _running_task(tid, wave_id, out_dir, repo, **extra):
+    task = {
+        "id": tid,
+        "slug": extra.pop("slug", tid.split("-")[-1].lower()),
+        "priority": 2,
+        "lane": "standard",
+        "state": "running",
+        "profile": "python-actl",
+        "repo": str(repo),
+        "base_ref": "main",
+        "wave_id": wave_id,
+        "out_dir": str(out_dir),
+        "started_at": "2026-12-17T23:00:00Z",
+        "est_sec": 100,
+        "allowed_paths": "a.py",
+        "slots": 1,
+        "admitted_at": "2026-12-17T22:00:00Z",
+    }
+    task.update(extra)
+    return task
+
+
+def test_live_phase_badges_across_waves_and_live_once(tmp_path, monkeypatch, capsys):
+    repo = tmp_path / "repo"
+    _init_repo(repo, {"a.py": "a = 1\n"})
+    ctx, _camp = _bind_planes(tmp_path, monkeypatch, repo)
+    out_a = tmp_path / "wave_a" / "output" / "wave-a"
+    out_b = tmp_path / "wave_b" / "output" / "wave-b"
+    out_a.mkdir(parents=True)
+    out_b.mkdir(parents=True)
+    (out_a / "phase.json").write_text(json.dumps({
+        "phase": "prove",
+        "updated_epoch": 10,
+        "items": {"WI-LIVE-A": {"phase": "gate"}},
+    }), encoding="utf-8")
+    (out_b / "phase.json").write_text(json.dumps({
+        "phase": "edit",
+        "updated_epoch": 11,
+        "items": {"WI-LIVE-B": {"phase": "implement"}},
+    }), encoding="utf-8")
+    report_a_lines = [f"line-{i:02d}" for i in range(30)]
+    report_a = out_a / "REPORT.txt"
+    report_a.write_text("\n".join(report_a_lines) + "\n", encoding="utf-8")
+    report_b = out_b / "REPORT.txt"
+    report_b.write_text("\x1b[31mnoise\x1b[0m\n\nmilestone bravo\n", encoding="utf-8")
+    log_b = out_b / "run" / "slot1" / "WI-LIVE-B.log"
+    log_b.parent.mkdir(parents=True)
+    log_b.write_text("log activity\n", encoding="utf-8")
+    now = __import__("time").time()
+    os.utime(report_b, (now - 50, now - 50))
+    os.utime(log_b, (now - 8, now - 8))
+    pool = [
+        _running_task("WI-LIVE-A", "wave-a", out_a, repo.resolve(), slug="a"),
+        _running_task("WI-LIVE-B", "wave-b", out_b, repo.resolve(), slug="b", base_ref="wip/stage"),
+    ]
+    ctx.save_pool(pool)
+    text = scheduler.render_status_md(ctx, pool, [], ctx.load_limits())
+    assert "wave-a" in text and "wave-b" in text
+    assert "base=main | MAXPAR=1 | phase=prove | last_activity=" in text
+    assert "base=wip/stage | MAXPAR=1 | phase=edit | last_activity=" in text
+    assert 'last_activity=' in text and 'ago: "line-29"' in text
+    assert 'ago: "milestone bravo"' in text
+    assert "phase=gate" in text and "phase=implement" in text
+    assert "base=main -> wip/qctl-WI-LIVE-A-a | manual-merge" in text
+    assert "base=wip/stage -> wip/qctl-WI-LIVE-B-b | manual-merge" in text
+    import re
+    match = re.search(r'phase=edit \| last_activity=(\d+)s ago: "milestone bravo"', text)
+    assert match, text
+    assert 8 <= int(match.group(1)) <= 12
+
+    rc = scheduler.cmd_live(ctx, argparse.Namespace(wave_id=None, once=True))
+    assert rc == 0
+    live = capsys.readouterr().out
+    assert "phase=prove" in live and "phase=edit" in live
+    assert "line-05" in live and "line-29" in live
+    assert "line-00" not in live
+    assert "milestone bravo" in live
+    rc = scheduler.cmd_live(ctx, argparse.Namespace(wave_id="wave-a", once=True))
+    assert rc == 0
+    only_a = capsys.readouterr().out
+    assert "## wave-a REPORT.txt" in only_a
+    assert "## wave-b REPORT.txt" not in only_a
+    assert "line-29" in only_a
+
+    def _raise_interrupt(_seconds):
+        raise KeyboardInterrupt
+
+    monkeypatch.setattr(scheduler, "_stdout_tty", lambda: True)
+    monkeypatch.setattr(scheduler.time, "sleep", _raise_interrupt)
+    assert scheduler.cmd_live(ctx, argparse.Namespace(wave_id="wave-b", once=False)) == 0
+
+
+def test_inline_dirty_blocker_and_branch_label(tmp_path, monkeypatch):
+    repo = tmp_path / "atools-rust"
+    _init_repo(repo, {"a.py": "a = 1\n"})
+    ctx, camp = _bind_planes(tmp_path, monkeypatch, repo)
+    _install_mock_kit(ctx, _pass_campaign_sh())
+    ok, info, _pool = _admit(ctx, camp, repo, "wl_block", [_task("WI-BLOCK-ONE", slug="one")])
+    assert ok, info
+    scheduler.cmd_approve(ctx, argparse.Namespace(all=True, p0=False, workload=None, task_ids=[]))
+    bench = repo / "bench"
+    bench.mkdir()
+    (bench / "note.txt").write_text("x\n", encoding="utf-8")
+    status = scheduler.render_status_md(ctx, ctx.load_pool(), ctx.load_history(), ctx.load_limits())
+    assert "[BLOCKED: atools-rust DIRTY (?? bench/)]" in status
+    assert "base=main -> wip/qctl-WI-BLOCK-ONE-one | manual-merge" in status
+    assert "lane=standard" in status
+
+
+def test_queue_stalled_alert_dedup_and_clear(tmp_path, monkeypatch):
+    repo = tmp_path / "repo"
+    _init_repo(repo, {"a.py": "a = 1\n"})
+    ctx, camp = _bind_planes(tmp_path, monkeypatch, repo)
+    _install_mock_kit(ctx, _pass_campaign_sh())
+    ok, info, _pool = _admit(ctx, camp, repo, "wl_stall", [_task("WI-STALL-ONE", slug="one")])
+    assert ok, info
+    scheduler.cmd_approve(ctx, argparse.Namespace(all=True, p0=False, workload=None, task_ids=[]))
+    (repo / "dirty.txt").write_text("noise\n", encoding="utf-8")
+    calls = []
+
+    def _fake_send(*args, **kwargs):
+        calls.append({"args": args, "kwargs": kwargs})
+        return True
+
+    monkeypatch.delenv("ATOOLS_NOTIFY_DISABLE", raising=False)
+    monkeypatch.delenv("QCTL_ROOT", raising=False)
+    monkeypatch.setattr("fleet.notify.send_telegram", _fake_send)
+    clock = {"t": 1_700_000_000.0}
+    monkeypatch.setattr(scheduler.time, "time", lambda: clock["t"])
+    pool = ctx.load_pool()
+    history = ctx.load_history()
+    limits = ctx.load_limits()
+    scheduler.check_and_emit_stall_alert(ctx, pool, history, limits)
+    tracker = ctx.state_dir / "stall_tracker.json"
+    assert tracker.is_file()
+    assert not (ctx.alerts_dir / "QUEUE_STALLED.md").exists()
+    assert calls == []
+    clock["t"] += 120
+    scheduler.check_and_emit_stall_alert(ctx, pool, history, limits)
+    alert = ctx.alerts_dir / "QUEUE_STALLED.md"
+    assert alert.is_file()
+    body = alert.read_text(encoding="utf-8")
+    assert "DIRTY" in body and "dirty.txt" in body
+    assert "remediation:" in body
+    stalled = [r for r in ctx.load_history() if r.get("event") == "QUEUE_STALLED"]
+    assert len(stalled) == 1
+    assert len(calls) == 1
+    assert calls[0]["kwargs"].get("general_group") == "bench_alert"
+    assert calls[0]["kwargs"].get("disable_notification") is False
+    clock["t"] += 30
+    scheduler.check_and_emit_stall_alert(ctx, pool, history, limits)
+    assert len([r for r in ctx.load_history() if r.get("event") == "QUEUE_STALLED"]) == 1
+    assert len(calls) == 1
+    (repo / "dirty.txt").unlink()
+    scheduler.check_and_emit_stall_alert(ctx, pool, history, limits)
+    assert not tracker.exists()
+    assert not alert.exists()
+
+
+def test_auto_merge_refs_pattern_merges_wip_and_refuses_main(tmp_path, monkeypatch):
+    repo = tmp_path / "repo"
+    g = _init_repo(repo, {"a.py": "a = 1\n"})
+    ctx, camp = _bind_planes(tmp_path, monkeypatch, repo)
+    script = (
+        "#!/usr/bin/env bash\n"
+        "set -euo pipefail\n"
+        'CAMP="$1"; OUT="${OUT_DIR:?}"; mkdir -p "$OUT" "$CAMP/bundles"\n'
+        'printf "tag\\tfanout\\tgate\\tbranch\\tsha\\treason\\n" > "$OUT/RESULT.tsv"\n'
+        "while IFS=$'\\t' read -r id slug paths pr ver md; do\n"
+        '  [ -z "$id" ] && continue\n'
+        '  BR="wip/qctl-${id}-${slug}"\n'
+        '  git -C "$REPO" checkout -B "$BR"\n'
+        '  echo "$id" >> "$REPO/a.py"\n'
+        '  git -C "$REPO" add a.py\n'
+        '  git -C "$REPO" -c core.hooksPath=/dev/null -c commit.gpgsign=false '
+        '-c user.name=test -c user.email=test@local commit -m "feat(actl): scratch ($id)"\n'
+        '  SHA=$(git -C "$REPO" rev-parse HEAD)\n'
+        '  git -C "$REPO" checkout "$BASE_REF"\n'
+        '  git -C "$REPO" worktree add "${REPO}-wt-qctl-${id}" "$BR"\n'
+        '  printf "%s\\tAPPROVE\\tPASS\\t%s\\t%s\\t\\n" "$id" "$BR" "$SHA" >> "$OUT/RESULT.tsv"\n'
+        "done < \"$CAMP/manifest.tsv\"\n"
+        'echo "#!/usr/bin/env bash" > "$OUT/MERGE_PLAN.sh"\n'
+        'echo "# bundle" > "$CAMP/bundles/bundle_BUNDLE.md"\n'
+        'echo "integration: PASS" > "$OUT/REPORT.txt"\n'
+        'echo "0" > "$OUT/EXIT_CODE"\n'
+        "exit 0\n"
+    )
+    _install_mock_kit(ctx, script)
+    limits = ctx.load_limits()
+    limits["auto_merge_refs"] = ["*", "main", "wip/*"]
+    scheduler.atomic_write(ctx.limits_path, json.dumps(limits) + "\n")
+    assert ctx.load_limits()["auto_merge_refs"] == ["*", "main", "wip/*"]
+    fresh = scheduler.QueueContext(tmp_path / "empty-defaults")
+    assert fresh.load_limits()["auto_merge_refs"] == []
+
+    ok, info, _pool = _admit(ctx, camp, repo, "wl_am_main", [_task("WI-AMREF-MAIN", slug="main")])
+    assert ok, info
+    assert ctx.load_pool()[0]["auto_merge_staging"] is False
+    scheduler.cmd_approve(ctx, argparse.Namespace(all=True, p0=False, workload=None, task_ids=[]))
+    assert scheduler.run_tick(ctx, sync_wave=True) == 0
+    assert not any(r.get("event") == "AUTO_MERGED_STAGING" for r in ctx.load_history())
+    main_body = (repo / "a.py").read_text(encoding="utf-8")
+    assert "WI-AMREF-MAIN" not in main_body
+
+    g("checkout", "-b", "wip/rust-w7-stage")
+    ok, info, _pool = _admit(
+        ctx, camp, repo, "wl_am_wip",
+        [_task("WI-AMREF-WIP", slug="wip")],
+        base_ref="wip/rust-w7-stage",
+    )
+    assert ok, info
+    assert any(t["id"] == "WI-AMREF-WIP" and t["auto_merge_staging"] is False for t in ctx.load_pool())
+    scheduler.cmd_approve(ctx, argparse.Namespace(all=True, p0=False, workload=None, task_ids=[]))
+    queued = ctx.load_pool()
+    status = scheduler.render_status_md(ctx, queued, ctx.load_history(), ctx.load_limits())
+    assert "base=wip/rust-w7-stage -> wip/qctl-WI-AMREF-WIP-wip | auto-merge" in status
+    assert scheduler.run_tick(ctx, sync_wave=True) == 0
+    merged = [r for r in ctx.load_history() if r.get("event") == "AUTO_MERGED_STAGING"]
+    assert len(merged) == 1 and merged[0]["task_id"] == "WI-AMREF-WIP"
+    assert "WI-AMREF-WIP" in (repo / "a.py").read_text(encoding="utf-8")
+    assert not pathlib.Path(f"{repo.resolve()}-wt-qctl-WI-AMREF-WIP").exists()
+
+
+def test_scoped_hold_blocks_only_matching_ref_and_stale_pause(tmp_path, monkeypatch):
+    repo = tmp_path / "repo"
+    g = _init_repo(repo, {"a.py": "a = 1\n"})
+    g("checkout", "-b", "other")
+    g("checkout", "main")
+    ctx, camp = _bind_planes(tmp_path, monkeypatch, repo)
+    _install_mock_kit(ctx, _pass_campaign_sh())
+    limits = ctx.load_limits()
+    limits["max_slots"] = 2
+    limits["max_batch_size"] = 1
+    scheduler.atomic_write(ctx.limits_path, json.dumps(limits) + "\n")
+    ok, info, _pool = _admit(
+        ctx, camp, repo, "wl_hold_main",
+        [_task("WI-HOLD-MAIN", slug="main", priority=1)],
+        base_ref="main",
+    )
+    assert ok, info
+    ok, info, _pool = _admit(
+        ctx, camp, repo, "wl_hold_other",
+        [_task("WI-HOLD-OTHER", slug="other", priority=2)],
+        base_ref="other",
+    )
+    assert ok, info
+    scheduler.cmd_approve(ctx, argparse.Namespace(all=True, p0=False, workload=None, task_ids=[]))
+    canon = str(repo.resolve())
+    exp = __import__("time").time() + 3600
+    scheduler.atomic_write(ctx.state_dir / "state.json", json.dumps({
+        "scoped_holds": {
+            f"{canon}::main": {
+                "expires_at": exp,
+                "reason": "branch freeze",
+                "owner": "owner1",
+            }
+        }
+    }) + "\n")
+    pool = ctx.load_pool()
+    history = ctx.load_history()
+    limits = ctx.load_limits()
+    meta = scheduler.select_and_stage_wave_locked(ctx, pool, history, limits)
+    assert meta is not None
+    assert meta["base_ref"] == "other"
+    assert meta["task_ids"] == ["WI-HOLD-OTHER"]
+    held = next(t for t in pool if t["id"] == "WI-HOLD-MAIN")
+    assert held["state"] == "queued"
+    status = scheduler.render_status_md(ctx, pool, history, limits)
+    assert "[BLOCKED: SCOPED_HOLD (branch freeze," in status
+    assert "s left)]" in status
+
+    ctx.save_pool(pool)
+    pause_exp = __import__("time").time() + 5000
+    scheduler.atomic_write(ctx.state_dir / "state.json", json.dumps({
+        "scoped_holds": {
+            f"{canon}::main": {
+                "expires_at": exp,
+                "reason": "branch freeze",
+                "owner": "owner1",
+            }
+        },
+        "hold_expires_at": pause_exp,
+        "pause_owner": "owner1",
+    }) + "\n")
+    scheduler.atomic_write(ctx.pause_path, "merge window\n", 0o644)
+    old = __import__("time").time() - 700
+    os.utime(ctx.pause_path, (old, old))
+    monkeypatch.setenv("ATOOLS_NOTIFY_DISABLE", "1")
+    assert scheduler.run_tick(ctx, sync_wave=False) == 0
+    stale = ctx.alerts_dir / "STALE_PAUSED.md"
+    assert stale.is_file()
+    first_body = stale.read_text(encoding="utf-8")
+    assert "merge window" in first_body
+    assert "owner1" in first_body
+    assert "ttl_sec:" in first_body
+    header = scheduler.render_status_md(ctx, ctx.load_pool(), ctx.load_history(), ctx.load_limits())
+    assert "State: PAUSED (merge window) hold_expires_at=" in header
+    events = [r for r in ctx.load_history() if r.get("event") == "STALE_PAUSED"]
+    assert len(events) == 1
+    __import__("time").sleep(1.1)
+    assert scheduler.run_tick(ctx, sync_wave=False) == 0
+    second_body = stale.read_text(encoding="utf-8")
+    first_ttl = next(line for line in first_body.splitlines() if line.startswith("- ttl_sec:"))
+    second_ttl = next(line for line in second_body.splitlines() if line.startswith("- ttl_sec:"))
+    assert first_ttl != second_ttl
+    assert len([r for r in ctx.load_history() if r.get("event") == "STALE_PAUSED"]) == 1
+    tracker = json.loads((ctx.state_dir / "stale_pause_tracker.json").read_text(encoding="utf-8"))
+    assert "ttl" not in tracker["alerted_fingerprint"].split("|")[-1] or tracker["alerted_fingerprint"].endswith(
+        scheduler._fixed_exp_token(pause_exp)
+    )
+    assert tracker["alerted_fingerprint"].endswith(scheduler._fixed_exp_token(pause_exp))
+    scheduler.cmd_resume(ctx)
+    assert not stale.exists()
+    assert not ctx.pause_path.exists()
+
