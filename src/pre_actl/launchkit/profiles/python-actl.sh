@@ -82,6 +82,7 @@ profile_checks_in_clone(){
       else
         args=$(cd "$D" && for d in $GATE_TEST_DIRS; do ls $d/test_*.py; done | sort -r | tr '\n' ' ')
       fi
+      write_wave_phase "gate:pytest-$order" "$tag" "$GATE_TEST_DIRS"
       ( exec 8>&-; cd "$D" && flock -w 3600 "$LOCK" env -u PYTHONPATH -u ATOOLS_ALLOW_PUSH -u ATOOLS_ALLOW_MAIN -u ATOOLS_TG_BOT_TOKEN -u ATOOLS_TG_CHAT_ID -u ATOOLS_BARK_URL -u ATOOLS_NOTIFY_URL -u ATOOLS_NOTIFY_TOKEN PYTHONDONTWRITEBYTECODE=1 ATOOLS_NOTIFY_DISABLE=1 timeout 1800 python3 -m pytest -q --color=no -p no:cacheprovider $args ) > "$OUT/suite_${tag}_$order.txt" 2>&1
       rc=$?
       echo "suite[$order] rc=$rc: $(grep -E 'passed|failed|error' "$OUT/suite_${tag}_$order.txt" | tail -1)"
@@ -103,6 +104,7 @@ profile_checks_in_clone(){
       python3 "$KIT/deflake_proof.py" "$D/proof/stage0/P-S0-02.sh" > "$OUT/deflake_${tag}.txt" 2>&1 || true
     fi
     for p in $GATE_PROOFS; do
+      write_wave_phase "gate:proofs" "$tag" "$(basename "$p")"
       ( exec 8>&-; cd "$D" && flock -w 3600 "$LOCK" env -u PYTHONPATH -u ATOOLS_ALLOW_PUSH -u ATOOLS_ALLOW_MAIN -u ATOOLS_TG_BOT_TOKEN -u ATOOLS_TG_CHAT_ID -u ATOOLS_BARK_URL -u ATOOLS_NOTIFY_URL -u ATOOLS_NOTIFY_TOKEN PYTHONDONTWRITEBYTECODE=1 ATOOLS_NOTIFY_DISABLE=1 timeout 900 bash "$p" ) > "$OUT/proof_${tag}_$(basename "$p").txt" 2>&1
       rc=$?
       if [ "$p" = "proof/stage0/P-S0-02.sh" ]; then

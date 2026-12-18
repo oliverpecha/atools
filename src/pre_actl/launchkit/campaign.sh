@@ -55,9 +55,11 @@ export VERIFY_WAIT TEST_WAIT DIFF_MAX_BYTES RED_ON_BASE PROFILE ALLOW_DIR_SCOPE 
 mkdir -p "$S3RUN"; export S3RUN
 CNAME=$(basename "$CAMP"); STAMP=$(date -u +%Y%m%dT%H%MZ)
 OUT=${OUT_DIR:-$OUTROOT/$STAMP}; mkdir -p "$OUT"
+export PHASE_FILE="$OUT/phase.json"
 W=/var/tmp/s3-camp-$CNAME-$$; mkdir -p "$W/prompts"
 exec > >(tee -a "$OUT/REPORT.txt") 2>&1
 finish(){
+  write_wave_phase "bundle" "" "exit=$1"
   echo "$1" > "$OUT/EXIT_CODE"
   echo "== EXIT $1"
   if [ "${GO:-0}" = 1 ]; then
@@ -105,6 +107,7 @@ mkmanifest(){
 
 echo "== CAMPAIGN $CNAME  profile=$PROFILE  items: ${IDS[*]}  out: $OUT"
 echo "== PREFLIGHT"
+write_wave_phase "preflight" "" "checking interlocks"
 echo "REPO=$R  BASE_REF=$BASE_REF  BASE_SHA=$BASE_SHA ($(git -C "$R" log -1 --format=%s "$BASE_SHA"))"
 HOOKS_SHA=$(hash_hooks_dir "$HOOKDIR")
 REMOTES_SHA=$(snap_remotes "$R")
@@ -193,7 +196,7 @@ launch(){
     BASE_REF="$BASE_REF" BASE_SHA="$BASE_SHA" BASE="$BASE_SHA" WT_ROOT="$WT_ROOT" PROFILE="$PROFILE" \
     ALLOW_DIR_SCOPE="$ALLOW_DIR_SCOPE" HEAVY_LOCK="$LOCK" MANIFEST="$mf" MAXPAR="$MAXPAR" \
     RED_ON_BASE="$RED_ON_BASE" DIFF_MAX_BYTES="$DIFF_MAX_BYTES" CAMPAIGN_LOCK_HELD=1 \
-    WAVE_LANE="$WAVE_LANE" \
+    WAVE_LANE="$WAVE_LANE" PHASE_FILE="${PHASE_FILE:-$OUT/phase.json}" \
     bash "$FANOUT" </dev/null ); FANRC=$?
   local s=""; [ -f "$rd/SUMMARY.tsv" ] && s="$rd/SUMMARY.tsv"
   if [ -z "$s" ] && [ -d "$S3RUN_LEGACY" ]; then
@@ -250,10 +253,12 @@ gate_item(){
     if [ "$GOK" = 1 ]; then
       make_clone "$D" "$br" || GOK=0
       if [ "$GOK" = 1 ]; then
+        write_wave_phase "gate:verify" "$id" "running item verify"
         ( exec 8>&- 3>&-; cd "$D" && profile_run_in_env flock -w 3600 "$LOCK" timeout 900 bash -c "${VERIFY[$id]}" </dev/null ) > "$OUT/verify_$id.txt" 2>&1
         n=$?; echo "item verify rc=$n"; [ "$n" -eq 0 ] || GOK=0
         profile_checks_in_clone "$D" "$id" "$OUT" "$KIT" "$BASE_SHA" "$suite"
         if [ -x "$CAMP/checks/$id.sh" ]; then
+          write_wave_phase "gate:item-check" "$id" "checks/$id.sh"
           ( exec 8>&- 3>&-; cd "$D" && profile_run_in_env flock -w 3600 "$LOCK" env CLONE="$D" BR="$br" BASE="$BASE_SHA" BASE_SHA="$BASE_SHA" bash "$CAMP/checks/$id.sh" </dev/null ) > "$OUT/check_$id.txt" 2>&1
           n=$?; echo "item check rc=$n"; [ "$n" -eq 0 ] || GOK=0
         fi
@@ -296,6 +301,7 @@ fi
 attempt=0; todo=(); for id in "${IDS[@]}"; do [[ " ${REGATED[*]:-} " == *" $id "* ]] || todo+=("$id"); done
 while [ ${#todo[@]} -gt 0 ]; do
   mkmanifest "$W/manifest.$attempt.tsv" "${todo[@]}"
+  write_wave_phase "fanout" "" "running ${#todo[@]} item(s)"
   launch "$W/manifest.$attempt.tsv"
   [ "$TAMPER" = 1 ] && break
   [ "$(git -C "$R" rev-parse "$BASE_REF")" = "$BASE_SHA" ] || { echo "!! $BASE_REF moved during campaign"; TAMPER=1; break; }
@@ -322,6 +328,7 @@ run_integration(){
   local id D
   local -a brs=()
   for id in "${PASSED[@]}"; do brs+=("${BRN[$id]}"); done
+  write_wave_phase "gate:integration" "integration" "merged ${#PASSED[@]} branch(es)"
   GOK=1
   D=$W/gate-integration
   {
@@ -395,8 +402,15 @@ done
 {
   echo '#!/usr/bin/env bash'
   echo '# Generated MERGE_PLAN. Review, then run by hand (requires the Owner key). Nothing here pushes.'
+  if [[ "$BASE_REF" == wip/* ]]; then
+    echo "# TARGET CLASS: STAGING BRANCH ($BASE_REF) — eligible for qctl auto-merge when auto_merge_staging/auto_merge_refs is enabled. Does NOT touch main."
+  else
+    echo "# TARGET CLASS: PROTECTED BRANCH ($BASE_REF) — MANUAL OWNER MERGE ONLY (requires Owner key after reviewing BUNDLE.md; qctl NEVER auto-merges into $BASE_REF)."
+  fi
+  echo "# Safe execution wrapper: qctl with-hold --ttl 5m --repo \"$REPO\" --ref \"$BASE_REF\" -- bash <this_plan.sh>"
   printf 'set -e; cd %q && test "$(git rev-parse %q)" = %s\n' "$R" "$BASE_REF" "$BASE_SHA"
   for id in "${PASSED[@]}"; do
+    printf '# Flow: base=%s (%s) <- branch=%s\n' "$BASE_REF" "$BASE_SHA" "${BRN[$id]}"
     printf 'git merge --no-ff %q -m %q\n' "${BRN[$id]}" "Merge branch '${BRN[$id]}' into ${BASE_REF} (${id})"
   done
   echo "# after merging: re-run this campaign's proofs on $BASE_REF; push is manual and requires the Owner key"

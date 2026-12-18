@@ -218,6 +218,7 @@ profile_checks_in_clone(){
   local rc=0
   echo "profile_checks suite=$suite tag=$tag"
   if [ "$suite" = full ]; then
+    write_wave_phase "gate:cargo-test-clippy" "$tag" "workspace"
     ( exec 8>&-; cd "$D" && flock -w 3600 "$LOCK" env -u PYTHONPATH -u ATOOLS_ALLOW_PUSH -u ATOOLS_ALLOW_MAIN -u ATOOLS_TG_BOT_TOKEN -u ATOOLS_TG_CHAT_ID -u ATOOLS_BARK_URL -u ATOOLS_NOTIFY_URL -u ATOOLS_NOTIFY_TOKEN PYTHONDONTWRITEBYTECODE=1 ATOOLS_NOTIFY_DISABLE=1 ATOOLS_CARGO_LOCK_HELD=1 timeout 1800 \
       bash -c 'cargo test --manifest-path rust/Cargo.toml --workspace --offline && cargo clippy --manifest-path rust/Cargo.toml --workspace --all-targets --offline -- -D warnings' \
     ) > "$OUT/suite_${tag}_workspace.txt" 2>&1 || rc=$?
@@ -225,6 +226,7 @@ profile_checks_in_clone(){
     [ "$rc" -eq 0 ] || GOK=0
   elif [ "$suite" = quick ]; then
     rc=0
+    write_wave_phase "gate:cargo-check" "$tag" "quick workspace"
     ( exec 8>&-; cd "$D" && flock -w 3600 "$LOCK" env -u PYTHONPATH -u ATOOLS_ALLOW_PUSH -u ATOOLS_ALLOW_MAIN -u ATOOLS_TG_BOT_TOKEN -u ATOOLS_TG_CHAT_ID -u ATOOLS_BARK_URL -u ATOOLS_NOTIFY_URL -u ATOOLS_NOTIFY_TOKEN PYTHONDONTWRITEBYTECODE=1 ATOOLS_NOTIFY_DISABLE=1 ATOOLS_CARGO_LOCK_HELD=1 timeout 1800 \
       cargo check --manifest-path rust/Cargo.toml --workspace --all-targets --offline \
     ) > "$OUT/suite_${tag}_quick_check.txt" 2>&1 || rc=$?
@@ -233,6 +235,7 @@ profile_checks_in_clone(){
   fi
   # Static Wave 7 invariants (unsafe forbid, panic=abort, session_cost_report sqlite3 ban)
   local stat_rc=0
+  write_wave_phase "gate:rust-static" "$tag" "invariants"
   python3 - "$D" > "$OUT/rust_static_${tag}.txt" 2>&1 << 'PYSTAT' || stat_rc=$?
 import pathlib, re, sys
 ws = pathlib.Path(sys.argv[1])
