@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # abash: detach
-# pre-actl-next v2 campaign orchestrator.
+# qctl-next v2 campaign orchestrator.
 # One generation: preflight -> fanout -> per-item gate -> integration gate -> report.
 # NEVER merges or pushes. Exit: 0 all approved+gated | 2 preflight | 10 item escalated | 11 item missing | 12 gate red | 13 tamper | 130 aborted
 set -u
@@ -145,7 +145,7 @@ for id in "${IDS[@]}"; do
     done
   ' _ "${ALLOWED[$id]}" "${VERIFY[$id]}" "$KIT" "$ALLOW_DIR_SCOPE" "$R"
   chk "[$id] prompt present, has {{TAG}}" bash -c '[ -s "$1" ] && grep -qF "{{TAG}}" "$1"' _ "$CAMP/${PROMPT[$id]}"
-  chk "[$id] no leftover branch/worktree" bash -c '{ [ "${REGATE:-0}" = 1 ] && cut -f1 "$4/regate.tsv" 2>/dev/null | grep -qx "$2"; } || { ! git -C "$1" branch --list "wip/qctl-$2-*" | grep -q . && ! git -C "$1" branch --list "wip/s3-$2-*" | grep -q . && [ ! -e "$1-wt-qctl-$2" ] && [ ! -e "$1-wt-s3-$2" ] && [ ! -e "$3" ]; }' _ "$R" "$id" "$(wt_path_for "$id")" "$CAMP"
+  chk "[$id] no leftover branch/worktree" bash -c '{ [ "${REGATE:-0}" = 1 ] && cut -f1 "$4/regate.tsv" 2>/dev/null | grep -qx "$2"; } || { ! git -C "$1" branch --list "wip/qctl-$2-*" | grep -q . && [ ! -e "$1-wt-qctl-$2" ] && [ ! -e "$3" ]; }' _ "$R" "$id" "$(wt_path_for "$id")" "$CAMP"
   if [ "$REQUIRE_ITEM_CHECK" = "1" ]; then
     chk "[$id] required checks/$id.sh executable" test -x "$CAMP/checks/$id.sh"
   fi

@@ -6,8 +6,8 @@ import pathlib
 import subprocess
 import sys
 
-from pre_actl import scheduler
-from pre_actl.recover import cmd_recover
+from qctl import scheduler
+from qctl.recover import cmd_recover
 
 
 def _git_env():

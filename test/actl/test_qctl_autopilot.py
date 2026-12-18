@@ -6,7 +6,7 @@ import subprocess
 import threading
 import time
 
-from pre_actl import autopilot, scheduler
+from qctl import autopilot, scheduler
 
 ROOT = pathlib.Path(__file__).resolve().parents[2]
 QCTL = ROOT / "bin" / "qctl"
@@ -124,10 +124,10 @@ def test_help_lists_autopilot_commands():
 
 def test_recover_reports_missing_module(monkeypatch, capsys):
     import sys
-    import pre_actl
-    from pre_actl import cli
-    monkeypatch.delattr(pre_actl, "recover", raising=False)
-    monkeypatch.setitem(sys.modules, "pre_actl.recover", None)
+    import qctl
+    from qctl import cli
+    monkeypatch.delattr(qctl, "recover", raising=False)
+    monkeypatch.setitem(sys.modules, "qctl.recover", None)
     rc = cli._cmd_recover([])
     captured = capsys.readouterr()
     assert rc == 1
@@ -287,9 +287,9 @@ def test_sync_pin_updates_valid_sums_and_refuses_tamper_or_dirty(tmp_path, monke
     root = _sandbox(tmp_path, monkeypatch)
     repo = tmp_path / "pin-repo"
     _init_repo(repo, {"README": "base\n"})
-    kit = repo / "src" / "pre_actl" / "launchkit"
+    kit = repo / "src" / "qctl" / "launchkit"
     kit.mkdir(parents=True)
-    readme = repo / "src" / "pre_actl" / "README.md"
+    readme = repo / "src" / "qctl" / "README.md"
     readme.write_text("operator notes\n", encoding="utf-8")
     pin = _kit_sums(kit, "campaign.sh", "echo ok\n")
     _git(repo, "add", ".")
@@ -304,7 +304,7 @@ def test_sync_pin_updates_valid_sums_and_refuses_tamper_or_dirty(tmp_path, monke
     assert (ctx.sync_dir / "README.md").read_text(encoding="utf-8") == "operator notes\n"
 
     (kit / "SHA256SUMS").write_text("0" * 64 + "  campaign.sh\n", encoding="utf-8")
-    _git(repo, "add", "src/pre_actl/launchkit/SHA256SUMS")
+    _git(repo, "add", "src/qctl/launchkit/SHA256SUMS")
     _git(repo, "commit", "-m", "tamper sums")
     proc = _run(["sync-pin", "--repo", str(repo)])
     assert proc.returncode == 1, proc.stdout + proc.stderr

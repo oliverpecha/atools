@@ -19,7 +19,7 @@ import threading
 import time
 from typing import Any, Callable, Dict, Iterator, List, Optional, Set
 
-from pre_actl import scheduler
+from qctl import scheduler
 
 _TLS = threading.local()
 _GIT_WT_LOCK = "/tmp/atools-git-wt.lock"
@@ -227,7 +227,6 @@ def active_repo_refs(ctx: Any, repo: str) -> Set[str]:
             continue
         if (
             branch.startswith("wip/qctl-")
-            or branch.startswith("wip/s3-")
             or "wt-qctl-" in path
             or "wt-s3-" in path
         ):

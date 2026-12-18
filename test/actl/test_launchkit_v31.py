@@ -6,7 +6,7 @@ import subprocess
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
-KIT = ROOT / "src" / "pre_actl" / "launchkit"
+KIT = ROOT / "src" / "qctl" / "launchkit"
 
 AROUTER_SRC = r'''#!/usr/bin/env python3
 import json, os, pathlib, re, subprocess, sys
@@ -468,7 +468,7 @@ def test_rust_w7_sccache_and_slot_target_dirs(tmp_path):
     )
     mock_cargo.chmod(0o755)
     wt_a = tmp_path / "repo-wt-qctl-a"
-    wt_b = tmp_path / "repo-wt-s3-b"
+    wt_b = tmp_path / "repo-wt-qctl-b"
     clean = tmp_path / "scratch" / "s3-clean-item"
     plain = tmp_path / "plain"
     for path in (wt_a, wt_b, clean, plain):

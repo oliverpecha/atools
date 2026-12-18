@@ -1,16 +1,16 @@
-# pre-actl qctl v3.1
+# qctl qctl v3.1
 
-Control plane for the pre-actl three-plane scheduler. `scheduler.py` admits workloads, batches a wave, and dispatches the pinned `launchkit/`. This page is the v3.1 contract for lanes, priority, auto-approval, validation, and clean-repo handling.
+Control plane for the qctl three-plane scheduler. `scheduler.py` admits workloads, batches a wave, and dispatches the pinned `launchkit/`. This page is the v3.1 contract for lanes, priority, auto-approval, validation, and clean-repo handling.
 
 ## 3-plane architecture
 
 | Plane | Path | Role |
 | :--- | :--- | :--- |
 | Code | `QCTL_CODE_ROOT` (default: this directory) | `scheduler.py`, `foreman_lint.py`, hash-pinned `launchkit/` |
-| Runtime | `QCTL_VAR_DIR` (default `/var/lib/pre-actl`) | `pool.jsonl`, `history.jsonl`, `limits.json`, `.state/`, `campaigns/` |
-| Bridge | `QCTL_SYNC_DIR` (default `/home/syncer/Sync/pre-actl`) | `inbox/*.workload.json`, `inbox/*.cancel.json`, `outbox/` bundles, merge plans, and `outbox/alerts/` |
+| Runtime | `QCTL_VAR_DIR` (default `/var/lib/qctl`) | `pool.jsonl`, `history.jsonl`, `limits.json`, `.state/`, `campaigns/` |
+| Bridge | `QCTL_SYNC_DIR` (default `/home/syncer/Sync/qctl`) | `inbox/*.workload.json`, `inbox/*.cancel.json`, `outbox/` bundles, merge plans, and `outbox/alerts/` |
 
-`QCTL_ROOT` maps all three roots onto one sandbox directory for `qctl selftest`. `QCTL_OWNER_KEY` is the Owner HMAC key (default `/root/.config/pre-actl/qctl_owner.key`). `QCTL_ABASH_ROOT` is the only tree allowed for admission callbacks.
+`QCTL_ROOT` maps all three roots onto one sandbox directory for `qctl selftest`. `QCTL_OWNER_KEY` is the Owner HMAC key (default `/root/.config/qctl/qctl_owner.key`). `QCTL_ABASH_ROOT` is the only tree allowed for admission callbacks.
 
 ## workload.json (schema v3.1)
 
@@ -20,7 +20,7 @@ Control plane for the pre-actl three-plane scheduler. `scheduler.py` admits work
   "action": "submit",
   "workload_id": "wl_example_1",
   "submitted_by": {"provider": "gemini", "session": "sess", "symbol": "tbd"},
-  "source_dir": "/var/lib/pre-actl/campaigns/camp1",
+  "source_dir": "/var/lib/qctl/campaigns/camp1",
   "repo": "/root/atools",
   "base_ref": "main",
   "profile": "python-actl",
@@ -68,7 +68,7 @@ Rules enforced at admission:
 `lane` is `express`, `standard`, or `strict`. Omitted lane means `standard`. Any other value is rejected. The admitted task stores both `requested_lane` and the effective `lane`.
 
 - **P0 clamp.** Submitted `priority: 0` is stored as `1`. The `ADMITTED` event records `priority_clamped_from: 0`. P0 is Owner-only via `qctl reprioritize <TAG> 0`.
-- **Sensitive scope forces `strict`.** Path-component prefixes in `DEFAULT_REQUIRE_OWNER_PATHS` (`hooks/`, `audit/`, `proof/`, `bin/qctl`, `src/pre_actl/`, `install.sh`, `systemd/`, `engines/`), merged with `limits.json` `require_owner_paths`, force `lane: strict` even when the task asked for `express` or `standard`.
+- **Sensitive scope forces `strict`.** Path-component prefixes in `DEFAULT_REQUIRE_OWNER_PATHS` (`hooks/`, `audit/`, `proof/`, `bin/qctl`, `src/qctl/`, `install.sh`, `systemd/`, `engines/`), merged with `limits.json` `require_owner_paths`, force `lane: strict` even when the task asked for `express` or `standard`.
 - **Express downgrade.** A non-sensitive `express` task stays express only when all of these hold: at most 3 scope entries, no directory entry (no path ending in `/`), `mode` is not `refactor`, and `est_sec <= 600`. Otherwise the effective lane becomes `standard` and `lane_downgrade_reason` is stored on the task and on the `ADMITTED` event.
 - **One lane per wave.** Batching requires the same `(repo, base_ref, profile, env_overrides, lane)`. `strict` tasks never share a wave with another lane. The wave metadata `lane` is exported as `WAVE_LANE`. The manifest stays 6 columns: id, slug, paths, prompt, verify, mode.
 
@@ -148,7 +148,7 @@ On each `qctl tick`, a queued task whose dependencies are `READY`, whose target 
 
 A queue that stays `PAUSED` for `stale_pause_alert_sec` (default 600) with at least one queued task writes `outbox/alerts/STALE_PAUSED.md` and a `STALE_PAUSED` event. The alert names the pause reason, pause age, `pause_owner` or `hold_owner` when `state.json` has them, and the remaining `hold_expires_at` TTL. Dedup uses the pause mtime, reason, owner, and the fixed expiration epoch, so a ticking TTL does not re-alert. `qctl resume` removes `STALE_PAUSED.md`.
 
-Telegram is skipped when `ATOOLS_NOTIFY_DISABLE=1` or when `QCTL_ROOT` selects a sandbox. `run_tick` calls `pre_actl.hold_admin.tick_maintenance(ctx)` when that module is installed, so lease expiry and `qctl defer --after-wave` callbacks run on the daemon tick. If the module is absent, the tick continues.
+Telegram is skipped when `ATOOLS_NOTIFY_DISABLE=1` or when `QCTL_ROOT` selects a sandbox. `run_tick` calls `qctl.hold_admin.tick_maintenance(ctx)` when that module is installed, so lease expiry and `qctl defer --after-wave` callbacks run on the daemon tick. If the module is absent, the tick continues.
 
 `state.json` `scoped_holds` maps `<canonical-repo>::<ref>` or `<canonical-repo>::*` to `{"expires_at", "reason", "owner"}`. An unexpired hold blocks dispatch of that pair only. Other repos and other refs on the same repo still dispatch.
 
@@ -160,4 +160,4 @@ Telegram is skipped when `ATOOLS_NOTIFY_DISABLE=1` or when `QCTL_ROOT` selects a
 
 1. **Clean tree to dispatch.** A queued task whose dependencies are ready is staged only when `git status --porcelain=v1 --untracked-files=normal` for its repo is empty. A dirty tree leaves the task queued.
 2. **One loud dirty alert.** While a dirty repo is blocking at least one queued ready task, `qctl tick` keeps a single `outbox/alerts/DIRTY_<repo-basename>.md`. The file is rewritten only when the sha256 of the porcelain text changes. When the repo is clean again, that alert is removed.
-3. **No foreign campaign crumbs.** Admission rejects a task when either the current `wip/qctl-<id>-*` namespace or the legacy `wip/s3-<id>-*` namespace still has a branch, or when `<repo>-wt-qctl-<id>` or `<repo>-wt-s3-<id>` still exists. `qctl abort --cleanup` prints the Owner commands to remove both. `foreman_lint` campaign-write allows `refs/qctl-archive/`, `refs/s3-archive/`, `refs/archive/qctl/`, `refs/archive/s3/`, `wip/qctl-`, `wip/s3-`, `-wt-qctl-`, and `-wt-s3-`.
+3. **No foreign campaign crumbs.** Admission rejects a task when `wip/qctl-<id>-*` still has a branch or `<repo>-wt-qctl-<id>` still exists. `qctl abort --cleanup` prints the Owner commands to remove them. `foreman_lint` campaign-write allows `refs/qctl-archive/`, `refs/archive/qctl/`, `wip/qctl-`, and `-wt-qctl-`.

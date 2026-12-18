@@ -43,7 +43,7 @@ def ensure_wip_base_ref(
     Protected refs are left untouched. When the default source `main` is absent
     (hermetic repos), the ref is created from HEAD instead.
     """
-    from pre_actl.scheduler import ref_auto_merge_forbidden
+    from qctl.scheduler import ref_auto_merge_forbidden
 
     ref = str(base_ref or "").strip()
     if not ref or ref_auto_merge_forbidden(ref):
@@ -110,7 +110,7 @@ def _emit_merged(
     branch: str,
     wave_id: str,
 ) -> None:
-    from pre_actl.scheduler import cleanup_scratch_task_artifacts
+    from qctl.scheduler import cleanup_scratch_task_artifacts
 
     sha = _git(worktree, ["rev-parse", "HEAD"])
     commit_sha = sha.stdout.strip() if sha.returncode == 0 else ""
@@ -174,7 +174,7 @@ def auto_merge_staging_wave(
     tamper_detected: bool = False,
 ) -> None:
     """Merge passing task branches into base_ref. Headless refs use a temp worktree."""
-    from pre_actl.scheduler import ref_auto_merge_forbidden, staging_auto_merge_applies
+    from qctl.scheduler import ref_auto_merge_forbidden, staging_auto_merge_applies
 
     if exit_code not in (0, 10) or integ_fail or tamper_detected:
         return

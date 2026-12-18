@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # abash: detach id=s3_fanout_v2 provider=gemini session=s3_wave7_preactl symbol=hydro
-# pre-actl-next v2 fan-out (forge runner, anchor verifier).
+# qctl-next v2 fan-out (forge runner, anchor verifier).
 # Manifest format (TAB-separated, 5 or 6 columns):
 #   id <TAB> slug <TAB> scope_paths_space_sep <TAB> prompt_file <TAB> test_command [<TAB> mode(default|refactor)]
 set -uo pipefail
@@ -152,10 +152,10 @@ mkdir -p "$(dirname "$OUT")"
     [ -n "${testcmd// /}" ]           || { echo "FATAL: empty testcmd ($id)" >&2; exit 1; }
 
     wt_check=$(wt_path_for "$id")
-    for wt_probe in "$wt_check" "${R}-wt-qctl-${id}" "${R}-wt-s3-${id}"; do
+    for wt_probe in "$wt_check" "${R}-wt-qctl-${id}"; do
       [ ! -e "$wt_probe" ] || { echo "FATAL: stale worktree exists: $wt_probe" >&2; exit 1; }
     done
-    for br_check in "wip/qctl-$id-$slug" "wip/s3-$id-$slug"; do
+    for br_check in "wip/qctl-$id-$slug"; do
       if git -C "$R" show-ref --verify --quiet "refs/heads/$br_check"; then
         echo "FATAL: stale branch exists: $br_check" >&2
         exit 1

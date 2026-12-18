@@ -4,7 +4,7 @@ import sys
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "src"))
-from pre_actl import scheduler, tui
+from qctl import scheduler, tui
 
 
 def test_tui_collapses_exit2_and_preserves_piped_markdown(tmp_path, monkeypatch):
@@ -28,7 +28,7 @@ def test_tui_collapses_exit2_and_preserves_piped_markdown(tmp_path, monkeypatch)
     qctl_bin = str(Path(__file__).resolve().parents[2] / "bin" / "qctl")
     piped = subprocess.run([qctl_bin, "status"], capture_output=True, text=True, env={**dict(__import__("os").environ), "QCTL_ROOT": str(tmp_path)})
     assert piped.returncode == 0
-    assert "# MochiClaw pre-actl (qctl)" in piped.stdout
+    assert "# MochiClaw qctl" in piped.stdout
 
     forced_tui = subprocess.run([qctl_bin, "status", "--tui", "--no-color"], capture_output=True, text=True, env={**dict(__import__("os").environ), "QCTL_ROOT": str(tmp_path)})
     assert forced_tui.returncode == 0

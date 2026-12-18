@@ -78,7 +78,7 @@ fi
 _mp="${MAXPAR:-1}"
 if [ "${CARGO_TARGET_DIR_LOCKED:-0}" != "1" ] && [[ "${_mp}" =~ ^[0-9]+$ ]] && [ "${_mp}" -gt 1 ]; then
   case "$PWD" in
-    *-wt-qctl-*|*-wt-s3-*|*/s3-clean-*)
+    *-wt-qctl-*|*/s3-clean-*|*/qctl-clean-*)
       export CARGO_TARGET_DIR="/var/tmp/atools-w7-target-$(printf '%s' "$PWD" | sha256sum | cut -c1-8)"
       ;;
   esac

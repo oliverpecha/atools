@@ -6,7 +6,7 @@ import pathlib
 import subprocess
 import sys
 
-from pre_actl import autopilot, scheduler, trains
+from qctl import autopilot, scheduler, trains
 
 
 def _git_env():
@@ -360,10 +360,10 @@ def test_stage_stack_exit10_and_cutover_readonly(tmp_path, monkeypatch, capsys):
     assert _git(repo, "branch", "--list", "wip/stack-integ") == ""
 
     _git(repo, "checkout", "-b", "wip/cut-preview")
-    sums = repo / "src" / "pre_actl" / "launchkit" / "SHA256SUMS"
+    sums = repo / "src" / "qctl" / "launchkit" / "SHA256SUMS"
     sums.parent.mkdir(parents=True, exist_ok=True)
     sums.write_text("abc\n", encoding="utf-8")
-    _git(repo, "add", "src/pre_actl/launchkit/SHA256SUMS")
+    _git(repo, "add", "src/qctl/launchkit/SHA256SUMS")
     _git(repo, "commit", "-m", "pin kit sums")
     _git(repo, "checkout", "main")
     assert _git(repo, "rev-parse", "HEAD") == main_sha

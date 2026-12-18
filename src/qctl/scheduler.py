@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""pre-actl v3.1 (qctl) — Lean Priority Task Scheduler & Dynamic Batcher over untouched launchkit."""
+"""qctl v3.1 — Lean Priority Task Scheduler & Dynamic Batcher over untouched launchkit."""
 import argparse
 import datetime as dt
 import fcntl
@@ -24,14 +24,14 @@ TAG_RE = re.compile(r"^WI-[A-Z0-9_]+(-[A-Z0-9_]+)+$")
 SLUG_RE = re.compile(r"^[a-z0-9-]+$")
 WID_RE = re.compile(r"^[A-Za-z0-9_.-]{3,128}$")
 CTRL_RE = re.compile(r"[\x00-\x1f\x7f]")
-PINNED_KIT_SUMS_DEFAULT = "46563542d39426db70036785e4baff8eb8dc58bf113fee31523e57d0d879ac59"
+PINNED_KIT_SUMS_DEFAULT = "2edb70f76f189a5ea953b366a73e4ad64283a7e23b3dc893205fc9e6adb42b63"
 LANES = ("express", "standard", "strict")
 DEFAULT_REQUIRE_OWNER_PATHS = [
     "hooks/",
     "audit/",
     "proof/",
     "bin/qctl",
-    "src/pre_actl/",
+    "src/qctl/",
     "install.sh",
     "systemd/",
     "engines/",
@@ -302,10 +302,10 @@ class QueueContext:
                 code_root or pathlib.Path(os.environ.get("QCTL_CODE_ROOT", str(default_code)))
             ).resolve()
             self.var_dir = (
-                var_dir or pathlib.Path(os.environ.get("QCTL_VAR_DIR", "/var/lib/pre-actl"))
+                var_dir or pathlib.Path(os.environ.get("QCTL_VAR_DIR", "/var/lib/qctl"))
             ).resolve()
             self.sync_dir = (
-                sync_dir or pathlib.Path(os.environ.get("QCTL_SYNC_DIR", "/home/syncer/Sync/pre-actl"))
+                sync_dir or pathlib.Path(os.environ.get("QCTL_SYNC_DIR", "/home/syncer/Sync/qctl"))
             ).resolve()
             self.root = self.var_dir
 
@@ -329,7 +329,7 @@ class QueueContext:
 
         self.abash_root = pathlib.Path(os.environ.get("QCTL_ABASH_ROOT", "/home/syncer/Sync/abash")).resolve()
         self.owner_key_path = pathlib.Path(
-            os.environ.get("QCTL_OWNER_KEY", "/root/.config/pre-actl/qctl_owner.key")
+            os.environ.get("QCTL_OWNER_KEY", "/root/.config/qctl/qctl_owner.key")
         )
         # Legacy single-file lock. Multi-repo waves use wave_lock_path_for().
         self.camp_lock_path = pathlib.Path(
@@ -1374,7 +1374,7 @@ def render_status_md(ctx: QueueContext, pool: List[Dict[str, Any]], history: Lis
     done_map = find_done_history(history)
     lane_labels = "".join(f" | lane={lane}" for lane in sorted({_task_lane(t) for t in pool}))
     lines = [
-        "# MochiClaw pre-actl (qctl) — Live Status",
+        "# MochiClaw qctl — Live Status",
         "",
         f"- Updated: {utc_iso()} | State: {pause_note} (slots: {len(running)}/{limits.get('max_slots', 1)}, batch_cap: {limits.get('max_batch_size', 1)}){lane_labels}",
         f"- Interlocks: SHA256SUMS: {'OK' if kit_ok else 'FAIL (' + kit_msg + ')'} | CampaignLock: {camp_lock_state} | RAM: {mem_mb} MB | /var/tmp: {disk_mb} MB"
@@ -1572,7 +1572,7 @@ def _lint_check_script(check_path: pathlib.Path, check_bytes: bytes) -> Optional
     head = b"\n".join(check_bytes.splitlines()[:12])
     if b"# abash-class:" not in head:
         return None
-    from pre_actl.foreman_lint import lint as foreman_lint_lint
+    from qctl.foreman_lint import lint as foreman_lint_lint
 
     bad = foreman_lint_lint(str(check_path))
     if not bad:
@@ -1599,7 +1599,7 @@ def validate_and_admit_workload(
     if wid in seen_wids:
         return False, f"duplicate workload_id: {wid}"
     if data.get("stage_merge") is True:
-        return False, "stage_merge=true is forbidden in pre-actl v3"
+        return False, "stage_merge=true is forbidden in qctl v3"
     repo_raw = data.get("repo")
     if not isinstance(repo_raw, str) or has_ctrl(repo_raw):
         return False, "invalid repo"
@@ -1629,7 +1629,7 @@ def validate_and_admit_workload(
             return False, "auto_merge_staging requires a wip/* base_ref"
     else:
         auto_merge_staging = False
-    from pre_actl.trains import ensure_wip_base_ref
+    from qctl.trains import ensure_wip_base_ref
     boot_ok, boot_msg = ensure_wip_base_ref(ctx, repo, base_ref)
     if not boot_ok:
         return False, boot_msg
@@ -1710,10 +1710,9 @@ def validate_and_admit_workload(
             return False, f"tag already in git history: {tid}"
         leftover_branch = (
             ctx.git_ro(repo, ["branch", "--list", f"wip/qctl-{tid}-*"]).stdout.strip()
-            or ctx.git_ro(repo, ["branch", "--list", f"wip/s3-{tid}-*"]).stdout.strip()
         )
         leftover_worktree = (
-            pathlib.Path(f"{repo}-wt-qctl-{tid}").exists() or pathlib.Path(f"{repo}-wt-s3-{tid}").exists()
+            pathlib.Path(f"{repo}-wt-qctl-{tid}").exists()
         )
         if leftover_branch or leftover_worktree:
             return False, f"leftover branch or worktree for {tid}"
@@ -1723,7 +1722,7 @@ def validate_and_admit_workload(
         if not isinstance(prio, int) or isinstance(prio, bool) or not (0 <= prio <= 3):
             return False, f"invalid priority for {tid}"
         if not isinstance(slots, int) or isinstance(slots, bool) or slots != 1:
-            return False, f"slots must be 1 in pre-actl v3.0 for {tid}"
+            return False, f"slots must be 1 in qctl v3.0 for {tid}"
         if not isinstance(est_sec, int) or isinstance(est_sec, bool) or not (10 <= est_sec <= 86400):
             return False, f"invalid est_sec for {tid}"
         mode = raw_t.get("mode", "default")
@@ -2143,7 +2142,7 @@ def _maybe_auto_merge_staging(
     tamper_detected: bool = False,
 ) -> None:
     """Delegate staging merges, including headless wip/* refs and EXIT-10 survivors."""
-    from pre_actl.trains import auto_merge_staging_wave
+    from qctl.trains import auto_merge_staging_wave
 
     auto_merge_staging_wave(
         ctx,
@@ -2260,7 +2259,7 @@ def reconcile_running_waves_locked(
                 row = res_rows.get(t["id"], {})
                 item_ok = (row.get("fanout") == "APPROVE" and row.get("gate") == "PASS")
                 if exit_code == 12 and integ_fail and item_ok:
-                    from pre_actl.recover import archive_integ_fail_requeue
+                    from qctl.recover import archive_integ_fail_requeue
                     archive_integ_fail_requeue(ctx, t, passed_tasks, res_rows)
                     for fld in ("wave_id", "wave_camp_dir", "out_dir", "started_at", "runner_pid"):
                         t.pop(fld, None)
@@ -2354,7 +2353,7 @@ def reconcile_running_waves_locked(
         }
         ctx.emit_event("WAVE_COMPLETED", wave_event)
         try:
-            from pre_actl import lessons
+            from qctl import lessons
             lessons.harvest_wave(ctx, wave_event)
         except ImportError:
             pass
@@ -2473,7 +2472,7 @@ def select_and_stage_wave_locked(
         return None
 
     lead = selected[0]
-    from pre_actl.trains import ensure_wip_base_ref
+    from qctl.trains import ensure_wip_base_ref
     boot_ok, boot_msg = ensure_wip_base_ref(ctx, str(lead["repo"]), str(lead["base_ref"]))
     if not boot_ok:
         ctx.emit_event("INTERLOCK_FAIL", {"reason": boot_msg, "task_id": lead["id"], "base_ref": lead["base_ref"]})
@@ -2671,7 +2670,7 @@ def run_tick(ctx: QueueContext, sync_wave: bool = False) -> int:
         history = ctx.load_history()
         ctx.save_pool(pool)
         try:
-            from pre_actl import hold_admin
+            from qctl import hold_admin
             hold_admin.tick_maintenance(ctx)
             pool = ctx.load_pool()
             history = ctx.load_history()
@@ -2839,7 +2838,7 @@ def cmd_abort(ctx: QueueContext, args: argparse.Namespace) -> int:
     if args.cleanup:
         for t in running:
             branches: List[str] = []
-            for pattern in (f"wip/qctl-{t['id']}-*", f"wip/s3-{t['id']}-*"):
+            for pattern in (f"wip/qctl-{t['id']}-*",):
                 listed = ctx.git_ro(t["repo"], ["branch", "--list", pattern]).stdout.strip()
                 if listed:
                     branches.extend(ln.strip() for ln in listed.splitlines() if ln.strip())
@@ -2847,7 +2846,6 @@ def cmd_abort(ctx: QueueContext, args: argparse.Namespace) -> int:
                 path
                 for path in (
                     pathlib.Path(f"{t['repo']}-wt-qctl-{t['id']}"),
-                    pathlib.Path(f"{t['repo']}-wt-s3-{t['id']}"),
                 )
                 if path.exists()
             ]
@@ -2859,10 +2857,10 @@ def cmd_abort(ctx: QueueContext, args: argparse.Namespace) -> int:
 
 
 def run_selftest() -> int:
-    print("== pre-actl v3 qctl selftest (isolated /tmp sandbox) ==")
+    print("== qctl v3 qctl selftest (isolated /tmp sandbox) ==")
     with tempfile.TemporaryDirectory(prefix="qctl_v3_selftest_") as td:
         sb = pathlib.Path(td)
-        root = sb / "pre-actl_v3"
+        root = sb / "qctl_v3"
         kit = root / "launchkit"
         (kit / "profiles").mkdir(parents=True)
         (root / "campaigns" / "camp1" / "prompts").mkdir(parents=True)
@@ -3109,7 +3107,7 @@ def cmd_validate(path: str) -> int:
 
 
 def main() -> int:
-    parser = argparse.ArgumentParser(prog="qctl", description="pre-actl v3 (qctl) Control Plane")
+    parser = argparse.ArgumentParser(prog="qctl", description="qctl v3 (qctl) Control Plane")
     sub = parser.add_subparsers(dest="cmd", required=True)
 
     sub.add_parser("status", help="Print live queue status")
@@ -3209,10 +3207,10 @@ def main() -> int:
     if args.cmd == "abort":
         return cmd_abort(ctx, args)
     if args.cmd == "recover":
-        from pre_actl.recover import cmd_recover
+        from qctl.recover import cmd_recover
         return cmd_recover(ctx, args)
     if args.cmd == "cutover":
-        from pre_actl.autopilot import cmd_cutover
+        from qctl.autopilot import cmd_cutover
         return cmd_cutover(ctx, args)
     return 2
 

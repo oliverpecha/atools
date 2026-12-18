@@ -3,7 +3,7 @@ import subprocess
 from pathlib import Path
 
 REPO = Path(__file__).resolve().parents[2]
-LK = REPO / "src" / "pre_actl" / "launchkit"
+LK = REPO / "src" / "qctl" / "launchkit"
 
 
 def test_python_actl_default_gate_proofs_excludes_ps2_18():

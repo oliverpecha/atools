@@ -1,13 +1,13 @@
 #!/usr/bin/env bash
 # abash: detach id=qctl_daemon provider=gemini session=build_queue_v2 symbol=box
 # abash-class: kit-write
-# pre-actl (qctl) non-blocking polling loop (spawns wave child without blocking intake)
+# qctl non-blocking polling loop (spawns wave child without blocking intake)
 set -euo pipefail
 export PYTHONDONTWRITEBYTECODE=1
 unset ATOOLS_ALLOW_PUSH ATOOLS_ALLOW_MAIN
 CODE_ROOT="${QCTL_CODE_ROOT:-$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)}"
-VAR_DIR="${QCTL_VAR_DIR:-/var/lib/pre-actl}"
-SYNC_DIR="${QCTL_SYNC_DIR:-/home/syncer/Sync/pre-actl}"
+VAR_DIR="${QCTL_VAR_DIR:-/var/lib/qctl}"
+SYNC_DIR="${QCTL_SYNC_DIR:-/home/syncer/Sync/qctl}"
 SRC_ROOT="$(cd "$CODE_ROOT/.." && pwd)"
 export PYTHONPATH="$SRC_ROOT${PYTHONPATH:+:$PYTHONPATH}" QCTL_CODE_ROOT="$CODE_ROOT" QCTL_VAR_DIR="$VAR_DIR" QCTL_SYNC_DIR="$SYNC_DIR"
 mkdir -p "$VAR_DIR/.state" "$SYNC_DIR/inbox" "$SYNC_DIR/outbox/alerts"

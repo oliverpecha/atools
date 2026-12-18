@@ -12,7 +12,7 @@ from typing import List, Optional, Sequence
 if __package__ in (None, ""):
     sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[1]))
 
-from pre_actl import autopilot, hold_admin, scheduler, tui
+from qctl import autopilot, hold_admin, scheduler, tui
 
 _INTERCEPTED = {
     "hold", "resume", "with-hold", "ref-ff", "wt-prune", "defer", "tick", "daemon",
@@ -103,19 +103,19 @@ def _parse(parser: argparse.ArgumentParser, argv: Sequence[str]) -> Optional[arg
 
 def _cmd_recover(argv: List[str]) -> int:
     try:
-        from pre_actl import recover
+        from qctl import recover
     except ImportError:
-        print("qctl recover: pre_actl.recover is not merged yet", file=sys.stderr)
+        print("qctl recover: qctl.recover is not merged yet", file=sys.stderr)
         return 1
     if recover is None:
-        print("qctl recover: pre_actl.recover is not merged yet", file=sys.stderr)
+        print("qctl recover: qctl.recover is not merged yet", file=sys.stderr)
         return 1
     cmd_fn = getattr(recover, "cmd_recover", None)
     if callable(cmd_fn):
         return int(cmd_fn(scheduler.QueueContext(), argv))
     main = getattr(recover, "main", None)
     if not callable(main):
-        print("qctl recover: pre_actl.recover.cmd_recover is missing", file=sys.stderr)
+        print("qctl recover: qctl.recover.cmd_recover is missing", file=sys.stderr)
         return 1
     try:
         return int(main(argv))
