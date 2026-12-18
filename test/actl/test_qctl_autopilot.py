@@ -124,7 +124,9 @@ def test_help_lists_autopilot_commands():
 
 def test_recover_reports_missing_module(monkeypatch, capsys):
     import sys
+    import pre_actl
     from pre_actl import cli
+    monkeypatch.delattr(pre_actl, "recover", raising=False)
     monkeypatch.setitem(sys.modules, "pre_actl.recover", None)
     rc = cli._cmd_recover([])
     captured = capsys.readouterr()
