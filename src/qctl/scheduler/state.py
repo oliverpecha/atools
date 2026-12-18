@@ -1,4 +1,4 @@
-"""qctl scheduler submodule: sched_state."""
+"""qctl.scheduler.state."""
 #!/usr/bin/env python3
 import argparse
 import datetime as dt
@@ -19,7 +19,7 @@ import sys
 import tempfile
 import time
 from typing import Any, Dict, List, Optional, Tuple
-from qctl.sched_core import *  # noqa: F401,F403
+from qctl.scheduler.core import *  # noqa: F401,F403
 
 
 def verify_kit_integrity(ctx: QueueContext, limits: Dict[str, Any]) -> Tuple[bool, str]:
