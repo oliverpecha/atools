@@ -1629,6 +1629,10 @@ def validate_and_admit_workload(
             return False, "auto_merge_staging requires a wip/* base_ref"
     else:
         auto_merge_staging = False
+    from pre_actl.trains import ensure_wip_base_ref
+    boot_ok, boot_msg = ensure_wip_base_ref(ctx, repo, base_ref)
+    if not boot_ok:
+        return False, boot_msg
     rev_res = ctx.git_ro(repo, ["rev-parse", "--verify", f"{base_ref}^{{commit}}"])
     if rev_res.returncode != 0:
         return False, f"base_ref does not resolve to commit: {base_ref}"
@@ -2135,51 +2139,22 @@ def _maybe_auto_merge_staging(
     res_rows: Dict[str, Dict[str, str]],
     exit_code: int,
     wave_id: str,
+    integ_fail: bool = False,
+    tamper_detected: bool = False,
 ) -> None:
-    if exit_code != 0 or not passed_tasks or not wtasks:
-        return
-    limits = ctx.load_limits()
-    if not all(staging_auto_merge_applies(t, limits) for t in wtasks):
-        return
-    repo = str(wtasks[0].get("repo") or "")
-    base_ref = str(wtasks[0].get("base_ref") or "")
-    if not repo or not base_ref or ref_auto_merge_forbidden(base_ref):
-        return
-    head = ctx.git_ro(repo, ["symbolic-ref", "--short", "-q", "HEAD"])
-    if head.returncode != 0 or head.stdout.strip() != base_ref:
-        return
-    clean, _why = repo_is_clean(ctx, repo)
-    if clean is not True:
-        return
-    for task in wtasks:
-        if task["id"] not in passed_tasks:
-            continue
-        branch = (res_rows.get(task["id"]) or {}).get("branch") or ""
-        if not re.fullmatch(rf"wip/(qctl|s3)-{re.escape(task['id'])}-.+", branch):
-            continue
-        message = f"Merge branch '{branch}' into {base_ref} ({task['id']})"
-        merged = _git_mutate(repo, ["merge", "--no-ff", branch, "-m", message])
-        if merged.returncode != 0:
-            continue
-        sha = ctx.git_ro(repo, ["rev-parse", "HEAD"])
-        commit_sha = sha.stdout.strip() if sha.returncode == 0 else ""
-        ctx.emit_event(
-            "AUTO_MERGED_STAGING",
-            {
-                "task_id": task["id"],
-                "workload_id": task.get("workload_id"),
-                "wave_id": wave_id,
-                "branch": branch,
-                "base_ref": base_ref,
-                "commit_sha": commit_sha,
-                "state": "done",
-            },
-            callback_path=task.get("callback_path"),
-        )
-        try:
-            cleanup_scratch_task_artifacts(repo, task["id"])
-        except Exception:
-            pass
+    """Delegate staging merges, including headless wip/* refs and EXIT-10 survivors."""
+    from pre_actl.trains import auto_merge_staging_wave
+
+    auto_merge_staging_wave(
+        ctx,
+        wtasks,
+        passed_tasks,
+        res_rows,
+        exit_code,
+        wave_id,
+        integ_fail=integ_fail,
+        tamper_detected=tamper_detected,
+    )
 
 
 def reconcile_running_waves_locked(
@@ -2331,7 +2306,10 @@ def reconcile_running_waves_locked(
                     ctx.emit_event("FAILED", {"task_id": t["id"], "workload_id": t["workload_id"], "wave_id": wid, "state": "failed", "reason": why, "bundle_path": bundle_path}, callback_path=t.get("callback_path"))
             notes.append(f"RECONCILE {wid}: exit {exit_code} -> passed={len(passed_tasks)} requeued={len(requeued_tasks)} failed={len(failed_tasks)}")
 
-        _maybe_auto_merge_staging(ctx, wtasks, passed_tasks, res_rows, exit_code, wid)
+        _maybe_auto_merge_staging(
+            ctx, wtasks, passed_tasks, res_rows, exit_code, wid,
+            integ_fail=integ_fail, tamper_detected=(exit_code == 13),
+        )
 
         outbox_bundle = ""
         if bundle_path and pathlib.Path(bundle_path).is_file():
@@ -2357,26 +2335,29 @@ def reconcile_running_waves_locked(
             )
             atomic_write(ctx.alerts_dir / f"{utc_stamp()}_{wid}_TAMPER.md", alert_body, 0o644)
 
-        ctx.emit_event(
-            "WAVE_COMPLETED",
-            {
-                "wave_id": wid,
-                "profile": wtasks[0]["profile"],
-                "repo": wtasks[0]["repo"],
-                "base_ref": wtasks[0]["base_ref"],
-                "base_sha": wtasks[0].get("dispatched_base_sha", ""),
-                "exit_code": exit_code,
-                "integ_fail": integ_fail,
-                "tasks": [t["id"] for t in wtasks],
-                "passed_tasks": passed_tasks,
-                "failed_tasks": failed_tasks,
-                "requeued_tasks": requeued_tasks,
-                "bundle_path": outbox_bundle or bundle_path,
-                "storage_bundle_path": bundle_path,
-                "merge_plan": outbox_merge_plan or merge_plan,
-                "gate_sec": min(elapsed_sec, 900),
-            },
-        )
+        wave_event = {
+            "wave_id": wid,
+            "profile": wtasks[0]["profile"],
+            "repo": wtasks[0]["repo"],
+            "base_ref": wtasks[0]["base_ref"],
+            "base_sha": wtasks[0].get("dispatched_base_sha", ""),
+            "exit_code": exit_code,
+            "integ_fail": integ_fail,
+            "tasks": [t["id"] for t in wtasks],
+            "passed_tasks": passed_tasks,
+            "failed_tasks": failed_tasks,
+            "requeued_tasks": requeued_tasks,
+            "bundle_path": outbox_bundle or bundle_path,
+            "storage_bundle_path": bundle_path,
+            "merge_plan": outbox_merge_plan or merge_plan,
+            "gate_sec": min(elapsed_sec, 900),
+        }
+        ctx.emit_event("WAVE_COMPLETED", wave_event)
+        try:
+            from pre_actl import lessons
+            lessons.harvest_wave(ctx, wave_event)
+        except ImportError:
+            pass
 
     if remove_ids:
         pool[:] = [t for t in pool if t["id"] not in remove_ids]
@@ -2492,6 +2473,11 @@ def select_and_stage_wave_locked(
         return None
 
     lead = selected[0]
+    from pre_actl.trains import ensure_wip_base_ref
+    boot_ok, boot_msg = ensure_wip_base_ref(ctx, str(lead["repo"]), str(lead["base_ref"]))
+    if not boot_ok:
+        ctx.emit_event("INTERLOCK_FAIL", {"reason": boot_msg, "task_id": lead["id"], "base_ref": lead["base_ref"]})
+        return None
     rev = ctx.git_ro(lead["repo"], ["rev-parse", "--verify", f"{lead['base_ref']}^{{commit}}"])
     if rev.returncode != 0:
         return None
@@ -3170,6 +3156,11 @@ def main() -> int:
     p_rec.add_argument("--prune", action="store_true")
     p_rec.add_argument("--wave", default=None)
 
+    p_cut = sub.add_parser("cutover", help="Read-only preview of a wip/* train cutover")
+    p_cut.add_argument("wip_branch")
+    p_cut.add_argument("--repo", default=None)
+    p_cut.add_argument("--target", default="main")
+
     sub.add_parser("selftest", help="Run 10-case isolated /tmp sandbox selftest")
 
     args = parser.parse_args()
@@ -3220,6 +3211,9 @@ def main() -> int:
     if args.cmd == "recover":
         from pre_actl.recover import cmd_recover
         return cmd_recover(ctx, args)
+    if args.cmd == "cutover":
+        from pre_actl.autopilot import cmd_cutover
+        return cmd_cutover(ctx, args)
     return 2
 
 
