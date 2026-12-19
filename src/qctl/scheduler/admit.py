@@ -489,6 +489,20 @@ def validate_and_admit_workload(
 
 def ingest_inbox_locked(ctx: QueueContext, pool: List[Dict[str, Any]], history: List[Dict[str, Any]], limits: Dict[str, Any]) -> List[str]:
     msgs: List[str] = []
+    if limits.get("allow_bot_bundles") is True:
+        if limits.get("worker_user") != "qrunner":
+            ctx.emit_event(
+                "INTERLOCK_FAIL",
+                {"reason": "allow_bot_bundles requires worker_user=qrunner"},
+            )
+        else:
+            from qctl.scheduler.bundle import reject_bundle, stage_bundles
+
+            staged_msgs, bundle_failures = stage_bundles(ctx)
+            msgs.extend(staged_msgs)
+            for b_path, b_reason, b_wid, b_cb in bundle_failures:
+                reject_bundle(ctx, b_path, b_reason, b_wid, b_cb)
+                msgs.append(f"REJECT {b_path.name}: {b_reason}")
     entries = sorted(p for p in ctx.inbox_dir.iterdir() if p.is_file() and not p.name.startswith(".") and not p.is_symlink())
     cancels = [p for p in entries if p.name.endswith(".cancel.json")]
     workloads = [p for p in entries if p.name.endswith(".workload.json")]
