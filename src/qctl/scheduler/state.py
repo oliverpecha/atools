@@ -54,8 +54,15 @@ def host_telemetry_mb(var_tmp_path: str = "/var/tmp") -> Tuple[int, int]:
 
 
 def _lock_file_free(path: pathlib.Path) -> bool:
-    path.parent.mkdir(parents=True, exist_ok=True)
-    fd = os.open(str(path), os.O_CREAT | os.O_RDWR, 0o644)
+    """True when the lock is absent or not held. Never creates the file or its parent."""
+    if not path.exists():
+        return True
+    try:
+        fd = os.open(str(path), os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0))
+    except FileNotFoundError:
+        return True
+    except PermissionError:
+        return False
     try:
         try:
             fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
