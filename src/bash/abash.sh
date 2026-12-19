@@ -66,7 +66,7 @@ fi
 
 ABASH_SELF="$(readlink -f "${BASH_SOURCE[0]}" 2>/dev/null || printf '%s' "${BASH_SOURCE[0]}")"
 ABASH_LIB_DIR="$(cd "$(dirname "$ABASH_SELF")" && pwd)/lib"
-for _abash_lib in helpers.sh executor.sh status.sh commands.sh; do
+for _abash_lib in helpers.sh executor.sh status.sh commands.sh paste.sh; do
   if [[ ! -r "${ABASH_LIB_DIR}/${_abash_lib}" ]]; then
     echo "FATAL: missing or unreadable ${ABASH_LIB_DIR}/${_abash_lib}" >&2
     exit 1
@@ -76,8 +76,34 @@ for _abash_lib in helpers.sh executor.sh status.sh commands.sh; do
 done
 unset _abash_lib
 
+_abash_effective_uid() {
+  printf '%s' "${ABASH_TEST_EUID:-${EUID:-$(id -u)}}"
+}
+
+_abash_should_drop_to_bot() {
+  local run_user="${1:-${ABASH_RUN_USER:-bot}}"
+  [ -n "${ABASH_NO_DROP_PRIVS:-}" ] && return 1
+  if [ -z "${ABASH_FORCE_DROP_PRIVS:-}" ] && [ "$ABASH_DIR" != "/var/log/abash" ]; then
+    return 1
+  fi
+  command -v runuser >/dev/null 2>&1 && id -u "$run_user" >/dev/null 2>&1
+}
+
+_abash_maybe_drop_to_bot() {
+  local subcmd="${1:-}"
+  case "$subcmd" in
+    __worker|start|stop|restart|kill|retry|run|replay|flush|clear) ;;
+    *) return 0 ;;
+  esac
+  local run_user="${ABASH_RUN_USER:-bot}"
+  if [ "$(_abash_effective_uid)" -eq 0 ] && _abash_should_drop_to_bot "$run_user"; then
+    exec runuser -u "$run_user" -- env       ABASH_RUNTIME_DIR="$ABASH_DIR"       ABASH_SYNC_DIR="$SYNC_DIR"       ABASH_RUN_DIR="$RUN_DIR"       ABASH_FLUSH_DIR="$FLUSH_DIR"       ABASH_SCRIPT_OUTPUT_DIR="$SCRIPT_OUTPUT_DIR"       ABASH_TMUX_SOCKET="$TMUX_SOCKET"       "$SELF_BIN" "$@"
+  fi
+}
+
 abash_main() {
   local subcmd="${1:-}"
+  _abash_maybe_drop_to_bot "$@"
   case "$subcmd" in
     __worker)
       # Keep the bridge daemon off the OOM killer's shortlist.
@@ -116,6 +142,9 @@ abash_main() {
       ;;
     replay|run)
       cmd_replay "${@:2}"
+      ;;
+    paste)
+      cmd_paste "${@:2}"
       ;;
     flush)
       cmd_flush "${@:2}"
@@ -257,7 +286,7 @@ COMMIT_REMINDER
 # Opt-in OOM retry + child sacrifice. Job spawn lives in lib/executor.sh; this
 # wrapper stays inside the allowed abash.sh surface and intercepts `bash`
 # invocations (foreground stdbuf/bash and detached tmux runners) via PATH.
-_ABASH_REAL_BASH="$(command -v bash || printf '%s' /bin/bash)"
+_ABASH_REAL_BASH="${ABASH_REAL_BASH:-$(command -v bash || printf '%s' /bin/bash)}"
 
 eval "$(declare -f execute_file | sed '1s/^execute_file/_abash_execute_file_orig/')"
 

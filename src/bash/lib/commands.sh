@@ -647,6 +647,7 @@ Engine Control:
   live [id]            Stream running job from line 1 (or live console with current buffer; Ctrl+C to detach)
   kill [id]            Abort active foreground script or specific detached tmux job (<id>)
   retry [id]           Re-run the latest executed script (or specific 7-char run ID) from run/
+  paste [label]        Paste a script via bracketed paste, execute as bot, and print output
 
 Queue Management (supports single IDs, ranges, and commas: e.g. 3-9, 15):
   run|replay [ids..]   Run all pending snippets, or specific #IDs/ranges (e.g. abash run 3-9, 15)
