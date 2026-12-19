@@ -14,6 +14,7 @@ format_status_badge() {
 # Attach/stream a specific run ID or external tmux session (`sock:sess`) from line 1
 stream_run_from_start() {
   local target_sha="$1"
+  local raw_mode="${2:-0}"
 
   if [[ "$target_sha" == *:* ]]; then
     local ext_sock="${target_sha%%:*}"
@@ -62,7 +63,7 @@ stream_run_from_start() {
     return 1
   fi
 
-  echo -e "${BOLD}${CYAN}--- Streaming $target_sha from start (Press Ctrl+C or q to detach) ---${RESET}"
+  [ "$raw_mode" -eq 0 ] && echo -e "${BOLD}${CYAN}--- Streaming $target_sha from start (Press Ctrl+C or q to detach) ---${RESET}"
   (
     set +e
     local tpid=""
@@ -94,8 +95,10 @@ stream_run_from_start() {
     done
     wait "$tpid" 2>/dev/null || true
   ) || true
-  echo ""
-  echo -e "${BOLD}${CYAN}--- Detached from stream ($target_sha) ---${RESET}"
+  if [ "$raw_mode" -eq 0 ]; then
+    echo ""
+    echo -e "${BOLD}${CYAN}--- Detached from stream ($target_sha) ---${RESET}"
+  fi
 }
 
 # Collect running jobs (FG + DETACH + external tmux sockets) into _RUN_ROWS

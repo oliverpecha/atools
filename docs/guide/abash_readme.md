@@ -12,7 +12,7 @@ This document specifies the internal architecture, filesystem layout, and mainte
 | Component | Path | Description |
 |---|---|---|
 | Canonical Binary | `/usr/local/bin/abash` -> `atools/bin/abash` | Primary CLI and background daemon entrypoint |
-| Core Implementation | `atools/src/bash/abash.sh` | Execution lock, FIFO logger, detached tmux runner, process-tree control, queue & history logic |
+| Core Implementation | `atools/src/bash/abash.sh` + `src/bash/lib/*.sh` | Execution lock, FIFO logger, detached tmux runner, process-tree control, queue/history, and `paste.sh` |
 | Sync Ingestion | `/home/syncer/Sync` | Ingestion directory (`gemini-code-*.sh` and `[0-9]*T*Z_*.sh`) |
 | Executed Archive | `/home/syncer/Sync/abash/run/` | Archive of executed scripts (collision-safe naming `<stem>.<id>.sh` on duplicate arrival) |
 | Flushed Archive | `/home/syncer/Sync/abash/flushed/` | Archive of scripts bypassed via `abash flush` |
@@ -44,6 +44,8 @@ This document specifies the internal architecture, filesystem layout, and mainte
   - `abash live [id]`: Streams a running job's output log from line 1 (`tail -n +1 -f`) so early output is always visible, or dumps the current `live.stream` buffer and tails live.
   - `abash restart`: Terminates the background polling worker and starts a fresh worker while preserving `hold.list` (`KEEP_HOLD`).
   - `abash retry [id]`: Re-executes the archived script from `run/` under the shared `exec.lock`.
+  - `abash paste [-n|--no-wait] [label]`: Captures a script via terminal bracketed paste (`ESC[?2004h`/`ESC[201~`, with `Ctrl-D`/EOF fallback), strips web-UI copy noise, drops atomically into `Sync/` as `bot`, and prints `*_OK.txt`/`*_FAIL.txt` (or `[BLOCKED]` log) directly to stdout.
+- **Automatic `bot` Privilege Drop:** When invoked as `root` against `/var/log/abash`, mutating and execution subcommands (`start`, `stop`, `restart`, `kill`, `retry`, `run`, `replay`, `flush`, `clear`, `__worker`) automatically re-exec as `bot` via `runuser` with `ABASH_RUNTIME_DIR=/var/log/abash`, and `abash paste` stages files as `bot`.
 
 - **Provider Emoji Registry:** `/root/atools/config/abash_providers.conf` maps `# abash: provider=<name>` (first 5 lines) or `gemini-code*` to a status/log emoji column.
 - **Output Exit Suffixing:** `.txt` reports created in `/home/syncer/Sync/abash/output/` are automatically renamed to `*_OK.txt` or `*_FAIL.txt` on exit.
