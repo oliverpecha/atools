@@ -239,7 +239,12 @@ def execute_wave_subprocess(ctx: QueueContext, wave_id: str) -> int:
         if k in ("RUNNER_WAIT", "MAXRERUN"):
             env[k] = str(v)
 
-    rc = subprocess.run(["bash", str(ctx.kit_dir / "campaign.sh"), meta["wave_camp_dir"]], env=env, stdin=subprocess.DEVNULL).returncode
+    worker_user = str(limits.get("worker_user") or "").strip()
+    if worker_user:
+        from qctl.scheduler.sandbox_exec import run_sandboxed_wave
+        rc = run_sandboxed_wave(ctx, wave_id, meta, limits)
+    else:
+        rc = subprocess.run(["bash", str(ctx.kit_dir / "campaign.sh"), meta["wave_camp_dir"]], env=env, stdin=subprocess.DEVNULL).returncode
     with QueueLock(ctx):
         pool = ctx.load_pool()
         history = ctx.load_history()
