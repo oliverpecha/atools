@@ -9,24 +9,27 @@ ABASH = ROOT / "bin" / "abash"
 def _init_repos(tmp_path: Path):
     remote = tmp_path / "remote.git"
     repo = tmp_path / "repo"
-    subprocess.run(["git", "init", "--bare", str(remote)], check=True, capture_output=True)
-    subprocess.run(["git", "init", "-b", "main", str(repo)], check=True, capture_output=True)
-    subprocess.run(["git", "-C", str(repo), "config", "user.name", "Test"], check=True)
-    subprocess.run(["git", "-C", str(repo), "config", "user.email", "t@example.com"], check=True)
+    git_env = {**os.environ, "GIT_CONFIG_GLOBAL": os.devnull, "GIT_CONFIG_SYSTEM": os.devnull}
+    def _g(*args, **kw):
+        return subprocess.run(list(args), env=git_env, **kw)
+    _g("git", "init", "--bare", str(remote), check=True, capture_output=True)
+    _g("git", "init", "-b", "main", str(repo), check=True, capture_output=True)
+    _g("git", "-C", str(repo), "config", "user.name", "Test", check=True)
+    _g("git", "-C", str(repo), "config", "user.email", "t@example.com", check=True)
     (repo / "bin").mkdir(parents=True)
     stub = repo / "bin" / "abash"
     stub.write_text("#!/usr/bin/env bash\nexit 0\n", encoding="utf-8")
     stub.chmod(0o755)
-    subprocess.run(["git", "-C", str(repo), "add", "."], check=True)
-    subprocess.run(["git", "-C", str(repo), "commit", "-m", "init"], check=True, capture_output=True)
-    subprocess.run(["git", "-C", str(repo), "push", str(remote), "main"], check=True, capture_output=True)
-    subprocess.run(["git", "-C", str(repo), "checkout", "-b", "wip/train-abash"], check=True, capture_output=True)
+    _g("git", "-C", str(repo), "add", ".", check=True)
+    _g("git", "-C", str(repo), "commit", "-m", "init", check=True, capture_output=True)
+    _g("git", "-C", str(repo), "push", str(remote), "main", check=True, capture_output=True)
+    _g("git", "-C", str(repo), "checkout", "-b", "wip/train-abash", check=True, capture_output=True)
     (repo / "marker.txt").write_text("staged\n", encoding="utf-8")
-    subprocess.run(["git", "-C", str(repo), "add", "marker.txt"], check=True)
-    subprocess.run(["git", "-C", str(repo), "commit", "-m", "stage marker"], check=True, capture_output=True)
-    sha = subprocess.check_output(["git", "-C", str(repo), "rev-parse", "--short", "HEAD"], text=True).strip()
-    subprocess.run(["git", "-C", str(repo), "push", str(remote), "wip/train-abash"], check=True, capture_output=True)
-    subprocess.run(["git", "-C", str(repo), "checkout", "main"], check=True, capture_output=True)
+    _g("git", "-C", str(repo), "add", "marker.txt", check=True)
+    _g("git", "-C", str(repo), "commit", "-m", "stage marker", check=True, capture_output=True)
+    sha = subprocess.check_output(["git", "-C", str(repo), "rev-parse", "--short", "HEAD"], text=True, env=git_env).strip()
+    _g("git", "-C", str(repo), "push", str(remote), "wip/train-abash", check=True, capture_output=True)
+    _g("git", "-C", str(repo), "checkout", "main", check=True, capture_output=True)
     return remote, repo, sha
 
 

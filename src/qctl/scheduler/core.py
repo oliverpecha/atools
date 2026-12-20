@@ -406,8 +406,11 @@ class QueueContext:
         return subprocess.run(["git", "-C", repo] + args, capture_output=True, text=True, check=check, env=env)
 
     def get_owner_secret(self, create: bool = False) -> bytes:
-        if self.owner_key_path.is_file():
-            return self.owner_key_path.read_bytes().strip()
+        try:
+            if self.owner_key_path.is_file():
+                return self.owner_key_path.read_bytes().strip()
+        except PermissionError:
+            pass
         fallback = self.owner_ok_dir / ".hmac.key"
         if fallback.is_file():
             return fallback.read_bytes().strip()

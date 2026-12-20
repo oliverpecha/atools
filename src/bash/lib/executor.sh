@@ -321,8 +321,9 @@ WRAP_EOF
   printf "%s\t%s\t%s\t%s\n" "$sha" "$ts_utc" "$status" "$archived_fname" >> "$LOG_INDEX"
   local _disp_fn
   _disp_fn=$(resolve_desired_filename "$archived_fname" "$sha" 2>/dev/null || echo "$archived_fname")
-  [ -d /home/syncer/Sync/abash/session_registry ] || mkdir -p /home/syncer/Sync/abash/session_registry
-  printf "%s\t%s\t%s\t%s\t%s\t%s\n" "$sha" "$status" "${_prov:-unknown}" "${_reg_sym:-}" "${_reg_glyph:-}" "$_disp_fn" > /home/syncer/Sync/abash/session_registry/latest.tsv
+  local _reg_dir="${SYNC_DIR}/abash/session_registry"
+  [ -d "$_reg_dir" ] || mkdir -p "$_reg_dir"
+  printf "%s\t%s\t%s\t%s\t%s\t%s\n" "$sha" "$status" "${_prov:-unknown}" "${_reg_sym:-}" "${_reg_glyph:-}" "$_disp_fn" > "$_reg_dir/latest.tsv"
   local end_utc=""
   TZ=UTC printf -v end_utc '%(%Y-%m-%d %H:%M:%S)T' -1
   printf "${BOLD}${CYAN}==== RUNTIME LOG END: %s | %b ${BOLD}${CYAN}(%ds) | %s UTC ====${RESET}\n" "$archived_fname" "$status_badge" "$dur" "$end_utc" >> "$LIVE_STREAM"

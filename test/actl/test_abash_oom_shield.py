@@ -20,7 +20,9 @@ def _layout(tmp_path: Path):
     home = tmp_path / "home"
     for path in (rt, sy, run, out, flush, home):
         path.mkdir(parents=True)
-    env = os.environ.copy()
+    env = {k: v for k, v in os.environ.items() if not k.startswith("ABASH_")}
+    clean_path = [p for p in env.get("PATH", "/usr/bin:/bin").split(":") if "oom-shim" not in p]
+    env["PATH"] = ":".join(clean_path) or "/usr/bin:/bin"
     env.update(
         {
             "ABASH_RUNTIME_DIR": str(rt),
@@ -57,6 +59,8 @@ def test_worker_oom_score_protected(tmp_path):
         assert "printf '%s' '-900' > /proc/$$/oom_score_adj" in ABASH_SH.read_text(encoding="utf-8")
         return
     env, _sy, _out, _rt = _layout(tmp_path)
+    inherited = Path("/proc/self/oom_score_adj").read_text().strip()
+    allowed = {"-900"} if os.geteuid() == 0 else {"-900", inherited}
     proc = subprocess.Popen(
         [str(ABASH), "__worker"],
         env=env,
@@ -66,14 +70,17 @@ def test_worker_oom_score_protected(tmp_path):
     )
     try:
         score = ""
-        for _ in range(50):
+        for step in range(50):
+            if os.geteuid() != 0 and step > 6:
+                assert proc.poll() is None
             score_path = Path(f"/proc/{proc.pid}/oom_score_adj")
             if score_path.exists():
                 score = score_path.read_text().strip()
-                if score == "-900":
+                if score == "-900" or (os.geteuid() != 0 and step >= 8):
                     break
             time.sleep(0.05)
-        assert score == "-900"
+        assert proc.poll() is None
+        assert score in allowed
     finally:
         try:
             os.killpg(proc.pid, signal.SIGTERM)

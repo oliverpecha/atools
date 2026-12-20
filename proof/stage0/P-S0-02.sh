@@ -198,9 +198,9 @@ is_authorized_pb2_modification() {
       return 0 ;;
     "proof/run_suite_engines.sh:29b5dc83f1038d1cd93e368047ed808449735374") return 0 ;;
     "proof/run_suite_session_persistence.sh:e0e4b3fd54be50a97c4ffbee8aa8736672fc0a14") return 0 ;;
-    "audit/atools-compliance_audit.sh:c818db97a0ef7e8547ab4d452cc2bf44890bc0f9") return 0 ;;
+    "audit/atools-compliance_audit.sh:09d43db6ec8a18f172c1a50279ff7a436c006a63") return 0 ;;
     "rules/git-safety.md:6748eb7870e628f53a58a40c2912910c7bcacfd2") return 0 ;;
-    "hooks/pre-commit:16c126ede8a043b45594dcad789f874198cb499f") return 0 ;;
+    "hooks/pre-commit:ee51888419e5f770e76efb87df137db3c46493ca") return 0 ;;
 
   esac
   return 1

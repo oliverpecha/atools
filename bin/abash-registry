@@ -1,3 +1,4 @@
+import os
 #!/usr/bin/env python3
 import argparse
 import datetime
@@ -11,7 +12,7 @@ if _SRC_BASH not in sys.path:
     sys.path.insert(0, _SRC_BASH)
 from registry_pool import expire_mia, pick_symbol
 
-REG_DIR = pathlib.Path("/home/syncer/Sync/abash/session_registry")
+REG_DIR = pathlib.Path(os.environ.get("ABASH_SYNC_DIR", "/home/syncer/Sync")) / "abash" / "session_registry"
 REG_FILE = REG_DIR / "registry.tsv"
 LOCK_FILE = REG_DIR / ".registry.lock"
 VS15 = "\ufe0e"
