@@ -49,6 +49,7 @@ _Guide Version: 2026-12-20 | Runtime copy: `/var/log/abash/guide.md`_
 
   - **Registry:** `abash close <symbol>` and `abash list` (backed by `/root/atools/bin/abash-registry`).
   - **Restart Worker (Owner SSH):** `systemctl restart abash-worker` (persistent systemd unit in `/system.slice/abash-worker.service` with `User=bot`, `TasksMax=2048`, `OOMScoreAdjust=-900`, `OOMPolicy=continue`, `Restart=always`). Non-systemd fallback only: `su -s /bin/bash - bot -c 'ABASH_RUNTIME_DIR=/var/log/abash /root/atools/bin/abash start'` (must use `ABASH_RUNTIME_DIR`, not `ABASH_DIR`).
+  - **Stage Prototype UAT (Owner SSH):** `abash stage <wip/*>` (checks out isolated staging worktree, writes systemd drop-in, restarts `abash-worker`, and shows a `Staging:` banner in `abash status`); `abash stage` shows status; `abash stage --reset` restores `main` (also called automatically by `amerge`).
 
 ## 5. `.md policy` (UI Formatting Protection)
 > **Sticky Note — `.md policy`:** Web chat UIs break on nested Markdown fences and long heredocs. Whenever generating code that writes Markdown or shell scripts:
