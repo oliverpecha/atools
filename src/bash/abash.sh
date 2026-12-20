@@ -183,6 +183,16 @@ drift-correction reminders to paste mid-thread:
   --help, -h  Show this flag reference
 GUIDE_HELP
           ;;
+        --new)
+          local _reg_out _new_sym _new_glyph _new_sess
+          _reg_out=$("$REPO_ROOT/bin/abash-registry" assign --provider "${3:-unknown}" --session "${4:-}" --symbol tbd 2>/dev/null || true)
+          if [ -n "$_reg_out" ]; then
+            IFS=$'\t' read -r _new_sym _new_glyph _new_sess <<< "$_reg_out"
+            printf "[ABASH SYMBOL ASSIGNED] symbol=%s (%s)\n" "$_new_sym" "$_new_glyph"
+            printf "Use symbol=%s in the # abash: header, %s in script filenames, and in ▶ echoes. Set your own descriptive session=<name> in your first script.\n\n" "$_new_sym" "$_new_glyph"
+          fi
+          cmd_guide
+          ;;
         --clean)
           cat << 'CLEAN_PREAMBLE'
 # TASK: Repair & Execute Broken Scripts (Clean-Run Mode)
