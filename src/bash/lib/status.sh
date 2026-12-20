@@ -524,12 +524,15 @@ def clear_frame():
         prev_lines = 0
 
 def fetch_frame(idx: int):
-    res = subprocess.run(
-        [self_bin, "__status_frame", "1", str(idx), tmp_meta],
-        stdout=subprocess.PIPE,
-        stderr=subprocess.DEVNULL,
-        text=True,
-    )
+    try:
+        res = subprocess.run(
+            [self_bin, "__status_frame", "1", str(idx), tmp_meta],
+            stdout=subprocess.PIPE,
+            stderr=subprocess.DEVNULL,
+            text=True,
+        )
+    except OSError as exc:
+        return [f"[abash status] transient error fetching frame: {exc} (retrying...)"], []
     items = []
     if os.path.isfile(tmp_meta):
         with open(tmp_meta, "r", encoding="utf-8", errors="replace") as fh:

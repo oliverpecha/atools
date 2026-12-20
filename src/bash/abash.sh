@@ -294,8 +294,19 @@ _abash_write_oom_shim() {
   local dest="$1"
   cat > "$dest" << 'EOF'
 #!/bin/bash
-# abash-oom-shim-v2
+# abash-oom-shim-v3
 printf '%s' '300' > /proc/$$/oom_score_adj 2>/dev/null || { command -v choom >/dev/null 2>&1 && choom -n +300 -p $$ >/dev/null 2>&1 || true; }
+_max_procs="${ABASH_JOB_MAX_PROCS:-512}"
+case "$_max_procs" in
+  0|unlimited|"") ;;
+  *[!0-9]*) ;;
+  *)
+    _cur_hu="$(ulimit -Hu 2>/dev/null || echo unlimited)"
+    if [ "$_cur_hu" = "unlimited" ] || [ "$_cur_hu" -gt "$_max_procs" ] 2>/dev/null; then
+      ulimit -u "$_max_procs" 2>/dev/null || true
+    fi
+    ;;
+esac
 real="${ABASH_REAL_BASH:-/bin/bash}"
 if [ "$#" -eq 0 ] || [[ "${1:-}" == -* ]] || [ ! -f "${1:-}" ]; then
   exec "$real" "$@"
@@ -395,7 +406,7 @@ execute_file() {
   mkdir -p "$ABASH_DIR/oom-shim" "$ABASH_DIR/oom-marks"
   shim="$ABASH_DIR/oom-shim"
   markdir=$(mktemp -d "$ABASH_DIR/oom-marks/m.XXXXXX")
-  if [ ! -x "$shim/bash" ] || ! grep -q 'abash-oom-shim-v2' "$shim/bash" 2>/dev/null; then
+  if [ ! -x "$shim/bash" ] || ! grep -q 'abash-oom-shim-v3' "$shim/bash" 2>/dev/null; then
     _abash_write_oom_shim "$shim/bash"
   fi
   old_path="$PATH"
