@@ -233,7 +233,7 @@ WRAP_EOF
   fi
   [ -z "$_prov" ] && [[ "$archived_fname" == gemini-code* ]] && _prov="gemini"
   if [ -n "$_sess" ] || [ -n "$_sym" ]; then
-    _reg_out=$(/root/atools/bin/abash-registry assign --provider "$_prov" --session "$_sess" --symbol "${_sym:-tbd}" 2>/dev/null || true)
+    _reg_out=$($REPO_ROOT/bin/abash-registry assign --provider "$_prov" --session "$_sess" --symbol "${_sym:-tbd}" 2>/dev/null || true)
     if [ -n "$_reg_out" ]; then
       _reg_sym=$(printf '%s' "$_reg_out" | cut -f1)
       _reg_glyph=$(printf '%s' "$_reg_out" | cut -f2)
@@ -355,7 +355,7 @@ promote_untitled_scripts() {
     n=0
     while [ "$n" -lt 25 ] && IFS= read -r line; do
       n=$((n + 1))
-      if [[ "$line" =~ ▶[[:space:]]+([A-Za-z0-9_.-]+\.sh) ]]; then
+      if [[ "$line" =~ ▶[[:space:]]+([^[:space:]/]+\.sh) ]]; then
         target_name="${BASH_REMATCH[1]}"
         break
       fi
