@@ -76,6 +76,8 @@ stream_run_from_start() {
         still_running=1
       elif [ -f "$DETACHED_DIR/$target_sha.meta" ] && [ ! -f "$DETACHED_DIR/$target_sha.done" ]; then
         still_running=1
+      elif command -v tmux >/dev/null 2>&1 && tmux -L "$TMUX_SOCKET" has-session -t "abash-$target_sha" 2>/dev/null; then
+        still_running=1
       fi
       if [ "$still_running" -eq 0 ]; then
         sleep 0.05
@@ -157,7 +159,9 @@ render_status_frame() {
   local meta_out="${3:-}"
 
   if [ -d "$DETACHED_DIR" ] && [ -w "$DETACHED_DIR" ]; then
-    reconcile_detached_jobs
+    if [ "$(_abash_effective_uid)" -ne 0 ] || [ "$ABASH_DIR" != "/var/log/abash" ]; then
+      reconcile_detached_jobs
+    fi
   fi
 
   local state daemon_stat total_runs
