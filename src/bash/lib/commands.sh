@@ -172,6 +172,25 @@ cmd_retry() {
     return 1
   fi
 
+  if [ -z "${ABASH_RETRY_DIRECT:-}" ] && [ -f "$PID_FILE" ]; then
+    local _dpid
+    _dpid="$(cat "$PID_FILE" 2>/dev/null || true)"
+    if [ -n "$_dpid" ] && kill -0 "$_dpid" 2>/dev/null && [ "$(get_state 2>/dev/null || echo LIVE)" = "LIVE" ] && [ -d "$SYNC_DIR" ] && [ -w "$SYNC_DIR" ]; then
+      local _base _dst _tmp
+      _base="${fname##*/}"
+      _dst="$SYNC_DIR/$_base"
+      if [ -e "$_dst" ]; then
+        _dst="$SYNC_DIR/$(date -u +%Y%m%dT%H%M%SZ)_retry_${_base}"
+      fi
+      _tmp="$SYNC_DIR/.abash_retry_$$.tmp"
+      cp "$rpath" "$_tmp"
+      chmod 0644 "$_tmp" 2>/dev/null || true
+      mv -f "$_tmp" "$_dst"
+      echo -e "${BLUE}🔄 Queued retry via abash-worker: ${CYAN}${_dst##*/}${RESET}"
+      echo -e "   Result: ${CYAN}[QUEUED]${RESET} -> abash-worker (PID $_dpid)"
+      return 0
+    fi
+  fi
   echo -e "${BLUE}🔄 Retrying: ${CYAN}$fname${RESET}"
   local new_sha status rc=0
   set +e

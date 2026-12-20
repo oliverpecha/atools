@@ -355,7 +355,7 @@ promote_untitled_scripts() {
     n=0
     while [ "$n" -lt 25 ] && IFS= read -r line; do
       n=$((n + 1))
-      if [[ "$line" =~ ▶[[:space:]]+([A-Za-z0-9_.-]+\.sh) ]]; then
+      if [[ "$line" =~ ▶[[:space:]]+([^[:space:]/]+\.sh) ]]; then
         target_name="${BASH_REMATCH[1]}"
         break
       fi

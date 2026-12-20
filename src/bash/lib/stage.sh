@@ -111,5 +111,5 @@ cmd_stage() {
   "$sctl" daemon-reload
   "$sctl" restart "$unit"
   echo "Staged $ref ($short_sha) at $wt and restarted $unit."
-  echo "Run 'abash stage --reset' when finished testing."
+  echo -e "${YELLOW}⚠️  HINT: Staging is active — run 'abash stage --reset' when finished testing to restore main.${RESET}"
 }
