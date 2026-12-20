@@ -78,6 +78,10 @@ ATOOLS_ALLOW_PUSH=1 git push "$LOCAL_REMOTE" main
 
 echo ""
 echo "Merged $branch into main and pushed to $LOCAL_REMOTE."
+if [ -f "${ABASH_STAGE_DROPIN:-/etc/systemd/system/abash-worker.service.d/staging.conf}" ] && command -v abash >/dev/null 2>&1; then
+  echo "Resetting staged abash-worker back to main..."
+  abash stage --reset || true
+fi
 read -r -p "Also push main to $ORIGIN_REMOTE (GitHub)? [(y)es / (n)o]: " push_ans
 case "${push_ans,,}" in
   y|yes)
