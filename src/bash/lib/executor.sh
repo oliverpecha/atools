@@ -6,7 +6,31 @@ abash_guard_script() {
   local script_path="$1"
   [ -f "$script_path" ] || return 0
   local stripped
-  stripped=$(grep -v '^[[:space:]]*#' "$script_path" 2>/dev/null || true)
+  # Strip comment lines and single-quoted data heredocs (e.g. << 'PY'), while still
+  # scanning heredocs fed directly into a shell interpreter (bash/sh/dash/zsh/ksh).
+  stripped=$(awk '
+    BEGIN { in_hd = 0; hd_tag = ""; strip_tabs = 0 }
+    in_hd {
+      line = $0
+      if (strip_tabs) sub(/^\t+/, "", line)
+      if (line == hd_tag) { in_hd = 0; hd_tag = ""; strip_tabs = 0 }
+      next
+    }
+    /^[[:space:]]*#/ { next }
+    {
+      print
+      if (match($0, /<<-?[[:space:]]*\047[A-Za-z0-9_]+\047/)) {
+        if ($0 !~ /(^|[[:space:];|&(])(env[[:space:]]+[^;|&]*[[:space:]]+)?(ba|da|z|k)?sh([[:space:]]|$)/) {
+          tok = substr($0, RSTART, RLENGTH)
+          strip_tabs = (substr(tok, 1, 3) == "<<-") ? 1 : 0
+          sub(/^<<-?[[:space:]]*\047/, "", tok)
+          sub(/\047$/, "", tok)
+          in_hd = 1
+          hd_tag = tok
+        }
+      }
+    }
+  ' "$script_path" 2>/dev/null || true)
   [ -n "$stripped" ] || return 0
 
   # Fast single-fork pre-screen: skip detailed regexes when no guard trigger token is present.
@@ -14,7 +38,7 @@ abash_guard_script() {
     return 0
   fi
 
-  if printf '%s\n' "$stripped" | grep -Eq '(^|[^A-Za-z0-9_])(ATOOLS_ALLOW_MAIN|ATOOLS_ALLOW_PUSH)([^A-Za-z0-9_]|$)'; then
+  if printf '%s\n' "$stripped" | grep -Eq '(^|[^A-Za-z0-9_])(ATOOLS_ALLOW_MAIN|ATOOLS_ALLOW_PUSH)[[:space:]]*=|(^|[[:space:];|&(])export[[:space:]]+([^;|&]*[^A-Za-z0-9_])?(ATOOLS_ALLOW_MAIN|ATOOLS_ALLOW_PUSH)([^A-Za-z0-9_]|$)'; then
     echo "blocked token: ATOOLS_ALLOW_MAIN / ATOOLS_ALLOW_PUSH"
     return 1
   fi
