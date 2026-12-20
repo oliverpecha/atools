@@ -47,7 +47,7 @@ _Guide Version: 2026-12-20 | Runtime copy: `/var/log/abash/guide.md`_
 - **Control:** `abash status` (1s live explorer: Running + 10-line preview, Pending, Last 10 Recent), `abash run <id|range>`, `abash flush <id|range>`, `abash cat <id>`, `abash retry [id]`, `abash kill [id]`.
 
   - **Registry:** `abash close <symbol>` and `abash list` (backed by `/root/atools/bin/abash-registry`).
-  - **Restart Worker as `bot` (Owner SSH):** `su -s /bin/bash - bot -c 'ABASH_RUNTIME_DIR=/var/log/abash /root/atools/bin/abash start'` (must use `ABASH_RUNTIME_DIR`, not `ABASH_DIR`, or `src/bash/abash.sh` falls back to `$HOME/.abash`).
+  - **Restart Worker (Owner SSH):** `systemctl restart abash-worker` (persistent systemd unit in `/system.slice/abash-worker.service` with `User=bot`, `TasksMax=2048`, `OOMScoreAdjust=-900`, `OOMPolicy=continue`, `Restart=always`). Non-systemd fallback only: `su -s /bin/bash - bot -c 'ABASH_RUNTIME_DIR=/var/log/abash /root/atools/bin/abash start'` (must use `ABASH_RUNTIME_DIR`, not `ABASH_DIR`).
 
 ## 5. `.md policy` (UI Formatting Protection)
 > **Sticky Note — `.md policy`:** Web chat UIs break on nested Markdown fences and long heredocs. Whenever generating code that writes Markdown or shell scripts:
