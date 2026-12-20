@@ -194,6 +194,13 @@ render_status_frame() {
 
   echo -e "= 🛠️  ${BOLD}ABASH STATUS${RESET} ====================================================================================="
   echo -e " State:           $([ "$state" = "LIVE" ] && echo -e "${GREEN}🟢 LIVE${RESET}" || echo -e "${YELLOW}⏸️  STOPPED${RESET}")"
+  local _st_dropin="${ABASH_STAGE_DROPIN:-/etc/systemd/system/abash-worker.service.d/staging.conf}"
+  if [ -f "$_st_dropin" ]; then
+    local _st_ref _st_sha
+    _st_ref=$(awk -F': ' '/^# abash-stage-ref: /{print $2; exit}' "$_st_dropin" 2>/dev/null || echo "unknown")
+    _st_sha=$(awk -F': ' '/^# abash-stage-sha: /{print $2; exit}' "$_st_dropin" 2>/dev/null || echo "?")
+    echo -e " Staging:         ${YELLOW}⚠️  ${_st_ref} (${_st_sha}) — run 'abash stage --reset'${RESET}"
+  fi
   echo -e " Background:      $daemon_stat"
   echo -e " Sync Directory:  ${CYAN}$SYNC_DIR${RESET}"
   echo -e " Output Dir:      ${CYAN}$SCRIPT_OUTPUT_DIR${RESET} (auto-archived after 30m)"
