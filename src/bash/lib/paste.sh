@@ -169,9 +169,7 @@ cmd_paste() {
   local dest="$SYNC_DIR/$fname"
   local drop_user="${ABASH_RUN_USER:-bot}"
   if [ "$(_abash_effective_uid)" -eq 0 ] && _abash_should_drop_to_bot "$drop_user"; then
-    local stage
-    stage=$(runuser -u "$drop_user" -- mktemp "$SYNC_DIR/.abash_paste.XXXXXX")
-    runuser -u "$drop_user" -- sh -c 'cat > "$1" && chmod 0664 "$1" && mv -f "$1" "$2"' _ "$stage" "$dest" < "$tmp_cap"
+    runuser -u "$drop_user" -- sh -c 's=$(mktemp "$1/.abash_paste.XXXXXX") && cat > "$s" && chmod 0664 "$s" && mv -f "$s" "$2"' _ "$SYNC_DIR" "$dest" < "$tmp_cap"
   else
     local stage
     stage=$(mktemp "$SYNC_DIR/.abash_paste.XXXXXX")
@@ -190,15 +188,26 @@ cmd_paste() {
 
   local stem="${fname%.sh}" detached_wait=0 sha="" status="" waited=0
   local active_sha="" streamed=0
-  local max_ticks=$(( timeout_s * 10 ))
+  local max_ticks=$(( timeout_s * 33 ))
   trap 'detached_wait=1' INT
   while [ "$waited" -lt "$max_ticks" ] && [ "$detached_wait" -eq 0 ]; do
-    if [ "$streamed" -eq 0 ] && [ -f "$ACTIVE_FILE" ]; then
-      local act_line
-      act_line=$(cat "$ACTIVE_FILE" 2>/dev/null || true)
+    if [ -f "$LOG_INDEX" ]; then
+      local match
+      match=$(tail -n "+$((prev_lines + 1))" "$LOG_INDEX" 2>/dev/null | awk -F'\t' -v f="$fname" -v p="${stem}." '$4 == f || index($4, p) == 1 { line=$0 } END { if (line) print line }')
+      if [ -n "$match" ]; then
+        sha=$(printf '%s' "$match" | cut -f1)
+        status=$(printf '%s' "$match" | cut -f3)
+        break
+      fi
+    fi
+    if [ "$streamed" -eq 0 ] && [ "$waited" -ge 2 ] && [ -f "$ACTIVE_FILE" ]; then
+      local act_line=""
+      IFS= read -r act_line < "$ACTIVE_FILE" 2>/dev/null || true
       case "$act_line" in
         "${fname} "*|"${stem}."*)
-          active_sha=$(printf '%s' "$act_line" | sed -n 's/.*ID: \([0-9a-f]\{7\}\).*/\1/p')
+          if [[ "$act_line" =~ ID:[[:space:]]*([0-9a-f]{7}) ]]; then
+            active_sha="${BASH_REMATCH[1]}"
+          fi
           ;;
       esac
       if [ -n "$active_sha" ] && [ -f "$OUTPUT_DIR/$active_sha.log" ]; then
@@ -210,16 +219,7 @@ cmd_paste() {
         fi
       fi
     fi
-    if [ -f "$LOG_INDEX" ]; then
-      local match
-      match=$(tail -n "+$((prev_lines + 1))" "$LOG_INDEX" 2>/dev/null | awk -F'\t' -v f="$fname" -v p="${stem}." '$4 == f || index($4, p) == 1 { line=$0 } END { if (line) print line }')
-      if [ -n "$match" ]; then
-        sha=$(printf '%s' "$match" | cut -f1)
-        status=$(printf '%s' "$match" | cut -f3)
-        break
-      fi
-    fi
-    sleep 0.1
+    sleep 0.03
     waited=$((waited + 1))
   done
   trap - INT

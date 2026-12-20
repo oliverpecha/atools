@@ -59,6 +59,7 @@ def test_worker_oom_score_protected(tmp_path):
         env=env,
         stdout=subprocess.DEVNULL,
         stderr=subprocess.DEVNULL,
+        start_new_session=True,
     )
     try:
         score = ""
@@ -71,7 +72,10 @@ def test_worker_oom_score_protected(tmp_path):
             time.sleep(0.05)
         assert score == "-900"
     finally:
-        proc.send_signal(signal.SIGTERM)
+        try:
+            os.killpg(proc.pid, signal.SIGTERM)
+        except ProcessLookupError:
+            pass
         try:
             proc.wait(timeout=3)
         except subprocess.TimeoutExpired:

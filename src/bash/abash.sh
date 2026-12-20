@@ -294,16 +294,21 @@ _abash_write_oom_shim() {
   local dest="$1"
   cat > "$dest" << 'EOF'
 #!/bin/bash
-if command -v choom >/dev/null 2>&1; then choom -n +300 -p $$ >/dev/null 2>&1 || true; else printf '%s' '300' > /proc/$$/oom_score_adj 2>/dev/null || true; fi
+# abash-oom-shim-v2
+printf '%s' '300' > /proc/$$/oom_score_adj 2>/dev/null || { command -v choom >/dev/null 2>&1 && choom -n +300 -p $$ >/dev/null 2>&1 || true; }
 real="${ABASH_REAL_BASH:-/bin/bash}"
 if [ "$#" -eq 0 ] || [[ "${1:-}" == -* ]] || [ ! -f "${1:-}" ]; then
   exec "$real" "$@"
 fi
 oom_retry=0
-_line=$(head -n 5 "$1" 2>/dev/null | grep -oE 'oom-retry=[0-9]+' | head -n 1 || true)
-if [ -n "$_line" ]; then
-  oom_retry="${_line#oom-retry=}"
-fi
+_ln="" _n=0
+while [ "$_n" -lt 5 ] && IFS= read -r _ln; do
+  _n=$((_n + 1))
+  if [[ "$_ln" =~ oom-retry=([0-9]+) ]]; then
+    oom_retry="${BASH_REMATCH[1]}"
+    break
+  fi
+done < "$1"
 case "$oom_retry" in
   0|1|2) ;;
   *)
@@ -390,7 +395,9 @@ execute_file() {
   mkdir -p "$ABASH_DIR/oom-shim" "$ABASH_DIR/oom-marks"
   shim="$ABASH_DIR/oom-shim"
   markdir=$(mktemp -d "$ABASH_DIR/oom-marks/m.XXXXXX")
-  _abash_write_oom_shim "$shim/bash"
+  if [ ! -x "$shim/bash" ] || ! grep -q 'abash-oom-shim-v2' "$shim/bash" 2>/dev/null; then
+    _abash_write_oom_shim "$shim/bash"
+  fi
   old_path="$PATH"
   export PATH="$shim:$PATH"
   export ABASH_REAL_BASH="$_ABASH_REAL_BASH"
