@@ -217,6 +217,15 @@ cmd_paste() {
           detached_wait=1
           break
         fi
+        if [ -f "$LOG_INDEX" ]; then
+          local done_match
+          done_match=$(awk -F'\t' -v id="$active_sha" '$1 == id { line=$0 } END { if (line) print line }' "$LOG_INDEX" 2>/dev/null || true)
+          if [ -n "$done_match" ]; then
+            sha=$(printf '%s' "$done_match" | cut -f1)
+            status=$(printf '%s' "$done_match" | cut -f3)
+            break
+          fi
+        fi
       fi
     fi
     sleep 0.03
