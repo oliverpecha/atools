@@ -6,11 +6,40 @@ abash_guard_script() {
   local script_path="$1"
   [ -f "$script_path" ] || return 0
   local stripped
-  stripped=$(grep -v '^[[:space:]]*#' "$script_path" 2>/dev/null || true)
+  # Strip comment lines and single-quoted data heredocs (e.g. << 'PY'), while still
+  # scanning heredocs fed directly into a shell interpreter (bash/sh/dash/zsh/ksh).
+  stripped=$(awk '
+    BEGIN { in_hd = 0; hd_tag = ""; strip_tabs = 0 }
+    in_hd {
+      line = $0
+      if (strip_tabs) sub(/^\t+/, "", line)
+      if (line == hd_tag) { in_hd = 0; hd_tag = ""; strip_tabs = 0 }
+      next
+    }
+    /^[[:space:]]*#/ { next }
+    {
+      print
+      if (match($0, /<<-?[[:space:]]*\047[A-Za-z0-9_]+\047/)) {
+        if ($0 !~ /(^|[[:space:];|&(])(env[[:space:]]+[^;|&]*[[:space:]]+)?(ba|da|z|k)?sh([[:space:]]|$)/) {
+          tok = substr($0, RSTART, RLENGTH)
+          strip_tabs = (substr(tok, 1, 3) == "<<-") ? 1 : 0
+          sub(/^<<-?[[:space:]]*\047/, "", tok)
+          sub(/\047$/, "", tok)
+          in_hd = 1
+          hd_tag = tok
+        }
+      }
+    }
+  ' "$script_path" 2>/dev/null || true)
   [ -n "$stripped" ] || return 0
 
-  if printf '%s\n' "$stripped" | grep -Eq '(^|[^A-Za-z0-9_])(ATOOLS_ALLOW_MAIN|ATOOLS_ALLOW_PUSH)([^A-Za-z0-9_]|$)'; then
-    echo "blocked token: ATOOLS_ALLOW_MAIN / ATOOLS_ALLOW_PUSH"
+  # Fast single-fork pre-screen: skip detailed regexes when no guard trigger token is present.
+  if ! printf '%s\n' "$stripped" | grep -Eq 'ATOOLS_ALLOW_MAIN|ATOOLS_ALLOW_PUSH|--no-verify|core\.hooksPath|git|hooks/'; then
+    return 0
+  fi
+
+  if printf '%s\n' "$stripped" | grep -Eq '(^|[^A-Za-z0-9_])(ATOOLS_ALLOW_MAIN|ATOOLS_ALLOW_PUSH)[[:space:]]*=|(^|[[:space:];|&(])export[[:space:]]+([^;|&]*[^A-Za-z0-9_])?(ATOOLS_ALLOW_MAIN|ATOOLS_ALLOW_PUSH)([^A-Za-z0-9_]|$)'; then
+    echo "blocked token: ATOOLS_ALLOW_MAIN / ATOOLS_ALLOW_PUSH (Hint: main/push overrides are Owner-only via amerge.)"
     return 1
   fi
   if printf '%s\n' "$stripped" | grep -Eq '(^|[[:space:]"'"'"'])--no-verify([[:space:]"'"'"';|&]|$)'; then
@@ -18,23 +47,23 @@ abash_guard_script() {
     return 1
   fi
   if printf '%s\n' "$stripped" | grep -Eq 'core\.hooksPath'; then
-    echo "blocked git config override: core.hooksPath"
+    echo "blocked git config override: core.hooksPath (Hint: use /home/bot/wt/<repo>/<slug>; anchor repo already sets hooks.)"
     return 1
   fi
   if printf '%s\n' "$stripped" | grep -Eq '(^|[[:space:];|&(])git([[:space:]]+[^;|&]+)?[[:space:]]+(merge|checkout|switch)[[:space:]]+([^;|&]*[[:space:]])?(refs/heads/)?(main|master)([[:space:];|&"'"'"')]|$)'; then
-    echo "blocked direct main/master git merge/checkout/switch"
+    echo "blocked direct main/master git merge/checkout/switch (Hint: work on wip/<slug> or wip/train-<domain> and hand off to Owner via amerge.)"
     return 1
   fi
   if printf '%s\n' "$stripped" | grep -Eq '(^|[[:space:];|&(])git([[:space:]]+[^;|&]+)?[[:space:]]+update-ref[[:space:]]+([^;|&]*[[:space:]])?refs/heads/(main|master)([[:space:];|&"'"'"')]|$)'; then
-    echo "blocked direct refs/heads/main|master update-ref"
+    echo "blocked direct refs/heads/main|master update-ref (Hint: work on wip/<slug> or wip/train-<domain> and hand off to Owner via amerge.)"
     return 1
   fi
   if printf '%s\n' "$stripped" | grep -Eq '\.git/hooks/'; then
-    echo "blocked access to .git/hooks/"
+    echo "blocked access to .git/hooks/ (Hint: use /home/bot/wt/<repo>/<slug>; anchor repo already sets hooks.)"
     return 1
   fi
   if printf '%s\n' "$stripped" | grep -E '(^|[/[:space:]"'"'"'])hooks/(commit-msg|pre-commit|pre-push|pre-receive|post-commit|update)([[:space:]"'"'"';|&)]|$)' | grep -Eq '(>|tee[[:space:]]|sed[[:space:]]+-i|mv[[:space:]]|cp[[:space:]]|rm[[:space:]]|chmod[[:space:]]|install[[:space:]]|write_text|open\()'; then
-    echo "blocked edit to repository git hooks"
+    echo "blocked edit to repository git hooks (Hint: use /home/bot/wt/<repo>/<slug>; anchor repo already sets hooks.)"
     return 1
   fi
   return 0
@@ -67,10 +96,11 @@ execute_file() {
   : > "$LIVE_STREAM" 2>/dev/null || true
 
   local orig_fname archived_fname ts_utc sha status code destpath start_s end_s dur status_badge
-  orig_fname=$(basename "$filepath")
-  ts_utc=$(date -u '+%Y-%m-%d %H:%M:%S')
+  orig_fname="${filepath##*/}"
+  TZ=UTC printf -v ts_utc '%(%Y-%m-%d %H:%M:%S)T' -1
   # Run ID is a 7-char execution tracking identifier generated from filename and timestamp
-  sha=$(printf '%s-%s' "$orig_fname" "$(date +%s%N)" | sha1sum | cut -c1-7)
+  sha=$(printf '%s-%s-%s' "$orig_fname" "${EPOCHREALTIME:-$SECONDS}" "$$" | sha1sum)
+  sha="${sha:0:7}"
 
   local src_dir
   src_dir=$(cd "$(dirname "$filepath")" && pwd)
@@ -97,12 +127,7 @@ execute_file() {
   chmod +x "$destpath" 2>/dev/null || true
   remove_from_hold_list "$orig_fname"
 
-  # Trim live.stream if over 10,000 lines
-  if [ -f "$LIVE_STREAM" ] && [ "$(wc -l < "$LIVE_STREAM" 2>/dev/null || echo 0)" -gt 10000 ]; then
-    tail -n 2000 "$LIVE_STREAM" > "$LIVE_STREAM.tmp" 2>/dev/null && mv -f "$LIVE_STREAM.tmp" "$LIVE_STREAM"
-  fi
-
-  start_s=$(date +%s)
+  start_s="${EPOCHSECONDS:-$(date +%s)}"
   : > "$OUTPUT_DIR/$sha.log"
 
   local guard_reason=""
@@ -192,14 +217,23 @@ WRAP_EOF
   fi
   local out_mark="$ABASH_DIR/.outmark.$sha.$$"
   touch "$out_mark" 2>/dev/null || true
-  local _hdr _prov _sess _sym _reg_out _reg_sym="" _reg_glyph="" _reg_sess=""
-  _hdr=$(head -n 5 "$destpath" 2>/dev/null | grep -E '^[[:space:]]*#[[:space:]]*abash:' | head -n 1 || true)
-  _prov=$(printf '%s' "$_hdr" | grep -oE 'provider=[A-Za-z0-9_.-]+' | head -n 1 | cut -d= -f2 || true)
+  local _hdr="" _prov="" _sess="" _sym="" _reg_out="" _reg_sym="" _reg_glyph="" _reg_sess=""
+  local _hline="" _hn=0
+  while [ "$_hn" -lt 5 ] && IFS= read -r _hline; do
+    _hn=$((_hn + 1))
+    if [[ "$_hline" =~ ^[[:space:]]*#[[:space:]]*abash: ]]; then
+      _hdr="$_hline"
+      break
+    fi
+  done < "$destpath"
+  if [ -n "$_hdr" ]; then
+    [[ "$_hdr" =~ provider=([A-Za-z0-9_.-]+) ]] && _prov="${BASH_REMATCH[1]}"
+    [[ "$_hdr" =~ session=([A-Za-z0-9_.-]+) ]] && _sess="${BASH_REMATCH[1]}"
+    [[ "$_hdr" =~ symbol=([A-Za-z0-9_.-]+) ]] && _sym="${BASH_REMATCH[1]}"
+  fi
   [ -z "$_prov" ] && [[ "$archived_fname" == gemini-code* ]] && _prov="gemini"
-  _sess=$(printf '%s' "$_hdr" | grep -oE 'session=[A-Za-z0-9_.-]+' | head -n 1 | cut -d= -f2 || true)
-  _sym=$(printf '%s' "$_hdr" | grep -oE 'symbol=[A-Za-z0-9_.-]+' | head -n 1 | cut -d= -f2 || true)
   if [ -n "$_sess" ] || [ -n "$_sym" ]; then
-    _reg_out=$(/root/atools/bin/abash-registry assign --provider "$_prov" --session "$_sess" --symbol "${_sym:-tbd}" 2>/dev/null || true)
+    _reg_out=$($REPO_ROOT/bin/abash-registry assign --provider "$_prov" --session "$_sess" --symbol "${_sym:-tbd}" 2>/dev/null || true)
     if [ -n "$_reg_out" ]; then
       _reg_sym=$(printf '%s' "$_reg_out" | cut -f1)
       _reg_glyph=$(printf '%s' "$_reg_out" | cut -f2)
@@ -257,7 +291,7 @@ WRAP_EOF
   fi
   wait "$tee_pid" 2>/dev/null || true
 
-  end_s=$(date +%s)
+  end_s="${EPOCHSECONDS:-$(date +%s)}"
   dur=$((end_s - start_s))
   rm -f "$ACTIVE_FILE" "$ACTIVE_PID_FILE"
 
@@ -287,9 +321,11 @@ WRAP_EOF
   printf "%s\t%s\t%s\t%s\n" "$sha" "$ts_utc" "$status" "$archived_fname" >> "$LOG_INDEX"
   local _disp_fn
   _disp_fn=$(resolve_desired_filename "$archived_fname" "$sha" 2>/dev/null || echo "$archived_fname")
-  mkdir -p /home/syncer/Sync/abash/session_registry
+  [ -d /home/syncer/Sync/abash/session_registry ] || mkdir -p /home/syncer/Sync/abash/session_registry
   printf "%s\t%s\t%s\t%s\t%s\t%s\n" "$sha" "$status" "${_prov:-unknown}" "${_reg_sym:-}" "${_reg_glyph:-}" "$_disp_fn" > /home/syncer/Sync/abash/session_registry/latest.tsv
-    printf "${BOLD}${CYAN}==== RUNTIME LOG END: %s | %b ${BOLD}${CYAN}(%ds) | %s UTC ====${RESET}\n" "$archived_fname" "$status_badge" "$dur" "$(date -u '+%Y-%m-%d %H:%M:%S')" >> "$LIVE_STREAM"
+  local end_utc=""
+  TZ=UTC printf -v end_utc '%(%Y-%m-%d %H:%M:%S)T' -1
+  printf "${BOLD}${CYAN}==== RUNTIME LOG END: %s | %b ${BOLD}${CYAN}(%ds) | %s UTC ====${RESET}\n" "$archived_fname" "$status_badge" "$dur" "$end_utc" >> "$LIVE_STREAM"
 
   flock -u "$lock_fd" 2>/dev/null || true
   eval "exec ${lock_fd}>&-"
@@ -298,41 +334,134 @@ WRAP_EOF
   return 0
 }
 
+promote_untitled_scripts() {
+  [ -d "$SYNC_DIR" ] || return 0
+  local _old_nullglob
+  _old_nullglob=$(shopt -p nullglob 2>/dev/null || echo "shopt -u nullglob")
+  shopt -s nullglob
+  local f base target_name line n has_abash out_stem ts_pfx dest
+  for f in "$SYNC_DIR"/Untitled*; do
+    [ -f "$f" ] && [ ! -L "$f" ] && [ -s "$f" ] || continue
+    base="${f##*/}"
+    # Only extensionless Untitled variants (skip Untitled.txt, Untitled.md, etc.)
+    [[ "$base" == *.* ]] && continue
+    [[ "$base" =~ ^Untitled([-_0-9[:space:]()]+)?$ ]] || continue
+    if [ -s "$HOLD_FILE" ] && grep -Fxq "$base" "$HOLD_FILE" 2>/dev/null; then
+      continue
+    fi
+    target_name=""
+    has_abash=0
+    out_stem=""
+    n=0
+    while [ "$n" -lt 25 ] && IFS= read -r line; do
+      n=$((n + 1))
+      if [[ "$line" =~ ▶[[:space:]]+([^[:space:]/]+\.sh) ]]; then
+        target_name="${BASH_REMATCH[1]}"
+        break
+      fi
+      if [ "$n" -le 5 ] && [[ "$line" =~ ^[[:space:]]*#[[:space:]]*abash: ]]; then
+        has_abash=1
+      fi
+      if [ -z "$out_stem" ] && [[ "$line" =~ ^[[:space:]]*OUT=(.+)$ ]]; then
+        local _ob="${BASH_REMATCH[1]}"
+        _ob="${_ob%%[[:space:]#]*}"
+        _ob="${_ob#\"}"
+        _ob="${_ob%\"}"
+        _ob="${_ob#'}"
+        _ob="${_ob%'}"
+        _ob="${_ob##*/}"
+        _ob="${_ob%.txt}"
+        [ -n "$_ob" ] && out_stem="$_ob"
+      fi
+    done < "$f"
+    if [ -z "$target_name" ] && [ "$has_abash" -eq 1 ] && [ -n "$out_stem" ]; then
+      target_name="${out_stem}.sh"
+    fi
+    [ -n "$target_name" ] || continue
+    if [[ ! "$target_name" =~ ^[0-9]+T[0-9]+Z_.+\.sh$ ]] && [[ "$target_name" != gemini-code-*.sh ]]; then
+      TZ=UTC printf -v ts_pfx '%(%Y%m%dT%H%MZ)T' -1
+      target_name="${ts_pfx}_${target_name}"
+    fi
+    dest="$SYNC_DIR/$target_name"
+    if [ -e "$dest" ]; then
+      dest="$SYNC_DIR/${target_name%.sh}.${EPOCHSECONDS:-$SECONDS}.sh"
+    fi
+    mv -n "$f" "$dest" 2>/dev/null || true
+  done
+  eval "$_old_nullglob"
+}
+
 get_unexecuted() {
   [ -d "$SYNC_DIR" ] || return 0
-  while IFS= read -r file; do
+  local _old_nullglob
+  _old_nullglob=$(shopt -p nullglob 2>/dev/null || echo "shopt -u nullglob")
+  shopt -s nullglob
+  local file
+  for file in "$SYNC_DIR"/gemini-code-*.sh "$SYNC_DIR"/[0-9]*T*Z_*.sh; do
     [ -f "$file" ] && [ ! -L "$file" ] || continue
-    # Any matching regular script physically present in SYNC_DIR is pending execution.
-    # When executed, abash moves it into RUN_DIR with collision-safe naming.
-    echo "$file"
-  done < <(find "$SYNC_DIR" -maxdepth 1 \( -name "gemini-code-*.sh" -o -name "[0-9]*T*Z_*.sh" \) 2>/dev/null)
+    printf '%s\n' "$file"
+  done
+  eval "$_old_nullglob"
 }
 
 get_sorted_pending() {
-  local items_with_epoch=()
-  while IFS= read -r f; do
-    [ -n "$f" ] || continue
-    local fname ep
-    fname=$(basename "$f")
+  [ -d "$SYNC_DIR" ] || return 0
+  local _old_nullglob
+  _old_nullglob=$(shopt -p nullglob 2>/dev/null || echo "shopt -u nullglob")
+  shopt -s nullglob
+  local matched=() file
+  for file in "$SYNC_DIR"/gemini-code-*.sh "$SYNC_DIR"/[0-9]*T*Z_*.sh; do
+    [ -f "$file" ] && [ ! -L "$file" ] || continue
+    matched+=("$file")
+  done
+  eval "$_old_nullglob"
+
+  local count=${#matched[@]}
+  [ "$count" -eq 0 ] && return 0
+  if [ "$count" -eq 1 ]; then
+    printf '%s\n' "${matched[0]##*/}"
+    return 0
+  fi
+
+  local items_with_epoch=() f fname ep
+  for f in "${matched[@]}"; do
+    fname="${f##*/}"
     ep=$(get_file_epoch "$fname" "$f")
     items_with_epoch+=("$ep $fname")
-  done < <(get_unexecuted)
-
-  if [ ${#items_with_epoch[@]} -gt 0 ]; then
-    printf '%s\n' "${items_with_epoch[@]}" | sort -k1,1n -k2,2 | cut -d' ' -f2-
-  fi
+  done
+  printf '%s\n' "${items_with_epoch[@]}" | sort -k1,1n -k2,2 | cut -d' ' -f2-
 }
 
 cmd_worker() {
   ensure_runtime_dirs
+
+  # Singleton daemon guard per ABASH_DIR (does not restrict concurrent detached scripts).
+  exec 9>"$ABASH_DIR/worker.lock"
+  if ! flock -n 9; then
+    exec 9>&-
+    return 0
+  fi
+
   local WORKER_STOP=0
-  trap 'WORKER_STOP=1' TERM INT
+  local INOTIFY_PID=""
+  local inotify_fd=""
+  trap 'WORKER_STOP=1; [ -n "${INOTIFY_PID:-}" ] && kill "$INOTIFY_PID" 2>/dev/null || true' TERM INT
+
+  local last_archive_s=-60
+  if command -v inotifywait >/dev/null 2>&1; then
+    exec {inotify_fd}< <(inotifywait -m -q -e close_write -e moved_to --format '%f' "$SYNC_DIR" 2>/dev/null 9>&-)
+    INOTIFY_PID=$!
+  fi
 
   while [ "$WORKER_STOP" -eq 0 ]; do
     local state
     state=$(get_state)
-    archive_stale_script_outputs
+    if [ $((SECONDS - last_archive_s)) -ge 60 ]; then
+      archive_stale_script_outputs
+      last_archive_s=$SECONDS
+    fi
     if [ "$state" = "LIVE" ]; then
+      promote_untitled_scripts
       while IFS= read -r fname; do
         [ -n "$fname" ] || continue
         [ "$WORKER_STOP" -eq 1 ] && break
@@ -343,16 +472,43 @@ cmd_worker() {
           continue
         fi
 
-        execute_file "$filepath" >/dev/null 2>&1 || true
+        # Close FD 9 (and inotify pipe if open) so children never inherit worker FDs.
+        if [ -n "$inotify_fd" ]; then
+          eval "execute_file \"$filepath\" >/dev/null 2>&1 9>&- ${inotify_fd}<&-" || true
+        else
+          execute_file "$filepath" >/dev/null 2>&1 9>&- || true
+        fi
       done < <(get_sorted_pending)
     fi
 
     [ "$WORKER_STOP" -eq 1 ] && break
 
-    if command -v inotifywait >/dev/null 2>&1; then
-      inotifywait -q -t 1 -e close_write -e moved_to "$SYNC_DIR" >/dev/null 2>&1 || true
+    if [ -n "$inotify_fd" ]; then
+      local _ev=""
+      if read -r -t 2 -u "$inotify_fd" _ev; then
+        # Ignore dotfile staging writes (e.g. .abash_paste.*) until the atomic mv arrives.
+        while [[ "$_ev" == .* ]] && read -r -t 0.05 -u "$inotify_fd" _ev; do :; done
+        # Drain any coalesced events already queued in the pipe.
+        while read -r -t 0 -u "$inotify_fd"; do
+          read -r -t 0.01 -u "$inotify_fd" _ev || break
+        done
+      elif [ -n "$INOTIFY_PID" ] && ! kill -0 "$INOTIFY_PID" 2>/dev/null; then
+        eval "exec ${inotify_fd}<&-" 2>/dev/null || true
+        exec {inotify_fd}< <(inotifywait -m -q -e close_write -e moved_to --format '%f' "$SYNC_DIR" 2>/dev/null 9>&-)
+        INOTIFY_PID=$!
+      fi
     else
       sleep 0.25
     fi
   done
+
+  if [ -n "$INOTIFY_PID" ]; then
+    kill "$INOTIFY_PID" 2>/dev/null || true
+    wait "$INOTIFY_PID" 2>/dev/null || true
+  fi
+  if [ -n "$inotify_fd" ]; then
+    eval "exec ${inotify_fd}<&-" 2>/dev/null || true
+  fi
+  flock -u 9 2>/dev/null || true
+  exec 9>&-
 }

@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
-# Refuse local updates to protected branches when atools.guardMain=true unless Owner override is active.
+# Refuse local updates to protected branches when atools.guardMain=true unless root or Owner override is active.
 [ "${1:-}" = "prepared" ] || exit 0
 [ "$(git config --bool atools.guardMain 2>/dev/null || true)" = "true" ] || exit 0
-if [ "${ATOOLS_ALLOW_MAIN:-}" = "1" ]; then
+if [ "$(id -u)" -eq 0 ] || [ "${ATOOLS_ALLOW_MAIN:-}" = "1" ]; then
   exit 0
 fi
 

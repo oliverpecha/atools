@@ -14,6 +14,7 @@ format_status_badge() {
 # Attach/stream a specific run ID or external tmux session (`sock:sess`) from line 1
 stream_run_from_start() {
   local target_sha="$1"
+  local raw_mode="${2:-0}"
 
   if [[ "$target_sha" == *:* ]]; then
     local ext_sock="${target_sha%%:*}"
@@ -62,7 +63,7 @@ stream_run_from_start() {
     return 1
   fi
 
-  echo -e "${BOLD}${CYAN}--- Streaming $target_sha from start (Press Ctrl+C or q to detach) ---${RESET}"
+  [ "$raw_mode" -eq 0 ] && echo -e "${BOLD}${CYAN}--- Streaming $target_sha from start (Press Ctrl+C or q to detach) ---${RESET}"
   (
     set +e
     local tpid=""
@@ -75,27 +76,31 @@ stream_run_from_start() {
         still_running=1
       elif [ -f "$DETACHED_DIR/$target_sha.meta" ] && [ ! -f "$DETACHED_DIR/$target_sha.done" ]; then
         still_running=1
+      elif command -v tmux >/dev/null 2>&1 && tmux -L "$TMUX_SOCKET" has-session -t "abash-$target_sha" 2>/dev/null; then
+        still_running=1
       fi
       if [ "$still_running" -eq 0 ]; then
-        sleep 0.2
+        sleep 0.05
         kill "$tpid" 2>/dev/null || true
         break
       fi
       if [ -t 0 ]; then
         local skey=""
-        IFS= read -rsn1 -t 0.25 skey
+        IFS= read -rsn1 -t 0.1 skey
         if [ "$skey" = "q" ] || [ "$skey" = "Q" ] || [ "$skey" = $'\x03' ]; then
           kill "$tpid" 2>/dev/null || true
           break
         fi
       else
-        sleep 0.25
+        sleep 0.1
       fi
     done
     wait "$tpid" 2>/dev/null || true
   ) || true
-  echo ""
-  echo -e "${BOLD}${CYAN}--- Detached from stream ($target_sha) ---${RESET}"
+  if [ "$raw_mode" -eq 0 ]; then
+    echo ""
+    echo -e "${BOLD}${CYAN}--- Detached from stream ($target_sha) ---${RESET}"
+  fi
 }
 
 # Collect running jobs (FG + DETACH + external tmux sockets) into _RUN_ROWS
@@ -154,7 +159,9 @@ render_status_frame() {
   local meta_out="${3:-}"
 
   if [ -d "$DETACHED_DIR" ] && [ -w "$DETACHED_DIR" ]; then
-    reconcile_detached_jobs
+    if [ "$(_abash_effective_uid)" -ne 0 ] || [ "$ABASH_DIR" != "/var/log/abash" ]; then
+      reconcile_detached_jobs
+    fi
   fi
 
   local state daemon_stat total_runs
@@ -191,6 +198,13 @@ render_status_frame() {
 
   echo -e "= 🛠️  ${BOLD}ABASH STATUS${RESET} ====================================================================================="
   echo -e " State:           $([ "$state" = "LIVE" ] && echo -e "${GREEN}🟢 LIVE${RESET}" || echo -e "${YELLOW}⏸️  STOPPED${RESET}")"
+  local _st_dropin="${ABASH_STAGE_DROPIN:-/etc/systemd/system/abash-worker.service.d/staging.conf}"
+  if [ -f "$_st_dropin" ]; then
+    local _st_ref _st_sha
+    _st_ref=$(awk -F': ' '/^# abash-stage-ref: /{print $2; exit}' "$_st_dropin" 2>/dev/null || echo "unknown")
+    _st_sha=$(awk -F': ' '/^# abash-stage-sha: /{print $2; exit}' "$_st_dropin" 2>/dev/null || echo "?")
+    echo -e " Staging:         ${YELLOW}⚠️  ${_st_ref} (${_st_sha}) — run 'abash stage --reset'${RESET}"
+  fi
   echo -e " Background:      $daemon_stat"
   echo -e " Sync Directory:  ${CYAN}$SYNC_DIR${RESET}"
   echo -e " Output Dir:      ${CYAN}$SCRIPT_OUTPUT_DIR${RESET} (auto-archived after 30m)"
@@ -521,12 +535,15 @@ def clear_frame():
         prev_lines = 0
 
 def fetch_frame(idx: int):
-    res = subprocess.run(
-        [self_bin, "__status_frame", "1", str(idx), tmp_meta],
-        stdout=subprocess.PIPE,
-        stderr=subprocess.DEVNULL,
-        text=True,
-    )
+    try:
+        res = subprocess.run(
+            [self_bin, "__status_frame", "1", str(idx), tmp_meta],
+            stdout=subprocess.PIPE,
+            stderr=subprocess.DEVNULL,
+            text=True,
+        )
+    except OSError as exc:
+        return [f"[abash status] transient error fetching frame: {exc} (retrying...)"], []
     items = []
     if os.path.isfile(tmp_meta):
         with open(tmp_meta, "r", encoding="utf-8", errors="replace") as fh:
