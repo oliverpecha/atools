@@ -1,0 +1,90 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+REPO="${AMERGE_REPO:-/root/atools}"
+LOCAL_REMOTE="${AMERGE_LOCAL_REMOTE:-/srv/git/atools.git}"
+ORIGIN_REMOTE="${AMERGE_ORIGIN_REMOTE:-origin}"
+
+branch="${1:-}"
+if [ -z "$branch" ] || [[ "$branch" != wip/* ]]; then
+  echo "Usage: amerge <wip/*>" >&2
+  exit 2
+fi
+
+cd "$REPO"
+
+if [ -n "$(git status --porcelain)" ]; then
+  echo "ABORT: $REPO working tree is not clean." >&2
+  git status -sb >&2
+  exit 1
+fi
+
+cur_branch="$(git branch --show-current)"
+if [ "$cur_branch" != "main" ]; then
+  echo "ABORT: $REPO is on '$cur_branch' (expected 'main')." >&2
+  exit 1
+fi
+
+git fetch "$LOCAL_REMOTE" "$branch"
+echo ""
+echo "=== Preview: main..FETCH_HEAD ($branch) ==="
+git log --oneline --stat "main..FETCH_HEAD"
+echo ""
+
+print_chain() {
+  printf "%s\n" \
+    "--- Command chain ---" \
+    "1. cd $REPO" \
+    "2. git fetch $LOCAL_REMOTE $branch" \
+    "3. ATOOLS_ALLOW_MAIN=1 git merge --no-ff FETCH_HEAD -m \"Merge branch '$branch' into main\"" \
+    "4. ATOOLS_ALLOW_PUSH=1 git push $LOCAL_REMOTE main" \
+    "5. (optional, prompted next) ATOOLS_ALLOW_PUSH=1 git push $ORIGIN_REMOTE main" \
+    "---------------------"
+}
+
+decision=""
+while [ -z "$decision" ]; do
+  echo "Are you sure to merge $branch to main as root?  []"
+  read -r -p "*git will fetch bot's local, merge and push back to local, [(y)es / (n)o / (d)etails]: " ans
+  case "${ans,,}" in
+    y|yes)
+      decision="yes"
+      ;;
+    n|no|"")
+      echo "Cancelled. No changes made."
+      exit 0
+      ;;
+    d|details)
+      echo ""
+      print_chain
+      echo ""
+      read -r -p "Proceed with merge and push to local? [(y)es / (n)o]: " ans2
+      case "${ans2,,}" in
+        y|yes) decision="yes" ;;
+        *)
+          echo "Cancelled. No changes made."
+          exit 0
+          ;;
+      esac
+      ;;
+    *)
+      echo "Please enter y, n, or d."
+      ;;
+  esac
+done
+
+ATOOLS_ALLOW_MAIN=1 git merge --no-ff FETCH_HEAD -m "Merge branch '$branch' into main"
+ATOOLS_ALLOW_PUSH=1 git push "$LOCAL_REMOTE" main
+
+echo ""
+echo "Merged $branch into main and pushed to $LOCAL_REMOTE."
+read -r -p "Also push main to $ORIGIN_REMOTE (GitHub)? [(y)es / (n)o]: " push_ans
+case "${push_ans,,}" in
+  y|yes)
+    ATOOLS_ALLOW_PUSH=1 git push "$ORIGIN_REMOTE" main
+    echo "Pushed main to $ORIGIN_REMOTE."
+    ;;
+  *)
+    echo "Skipped push to $ORIGIN_REMOTE. Push later with: ATOOLS_ALLOW_PUSH=1 git -C $REPO push $ORIGIN_REMOTE main"
+    ;;
+esac
