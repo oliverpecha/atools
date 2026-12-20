@@ -134,3 +134,23 @@ def test_abash_guard_still_blocks_shell_heredoc_and_bare_export(tmp_path):
     bare_export = "export ATOOLS_ALLOW_MAIN\n"
     res2 = run_guard(bare_export, tmp_path)
     assert res2.returncode != 0, "Expected bare export of allow var to be blocked"
+
+
+def test_guard_blocked_hints_present(tmp_path):
+    import subprocess
+    script = tmp_path / 'hints.sh'
+    cases = [
+        ('git config core.hooksPath /tmp/h\n', 'wt/<repo>/<slug>'),
+        ('ATOOLS_ALLOW_MAIN=1 git push\n', 'amerge'),
+        ('git switch main\n', 'wip/train-<domain>'),
+    ]
+    for body, expected_hint in cases:
+        script.write_text('#!/usr/bin/env bash\n' + body, encoding='utf-8')
+        res = subprocess.run(
+            ['bash', '-c', f'source src/bash/lib/executor.sh && abash_guard_script "{script}"'],
+            capture_output=True,
+            text=True,
+        )
+        combined = res.stdout + res.stderr
+        assert res.returncode != 0, f'Expected block for: {body!r}'
+        assert expected_hint in combined, f'Missing hint {expected_hint!r} in: {combined!r}'
