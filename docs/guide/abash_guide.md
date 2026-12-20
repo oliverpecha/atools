@@ -1,5 +1,5 @@
 # ABASH Bridge Specification & Agent Prompting Guide
-_Guide Version: 2026-12-18 | Runtime copy: `/var/log/abash/guide.md`_
+_Guide Version: 2026-12-20 | Runtime copy: `/var/log/abash/guide.md`_
 
 ## 1. Architecture & Lifecycle
 - **Transfer:** User drops `[YYYYMMDD]T[HHMM]Z_<purpose>.sh` (valid UTC `0000Z`–`2359Z`) or `gemini-code-<epoch_ms>.sh` into `~/Sync` (Syncthing -> `/home/syncer/Sync/` on `MochiClaw`).
@@ -28,6 +28,16 @@ _Guide Version: 2026-12-18 | Runtime copy: `/var/log/abash/guide.md`_
   - **Non-Root `bot` Sandbox & Mandatory Worktrees:** `abash __worker` runs as unprivileged `bot` (`uid=1001`, groups `bot,syncer`); `/root/atools` is read-only. Treat `/home/bot/<repo>` as a clean anchor repo (never edit or switch branches directly in it). For every task/branch, create an isolated worktree at `/home/bot/wt/<repo>/<slug>`: `git -C /home/bot/<repo> fetch origin --prune && git -C /home/bot/<repo> worktree add -b wip/<slug> /home/bot/wt/<repo>/<slug> origin/main`. Do all patching, testing, and committing inside that worktree, push `wip/<slug>` to local bare repo `/srv/git/<repo>.git` (protected branches reject `uid != 0`; stale `wip/*` deletion stays Owner-only), remove the worktree (`git -C /home/bot/<repo> worktree remove /home/bot/wt/<repo>/<slug>`), and hand off to Owner to land via `amerge wip/<slug>`. If `git push` fails with `unable to create directory for ./refs/heads/wip/...`, do not re-edit—report to Owner as a pruned `wip/` directory.
   - **Pre-Execution Guard & Owner Split:** `abash_guard_script()` in `src/bash/lib/executor.sh` blocks forbidden override/bypass tokens (allow-env overrides, `--no-verify`, hook config overrides, direct `main`/`master` git merge/checkout/switch, hook edits) and strips allow-env vars. To branch cleanly without tripping the regex on `origin/main`, run `git branch wip/<name> origin/main && git switch wip/<name>`. Protected merges, bare-repo `main` pushes, `systemctl`, and `/var/lib/qctl/limits.json` edits belong in manual root SSH blocks.
   - **Heavy Tests & Modular Hygiene:** Serialize heavy suites on this 3.8GB VPS with `flock -w 300 /tmp/atools-heavy.lock pytest -q ...`. Outside a freeze (not `src/qctl/` or `bin/qctl` during the 7-day freeze), split touched `>600L` Python files into `<pkg>/<slice>.py` (`<=600L/slice`) with `__init__.py` facade re-exports per `rules/modular-hygiene.md`.
+
+
+### Multi-Agent Coordination: 3-Tier Domain Trains & SHA Pinning
+
+- **3-Tier Domain Integration Trains:**
+  1. `main`: Owner-gated via `amerge` after full suite + UAT.
+  2. **Domain trains (`wip/train-<domain>`, e.g., `wip/train-abash`, `wip/train-qctl`, `wip/train-s3`):** fixed name while active (never rename mid-flight); pull `origin/main` in via `git merge` (never rebase).
+  3. **Short-lived task branches (`wip/<slug>`):** created in `/home/bot/wt/<repo>/<slug>`, branched off `origin/wip/train-<domain>` (check `git branch -r --list 'origin/wip/train-*'` first), and merged back into the train via `--no-ff` so any single feature failing UAT can be cleanly reverted with `git revert -m 1 <merge-sha>`.
+- **Multi-Agent SHA Pinning:** never assert a hardcoded `main` SHA in scripts that only mutate `wip/*`; pin only the `wip/*` SHAs your task owns (or use `git merge-base --is-ancestor <sha> main` for prerequisites) and rely on exact-anchor assertions.
+- **Recurrent Owner Housekeeping Hint:** at the end of merge/train handoffs, briefly remind Owner to prune merged `wip/*` branches from `/srv/git/atools.git` and push `main` to GitHub when ready.
 
 ## 4. Follow-Up Commands
 - **Inspect:** `abash` (latest), `abash -N` (last N), `abash <id>` (specific/detached run).
