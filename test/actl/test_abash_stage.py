@@ -83,6 +83,7 @@ def test_stage_lifecycle_and_status_banner(tmp_path: Path):
 
     r_on = subprocess.run([str(ABASH), "stage", "wip/train-abash"], env=env, capture_output=True, text=True, check=False)
     assert r_on.returncode == 0, r_on.stderr
+    assert "HINT:" in r_on.stdout and "abash stage --reset" in r_on.stdout
     assert dropin.is_file()
     assert (wt / "marker.txt").is_file()
     dropin_txt = dropin.read_text(encoding="utf-8")
@@ -106,3 +107,30 @@ def test_stage_lifecycle_and_status_banner(tmp_path: Path):
 
     calls = slog.read_text(encoding="utf-8").splitlines()
     assert calls == ["daemon-reload", "restart abash-worker", "daemon-reload", "restart abash-worker"]
+
+
+def test_unicode_symbol_filename_parsed():
+    exec_src = (ROOT / 'src' / 'bash' / 'lib' / 'executor.sh').read_text(encoding='utf-8')
+    assert r'[^[:space:]/]+\.sh' in exec_src
+    cmd = r'line="echo ▶ 20261220T1921Z_⌖_1_probe.sh"; [[ "$line" =~ ▶[[:space:]]+([^[:space:]/]+\.sh) ]] && printf "%s" "${BASH_REMATCH[1]}"'
+    res = subprocess.run(['bash', '-c', cmd], capture_output=True, text=True, check=False)
+    assert res.returncode == 0 and res.stdout == '20261220T1921Z_⌖_1_probe.sh'
+
+
+def test_retry_enqueues_to_sync_when_worker_alive(tmp_path: Path):
+    rt = tmp_path / 'rt'
+    sy = tmp_path / 'sync'
+    run = sy / 'abash' / 'run'
+    rt.mkdir()
+    run.mkdir(parents=True)
+    (sy / 'abash' / 'output').mkdir(parents=True)
+    (sy / 'abash' / 'flushed').mkdir(parents=True)
+    (rt / 'state').write_text('LIVE\n', encoding='utf-8')
+    (rt / 'daemon.pid').write_text(f'{os.getpid()}\n', encoding='utf-8')
+    (run / 'sample.sh').write_text('#!/usr/bin/env bash\necho ok\n', encoding='utf-8')
+    (rt / 'history.log').write_text('abc1234\t2026-12-20 19:00:00 UTC\tFAIL\tsample.sh\n', encoding='utf-8')
+    env = dict(os.environ, ABASH_NO_DROP_PRIVS='1', ABASH_RUNTIME_DIR=str(rt), ABASH_SYNC_DIR=str(sy), ABASH_RUN_DIR=str(run), ABASH_EXTRA_TMUX_SOCKETS='', NO_COLOR='1')
+    res = subprocess.run([str(ABASH), 'retry', 'abc1234'], env=env, capture_output=True, text=True, check=False)
+    assert res.returncode == 0, res.stderr
+    assert 'Queued retry via abash-worker' in res.stdout
+    assert (sy / 'sample.sh').is_file()
