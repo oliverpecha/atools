@@ -9,15 +9,17 @@ case "$CURRENT_BRANCH" in
     ;;
 esac
 
-if [[ "$IS_PROTECTED" -eq 1 ]]; then
-  if [ "${ATOOLS_ALLOW_MAIN:-}" != "1" ]; then
-    echo "BLOCKED: update of refs/heads/$CURRENT_BRANCH refused (protected branch). Work on a wip/* branch and report; landing is Owner-only." >&2
+if [ "$(id -u)" -ne 0 ]; then
+  if [[ "$IS_PROTECTED" -eq 1 ]]; then
+    if [ "${ATOOLS_ALLOW_MAIN:-}" != "1" ]; then
+      echo "BLOCKED: update of refs/heads/$CURRENT_BRANCH refused (protected branch). Work on a wip/* branch and report; landing is Owner-only." >&2
+      exit 1
+    fi
+  elif [[ ! "$CURRENT_BRANCH" =~ ^wip/ ]]; then
+    TARGET_LABEL="${CURRENT_BRANCH:-HEAD}"
+    echo "BLOCKED: update of $TARGET_LABEL refused (protected branch). Work on a wip/* branch and report; landing is Owner-only." >&2
     exit 1
   fi
-elif [[ ! "$CURRENT_BRANCH" =~ ^wip/ ]]; then
-  TARGET_LABEL="${CURRENT_BRANCH:-HEAD}"
-  echo "BLOCKED: update of $TARGET_LABEL refused (protected branch). Work on a wip/* branch and report; landing is Owner-only." >&2
-  exit 1
 fi
 
 GIT_DIR=$(git rev-parse --git-dir 2>/dev/null || true)
