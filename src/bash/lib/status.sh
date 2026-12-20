@@ -78,19 +78,19 @@ stream_run_from_start() {
         still_running=1
       fi
       if [ "$still_running" -eq 0 ]; then
-        sleep 0.2
+        sleep 0.05
         kill "$tpid" 2>/dev/null || true
         break
       fi
       if [ -t 0 ]; then
         local skey=""
-        IFS= read -rsn1 -t 0.25 skey
+        IFS= read -rsn1 -t 0.1 skey
         if [ "$skey" = "q" ] || [ "$skey" = "Q" ] || [ "$skey" = $'\x03' ]; then
           kill "$tpid" 2>/dev/null || true
           break
         fi
       else
-        sleep 0.25
+        sleep 0.1
       fi
     done
     wait "$tpid" 2>/dev/null || true

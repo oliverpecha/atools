@@ -46,17 +46,24 @@ def _start_worker(env):
         env=env,
         stdout=subprocess.DEVNULL,
         stderr=subprocess.DEVNULL,
+        start_new_session=True,
     )
     time.sleep(0.15)
     return proc
 
 
 def _stop_worker(proc):
-    proc.send_signal(signal.SIGTERM)
+    try:
+        os.killpg(proc.pid, signal.SIGTERM)
+    except ProcessLookupError:
+        pass
     try:
         proc.wait(timeout=3)
     except subprocess.TimeoutExpired:
-        proc.kill()
+        try:
+            os.killpg(proc.pid, signal.SIGKILL)
+        except ProcessLookupError:
+            pass
         proc.wait(timeout=3)
 
 
@@ -268,3 +275,48 @@ def test_paste_streams_output_live_before_exit(tmp_path):
         assert full_out.count("SECOND_TICK") == 1
     finally:
         _stop_worker(worker)
+
+
+def test_worker_flock_prevents_duplicates(tmp_path):
+    env, _sy, _run, _out, _rt = _layout(tmp_path)
+    w1 = _start_worker(env)
+    try:
+        w2 = subprocess.Popen(
+            [str(ABASH), "__worker"],
+            env=env,
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+            start_new_session=True,
+        )
+        rc2 = w2.wait(timeout=3)
+        assert rc2 == 0, f"second worker should exit cleanly when lock is held, got {rc2}"
+        assert w1.poll() is None, "primary worker must remain alive"
+    finally:
+        _stop_worker(w1)
+
+
+def test_untitled_script_promoted_and_executed(tmp_path):
+    env, sy, run, out, rt = _layout(tmp_path)
+    w = _start_worker(env)
+    try:
+        note = sy / "Untitled 2"
+        note.write_text("just a random shopping list\n", encoding="utf-8")
+        stem = "20261220T1146Z_from_untitled"
+        u = sy / "Untitled"
+        u.write_text(
+            "#!/usr/bin/env bash\n"
+            f"OUT=\"{out}/{stem}.txt\"\n"
+            f"{{ echo \"▶ {stem}.sh\"; echo UNTITLED_OK; }} 2>&1 | tee \"$OUT\"\n",
+            encoding="utf-8",
+        )
+        ok_out = out / f"{stem}_OK.txt"
+        deadline = time.time() + 8.0
+        while not ok_out.exists() and time.time() < deadline:
+            time.sleep(0.05)
+        assert ok_out.exists(), f"expected {ok_out} to be produced from Untitled"
+        assert "UNTITLED_OK" in ok_out.read_text(encoding="utf-8")
+        assert not u.exists(), "Untitled should have been promoted and moved to run/"
+        assert (run / f"{stem}.sh").exists()
+        assert note.exists(), "non-abash Untitled note must not be touched"
+    finally:
+        _stop_worker(w)
