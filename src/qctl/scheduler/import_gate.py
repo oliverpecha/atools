@@ -50,12 +50,12 @@ def load_worker_secrets() -> List[str]:
     return found
 
 
+def _clean_env() -> Dict[str, str]:
+    env = {k: v for k, v in os.environ.items() if not k.startswith(("GIT_", "ATOOLS_ALLOW_"))}
+    return {**env, "GIT_TERMINAL_PROMPT": "0", "GIT_OPTIONAL_LOCKS": "0", "GIT_CONFIG_NOSYSTEM": "1", "GIT_CONFIG_GLOBAL": "/dev/null", "GIT_CONFIG_SYSTEM": "/dev/null"}
+
 def _git(repo: str, args: List[str], text: bool = True) -> subprocess.CompletedProcess:
-    env = dict(os.environ)
-    env.pop("ATOOLS_ALLOW_PUSH", None)
-    env.pop("ATOOLS_ALLOW_MAIN", None)
-    env["GIT_TERMINAL_PROMPT"] = "0"
-    return subprocess.run(["git", "-C", repo, *args], capture_output=True, text=text, env=env)
+    return subprocess.run(["git", "-C", repo, *args], capture_output=True, text=text, env=_clean_env())
 
 
 def _open_dir(path: Path) -> int:
@@ -84,24 +84,27 @@ def _read_reg(dir_fd: int, name: str, max_size: int, min_size: int = 0) -> bytes
         os.close(fd)
 
 
-def _copy_tree_from_fd(dir_fd: int, dest: Path, secrets: List[str]) -> None:
+def _copy_tree_from_fd(dir_fd: int, dest: Path, secrets: List[str], bad: List[str]) -> None:
     dest.mkdir(parents=True, exist_ok=True)
     for name in os.listdir(dir_fd):
         if name in (".", "..") or name.endswith(".sh"):
             continue
-        cap = MAX_BUNDLE if name.endswith(".bundle") else MAX_TEXT
+        is_bundle = name.endswith(".bundle")
         try:
-            data = _read_reg(dir_fd, name, cap, min_size=0)
+            data = _read_reg(dir_fd, name, MAX_BUNDLE if is_bundle else MAX_TEXT, min_size=0)
         except (OSError, ValueError):
+            if not is_bundle: bad.append(f"{name}:unreadable_or_nonregular")
             continue
         target = dest / name
-        if name.endswith(".bundle"):
+        if is_bundle:
             target.write_bytes(data)
+        elif b"\x00" in data:
+            bad.append(f"{name}:nul_byte"); continue
         else:
             try:
                 target.write_text(scrub_secrets(data.decode("utf-8"), secrets), encoding="utf-8")
             except UnicodeDecodeError:
-                target.write_bytes(data)
+                bad.append(f"{name}:invalid_utf8"); continue
         os.chmod(target, 0o644)
 
 
@@ -153,12 +156,12 @@ def _commit_msg_ok(repo: str, sha: str) -> bool:
     os.write(fd, msg.encode("utf-8"))
     os.close(fd)
     try:
-        return subprocess.run(["bash", str(hook), tmp], cwd=repo, capture_output=True, text=True).returncode == 0
+        return subprocess.run(["bash", str(hook), tmp], cwd=repo, capture_output=True, text=True, env=_clean_env()).returncode == 0
     finally:
         os.unlink(tmp)
 
 
-def _verify_import(repo: str, import_ref: str, base_sha: str, task: Dict[str, Any], limits: Dict[str, Any]) -> Tuple[bool, str, str, bool]:
+def _verify_import(ctx: Any, repo: str, import_ref: str, base_sha: str, task: Dict[str, Any], limits: Dict[str, Any]) -> Tuple[bool, str, str, bool]:
     parents = _git(repo, ["rev-list", "--parents", "-n", "1", import_ref]).stdout.strip().split()
     if len(parents) != 2 or parents[1] != base_sha:
         return False, "parent", "", False
@@ -169,13 +172,15 @@ def _verify_import(repo: str, import_ref: str, base_sha: str, task: Dict[str, An
         return False, "empty_diff", import_sha, False
     allow_dir = bool(profile_rules(str(task.get("profile") or "python-actl")).get("allow_dir_scope"))
     allowed, lane, owners, tamper = str(task.get("allowed_paths") or ""), str(task.get("lane") or "standard"), merged_owner_paths(limits), False
+    vfn = getattr(ctx, "verify_approval_marker", None)
+    owner_ok = lane == "strict" and callable(vfn) and (vfn(str(task.get("id") or ""), str(task.get("task_sha256") or "")) is True)
     for old_mode, new_mode, path in rows:
         for mode in (old_mode, new_mode):
             if mode != "000000" and mode not in OK_MODES:
                 return False, f"mode_{mode}", import_sha, True
         if not _path_allowed(path, allowed, allow_dir):
             return False, f"scope:{path}", import_sha, True
-        if lane != "strict" and scope_touches_sensitive(path, owners):
+        if scope_touches_sensitive(path, owners) and not owner_ok:
             tamper = True
     if tamper:
         return False, "owner_path", import_sha, True
@@ -213,18 +218,20 @@ def _emit_summary(wave_id: str, profile: str, exit_code: int, integ: str, rows: 
 def import_wave_outputs(ctx: Any, wave_id: str, meta: Dict[str, Any], limits: Dict[str, Any], worker_rc: int) -> int:
     secrets, wave_dir, out_dir = load_worker_secrets(), wave_dir_for(wave_id), Path(meta["out_dir"])
     out_dir.mkdir(parents=True, exist_ok=True)
-    camp_out = wave_dir / "camp" / "output" / wave_id
+    camp_out, bad_files = wave_dir / "camp" / "output" / wave_id, []
     for src, dest in ((camp_out, out_dir), (wave_dir / "camp" / "bundles", out_dir / "bundles"), (wave_dir / "export", out_dir / "export")):
         if src.is_dir() and not src.is_symlink():
             fd = _open_dir(src)
             try:
-                _copy_tree_from_fd(fd, dest, secrets)
+                _copy_tree_from_fd(fd, dest, secrets, bad_files)
             finally:
                 os.close(fd)
     result_path = out_dir / "RESULT.tsv"
-    rows = _parse_result(result_path.read_text(encoding="utf-8", errors="replace") if result_path.is_file() else "")
+    rows = _parse_result(result_path.read_text(encoding="utf-8", errors="replace") if (not bad_files and result_path.is_file()) else "")
     tasks = {t["id"]: t for t in ctx.load_pool() if t.get("wave_id") == wave_id}
-    repo, base_sha, exit_code, tamper, passed = str(meta["repo"]), str(meta["base_sha"]), int(worker_rc), False, []
+    repo, base_sha, exit_code, tamper, passed = str(meta["repo"]), str(meta["base_sha"]), int(worker_rc), bool(bad_files), []
+    if bad_files:
+        rows = {tid: {"fanout": "ESCALATE", "gate": "FAIL", "branch": f"wip/qctl-{tid}-{t['slug']}", "sha": "-", "reason": f"root_import_rejected: corrupt_artifact({bad_files[0]})"} for tid, t in tasks.items()}
     export_dir, export_fd = wave_dir / "export", None
     if export_dir.is_dir() and not export_dir.is_symlink():
         export_fd = _open_dir(export_dir)
@@ -248,11 +255,12 @@ def import_wave_outputs(ctx: Any, wave_id: str, meta: Dict[str, Any], limits: Di
                 os.chmod(tmp, 0o600)
                 try:
                     import_ref = f"refs/qctl-import/{wave_id}/{tid}"
-                    fetched = _git(repo, ["-c", "core.hooksPath=/dev/null", "-c", "fetch.fsckObjects=true", "-c", "safe.bareRepository=explicit", "fetch", "--no-tags", tmp, f"refs/heads/{branch}:{import_ref}"])
-                    if fetched.returncode != 0:
+                    if _git(repo, ["check-ref-format", f"refs/heads/{branch}"]).returncode != 0 or _git(repo, ["check-ref-format", import_ref]).returncode != 0:
+                        reason, tamper = "bad_ref_format", True
+                    elif _git(repo, ["-c", "core.hooksPath=/dev/null", "-c", "fetch.fsckObjects=true", "-c", "safe.bareRepository=explicit", "fetch", "--no-tags", tmp, f"refs/heads/{branch}:{import_ref}"]).returncode != 0:
                         reason = "fetch_failed"
                     else:
-                        ok, why, import_sha, is_tamper = _verify_import(repo, import_ref, base_sha, task, limits)
+                        ok, why, import_sha, is_tamper = _verify_import(ctx, repo, import_ref, base_sha, task, limits)
                         if not ok:
                             reason, tamper = why, tamper or is_tamper
                         elif _git(repo, ["update-ref", f"refs/heads/{branch}", import_sha, ZERO]).returncode != 0:
@@ -267,7 +275,7 @@ def import_wave_outputs(ctx: Any, wave_id: str, meta: Dict[str, Any], limits: Di
                 reason = str(exc)
             if reason:
                 rows[tid] = {"fanout": "ESCALATE", "gate": "FAIL", "branch": branch, "sha": import_sha or "-", "reason": f"root_import_rejected: {reason}"}
-                if tamper or reason.startswith(("scope:", "mode_")) or reason in ("owner_path", "existing_branch"):
+                if tamper or reason.startswith(("scope:", "mode_")) or reason in ("owner_path", "existing_branch", "bad_ref_format"):
                     tamper, exit_code = True, 13
                 elif exit_code != 13:
                     exit_code = 12

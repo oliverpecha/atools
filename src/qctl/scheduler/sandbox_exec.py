@@ -250,6 +250,7 @@ def build_systemd_run_argv(
         "-p", "ReadWritePaths=/var/lib/qctl-worker /run/atools-locks",
         "-p", "BindPaths=/run/atools-locks/atools-heavy.lock:/tmp/atools-heavy.lock",
         "-p", "BindPaths=/run/atools-locks/atools-cargo.lock:/tmp/atools-cargo.lock",
+        "-p", "BindPaths=/run/atools-locks/atools-git-wt.lock:/tmp/atools-git-wt.lock",
         "-p", f"WorkingDirectory={wave_dir / 'camp'}",
     ])
     for key, val in env.items():

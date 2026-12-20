@@ -111,9 +111,12 @@ def test_nonroot_custom_env_file_and_xdg_proxy(tmp_path: Path):
         "READ_DIR": str(read_dir),
         "XDG": str(xdg),
     }
+    cmd = ["env", "-i", *[f"{k}={v}" for k, v in env.items()], "bash", "-s"]
+    if os.geteuid() == 0:
+        cmd = ["runuser", "-u", "nobody", "--", *cmd]
     try:
         proc = subprocess.run(
-            ["runuser", "-u", "nobody", "--", "env", "-i", *[f"{k}={v}" for k, v in env.items()], "bash", "-s"],
+            cmd,
             input=_DRIVER,
             text=True,
             capture_output=True,
@@ -139,4 +142,8 @@ def test_nonroot_custom_env_file_and_xdg_proxy(tmp_path: Path):
     assert payload["base_url"] == f"http://127.0.0.1:{port}/qctliso/effort/low/v1"
     assert payload["display_name"] == "QCTL ISO Proxy [low]"
     assert not (read_dir / "qctliso_proxy_low.json").exists()
-    assert not Path("/root/.config/goose/custom_providers/qctliso_proxy_low.json").exists()
+    try:
+        root_polluted = Path("/root/.config/goose/custom_providers/qctliso_proxy_low.json").exists()
+    except PermissionError:
+        root_polluted = False
+    assert not root_polluted

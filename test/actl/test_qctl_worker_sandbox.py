@@ -88,12 +88,18 @@ def _bundle(repo: pathlib.Path, dest: pathlib.Path, base_sha: str, branch: str =
 
 
 class _Ctx:
-    def __init__(self, pool):
+    def __init__(self, pool, marker_result=False):
         self._pool = pool
         self.kit_dir = REPO_ROOT / "src" / "qctl" / "launchkit"
+        self._marker_result = marker_result
 
     def load_pool(self):
         return self._pool
+
+    def verify_approval_marker(self, task_id: str, expected_task_sha: str):
+        if callable(self._marker_result):
+            return self._marker_result(task_id, expected_task_sha)
+        return self._marker_result
 
 
 def _task(**extra):
@@ -176,6 +182,7 @@ def test_sandbox_exec_systemd_flags(tmp_path):
         "ReadWritePaths=/var/lib/qctl-worker /run/atools-locks",
         "BindPaths=/run/atools-locks/atools-heavy.lock:/tmp/atools-heavy.lock",
         "BindPaths=/run/atools-locks/atools-cargo.lock:/tmp/atools-cargo.lock",
+        "BindPaths=/run/atools-locks/atools-git-wt.lock:/tmp/atools-git-wt.lock",
         "HOME=/var/lib/qctl-worker", "CAMPAIGN_NOTIFY=none", "HOOKDIR=/root/atools/hooks",
         "HEAVY_LOCK=/tmp/atools-heavy.lock",
     ):
@@ -191,7 +198,7 @@ def test_sandbox_exec_systemd_flags(tmp_path):
         assert os.path.lexists(path)
 
 
-def test_root_owned_wave_envelope(tmp_path, waves_root):
+def test_root_owned_wave_envelope(tmp_path, waves_root, monkeypatch):
     repo = tmp_path / "canonical"
     base = _init_repo(repo)
     camp = tmp_path / "camp"
@@ -201,22 +208,29 @@ def test_root_owned_wave_envelope(tmp_path, waves_root):
     (camp / "prompts" / f"{TASK_ID}.md").write_text("{{TAG}}\n", encoding="utf-8")
     (camp / "checks" / f"{TASK_ID}.sh").write_text("#!/bin/bash\ntrue\n", encoding="utf-8")
     meta = {"wave_camp_dir": str(camp), "repo": str(repo), "base_ref": "main", "base_sha": base}
-    wave_dir = sandbox_exec.prepare_wave_envelope(WAVE_ID, WORKER, meta)
     nobody = pwd.getpwnam(WORKER)
-    for path in (waves_root, wave_dir):
-        st = path.stat()
-        assert st.st_uid == 0 and st.st_gid == 0
-        assert stat.S_IMODE(st.st_mode) == 0o755
+    chowned = {}
+    if os.geteuid() != 0:
+        def _record_chown(p, uid, gid, follow_symlinks=True):
+            chowned[pathlib.Path(p)] = (uid, gid)
+        monkeypatch.setattr(os, "chown", _record_chown)
+    wave_dir = sandbox_exec.prepare_wave_envelope(WAVE_ID, WORKER, meta)
+    def _owner_of(p: pathlib.Path):
+        return (p.stat().st_uid, p.stat().st_gid) if os.geteuid() == 0 else chowned[p]
+    for path in (waves_root, wave_dir, wave_dir / "camp", wave_dir / "worker_run.sh"):
+        assert _owner_of(path) == (0, 0)
+    for path in (waves_root, wave_dir, wave_dir / "camp"):
+        assert stat.S_IMODE(path.stat().st_mode) == 0o755
     for rel in ("repo", "export", "locks", f"camp/output/{WAVE_ID}", "camp/run", "camp/bundles"):
-        st = (wave_dir / rel).stat()
-        assert st.st_uid == nobody.pw_uid and st.st_gid == nobody.pw_gid
-        assert stat.S_IMODE(st.st_mode) == 0o750
+        target = wave_dir / rel
+        assert _owner_of(target) == (nobody.pw_uid, nobody.pw_gid)
+        assert stat.S_IMODE(target.stat().st_mode) == 0o750
     man = wave_dir / "camp" / "manifest.tsv"
     prompt = wave_dir / "camp" / "prompts" / f"{TASK_ID}.md"
     check = wave_dir / "camp" / "checks" / f"{TASK_ID}.sh"
-    assert man.stat().st_uid == 0 and man.stat().st_gid == nobody.pw_gid
-    assert prompt.stat().st_uid == 0 and stat.S_IMODE(prompt.stat().st_mode) == 0o444
-    assert check.stat().st_uid == 0 and stat.S_IMODE(check.stat().st_mode) == 0o550
+    assert _owner_of(man) == (0, nobody.pw_gid) and stat.S_IMODE(man.stat().st_mode) == 0o444
+    assert _owner_of(prompt) == (0, nobody.pw_gid) and stat.S_IMODE(prompt.stat().st_mode) == 0o444
+    assert _owner_of(check) == (0, nobody.pw_gid) and stat.S_IMODE(check.stat().st_mode) == 0o550
     clone = wave_dir / "repo"
     cfg = subprocess.run(
         ["git", "-C", str(clone), "-c", "safe.directory=*", "config", "--local", "--list"],

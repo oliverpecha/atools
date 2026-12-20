@@ -43,7 +43,7 @@ load_xai_key_from_env_file() {
         return 0
     fi
     local env_file="${ATOOLS_ENV_FILE:-/root/.env}"
-    if [[ ! -f "$env_file" ]]; then
+    if [[ ! -f "$env_file" || ! -r "$env_file" ]]; then
         return 0
     fi
     local line key val
