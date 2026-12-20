@@ -69,8 +69,8 @@ selftest() {
              "$F/home/.config/git/hooks" "$F/repo/.cursor/skills/atools-repair"
     printf '#!/usr/bin/env bash\ncase "$1" in --show) echo ok;; --get) echo "model-$2";; esac\n' > "$F/home/.local/bin/arouter"
     printf '#!/usr/bin/env bash\necho sessions\n' > "$F/home/.local/bin/asessions"
-    printf '#!/usr/bin/env bash\n[[ "${1:-}" == "--version" ]] && echo 1.0\n' > "$F/sys/agent"
-    printf '#!/usr/bin/env bash\n# python3 -m router.config resolve\nMODEL=$(arouter --get "${1:-balanced}")\nexec agent --auto-review --trust --model "$MODEL" "$@"\n' > "$F/sys/arouter"
+    printf '#!/usr/bin/env bash\n[[ "${1:-}" == "--version" ]] && echo 1.0\n' > "$F/sys/grok"
+    printf '#!/usr/bin/env bash\n# python3 -m router.config resolve\nMODEL=$(arouter --get "${1:-balanced}")\nexec grok --auto-review --trust --model "$MODEL" "$@"\n' > "$F/sys/arouter"
     for t in acheap abalanced asmart; do
       printf '#!/usr/bin/env bash\nexec /usr/local/bin/arouter "%s" "$@"\n' "${t#a}" > "$F/sys/$t"
     done
@@ -184,7 +184,7 @@ PASS=0; FAIL=0; SKIP=0; WARN=0
 AD_BIN=""; AD_RULES=""; AD_OPS=""; AD_WORKER=""; AD_PERMS=""; AD_FLAGS=""
 case "$ADAPTER" in
   cursor)
-    AD_BIN="agent"; AD_RULES="$AH/.cursor/rules/git-safety.md"; AD_OPS="$AH/.cursor/skills/atools.md"
+    AD_BIN="grok"; AD_RULES="$AH/.cursor/rules/git-safety.md"; AD_OPS="$AH/.cursor/skills/atools.md"
     AD_WORKER=".cursor/skills/atools-repair/SKILL.md"; AD_PERMS="$AH/.cursor/cli-config.json"
     AD_FLAGS="--auto-review --trust" ;;
   none) ;;
