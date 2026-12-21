@@ -452,6 +452,7 @@ cmd_status() {
 
   local py_code=""
   IFS= read -r -d '' py_code << 'PYSTATUS' || true
+import errno
 import os
 import re
 import select
@@ -498,6 +499,48 @@ def run_foreground_child(cmd):
     finally:
         signal.signal(signal.SIGINT, prev_int)
 
+_stop_requested = False
+
+def _request_stop(signum=None, frame=None):
+    global _stop_requested
+    _stop_requested = True
+
+signal.signal(signal.SIGHUP, _request_stop)
+signal.signal(signal.SIGTERM, _request_stop)
+
+def _idle_timeout_sec() -> float:
+    raw = os.environ.get("ABASH_STATUS_IDLE_SEC", "7200")
+    try:
+        val = float(raw)
+    except (TypeError, ValueError):
+        val = 7200.0
+    if val < 0:
+        val = 7200.0
+    return val
+
+def _dead_pty_oserror(exc: BaseException) -> bool:
+    return isinstance(exc, OSError) and getattr(exc, "errno", None) in (errno.EIO, errno.EBADF)
+
+def _tty_lost() -> bool:
+    try:
+        if not os.isatty(fd):
+            return True
+    except OSError:
+        return True
+    try:
+        if not sys.stdout.isatty():
+            return True
+    except Exception:
+        return True
+    return False
+
+def _should_exit_loop() -> bool:
+    return _stop_requested or os.getppid() == 1 or _tty_lost()
+
+def _write_stdout(text: str) -> None:
+    sys.stdout.write(text)
+    sys.stdout.flush()
+
 def read_key(timeout: float = 1.0) -> str:
     try:
         ready, _, _ = select.select([fd], [], [], max(0.0, timeout))
@@ -520,6 +563,12 @@ def read_key(timeout: float = 1.0) -> str:
         return seq.decode("utf-8", errors="replace")
     except KeyboardInterrupt:
         return "\x03"
+    except InterruptedError:
+        return ""
+    except OSError as exc:
+        if _dead_pty_oserror(exc):
+            raise
+        raise
 
 tmp_meta_fd, tmp_meta = tempfile.mkstemp(prefix="abash_status_meta.")
 os.close(tmp_meta_fd)
@@ -530,8 +579,7 @@ prev_lines = 0
 def clear_frame():
     global prev_lines
     if prev_lines > 0:
-        sys.stdout.write(f"\r\033[{prev_lines}A\033[J")
-        sys.stdout.flush()
+        _write_stdout(f"\r\033[{prev_lines}A\033[J")
         prev_lines = 0
 
 def fetch_frame(idx: int):
@@ -555,9 +603,17 @@ def fetch_frame(idx: int):
                         items.append(parts)
     return res.stdout.splitlines(), items
 
+idle_sec = _idle_timeout_sec()
+last_key_ts = time.monotonic()
+
 try:
     enter_cbreak()
     while True:
+        if _should_exit_loop():
+            break
+        if time.monotonic() - last_key_ts >= idle_sec:
+            break
+
         term_cols, _ = shutil.get_terminal_size((100, 30))
         term_cols = max(40, term_cols)
         rule_w = max(20, term_cols - 1)
@@ -571,13 +627,29 @@ try:
 
         clipped = [clip_visible(ln, rule_w) for ln in lines]
         content = "\n".join(f"\r\033[2K{ln}" for ln in clipped)
-        if prev_lines > 0:
-            sys.stdout.write(f"\r\033[{prev_lines}A\033[J")
-        sys.stdout.write(content + "\n")
-        sys.stdout.flush()
+        try:
+            if prev_lines > 0:
+                sys.stdout.write(f"\r\033[{prev_lines}A\033[J")
+            sys.stdout.write(content + "\n")
+            sys.stdout.flush()
+        except OSError as exc:
+            if _dead_pty_oserror(exc):
+                break
+            raise
         prev_lines = physical_rows(clipped, term_cols)
 
-        k = read_key(timeout=1.0)
+        try:
+            k = read_key(timeout=1.0)
+        except OSError as exc:
+            if _dead_pty_oserror(exc):
+                break
+            raise
+        if _should_exit_loop():
+            break
+        if k:
+            last_key_ts = time.monotonic()
+        elif time.monotonic() - last_key_ts >= idle_sec:
+            break
         if not k:
             continue
         if k in ("\x1b[A", "\x1bOA", "w", "W"):
@@ -638,12 +710,20 @@ try:
                     finally:
                         enter_cbreak()
         elif k in ("q", "Q", "\x03", "\x04"):
-            sys.stdout.write("\n")
-            sys.stdout.flush()
+            try:
+                _write_stdout("\n")
+            except OSError as exc:
+                if not _dead_pty_oserror(exc):
+                    raise
             break
 except KeyboardInterrupt:
-    sys.stdout.write("\n")
-    sys.stdout.flush()
+    try:
+        _write_stdout("\n")
+    except OSError:
+        pass
+except OSError as exc:
+    if not _dead_pty_oserror(exc):
+        raise
 finally:
     restore_tty()
     try:
