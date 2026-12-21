@@ -33,20 +33,17 @@ def _collect_json_strings(node: Any, found: List[str]) -> None:
 
 
 def load_worker_secrets() -> List[str]:
-    found: List[str] = []
-    env_path, auth_path = SECRET_PATHS
-    if env_path.is_file():
-        for raw in env_path.read_text(encoding="utf-8", errors="replace").splitlines():
-            line = raw.strip()
-            if line and not line.startswith("#") and "=" in line:
-                val = line.split("=", 1)[1].strip().strip("'").strip('"')
-                if len(val) >= 16:
-                    found.append(val)
-    if auth_path.is_file():
-        try:
-            _collect_json_strings(json.loads(auth_path.read_text(encoding="utf-8")), found)
-        except (OSError, json.JSONDecodeError):
-            pass
+    found, (env_path, auth_path) = [], SECRET_PATHS
+    try:
+        if env_path.is_file():
+            for raw in env_path.read_text(encoding="utf-8", errors="replace").splitlines():
+                ln = raw.strip()
+                if ln and not ln.startswith("#") and "=" in ln and len(v := ln.split("=", 1)[1].strip().strip("'").strip('"')) >= 16:
+                    found.append(v)
+    except OSError: pass
+    try:
+        if auth_path.is_file(): _collect_json_strings(json.loads(auth_path.read_text(encoding="utf-8")), found)
+    except (OSError, json.JSONDecodeError): pass
     return found
 
 
@@ -84,14 +81,17 @@ def _read_reg(dir_fd: int, name: str, max_size: int, min_size: int = 0) -> bytes
         os.close(fd)
 
 
-def _copy_tree_from_fd(dir_fd: int, dest: Path, secrets: List[str], bad: List[str]) -> None:
+def _copy_tree_from_fd(dir_fd: int, dest: Path, secrets: List[str], bad: List[str], depth: int = 0) -> None:
     dest.mkdir(parents=True, exist_ok=True)
     for name in os.listdir(dir_fd):
-        if name in (".", "..") or name.endswith(".sh"):
+        if name in (".", "..") or name.endswith(".sh"): continue
+        if stat.S_ISDIR(os.stat(name, dir_fd=dir_fd, follow_symlinks=False).st_mode) and depth < 1:
+            sfd = os.open(name, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=dir_fd)
+            try: _copy_tree_from_fd(sfd, dest / name, secrets, bad, depth + 1)
+            finally: os.close(sfd)
             continue
         is_bundle = name.endswith(".bundle")
-        try:
-            data = _read_reg(dir_fd, name, MAX_BUNDLE if is_bundle else MAX_TEXT, min_size=0)
+        try: data = _read_reg(dir_fd, name, MAX_BUNDLE if is_bundle else MAX_TEXT, min_size=0)
         except (OSError, ValueError):
             if not is_bundle: bad.append(f"{name}:unreadable_or_nonregular")
             continue
@@ -291,6 +291,6 @@ def import_wave_outputs(ctx: Any, wave_id: str, meta: Dict[str, Any], limits: Di
     integ_fail = ("integration: FAIL" in report) or ("== INTEGRATION => FAIL" in report)
     _write_merge_plan(out_dir, repo, str(meta["base_ref"]), base_sha, passed, exit_code, integ_fail)
     _emit_summary(wave_id, str(meta.get("profile", "")), exit_code, "FAIL" if integ_fail else "PASS", rows, base_sha, limits)
-    if (wave_dir / "repo").exists():
-        shutil.rmtree(wave_dir / "repo", ignore_errors=True)
+    if (wave_dir / "work").exists():
+        shutil.rmtree(wave_dir / "work", ignore_errors=True)
     return exit_code
