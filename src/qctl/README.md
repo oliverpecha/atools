@@ -161,3 +161,29 @@ Telegram is skipped when `ATOOLS_NOTIFY_DISABLE=1` or when `QCTL_ROOT` selects a
 1. **Clean tree to dispatch.** A queued task whose dependencies are ready is staged only when `git status --porcelain=v1 --untracked-files=normal` for its repo is empty. A dirty tree leaves the task queued.
 2. **One loud dirty alert.** While a dirty repo is blocking at least one queued ready task, `qctl tick` keeps a single `outbox/alerts/DIRTY_<repo-basename>.md`. The file is rewritten only when the sha256 of the porcelain text changes. When the repo is clean again, that alert is removed.
 3. **No foreign campaign crumbs.** Admission rejects a task when `wip/qctl-<id>-*` still has a branch or `<repo>-wt-qctl-<id>` still exists. `qctl abort --cleanup` prints the Owner commands to remove them. `foreman_lint` campaign-write allows `refs/qctl-archive/`, `refs/archive/qctl/`, `wip/qctl-`, and `-wt-qctl-`.
+## Worker Isolation Architecture & Accepted v1 Residual Risks (`WI-QCTL_ISO-1..5`)
+
+When `limits.json` sets `"worker_user": "qrunner"`, wave execution drops out of `root` before invoking `launchkit/campaign.sh`:
+
+- **Privilege & Namespace Boundary:** `sandbox_exec.py` launches each wave via `systemd-run` as unprivileged `qrunner` (`NoNewPrivileges=yes`, `CapabilityBoundingSet=`, `AmbientCapabilities=`, `ProtectSystem=strict`, `PrivateTmp=yes`, `ProtectProc=invisible`, `MemoryHigh=2000M`, `MemoryMax=2400M`, `TasksMax=256`, `OOMScoreAdjust=200`), with `/home`, `/root/atools/.git`, `/var/lib/qctl`, `/var/log/atools`, `/var/log/abash`, and `/srv/git` masked via `InaccessiblePaths` and `/root` replaced by `TemporaryFileSystem=/root:ro` (bind-mounting only `/root/atools` code read-only).
+- **Root-Owned Wave Envelope:** `/var/lib/qctl-worker/waves/<wave_id>/`, `camp/`, `prompts/`, `checks/`, and `worker_run.sh` remain root-owned and read-only to `qrunner`; `qrunner` operates only on a remote-scrubbed `--no-hardlinks` clone under `work/repo` (plus sibling task worktrees under `work/`) and exports per-task Git bundles to `export/<TASK_ID>.bundle`.
+- **Fail-Closed Root Import Gate & Bundle Ingress:** `bundle.py` validates `bot`-submitted `.bundle` directories (`MANIFEST.sha256` readiness sentinel, `O_NOFOLLOW` regular-file copy, size caps, strict scope checks, and automatic `lane="strict"` escalation on sensitive paths so Owner HMAC approval is required). `import_gate.py` copies logs via `O_NOFOLLOW` file descriptors, rejects NUL/non-UTF-8 artifacts, scrubs worker credentials, verifies each exported `.bundle` with `git bundle verify` and `fetch.fsckObjects=true`, and re-verifies single-parent `base_sha`, `100644`/`100755` file modes, `allowed_paths`, Owner HMAC markers on sensitive paths, and `hooks/commit-msg`.
+
+### Accepted v1 Residual Risks (Owner Sign-Off)
+
+1. **Root `git bundle verify` / `git fetch` C-Parser Surface:** Root parses worker-exported Git packfiles (`<= 32 MiB`, regular files opened via `O_NOFOLLOW`, validated with `git bundle verify` and `git -c fetch.fsckObjects=true fetch --no-tags` into `refs/qctl-import/<wave_id>/<task_id>`). Moving packfile parsing into an unprivileged scratch bare-repo helper is deferred to v2.
+2. **Worker LLM API Credentials & Network Egress:** `qrunner` reads LLM provider credentials (`/etc/qctl/qrunner.env` mode `0440 root:qrunner` and `/var/lib/qctl-worker/.grok` mode `0600 qrunner:qrunner`) and retains outbound HTTPS egress to invoke forge/verifier models. Host control-plane secrets (`/root/.env`, `/root/.config/qctl/qctl_owner.key`, Telegram tokens, SSH keys) are never mounted into `qrunner`, `import_gate.py` scrubs worker credential strings from exported logs and rejects leaked secrets, and worker `RESULT.tsv` / candidate commits remain staging candidates only—never merge-to-`main` authority.
+
+### Overnight `qctl` Queue Rules
+
+
+
+1. **Minimal `depends_on` DAGs:** Only declare `depends_on: ["A"]` when B touches or imports code written by A. Avoid chaining disjoint-path tasks on the same `wip/*` train solely for ordering (`auto_merge_staging` already serializes branch merges, whereas `depends_on` halts B if A escalates).
+
+2. **Check `awaiting_ok` before leaving unattended:** Run `qctl approve <id> || true` as needed—even `lane: "standard"` tasks can land in `awaiting_ok` when `max_backlog_sec` (3600s) or `daily_budget_tasks` fills up. Verify `QUEUED` (not `awaiting_ok`) in `qctl status --tui`.
+
+3. **Copy-safe bash blocks:** Use `echo "--- step ---"` instead of `#` comment dividers inside root SSH blocks so web-UI newline stripping cannot comment-smash commands.
+
+---
+
+> **Sync Copy Note:** Keep `/Sync/qctl/README.md` in sync whenever this file is updated (`cp /root/atools/src/qctl/README.md /Sync/qctl/README.md`).
