@@ -241,3 +241,62 @@ def test_google_native_flex_injects_service_tier_and_preserves_thinking_config()
         "thinkingLevel": "medium",
         "includeThoughts": True,
     }
+
+
+def test_openrouter_anthropic_cache_control_with_effort():
+    from router import llm_proxy
+
+    raw = json.dumps({"model": "anthropic/claude-sonnet-5.5", "messages": []}).encode("utf-8")
+    out, model, injected = llm_proxy.maybe_inject_thinking(
+        raw, "/api/v1/chat/completions", "openrouter", "medium"
+    )
+    payload = json.loads(out.decode("utf-8"))
+    assert model == "anthropic/claude-sonnet-5.5"
+    assert injected == "medium"
+    assert payload["reasoning"] == {"effort": "medium"}
+    assert payload["cache_control"] == {"type": "ephemeral"}
+
+
+def test_openrouter_anthropic_cache_control_without_effort():
+    from router import llm_proxy
+
+    raw = json.dumps({"model": "anthropic/claude-sonnet-5.5", "messages": []}).encode("utf-8")
+    out, model, injected = llm_proxy.maybe_inject_thinking(
+        raw, "/api/v1/chat/completions", "openrouter", ""
+    )
+    payload = json.loads(out.decode("utf-8"))
+    assert model == "anthropic/claude-sonnet-5.5"
+    assert injected == ""
+    assert payload["cache_control"] == {"type": "ephemeral"}
+    assert "reasoning" not in payload
+
+
+def test_openrouter_anthropic_preserves_caller_cache_control():
+    from router import llm_proxy
+
+    custom_cc = {"type": "ephemeral", "ttl": "1h"}
+    raw = json.dumps(
+        {"model": "anthropic/claude-sonnet-5.5", "messages": [], "cache_control": custom_cc}
+    ).encode("utf-8")
+    out, _model, injected = llm_proxy.maybe_inject_thinking(
+        raw, "/api/v1/chat/completions", "openrouter", ""
+    )
+    payload = json.loads(out.decode("utf-8"))
+    assert injected == ""
+    assert payload["cache_control"] == custom_cc
+
+
+def test_openrouter_non_anthropic_and_nvidia_no_cache_control():
+    from router import llm_proxy
+
+    for style, model_name in [
+        ("openrouter", "mistralai/mistral-large-4"),
+        ("openrouter", "openai/gpt-5"),
+        ("openai", "anthropic/claude-sonnet-5.5"),
+    ]:
+        raw = json.dumps({"model": model_name, "messages": []}).encode("utf-8")
+        out, _model, _injected = llm_proxy.maybe_inject_thinking(
+            raw, "/api/v1/chat/completions", style, ""
+        )
+        payload = json.loads(out.decode("utf-8"))
+        assert "cache_control" not in payload

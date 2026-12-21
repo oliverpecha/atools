@@ -23,7 +23,13 @@ def _git(repo: str, args: List[str]) -> subprocess.CompletedProcess:
     env.pop("ATOOLS_ALLOW_MAIN", None)
     env["GIT_OPTIONAL_LOCKS"] = "0"
     env["GIT_TERMINAL_PROMPT"] = "0"
-    cmd = ["git", "-C", repo, "-c", "commit.gpgsign=false", *args]
+    cmd = [
+        "git", "-C", repo,
+        "-c", "commit.gpgsign=false",
+        "-c", "user.name=qctl-train",
+        "-c", "user.email=qctl-train@atools.local",
+        *args,
+    ]
     return subprocess.run(cmd, capture_output=True, text=True, env=env)
 
 

@@ -5,11 +5,14 @@
 # Ensure runtime directories and files exist ONLY for mutating commands.
 # Read-only commands never create directories or touch files.
 ensure_runtime_dirs() {
+  if [ -d "$OUTPUT_DIR" ] && [ -d "$DETACHED_DIR" ] && [ -d "$RUN_DIR" ] && [ -d "$FLUSH_DIR" ] && [ -d "$SCRIPT_OUTPUT_DIR" ] && [ -f "$STATE_FILE" ] && [ -f "$LOG_INDEX" ] && [ -f "$HOLD_FILE" ] && [ -f "$LIVE_STREAM" ]; then
+    return 0
+  fi
   mkdir -p "$ABASH_DIR" "$OUTPUT_DIR" "$DETACHED_DIR" "$SYNC_DIR" "$RUN_DIR" "$FLUSH_DIR" "$SCRIPT_OUTPUT_DIR"
   [ ! -f "$STATE_FILE" ] && echo "STOPPED" > "$STATE_FILE"
-  [ ! -f "$LOG_INDEX" ] && touch "$LOG_INDEX"
-  [ ! -f "$HOLD_FILE" ] && touch "$HOLD_FILE"
-  [ ! -f "$LIVE_STREAM" ] && touch "$LIVE_STREAM"
+  [ ! -f "$LOG_INDEX" ] && : > "$LOG_INDEX"
+  [ ! -f "$HOLD_FILE" ] && : > "$HOLD_FILE"
+  [ ! -f "$LIVE_STREAM" ] && : > "$LIVE_STREAM"
   return 0
 }
 
@@ -33,15 +36,21 @@ archive_stale_script_outputs() {
 # Parse '# abash: detach [id=<name>]' directive from script header (first 5 lines)
 parse_detach_directive() {
   local filepath="$1"
-  local line
-  line=$(head -n 5 "$filepath" 2>/dev/null | grep -E '^[[:space:]]*#[[:space:]]*abash:[[:space:]]*detach([[:space:]]|$)' | head -n 1 || true)
-  [ -n "$line" ] || return 1
-  local custom_id=""
-  if [[ "$line" =~ id=([A-Za-z0-9_.-]+) ]]; then
-    custom_id="${BASH_REMATCH[1]}"
-  fi
-  echo "$custom_id"
-  return 0
+  [ -r "$filepath" ] || return 1
+  local line="" n=0
+  while [ "$n" -lt 5 ] && IFS= read -r line; do
+    n=$((n + 1))
+    if [[ "$line" =~ ^[[:space:]]*#[[:space:]]*abash:[[:space:]]*detach([[:space:]]|$) ]]; then
+      local custom_id=""
+      if [[ "$line" =~ id=([A-Za-z0-9_.-]+) ]]; then
+        custom_id="${BASH_REMATCH[1]}"
+      fi
+      printf '%s
+' "$custom_id"
+      return 0
+    fi
+  done < "$filepath"
+  return 1
 }
 
 format_elapsed_compact() {
@@ -107,10 +116,14 @@ page_output() {
 }
 
 get_state() {
-  if [ -f "$STATE_FILE" ]; then
-    tr -d '[:space:]' < "$STATE_FILE" 2>/dev/null || echo "STOPPED"
+  local s=""
+  if [ -f "$STATE_FILE" ] && IFS= read -r s < "$STATE_FILE" 2>/dev/null; then
+    s="${s//[[:space:]]/}"
+    printf '%s
+' "${s:-STOPPED}"
   else
-    echo "STOPPED"
+    printf '%s
+' "STOPPED"
   fi
 }
 
@@ -150,6 +163,14 @@ kill_all_daemons() {
     pid=$(tr -d '[:space:]' < "$PID_FILE" 2>/dev/null || true)
     if [ -n "$pid" ] && [ "$pid" != "$$" ] && [ "$pid" != "${PPID:-0}" ] && is_worker_pid "$pid"; then
       kill "$pid" 2>/dev/null || true
+      local tries=0
+      while kill -0 "$pid" 2>/dev/null && [ "$tries" -lt 40 ]; do
+        sleep 0.05
+        tries=$((tries + 1))
+      done
+      if kill -0 "$pid" 2>/dev/null; then
+        kill -KILL "$pid" 2>/dev/null || true
+      fi
     fi
     rm -f "$PID_FILE"
   fi
@@ -158,7 +179,8 @@ kill_all_daemons() {
 # Remove an exact entry from hold.list safely, including when removing the final entry.
 remove_from_hold_list() {
   local target="$1"
-  [ -f "$HOLD_FILE" ] || return 0
+  [ -s "$HOLD_FILE" ] || return 0
+  grep -Fxq "$target" "$HOLD_FILE" 2>/dev/null || return 0
   awk -v t="$target" '$0 != t { print $0 }' "$HOLD_FILE" > "$HOLD_FILE.tmp" 2>/dev/null && mv -f "$HOLD_FILE.tmp" "$HOLD_FILE"
 }
 
@@ -383,25 +405,41 @@ resolve_ext_tmux_log() {
 }
 
 # Resolve desired filename declared via `▶ <name>.sh` in script header or early output log
+_scan_play_filename() {
+  local f="$1" max_lines="$2" line="" n=0
+  [ -r "$f" ] || return 1
+  while [ "$n" -lt "$max_lines" ] && IFS= read -r line; do
+    n=$((n + 1))
+    if [[ "$line" =~ ▶[[:space:]]+([A-Za-z0-9_.-]+\.sh) ]]; then
+      printf '%s
+' "${BASH_REMATCH[1]}"
+      return 0
+    fi
+  done < "$f"
+  return 1
+}
+
 resolve_desired_filename() {
   local orig_fname="$1"
   local sha="${2:-}"
   local cand=""
 
   if [ -f "$SYNC_DIR/$orig_fname" ]; then
-    cand=$(head -n 12 "$SYNC_DIR/$orig_fname" 2>/dev/null | grep -oE '▶[[:space:]]+[A-Za-z0-9_.-]+\.sh' | head -n 1 | awk '{print $2}' || true)
+    cand=$(_scan_play_filename "$SYNC_DIR/$orig_fname" 12 || true)
   fi
   if [ -z "$cand" ] && [ -f "$RUN_DIR/$orig_fname" ]; then
-    cand=$(head -n 12 "$RUN_DIR/$orig_fname" 2>/dev/null | grep -oE '▶[[:space:]]+[A-Za-z0-9_.-]+\.sh' | head -n 1 | awk '{print $2}' || true)
+    cand=$(_scan_play_filename "$RUN_DIR/$orig_fname" 12 || true)
   fi
   if [ -z "$cand" ] && [ -n "$sha" ] && [ -f "$OUTPUT_DIR/$sha.log" ]; then
-    cand=$(head -n 5 "$OUTPUT_DIR/$sha.log" 2>/dev/null | grep -oE '▶[[:space:]]+[A-Za-z0-9_.-]+\.sh' | head -n 1 | awk '{print $2}' || true)
+    cand=$(_scan_play_filename "$OUTPUT_DIR/$sha.log" 5 || true)
   fi
 
   if [ -n "$cand" ]; then
-    echo "$cand"
+    printf '%s
+' "$cand"
   else
-    echo "$orig_fname"
+    printf '%s
+' "$orig_fname"
   fi
 }
 truncate_str() {
@@ -430,11 +468,11 @@ wait_file_ready() {
 
   local s1 s2
   s1=$(stat -c %s "$filepath" 2>/dev/null || echo 0)
-  sleep 0.05
+  sleep 0.02
   [ -f "$filepath" ] || return 1
   s2=$(stat -c %s "$filepath" 2>/dev/null || echo 0)
   if [ "$s1" != "$s2" ]; then
-    sleep 0.1
+    sleep 0.05
   fi
   [ -f "$filepath" ] && [ ! -L "$filepath" ]
 }

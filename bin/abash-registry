@@ -1,13 +1,18 @@
+import os
 #!/usr/bin/env python3
 import argparse
 import datetime
 import fcntl
 import pathlib
-import random
 import re
 import sys
 
-REG_DIR = pathlib.Path("/home/syncer/Sync/abash/session_registry")
+_SRC_BASH = str(pathlib.Path(__file__).resolve().parent.parent / "src" / "bash")
+if _SRC_BASH not in sys.path:
+    sys.path.insert(0, _SRC_BASH)
+from registry_pool import expire_mia, pick_symbol
+
+REG_DIR = pathlib.Path(os.environ.get("ABASH_SYNC_DIR", "/home/syncer/Sync")) / "abash" / "session_registry"
 REG_FILE = REG_DIR / "registry.tsv"
 LOCK_FILE = REG_DIR / ".registry.lock"
 VS15 = "\ufe0e"
@@ -24,11 +29,12 @@ REVOLVER = [
     ("hash", "⌗"), ("delta", "△"), ("box", "■"), ("ring", "◎"),
 ]
 SYM_MAP = dict(REVOLVER)
-HEADER = ["symbol", "glyph", "session", "provider", "status", "last_used_utc"]
+HEADER = ["symbol", "glyph", "session", "provider", "status", "last_used_utc", "freed_utc"]
 
 
-def now_utc():
-    return datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+def now_dt_and_str():
+    now_dt = datetime.datetime.now(datetime.timezone.utc)
+    return now_dt, now_dt.strftime("%Y-%m-%dT%H:%M:%SZ")
 
 
 def load_rows():
@@ -39,9 +45,9 @@ def load_rows():
         if not line.strip() or line.startswith("symbol\t"):
             continue
         parts = line.split("\t")
-        while len(parts) < 6:
+        while len(parts) < len(HEADER):
             parts.append("")
-        rows.append(dict(zip(HEADER, parts[:6])))
+        rows.append(dict(zip(HEADER, parts[: len(HEADER)])))
     return rows
 
 
@@ -57,10 +63,7 @@ def ensure_session_dir(session):
     if not session:
         return
     safe = re.sub(r"[^A-Za-z0-9_.-]+", "_", session).strip("_")
-    if not safe:
-        return
-    existing = list(REG_DIR.glob(f"*_{safe}"))
-    if not existing:
+    if safe and not list(REG_DIR.glob(f"*_{safe}")):
         ts = datetime.datetime.now(datetime.timezone.utc).strftime("%Y%m%dT%H%MZ")
         (REG_DIR / f"{ts}_{safe}").mkdir(parents=True, exist_ok=True)
 
@@ -70,7 +73,8 @@ def cmd_assign(args):
     with open(LOCK_FILE, "w") as lf:
         fcntl.flock(lf, fcntl.LOCK_EX)
         rows = load_rows()
-        ts = now_utc()
+        now_dt, ts = now_dt_and_str()
+        expire_mia(rows, now_dt, ts)
         prov = (args.provider or "unknown").lower()
         sess = (args.session or "").strip()
         req_sym = (args.symbol or "tbd").lower().strip()
@@ -80,39 +84,22 @@ def cmd_assign(args):
             for r in rows:
                 if r["session"] == sess and r["status"] == "ACTIVE":
                     if req_sym not in ("", "tbd") and req_sym in SYM_MAP and r["symbol"] != req_sym:
-                        r["symbol"] = req_sym
-                        r["glyph"] = SYM_MAP[req_sym]
+                        r["symbol"], r["glyph"] = req_sym, SYM_MAP[req_sym]
                     r["provider"] = prov or r["provider"]
                     r["last_used_utc"] = ts
+                    r["freed_utc"] = ""
                     chosen = r
                     break
 
         if chosen is None:
-            if req_sym not in ("", "tbd") and req_sym in SYM_MAP:
-                sym = req_sym
-            else:
-                active_syms = {r["symbol"] for r in rows if r["status"] == "ACTIVE"}
-                free = [s for s, _ in REVOLVER if s not in active_syms]
-                if free:
-                    sym = random.choice(free)
-                else:
-                    active_rows = [r for r in rows if r["status"] == "ACTIVE"]
-                    active_rows.sort(key=lambda r: r.get("last_used_utc", ""))
-                    oldest = active_rows[0]
-                    oldest["status"] = "CLOSED"
-                    sym = oldest["symbol"]
-
+            sym = req_sym if (req_sym not in ("", "tbd") and req_sym in SYM_MAP) else pick_symbol(rows, REVOLVER, now_dt)
             for r in rows:
                 if r["symbol"] == sym and r["status"] == "ACTIVE":
-                    r["status"] = "CLOSED"
-
+                    r["status"], r["freed_utc"] = "CLOSED", ts
             chosen = {
-                "symbol": sym,
-                "glyph": SYM_MAP[sym],
-                "session": sess or f"adhoc_{sym}",
-                "provider": prov,
-                "status": "ACTIVE",
-                "last_used_utc": ts,
+                "symbol": sym, "glyph": SYM_MAP[sym],
+                "session": sess, "provider": prov,
+                "status": "ACTIVE", "last_used_utc": ts, "freed_utc": "",
             }
             rows.append(chosen)
 
@@ -127,10 +114,11 @@ def cmd_close(args):
     with open(LOCK_FILE, "w") as lf:
         fcntl.flock(lf, fcntl.LOCK_EX)
         rows = load_rows()
+        _, ts = now_dt_and_str()
         closed = 0
         for r in rows:
             if r["status"] == "ACTIVE" and (r["symbol"] == target.lower() or r["session"] == target):
-                r["status"] = "CLOSED"
+                r["status"], r["freed_utc"] = "CLOSED", ts
                 closed += 1
         save_rows(rows)
         print(f"Closed {closed} active session(s) matching '{target}'.")
@@ -138,6 +126,7 @@ def cmd_close(args):
 
 def cmd_list(_args):
     rows = load_rows()
+    now_dt, ts = now_dt_and_str()
     active = [r for r in rows if r["status"] == "ACTIVE"]
     if not active:
         print("No active sessions in registry.")
@@ -155,14 +144,10 @@ def main():
     pa.add_argument("--session", default="")
     pa.add_argument("--symbol", default="tbd")
     pa.set_defaults(func=cmd_assign)
-
     pc = sub.add_parser("close")
     pc.add_argument("target")
     pc.set_defaults(func=cmd_close)
-
-    pl = sub.add_parser("list")
-    pl.set_defaults(func=cmd_list)
-
+    sub.add_parser("list").set_defaults(func=cmd_list)
     args = p.parse_args()
     args.func(args)
 

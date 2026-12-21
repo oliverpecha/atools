@@ -17,7 +17,12 @@ def notify_telegram_best_effort(message: str, suite_id: str = "abench") -> bool:
             session_name,
             sha_tag,
             message,
-            extra={"mode": "system"},
+            extra={
+                "mode": "system",
+                "category": "lifecycle_controls",
+                "general_group": "bench_alert",
+                "ttl_s": 129600,
+            },
         )
         return bool(res)
     except Exception:

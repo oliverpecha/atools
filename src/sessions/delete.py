@@ -90,7 +90,11 @@ def _delete_goose_session_records(target_id: str) -> bool:
     deleted = False
     seen_dbs = set()
     for db_file in db_paths:
-        if db_file in seen_dbs or not db_file.is_file():
+        try:
+            exists = db_file.is_file()
+        except PermissionError:
+            continue
+        if db_file in seen_dbs or not exists:
             continue
         seen_dbs.add(db_file)
         try:

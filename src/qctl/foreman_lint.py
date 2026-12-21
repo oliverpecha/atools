@@ -41,6 +41,7 @@ def allowed_campaign(sub, args, raw):
     return False
 ALLOWED_LINES = []
 def lint(path, force=None):
+    ALLOWED_LINES.clear()
     L = open(path, errors='replace').read().split('\n'); cls = force or cls_of(L); bad = []
     if cls not in ('read-only', 'kit-write', 'campaign-write', 'owner-action'): return [(0, 'missing or unknown "# abash-class:" header')]
     text = '\n'.join(L)

@@ -66,7 +66,7 @@ fi
 
 ABASH_SELF="$(readlink -f "${BASH_SOURCE[0]}" 2>/dev/null || printf '%s' "${BASH_SOURCE[0]}")"
 ABASH_LIB_DIR="$(cd "$(dirname "$ABASH_SELF")" && pwd)/lib"
-for _abash_lib in helpers.sh executor.sh status.sh commands.sh; do
+for _abash_lib in helpers.sh executor.sh status.sh commands.sh paste.sh stage.sh; do
   if [[ ! -r "${ABASH_LIB_DIR}/${_abash_lib}" ]]; then
     echo "FATAL: missing or unreadable ${ABASH_LIB_DIR}/${_abash_lib}" >&2
     exit 1
@@ -76,8 +76,34 @@ for _abash_lib in helpers.sh executor.sh status.sh commands.sh; do
 done
 unset _abash_lib
 
+_abash_effective_uid() {
+  printf '%s' "${ABASH_TEST_EUID:-${EUID:-$(id -u)}}"
+}
+
+_abash_should_drop_to_bot() {
+  local run_user="${1:-${ABASH_RUN_USER:-bot}}"
+  [ -n "${ABASH_NO_DROP_PRIVS:-}" ] && return 1
+  if [ -z "${ABASH_FORCE_DROP_PRIVS:-}" ] && [ "$ABASH_DIR" != "/var/log/abash" ]; then
+    return 1
+  fi
+  command -v runuser >/dev/null 2>&1 && id -u "$run_user" >/dev/null 2>&1
+}
+
+_abash_maybe_drop_to_bot() {
+  local subcmd="${1:-}"
+  case "$subcmd" in
+    __worker|start|stop|restart|kill|retry|run|replay|flush|clear) ;;
+    *) return 0 ;;
+  esac
+  local run_user="${ABASH_RUN_USER:-bot}"
+  if [ "$(_abash_effective_uid)" -eq 0 ] && _abash_should_drop_to_bot "$run_user"; then
+    exec runuser -u "$run_user" -- env       ABASH_RUNTIME_DIR="$ABASH_DIR"       ABASH_SYNC_DIR="$SYNC_DIR"       ABASH_RUN_DIR="$RUN_DIR"       ABASH_FLUSH_DIR="$FLUSH_DIR"       ABASH_SCRIPT_OUTPUT_DIR="$SCRIPT_OUTPUT_DIR"       ABASH_TMUX_SOCKET="$TMUX_SOCKET"       "$SELF_BIN" "$@"
+  fi
+}
+
 abash_main() {
   local subcmd="${1:-}"
+  _abash_maybe_drop_to_bot "$@"
   case "$subcmd" in
     __worker)
       # Keep the bridge daemon off the OOM killer's shortlist.
@@ -117,6 +143,12 @@ abash_main() {
     replay|run)
       cmd_replay "${@:2}"
       ;;
+    paste)
+      cmd_paste "${@:2}"
+      ;;
+    stage)
+      cmd_stage "${@:2}"
+      ;;
     flush)
       cmd_flush "${@:2}"
       ;;
@@ -150,6 +182,16 @@ drift-correction reminders to paste mid-thread:
   --commit    Commit topology, message style & staging protocol
   --help, -h  Show this flag reference
 GUIDE_HELP
+          ;;
+        --new)
+          local _reg_out _new_sym _new_glyph _new_sess
+          _reg_out=$("$REPO_ROOT/bin/abash-registry" assign --provider "${3:-unknown}" --session "${4:-}" --symbol tbd 2>/dev/null || true)
+          if [ -n "$_reg_out" ]; then
+            IFS=$'\t' read -r _new_sym _new_glyph _new_sess <<< "$_reg_out"
+            printf "[ABASH SYMBOL ASSIGNED] symbol=%s (%s)\n" "$_new_sym" "$_new_glyph"
+            printf "Use symbol=%s in the # abash: header, %s in script filenames, and in ▶ echoes. Set your own descriptive session=<name> in your first script.\n\n" "$_new_sym" "$_new_glyph"
+          fi
+          cmd_guide
           ;;
         --clean)
           cat << 'CLEAN_PREAMBLE'
@@ -257,7 +299,7 @@ COMMIT_REMINDER
 # Opt-in OOM retry + child sacrifice. Job spawn lives in lib/executor.sh; this
 # wrapper stays inside the allowed abash.sh surface and intercepts `bash`
 # invocations (foreground stdbuf/bash and detached tmux runners) via PATH.
-_ABASH_REAL_BASH="$(command -v bash || printf '%s' /bin/bash)"
+_ABASH_REAL_BASH="${ABASH_REAL_BASH:-$(command -v bash || printf '%s' /bin/bash)}"
 
 eval "$(declare -f execute_file | sed '1s/^execute_file/_abash_execute_file_orig/')"
 
@@ -265,16 +307,32 @@ _abash_write_oom_shim() {
   local dest="$1"
   cat > "$dest" << 'EOF'
 #!/bin/bash
-if command -v choom >/dev/null 2>&1; then choom -n +300 -p $$ >/dev/null 2>&1 || true; else printf '%s' '300' > /proc/$$/oom_score_adj 2>/dev/null || true; fi
+# abash-oom-shim-v3
+printf '%s' '300' > /proc/$$/oom_score_adj 2>/dev/null || { command -v choom >/dev/null 2>&1 && choom -n +300 -p $$ >/dev/null 2>&1 || true; }
+_max_procs="${ABASH_JOB_MAX_PROCS:-512}"
+case "$_max_procs" in
+  0|unlimited|"") ;;
+  *[!0-9]*) ;;
+  *)
+    _cur_hu="$(ulimit -Hu 2>/dev/null || echo unlimited)"
+    if [ "$_cur_hu" = "unlimited" ] || [ "$_cur_hu" -gt "$_max_procs" ] 2>/dev/null; then
+      ulimit -u "$_max_procs" 2>/dev/null || true
+    fi
+    ;;
+esac
 real="${ABASH_REAL_BASH:-/bin/bash}"
 if [ "$#" -eq 0 ] || [[ "${1:-}" == -* ]] || [ ! -f "${1:-}" ]; then
   exec "$real" "$@"
 fi
 oom_retry=0
-_line=$(head -n 5 "$1" 2>/dev/null | grep -oE 'oom-retry=[0-9]+' | head -n 1 || true)
-if [ -n "$_line" ]; then
-  oom_retry="${_line#oom-retry=}"
-fi
+_ln="" _n=0
+while [ "$_n" -lt 5 ] && IFS= read -r _ln; do
+  _n=$((_n + 1))
+  if [[ "$_ln" =~ oom-retry=([0-9]+) ]]; then
+    oom_retry="${BASH_REMATCH[1]}"
+    break
+  fi
+done < "$1"
 case "$oom_retry" in
   0|1|2) ;;
   *)
@@ -361,7 +419,9 @@ execute_file() {
   mkdir -p "$ABASH_DIR/oom-shim" "$ABASH_DIR/oom-marks"
   shim="$ABASH_DIR/oom-shim"
   markdir=$(mktemp -d "$ABASH_DIR/oom-marks/m.XXXXXX")
-  _abash_write_oom_shim "$shim/bash"
+  if [ ! -x "$shim/bash" ] || ! grep -q 'abash-oom-shim-v3' "$shim/bash" 2>/dev/null; then
+    _abash_write_oom_shim "$shim/bash"
+  fi
   old_path="$PATH"
   export PATH="$shim:$PATH"
   export ABASH_REAL_BASH="$_ABASH_REAL_BASH"

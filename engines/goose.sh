@@ -17,7 +17,7 @@ if [[ -d "${GOOSE_WRAPPER_DIR}/libexec" ]]; then
 else
   LIBEXEC=/usr/local/libexec/atools
 fi
-for _goose_lib in goose_pod_cleanup.sh goose_systemd.sh goose_digest.sh; do
+for _goose_lib in goose_env.sh goose_pod_cleanup.sh goose_systemd.sh goose_digest.sh; do
   if [[ ! -r "${LIBEXEC}/${_goose_lib}" ]]; then
     echo "FATAL: missing or unreadable ${LIBEXEC}/${_goose_lib}" >&2
     exit 70
@@ -29,15 +29,7 @@ unset _goose_lib
 AUTH_LOG_DIR="${ATOOLS_AUTH_LOG_DIR:-/var/log/atools/authoritative}"
 export PYTHONPATH="/root/atools/src:${PYTHONPATH:-}"
 
-if [[ -f "${ROOT_HOME}/.env" ]]; then
-  set -a
-  # shellcheck disable=SC1091
-  source "${ROOT_HOME}/.env"
-  set +a
-fi
-if [[ -z "${GOOGLE_API_KEY:-}" && -n "${GEMINI_API_KEY:-}" ]]; then
-  export GOOGLE_API_KEY="$GEMINI_API_KEY"
-fi
+goose_load_supervisor_env
 MODEL_DEFAULT="${ATOOLS_MODEL:-gemini-3.8-flash}"
 SINGLE_SHOT_MODE=false
 [[ "${ATOOLS_SINGLE_SHOT:-0}" == "1" ]] && SINGLE_SHOT_MODE=true || true
@@ -256,29 +248,7 @@ case "$PROVIDER" in
   *)          CRED_ENV_KEY="${PROVIDER^^}_API_KEY"; CRED_ENV_FALLBACKS="$CRED_ENV_KEY" ;;
 esac
 
-if [[ -z "${!CRED_ENV_KEY:-}" && -f /root/.env ]]; then
-  _LOADED_KEY="$(python3 - /root/.env "$CRED_ENV_FALLBACKS" <<'PY'
-import sys
-want = [k.strip() for k in sys.argv[2].split(",") if k.strip()]
-for raw in open(sys.argv[1], encoding="utf-8", errors="replace"):
-    s = raw.strip()
-    s = s[7:].lstrip() if s.startswith("export ") else s
-    if "=" not in s:
-        continue
-    k, v = s.split("=", 1)
-    if k.strip() in want:
-        v = v.strip()
-        if len(v) >= 2 and v[0] == v[-1] and v[0] in ("'", '"'):
-            v = v[1:-1]
-        print(v)
-        break
-PY
-)"
-  if [[ -n "$_LOADED_KEY" ]]; then
-    export "${CRED_ENV_KEY}=${_LOADED_KEY}"
-  fi
-  unset _LOADED_KEY
-fi
+goose_export_missing_cred
 export GOOSE_DISABLE_KEYRING=1
 export GOOSE_CLI_SHOW_THINKING="${GOOSE_CLI_SHOW_THINKING:-1}"
 [[ -n "${GOOSE_THINKING_EFFORT:-}" ]] && export GOOSE_THINKING_EFFORT
@@ -307,34 +277,7 @@ if [[ "$PROVIDER" == "google_flex" || "$PROVIDER" == "gemini_flex" ]]; then
     fi
   fi
 elif [[ "${ATOOLS_TEST_MODE:-0}" != "1" && "${_LLM_PROXY_ENABLED}" != "0" ]]; then
-  _PROXY_CFG="/root/.config/goose/custom_providers/${PROVIDER}_proxy.json"
-  if [[ -f "${_PROXY_CFG}" ]] && (exec 3<>/dev/tcp/127.0.0.1/"${_LLM_PROXY_PORT}") 2>/dev/null; then
-    _EFF_RAW="${ATOOLS_THINKING:-${GOOSE_THINKING_EFFORT:-}}"
-    _EFF_NORM="${_EFF_RAW,,}"
-    [[ "${_EFF_NORM}" == "off" ]] && _EFF_NORM="none"
-    if [[ -n "${_EFF_NORM}" && "${_EFF_NORM}" =~ ^(none|minimal|low|medium|high|xhigh|max)$ ]]; then
-      _EFF_NAME="${PROVIDER}_proxy_${_EFF_NORM}"
-      _EFF_CFG="/root/.config/goose/custom_providers/${_EFF_NAME}.json"
-      python3 - "${_PROXY_CFG}" "${_EFF_CFG}" "${_EFF_NAME}" "http://127.0.0.1:${_LLM_PROXY_PORT}/${PROVIDER}/effort/${_EFF_NORM}/v1" <<'PYEOF'
-import json, os, sys
-src_p, dst_p, name, base_url = sys.argv[1:5]
-data = json.loads(open(src_p, encoding="utf-8").read())
-data["name"] = name
-data["base_url"] = base_url
-data["display_name"] = f"{data.get('display_name', name)} [{name.rsplit('_', 1)[-1]}]"
-tmp = f"{dst_p}.tmp.{os.getpid()}"
-with open(tmp, "w", encoding="utf-8") as fp:
-    json.dump(data, fp, indent=2)
-    fp.write("\n")
-os.replace(tmp, dst_p)
-PYEOF
-      GOOSE_WIRE_PROVIDER="${_EFF_NAME}"
-      export GOOSE_PROVIDER="${_EFF_NAME}"
-    else
-      GOOSE_WIRE_PROVIDER="${PROVIDER}_proxy"
-      export GOOSE_PROVIDER="${PROVIDER}_proxy"
-    fi
-  fi
+  goose_setup_dynamic_proxy
 fi
 
 # True single-shot mode: 1-turn, tool-free full-context pass (standalone or -L2).
@@ -828,21 +771,7 @@ if [[ "${ATOOLS_TEST_MODE:-0}" == 1 ]]; then
   # Deterministic mock lanes must never read or receive the host's real key.
   API_KEY="${ATOOLS_TEST_API_KEY:-test-placeholder-only}"
 else
-  API_KEY="${!CRED_ENV_KEY:-}"
-  if [[ -z "$API_KEY" && -f /root/.env ]]; then
-    API_KEY="$(python3 - /root/.env "$CRED_ENV_FALLBACKS" <<'PY'
-import sys
-for raw in open(sys.argv[1],encoding="utf-8",errors="replace"):
-    s=raw.strip(); s=s[7:].lstrip() if s.startswith("export ") else s
-    if "=" not in s: continue
-    k,v=s.split("=",1)
-    if k.strip() in [x.strip() for x in sys.argv[2].split(",") if x.strip()]:
-        v=v.strip()
-        if len(v)>=2 and v[0]==v[-1] and v[0] in "\\\"'": v=v[1:-1]
-        print(v); break
-PY
-)"
-  fi
+  API_KEY="$(goose_resolve_api_key)"
 fi
 if [[ -z "$API_KEY" ]]; then
   printf '%s\n' 'STATUS: BLOCKED' 'FILES_TOUCHED: none' "VERIFICATION: missing ${CRED_ENV_FALLBACKS}" \

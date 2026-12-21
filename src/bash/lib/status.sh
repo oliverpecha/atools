@@ -14,6 +14,7 @@ format_status_badge() {
 # Attach/stream a specific run ID or external tmux session (`sock:sess`) from line 1
 stream_run_from_start() {
   local target_sha="$1"
+  local raw_mode="${2:-0}"
 
   if [[ "$target_sha" == *:* ]]; then
     local ext_sock="${target_sha%%:*}"
@@ -62,7 +63,7 @@ stream_run_from_start() {
     return 1
   fi
 
-  echo -e "${BOLD}${CYAN}--- Streaming $target_sha from start (Press Ctrl+C or q to detach) ---${RESET}"
+  [ "$raw_mode" -eq 0 ] && echo -e "${BOLD}${CYAN}--- Streaming $target_sha from start (Press Ctrl+C or q to detach) ---${RESET}"
   (
     set +e
     local tpid=""
@@ -75,27 +76,31 @@ stream_run_from_start() {
         still_running=1
       elif [ -f "$DETACHED_DIR/$target_sha.meta" ] && [ ! -f "$DETACHED_DIR/$target_sha.done" ]; then
         still_running=1
+      elif command -v tmux >/dev/null 2>&1 && tmux -L "$TMUX_SOCKET" has-session -t "abash-$target_sha" 2>/dev/null; then
+        still_running=1
       fi
       if [ "$still_running" -eq 0 ]; then
-        sleep 0.2
+        sleep 0.05
         kill "$tpid" 2>/dev/null || true
         break
       fi
       if [ -t 0 ]; then
         local skey=""
-        IFS= read -rsn1 -t 0.25 skey
+        IFS= read -rsn1 -t 0.1 skey
         if [ "$skey" = "q" ] || [ "$skey" = "Q" ] || [ "$skey" = $'\x03' ]; then
           kill "$tpid" 2>/dev/null || true
           break
         fi
       else
-        sleep 0.25
+        sleep 0.1
       fi
     done
     wait "$tpid" 2>/dev/null || true
   ) || true
-  echo ""
-  echo -e "${BOLD}${CYAN}--- Detached from stream ($target_sha) ---${RESET}"
+  if [ "$raw_mode" -eq 0 ]; then
+    echo ""
+    echo -e "${BOLD}${CYAN}--- Detached from stream ($target_sha) ---${RESET}"
+  fi
 }
 
 # Collect running jobs (FG + DETACH + external tmux sockets) into _RUN_ROWS
@@ -154,7 +159,9 @@ render_status_frame() {
   local meta_out="${3:-}"
 
   if [ -d "$DETACHED_DIR" ] && [ -w "$DETACHED_DIR" ]; then
-    reconcile_detached_jobs
+    if [ "$(_abash_effective_uid)" -ne 0 ] || [ "$ABASH_DIR" != "/var/log/abash" ]; then
+      reconcile_detached_jobs
+    fi
   fi
 
   local state daemon_stat total_runs
@@ -191,6 +198,13 @@ render_status_frame() {
 
   echo -e "= 🛠️  ${BOLD}ABASH STATUS${RESET} ====================================================================================="
   echo -e " State:           $([ "$state" = "LIVE" ] && echo -e "${GREEN}🟢 LIVE${RESET}" || echo -e "${YELLOW}⏸️  STOPPED${RESET}")"
+  local _st_dropin="${ABASH_STAGE_DROPIN:-/etc/systemd/system/abash-worker.service.d/staging.conf}"
+  if [ -f "$_st_dropin" ]; then
+    local _st_ref _st_sha
+    _st_ref=$(awk -F': ' '/^# abash-stage-ref: /{print $2; exit}' "$_st_dropin" 2>/dev/null || echo "unknown")
+    _st_sha=$(awk -F': ' '/^# abash-stage-sha: /{print $2; exit}' "$_st_dropin" 2>/dev/null || echo "?")
+    echo -e " Staging:         ${YELLOW}⚠️  ${_st_ref} (${_st_sha}) — run 'abash stage --reset'${RESET}"
+  fi
   echo -e " Background:      $daemon_stat"
   echo -e " Sync Directory:  ${CYAN}$SYNC_DIR${RESET}"
   echo -e " Output Dir:      ${CYAN}$SCRIPT_OUTPUT_DIR${RESET} (auto-archived after 30m)"
@@ -438,6 +452,7 @@ cmd_status() {
 
   local py_code=""
   IFS= read -r -d '' py_code << 'PYSTATUS' || true
+import errno
 import os
 import re
 import select
@@ -484,6 +499,48 @@ def run_foreground_child(cmd):
     finally:
         signal.signal(signal.SIGINT, prev_int)
 
+_stop_requested = False
+
+def _request_stop(signum=None, frame=None):
+    global _stop_requested
+    _stop_requested = True
+
+signal.signal(signal.SIGHUP, _request_stop)
+signal.signal(signal.SIGTERM, _request_stop)
+
+def _idle_timeout_sec() -> float:
+    raw = os.environ.get("ABASH_STATUS_IDLE_SEC", "7200")
+    try:
+        val = float(raw)
+    except (TypeError, ValueError):
+        val = 7200.0
+    if val < 0:
+        val = 7200.0
+    return val
+
+def _dead_pty_oserror(exc: BaseException) -> bool:
+    return isinstance(exc, OSError) and getattr(exc, "errno", None) in (errno.EIO, errno.EBADF)
+
+def _tty_lost() -> bool:
+    try:
+        if not os.isatty(fd):
+            return True
+    except OSError:
+        return True
+    try:
+        if not sys.stdout.isatty():
+            return True
+    except Exception:
+        return True
+    return False
+
+def _should_exit_loop() -> bool:
+    return _stop_requested or os.getppid() == 1 or _tty_lost()
+
+def _write_stdout(text: str) -> None:
+    sys.stdout.write(text)
+    sys.stdout.flush()
+
 def read_key(timeout: float = 1.0) -> str:
     try:
         ready, _, _ = select.select([fd], [], [], max(0.0, timeout))
@@ -506,6 +563,12 @@ def read_key(timeout: float = 1.0) -> str:
         return seq.decode("utf-8", errors="replace")
     except KeyboardInterrupt:
         return "\x03"
+    except InterruptedError:
+        return ""
+    except OSError as exc:
+        if _dead_pty_oserror(exc):
+            raise
+        raise
 
 tmp_meta_fd, tmp_meta = tempfile.mkstemp(prefix="abash_status_meta.")
 os.close(tmp_meta_fd)
@@ -516,17 +579,19 @@ prev_lines = 0
 def clear_frame():
     global prev_lines
     if prev_lines > 0:
-        sys.stdout.write(f"\r\033[{prev_lines}A\033[J")
-        sys.stdout.flush()
+        _write_stdout(f"\r\033[{prev_lines}A\033[J")
         prev_lines = 0
 
 def fetch_frame(idx: int):
-    res = subprocess.run(
-        [self_bin, "__status_frame", "1", str(idx), tmp_meta],
-        stdout=subprocess.PIPE,
-        stderr=subprocess.DEVNULL,
-        text=True,
-    )
+    try:
+        res = subprocess.run(
+            [self_bin, "__status_frame", "1", str(idx), tmp_meta],
+            stdout=subprocess.PIPE,
+            stderr=subprocess.DEVNULL,
+            text=True,
+        )
+    except OSError as exc:
+        return [f"[abash status] transient error fetching frame: {exc} (retrying...)"], []
     items = []
     if os.path.isfile(tmp_meta):
         with open(tmp_meta, "r", encoding="utf-8", errors="replace") as fh:
@@ -538,9 +603,17 @@ def fetch_frame(idx: int):
                         items.append(parts)
     return res.stdout.splitlines(), items
 
+idle_sec = _idle_timeout_sec()
+last_key_ts = time.monotonic()
+
 try:
     enter_cbreak()
     while True:
+        if _should_exit_loop():
+            break
+        if time.monotonic() - last_key_ts >= idle_sec:
+            break
+
         term_cols, _ = shutil.get_terminal_size((100, 30))
         term_cols = max(40, term_cols)
         rule_w = max(20, term_cols - 1)
@@ -554,13 +627,29 @@ try:
 
         clipped = [clip_visible(ln, rule_w) for ln in lines]
         content = "\n".join(f"\r\033[2K{ln}" for ln in clipped)
-        if prev_lines > 0:
-            sys.stdout.write(f"\r\033[{prev_lines}A\033[J")
-        sys.stdout.write(content + "\n")
-        sys.stdout.flush()
+        try:
+            if prev_lines > 0:
+                sys.stdout.write(f"\r\033[{prev_lines}A\033[J")
+            sys.stdout.write(content + "\n")
+            sys.stdout.flush()
+        except OSError as exc:
+            if _dead_pty_oserror(exc):
+                break
+            raise
         prev_lines = physical_rows(clipped, term_cols)
 
-        k = read_key(timeout=1.0)
+        try:
+            k = read_key(timeout=1.0)
+        except OSError as exc:
+            if _dead_pty_oserror(exc):
+                break
+            raise
+        if _should_exit_loop():
+            break
+        if k:
+            last_key_ts = time.monotonic()
+        elif time.monotonic() - last_key_ts >= idle_sec:
+            break
         if not k:
             continue
         if k in ("\x1b[A", "\x1bOA", "w", "W"):
@@ -621,12 +710,20 @@ try:
                     finally:
                         enter_cbreak()
         elif k in ("q", "Q", "\x03", "\x04"):
-            sys.stdout.write("\n")
-            sys.stdout.flush()
+            try:
+                _write_stdout("\n")
+            except OSError as exc:
+                if not _dead_pty_oserror(exc):
+                    raise
             break
 except KeyboardInterrupt:
-    sys.stdout.write("\n")
-    sys.stdout.flush()
+    try:
+        _write_stdout("\n")
+    except OSError:
+        pass
+except OSError as exc:
+    if not _dead_pty_oserror(exc):
+        raise
 finally:
     restore_tty()
     try:

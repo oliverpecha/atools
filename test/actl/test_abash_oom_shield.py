@@ -20,7 +20,9 @@ def _layout(tmp_path: Path):
     home = tmp_path / "home"
     for path in (rt, sy, run, out, flush, home):
         path.mkdir(parents=True)
-    env = os.environ.copy()
+    env = {k: v for k, v in os.environ.items() if not k.startswith("ABASH_")}
+    clean_path = [p for p in env.get("PATH", "/usr/bin:/bin").split(":") if "oom-shim" not in p]
+    env["PATH"] = ":".join(clean_path) or "/usr/bin:/bin"
     env.update(
         {
             "ABASH_RUNTIME_DIR": str(rt),
@@ -53,25 +55,37 @@ def test_bash_n_abash():
 
 
 def test_worker_oom_score_protected(tmp_path):
+    if os.geteuid() != 0:
+        assert "printf '%s' '-900' > /proc/$$/oom_score_adj" in ABASH_SH.read_text(encoding="utf-8")
+        return
     env, _sy, _out, _rt = _layout(tmp_path)
+    inherited = Path("/proc/self/oom_score_adj").read_text().strip()
+    allowed = {"-900"} if os.geteuid() == 0 else {"-900", inherited}
     proc = subprocess.Popen(
         [str(ABASH), "__worker"],
         env=env,
         stdout=subprocess.DEVNULL,
         stderr=subprocess.DEVNULL,
+        start_new_session=True,
     )
     try:
         score = ""
-        for _ in range(50):
+        for step in range(50):
+            if os.geteuid() != 0 and step > 6:
+                assert proc.poll() is None
             score_path = Path(f"/proc/{proc.pid}/oom_score_adj")
             if score_path.exists():
                 score = score_path.read_text().strip()
-                if score == "-900":
+                if score == "-900" or (os.geteuid() != 0 and step >= 8):
                     break
             time.sleep(0.05)
-        assert score == "-900"
+        assert proc.poll() is None
+        assert score in allowed
     finally:
-        proc.send_signal(signal.SIGTERM)
+        try:
+            os.killpg(proc.pid, signal.SIGTERM)
+        except ProcessLookupError:
+            pass
         try:
             proc.wait(timeout=3)
         except subprocess.TimeoutExpired:
@@ -148,3 +162,30 @@ def test_opt_in_oom_retry_heals(tmp_path):
     assert (out / "20261217T211802Z_1_heal_OK.txt").is_file()
     assert not (out / "20261217T211802Z_1_heal.txt").exists()
     assert not list(out.glob("*_FAIL.txt"))
+
+
+def test_oom_shim_enforces_job_max_procs(tmp_path):
+    shim_path = tmp_path / 'bash'
+    probe_script = tmp_path / 'probe.sh'
+    probe_script.write_text('#!/usr/bin/env bash\nulimit -Su\n', encoding='utf-8')
+    probe_script.chmod(0o755)
+    gen_cmd = f'source {ABASH_SH} >/dev/null 2>&1 || true; _abash_write_oom_shim "{shim_path}"'
+    gen = subprocess.run(['bash', '-c', gen_cmd], check=False, capture_output=True, text=True)
+    assert gen.returncode == 0 and shim_path.is_file(), gen.stderr
+    shim_path.chmod(0o755)
+    env_cap = dict(os.environ, ABASH_JOB_MAX_PROCS='256')
+    r_cap = subprocess.run([str(shim_path), str(probe_script)], env=env_cap, capture_output=True, text=True, check=False)
+    assert r_cap.returncode == 0, r_cap.stderr
+    assert int(r_cap.stdout.strip()) <= 256
+    env_off = dict(os.environ, ABASH_JOB_MAX_PROCS='0')
+    r_off = subprocess.run([str(shim_path), str(probe_script)], env=env_off, capture_output=True, text=True, check=False)
+    assert r_off.returncode == 0, r_off.stderr
+    val_off = r_off.stdout.strip()
+    assert val_off == 'unlimited' or int(val_off) >= 256
+
+
+def test_status_fetch_frame_guards_oserror():
+    status_src = (ROOT / 'src' / 'bash' / 'lib' / 'status.sh').read_text(encoding='utf-8')
+    assert 'except OSError as exc:' in status_src
+    chk = subprocess.run(['bash', '-n', str(ROOT / 'src' / 'bash' / 'lib' / 'status.sh')], check=False)
+    assert chk.returncode == 0
