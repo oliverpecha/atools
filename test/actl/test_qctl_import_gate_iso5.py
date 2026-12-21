@@ -266,7 +266,8 @@ def test_import_wave_outputs_accepts_bundles_archives_subdir(tmp_path: Path) -> 
     qroot = tmp_path / "qctl"
     repo = tmp_path / "repo"
     base_sha = _init_repo(repo)
-    ctx = QueueContext(root=qroot, code_root=ROOT / "src" / "qctl")
+    from pathlib import Path as _Path
+    ctx = QueueContext(root=qroot, code_root=_Path(__file__).resolve().parents[2] / "src" / "qctl")
     wid = "wave-arch-sub"
     wdir = tmp_path / "waves" / wid
     camp_out = wdir / "camp" / "output" / wid
