@@ -122,7 +122,7 @@ def _stage_worker(wave_root: pathlib.Path, result: str, report: str = "integrati
     out = wave_dir / "camp" / "output" / WAVE_ID
     (wave_dir / "export").mkdir(parents=True)
     (wave_dir / "camp" / "bundles").mkdir(parents=True)
-    (wave_dir / "repo").mkdir(parents=True)
+    (wave_dir / "work" / "repo").mkdir(parents=True)
     out.mkdir(parents=True)
     (out / "RESULT.tsv").write_text(result, encoding="utf-8")
     (out / "REPORT.txt").write_text(report, encoding="utf-8")
@@ -221,7 +221,7 @@ def test_root_owned_wave_envelope(tmp_path, waves_root, monkeypatch):
         assert _owner_of(path) == (0, 0)
     for path in (waves_root, wave_dir, wave_dir / "camp"):
         assert stat.S_IMODE(path.stat().st_mode) == 0o755
-    for rel in ("repo", "export", "locks", f"camp/output/{WAVE_ID}", "camp/run", "camp/bundles"):
+    for rel in ("work", "work/repo", "export", "locks", f"camp/output/{WAVE_ID}", "camp/run", "camp/bundles"):
         target = wave_dir / rel
         assert _owner_of(target) == (nobody.pw_uid, nobody.pw_gid)
         assert stat.S_IMODE(target.stat().st_mode) == 0o750
@@ -231,7 +231,7 @@ def test_root_owned_wave_envelope(tmp_path, waves_root, monkeypatch):
     assert _owner_of(man) == (0, nobody.pw_gid) and stat.S_IMODE(man.stat().st_mode) == 0o444
     assert _owner_of(prompt) == (0, nobody.pw_gid) and stat.S_IMODE(prompt.stat().st_mode) == 0o444
     assert _owner_of(check) == (0, nobody.pw_gid) and stat.S_IMODE(check.stat().st_mode) == 0o550
-    clone = wave_dir / "repo"
+    clone = wave_dir / "work" / "repo"
     cfg = subprocess.run(
         ["git", "-C", str(clone), "-c", "safe.directory=*", "config", "--local", "--list"],
         check=True, capture_output=True, text=True,
@@ -301,7 +301,7 @@ def test_import_gate_happy_path_and_removes_clone(tmp_path, waves_root):
     rc = import_gate.import_wave_outputs(ctx, WAVE_ID, meta, {}, 0)
     assert rc == 0
     assert _git(repo, "rev-parse", BRANCH).stdout.strip()
-    assert not (wave_dir / "repo").exists()
+    assert not (wave_dir / "work" / "repo").exists()
     plan = (out_dir / "MERGE_PLAN.sh").read_text(encoding="utf-8")
     assert "rm -rf /" not in plan
     assert str(repo) in plan

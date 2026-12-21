@@ -99,7 +99,7 @@ def prepare_wave_envelope(wave_id: str, worker_user: str, meta: Dict[str, Any]) 
     _mkdir_owned(wave_dir, 0o755, 0, 0)
     camp = wave_dir / "camp"
     _mkdir_owned(camp, 0o755, 0, 0)
-    for rel in ("repo", "export", "locks", f"camp/output/{wave_id}", "camp/run", "camp/bundles"):
+    for rel in ("work", "work/repo", "export", "locks", f"camp/output/{wave_id}", "camp/run", "camp/bundles"):
         _mkdir_owned(wave_dir / rel, 0o750, uid, gid)
     src_camp = Path(meta["wave_camp_dir"])
     prompts = camp / "prompts"
@@ -122,7 +122,7 @@ def prepare_wave_envelope(wave_id: str, worker_user: str, meta: Dict[str, Any]) 
             shutil.copyfile(src, dst)
             os.chmod(dst, 0o550)
             os.chown(dst, 0, gid)
-    _clone_disposable(str(meta["repo"]), wave_dir / "repo", str(meta["base_ref"]), str(meta["base_sha"]), uid, gid)
+    _clone_disposable(str(meta["repo"]), wave_dir / "work" / "repo", str(meta["base_ref"]), str(meta["base_sha"]), uid, gid)
     _write_wrapper(wave_dir)
     return wave_dir
 
@@ -182,7 +182,7 @@ def worker_env(wave_id: str, wave_dir: Path, meta: Dict[str, Any], kit_dir: Path
         "KIT": str(kit_dir),
         "CAMP_DIR": str(wave_dir / "camp"),
         "CAMPAIGN_LOCK": str(wave_dir / "locks" / "camp.lock"),
-        "REPO": str(wave_dir / "repo"),
+        "REPO": str(wave_dir / "work" / "repo"),
         "OUT_DIR": str(wave_dir / "camp" / "output" / wave_id),
         "S3RUN": str(wave_dir / "camp" / "run"),
         "EXPORT_DIR": str(wave_dir / "export"),

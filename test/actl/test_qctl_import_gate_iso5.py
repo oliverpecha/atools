@@ -260,3 +260,28 @@ def test_systemd_run_failure_fails_closed_without_root_fallback(tmp_path, waves_
     assert len(calls) == 1
     assert (out_dir / "EXIT_CODE").read_text(encoding="utf-8").strip() == "203"
     assert "exit 1" in (out_dir / "MERGE_PLAN.sh").read_text(encoding="utf-8")
+
+
+def test_import_wave_outputs_accepts_bundles_archives_subdir(tmp_path: Path) -> None:
+    qroot = tmp_path / "qctl"
+    repo = tmp_path / "repo"
+    base_sha = _init_repo(repo)
+    ctx = QueueContext(root=qroot, code_root=ROOT / "src" / "qctl")
+    wid = "wave-arch-sub"
+    wdir = tmp_path / "waves" / wid
+    camp_out = wdir / "camp" / "output" / wid
+    bundles_arch = wdir / "camp" / "bundles" / "archives"
+    camp_out.mkdir(parents=True)
+    bundles_arch.mkdir(parents=True)
+    (wdir / "export").mkdir(parents=True)
+    (camp_out / "RESULT.tsv").write_text("tag\tfanout\tgate\tbranch\tsha\treason\n", encoding="utf-8")
+    (wdir / "camp" / "bundles" / "20261221T0000Z_camp_BUNDLE.md").write_text("# BUNDLE\n", encoding="utf-8")
+    (bundles_arch / "old_BUNDLE.md").write_text("# OLD\n", encoding="utf-8")
+    out_dir = tmp_path / "out"
+    meta = {"repo": str(repo), "base_ref": "wip/t", "base_sha": base_sha, "out_dir": str(out_dir)}
+    from unittest import mock
+    with mock.patch("qctl.scheduler.import_gate.wave_dir_for", return_value=wdir):
+        rc = import_gate.import_wave_outputs(ctx, wid, meta, ctx.load_limits(), worker_rc=0)
+    assert rc == 0
+    assert (out_dir / "bundles" / "20261221T0000Z_camp_BUNDLE.md").is_file()
+    assert (out_dir / "bundles" / "archives" / "old_BUNDLE.md").is_file()
