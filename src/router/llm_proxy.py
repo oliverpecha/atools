@@ -188,18 +188,25 @@ def maybe_inject_thinking(
             t_lvl = str(gen_cfg["thinkingConfig"].get("thinkingLevel") or "")
         injected = t_lvl.lower() or eff or "native"
         return json.dumps(obj, ensure_ascii=False).encode("utf-8"), model, injected
+    mutated = False
     if upstream_path.rstrip("/").endswith("/chat/completions"):
         if eff and eff in VALID_EFFORTS:
             if thinking_style == "openrouter":
                 if "reasoning" not in obj:
                     obj["reasoning"] = {"effort": eff}
                     injected = eff
+                    mutated = True
             elif thinking_style == "openai":
                 if "reasoning_effort" not in obj:
                     obj["reasoning_effort"] = eff
                     injected = eff
+                    mutated = True
+        if thinking_style == "openrouter" and model.lower().startswith("anthropic/"):
+            if "cache_control" not in obj:
+                obj["cache_control"] = {"type": "ephemeral"}
+                mutated = True
 
-    if injected:
+    if mutated:
         return json.dumps(obj, ensure_ascii=False).encode("utf-8"), model, injected
     return body, model, ""
 
