@@ -51,6 +51,10 @@ if manifest_path.is_file():
     if triggered:
         uniq = ", ".join(sorted(set(triggered)))
         print(f"[pre-commit] doc-coupling triggered ({uniq}); running test/test_doc_coupling.py", file=sys.stderr)
+        import importlib.util
+        if importlib.util.find_spec("pytest") is None:
+            print("BLOCKED: doc-coupling gate requires pytest (not installed in this python3).", file=sys.stderr)
+            sys.exit(1)
         proc = subprocess.run(
             ["python3", "-m", "pytest", "-q", "test/test_doc_coupling.py"],
             cwd=top,

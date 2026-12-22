@@ -416,3 +416,15 @@ def test_dispatch_hook_preserves_direct_exec_when_unset():
     assert 'limits.get("worker_user")' in src
     assert "run_sandboxed_wave" in src
     assert '["bash", str(ctx.kit_dir / "campaign.sh"), meta["wave_camp_dir"]]' in src
+
+
+def test_sandbox_forwards_runner_symbol_and_glyph():
+    """Regression: dispatch/sandbox_exec claim abash-registry symbol and fanout formats qctl+<eng> author."""
+    disp_src = pathlib.Path(dispatch.__file__).read_text(encoding="utf-8")
+    sb_src = pathlib.Path(sandbox_exec.__file__).read_text(encoding="utf-8")
+    fanout_src = (
+        pathlib.Path(dispatch.__file__).resolve().parents[1] / "launchkit/fanout.sh"
+    ).read_text(encoding="utf-8")
+    assert "abash-registry" in disp_src
+    assert "RUNNER_SYMBOL" in sb_src and "RUNNER_GLYPH" in sb_src
+    assert "engine=qctl+${RUNNER_ENGINE}" in fanout_src

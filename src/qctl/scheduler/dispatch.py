@@ -239,12 +239,23 @@ def execute_wave_subprocess(ctx: QueueContext, wave_id: str) -> int:
         if k in ("RUNNER_WAIT", "MAXRERUN"):
             env[k] = str(v)
 
+    runner_sym, runner_glyph = _claim_wave_symbol(ctx, wave_id)
+    if runner_sym and runner_glyph:
+        meta["runner_symbol"] = runner_sym
+        meta["runner_glyph"] = runner_glyph
+        env["RUNNER_SYMBOL"] = runner_sym
+        env["RUNNER_GLYPH"] = runner_glyph
+
     worker_user = str(limits.get("worker_user") or "").strip()
-    if worker_user:
-        from qctl.scheduler.sandbox_exec import run_sandboxed_wave
-        rc = run_sandboxed_wave(ctx, wave_id, meta, limits)
-    else:
-        rc = subprocess.run(["bash", str(ctx.kit_dir / "campaign.sh"), meta["wave_camp_dir"]], env=env, stdin=subprocess.DEVNULL).returncode
+    try:
+        if worker_user:
+            from qctl.scheduler.sandbox_exec import run_sandboxed_wave
+            rc = run_sandboxed_wave(ctx, wave_id, meta, limits)
+        else:
+            rc = subprocess.run(["bash", str(ctx.kit_dir / "campaign.sh"), meta["wave_camp_dir"]], env=env, stdin=subprocess.DEVNULL).returncode
+    finally:
+        if runner_sym:
+            _release_wave_symbol(ctx, wave_id)
     with QueueLock(ctx):
         pool = ctx.load_pool()
         history = ctx.load_history()
@@ -253,6 +264,48 @@ def execute_wave_subprocess(ctx: QueueContext, wave_id: str) -> int:
         render_status_md(ctx, pool, ctx.load_history(), ctx.load_limits())
     return rc
 
+
+
+def _registry_bin(ctx: QueueContext) -> Optional[str]:
+    cand = ctx.code_root.parent.parent / "bin" / "abash-registry"
+    if cand.is_file():
+        return str(cand)
+    return shutil.which("abash-registry")
+
+
+def _claim_wave_symbol(ctx: QueueContext, wave_id: str) -> Tuple[str, str]:
+    reg = _registry_bin(ctx)
+    if not reg:
+        return ("", "")
+    try:
+        out = subprocess.check_output(
+            [reg, "assign", "--provider", "qctl", "--session", wave_id, "--symbol", "tbd"],
+            text=True,
+            timeout=10,
+            stderr=subprocess.DEVNULL,
+        ).strip()
+        parts = out.split("\t")
+        if len(parts) >= 2 and parts[0] and parts[1]:
+            return (parts[0], parts[1])
+    except Exception:
+        pass
+    return ("", "")
+
+
+def _release_wave_symbol(ctx: QueueContext, wave_id: str) -> None:
+    reg = _registry_bin(ctx)
+    if not reg:
+        return
+    try:
+        subprocess.run(
+            [reg, "close", wave_id],
+            timeout=10,
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+            check=False,
+        )
+    except Exception:
+        pass
 
 def sync_dirty_alerts(ctx: QueueContext, limits: Dict[str, Any], pool: List[Dict[str, Any]]) -> None:
     """Keep one DIRTY_<repo>.md alert while queued ready work is blocked; drop it when CLEAN."""
