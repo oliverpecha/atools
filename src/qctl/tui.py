@@ -252,6 +252,29 @@ def render_dashboard(ctx: scheduler.QueueContext, color: bool = True) -> str:
         names = ", ".join(_short_id(x, 22) for x in (ev.get("tasks") or [])[:3])
         lines.append(f"   {wshort:<8} {utc_hm:<8} {out_s:<16} {names}")
 
+    rejected: List[Dict[str, Any]] = []
+    try:
+        if ctx.history_path.is_file():
+            for raw in ctx.history_path.read_text(encoding="utf-8", errors="replace").splitlines():
+                raw = raw.strip()
+                if not raw:
+                    continue
+                try:
+                    rec = json.loads(raw)
+                except Exception:
+                    continue
+                if rec.get("event") == "REJECTED":
+                    rejected.append(rec)
+    except OSError:
+        pass
+    if rejected:
+        lines.extend(["", _ansi("1;31", " [⛔ RECENT REJECTIONS (Last 5)]", color), _DIV])
+        for ev in reversed(rejected[-5:]):
+            utc_hm = str(ev.get("ts") or "")[11:16] or "--:--"
+            who = str(ev.get("workload_id") or ev.get("file") or "?")[:28]
+            reason = str(ev.get("reason") or "rejected")[:54]
+            lines.append(f"   {utc_hm:<8} {who:<28} {_ansi('31', reason, color)}")
+
     lines.extend([
         _DIV,
         " Supervise: qctl approve <id> | qctl cutover <wip> | qctl with-hold -- <cmd> | qctl recover | --md",
@@ -263,14 +286,6 @@ def render_dashboard(ctx: scheduler.QueueContext, color: bool = True) -> str:
 def cmd_status(ctx: scheduler.QueueContext, argv: Sequence[str]) -> Optional[int]:
     if "--md" in argv or ("--tui" not in argv and not sys.stdout.isatty()):
         return None
-    use_color = "--no-color" not in argv and os.environ.get("NO_COLOR") is None and sys.stdout.isatty()
-    print(render_dashboard(ctx, color=use_color))
-    return 0
-
-
-def cmd_live(ctx: scheduler.QueueContext, argv: Sequence[str]) -> Optional[int]:
-    if "--md" in argv:
-        return None
     once = "--once" in argv or not sys.stdout.isatty()
     interval = 2.0
     if "--interval" in argv:
@@ -278,10 +293,14 @@ def cmd_live(ctx: scheduler.QueueContext, argv: Sequence[str]) -> Optional[int]:
         if idx + 1 < len(argv):
             interval = max(0.5, float(argv[idx + 1]))
     use_color = "--no-color" not in argv and os.environ.get("NO_COLOR") is None and sys.stdout.isatty()
+    alt_screen = (not once) and sys.stdout.isatty()
+    if alt_screen:
+        sys.stdout.write("\033[?1049h")
+        sys.stdout.flush()
     try:
         while True:
             out = render_dashboard(ctx, color=use_color)
-            if not once and sys.stdout.isatty():
+            if alt_screen:
                 sys.stdout.write("\033[2J\033[H")
             print(out, flush=True)
             if once:
@@ -289,3 +308,11 @@ def cmd_live(ctx: scheduler.QueueContext, argv: Sequence[str]) -> Optional[int]:
             time.sleep(interval)
     except KeyboardInterrupt:
         return 0
+    finally:
+        if alt_screen:
+            sys.stdout.write("\033[?1049l")
+            sys.stdout.flush()
+
+
+def cmd_live(ctx: scheduler.QueueContext, argv: Sequence[str]) -> Optional[int]:
+    return cmd_status(ctx, argv)
