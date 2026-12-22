@@ -31,6 +31,7 @@ _WORKER_ENV_STATIC = {
     "ATOOLS_LOG_DIR": "/var/lib/qctl-worker/sessions",
     "ATOOLS_SESSION_DIR": "/var/lib/qctl-worker/sessions",
     "ATOOLS_TELEGRAM_AUDIT_LOG": "/var/lib/qctl-worker/sessions/telegram_wiretap.jsonl",
+    "SHELL": "/bin/bash",
     "TMUX_TMPDIR": "/var/lib/qctl-worker/tmux",
     "SCRATCH_ROOT": "/var/lib/qctl-worker/scratch",
     "CARGO_TARGET_DIR": "/var/lib/qctl-worker/cargo-target",
@@ -192,6 +193,9 @@ def worker_env(wave_id: str, wave_dir: Path, meta: Dict[str, Any], kit_dir: Path
         "MAXPAR": str(meta.get("maxpar", 1)),
         "PROFILE": str(meta.get("profile", "python-actl")),
     })
+    if meta.get("runner_symbol") and meta.get("runner_glyph"):
+        env["RUNNER_SYMBOL"] = str(meta["runner_symbol"])
+        env["RUNNER_GLYPH"] = str(meta["runner_glyph"])
     for key, val in (meta.get("env_overrides") or {}).items():
         if key in ("RUNNER_WAIT", "MAXRERUN"):
             env[key] = str(val)

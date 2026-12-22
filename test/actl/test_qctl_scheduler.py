@@ -1151,3 +1151,22 @@ def test_scoped_hold_blocks_only_matching_ref_and_stale_pause(tmp_path, monkeypa
     assert not stale.exists()
     assert not ctx.pause_path.exists()
 
+
+
+def test_status_surfaces_rejected_events_and_tui_once_md(tmp_path, monkeypatch):
+    """Regression: recent REJECTED events appear in Markdown and TUI status; --md/--once behave cleanly."""
+    from qctl import tui
+
+    monkeypatch.setenv("QCTL_ROOT", str(tmp_path))
+    ctx = scheduler.QueueContext()
+    ctx.ensure_dirs()
+    ctx.emit_event("REJECTED", {"file": "bad.workload.json", "workload_id": "wl_bad_1", "reason": "bad schema"})
+    md = scheduler.render_status_md(ctx, ctx.load_pool(), ctx.load_history(), ctx.load_limits())
+    assert "Recent Ingress Rejections (REJECTED)" in md
+    assert "wl_bad_1" in md
+    assert "bad schema" in md
+    dash = tui.render_dashboard(ctx, color=False)
+    assert "RECENT REJECTIONS" in dash
+    assert "wl_bad_1" in dash
+    assert tui.cmd_status(ctx, ["--md"]) is None
+    assert tui.cmd_status(ctx, ["--tui", "--once", "--no-color"]) == 0

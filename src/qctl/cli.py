@@ -190,12 +190,8 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         return 0
     cmd = args[0]
     try:
-        if cmd == "status":
+        if cmd in ("status", "live"):
             rc = tui.cmd_status(scheduler.QueueContext(), args[1:])
-            if rc is not None:
-                return rc
-        elif cmd == "live":
-            rc = tui.cmd_live(scheduler.QueueContext(), args[1:])
             if rc is not None:
                 return rc
         if cmd in _INTERCEPTED:

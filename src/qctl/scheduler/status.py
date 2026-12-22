@@ -522,6 +522,12 @@ def render_status_md(ctx: QueueContext, pool: List[Dict[str, Any]], history: Lis
             lines.append(f"  Bundle: {b.get('bundle_path')}")
             if b.get("merge_plan"):
                 lines.append(f"  Merge plan: {b.get('merge_plan')}")
+    rejected = [r for r in history if r.get("event") == "REJECTED"]
+    if rejected:
+        lines += ["", "## 5. Recent Ingress Rejections (REJECTED)", ""]
+        for rej in reversed(rejected[-5:]):
+            who = rej.get("workload_id") or rej.get("file") or "?"
+            lines.append(f"- {rej.get('ts', '?')} `{who}`: {rej.get('reason', 'rejected')}")
     if dirty_lines:
         lines += ["", "## Dirty repos", ""]
         lines.extend(dirty_lines)
