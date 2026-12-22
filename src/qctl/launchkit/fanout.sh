@@ -69,7 +69,9 @@ mkdir -p "$(dirname "$OUT")"
 
   CAMP_LOCK=${CAMPAIGN_LOCK:-/tmp/s3_fanout.campaign.lock}
   GIT_LOCK=/tmp/atools-git-wt.lock
-  RUNNER_ID="forge (⚒)"
+  RUNNER_SYMBOL=${RUNNER_SYMBOL:-forge}
+  RUNNER_GLYPH=${RUNNER_GLYPH:-⚒}
+  RUNNER_ID="${RUNNER_SYMBOL} (${RUNNER_GLYPH})"
   VERIFIER_ID="anchor (⚓)"
 
   if [ "${CAMPAIGN_LOCK_HELD:-0}" != "1" ]; then
@@ -427,6 +429,8 @@ mkdir -p "$(dirname "$OUT")"
       "GIT_CONFIG_KEY_0=remote.origin.pushurl"
       "GIT_CONFIG_VALUE_0=blocked://s3-no-push"
       "MAXPAR=${MAXPAR:-1}"
+      "GIT_AUTHOR_NAME=${RUNNER_GLYPH} ${RUNNER_SYMBOL} session=${id} engine=qctl provider=${RUNNER_ENGINE} model=${RUNNER_MODEL}"
+      "GIT_AUTHOR_EMAIL=qrunner@atools.local"
     )
     if [ "$RUNNER_ENGINE" = "grok" ]; then
       env_vars+=(
@@ -481,7 +485,7 @@ mkdir -p "$(dirname "$OUT")"
         path_in_scope "$cf" "$scope" "$ALLOW_DIR_SCOPE" || { echo "FAIL scope: file outside allowed scope: $cf" >> "$fb"; ok=1; }
       done <<< "$changed"
       validate_commit_msg_canonical "$wt" "$id" >> "$fb" || ok=1
-      local expected_author="${RUNNER_ENGINE}:${RUNNER_MODEL} (qctl-runner) <runner+${RUNNER_ENGINE}@atools.local>"
+      local expected_author="${RUNNER_GLYPH} ${RUNNER_SYMBOL} session=${id} engine=qctl provider=${RUNNER_ENGINE} model=${RUNNER_MODEL} <qrunner@atools.local>"
       local actual_author; actual_author=$(git -C "$wt" log -1 --format='%an <%ae>' 2>/dev/null || echo "")
       if [ "$actual_author" != "$expected_author" ]; then
         echo "FAIL author: expected '$expected_author', got '$actual_author'" >> "$fb"
@@ -579,7 +583,7 @@ mkdir -p "$(dirname "$OUT")"
       append_summary "$(printf '%s\tESCALATE\t0\t-\t%s\t%s\t%s\t%s\t%s|%s\t%s' "$id" "$br" "$wt" "$RUNNER_ID" "$VERIFIER_ID" "$resolved_runner" "$resolved_verifier" "$BASE_SHA")"
       return 2
     fi
-    if ! ( git -C "$wt" config --worktree user.name "${RUNNER_ENGINE}:${RUNNER_MODEL} (qctl-runner)" && git -C "$wt" config --worktree user.email "runner+${RUNNER_ENGINE}@atools.local" ) 2>>"$RUN/$id.log"; then
+    if ! ( git -C "$wt" config --worktree user.name "${RUNNER_GLYPH} ${RUNNER_SYMBOL} session=${id} engine=qctl provider=${RUNNER_ENGINE} model=${RUNNER_MODEL}" && git -C "$wt" config --worktree user.email "qrunner@atools.local" ) 2>>"$RUN/$id.log"; then
       log "$id" "worktree git identity config failed"
       set_reason "$id" "worktree git identity config failed"
       write_wave_phase "fanout:$status" "$id" "v$a"
