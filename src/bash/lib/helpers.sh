@@ -410,7 +410,9 @@ _scan_play_filename() {
   [ -r "$f" ] || return 1
   while [ "$n" -lt "$max_lines" ] && IFS= read -r line; do
     n=$((n + 1))
-    if [[ "$line" =~ ▶[[:space:]]+([A-Za-z0-9_.-]+\.sh) ]]; then
+    local _play_re
+    _play_re="▶[[:space:]]+([^[:space:]\"'/\\\\]+\\.sh)"
+    if [[ "$line" =~ $_play_re ]]; then
       printf '%s
 ' "${BASH_REMATCH[1]}"
       return 0
