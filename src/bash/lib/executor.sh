@@ -184,7 +184,8 @@ execute_file() {
       fi
       export ABASH_PROVIDER="${_prov:-unknown}" ABASH_SESSION="$_reg_sess" ABASH_SYMBOL="$_reg_sym" ABASH_GLYPH="$_reg_glyph" ABASH_MODEL="$_model"
       export GIT_AUTHOR_NAME="${_reg_glyph} ${_reg_sym} session=${_reg_sess} engine=abash provider=${_prov:-unknown} model=${_model}"
-      export GIT_AUTHOR_EMAIL="bot@atools.local"
+      local _author_email="${ATOOLS_GIT_AUTHOR_EMAIL:-$(git config user.email 2>/dev/null || true)}"
+      export GIT_AUTHOR_EMAIL="${_author_email:-bot@atools.local}"
     fi
   fi
   local detach_label=""
