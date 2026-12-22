@@ -80,7 +80,7 @@ stream_run_from_start() {
         still_running=1
       fi
       if [ "$still_running" -eq 0 ]; then
-        sleep 0.05
+        sleep 0.25
         kill "$tpid" 2>/dev/null || true
         break
       fi

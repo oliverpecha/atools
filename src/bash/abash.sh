@@ -13,8 +13,16 @@ else
 fi
 
 SYNC_DIR="${ABASH_SYNC_DIR:-/home/syncer/Sync}"
-RUN_DIR="${ABASH_RUN_DIR:-$SYNC_DIR/abash/run}"
-FLUSH_DIR="${ABASH_FLUSH_DIR:-$SYNC_DIR/abash/flushed}"
+if [ -n "${ABASH_SYSTEM_DIR:-}" ]; then
+  SYSTEM_DIR="$ABASH_SYSTEM_DIR"
+elif [ -d "$SYNC_DIR/abash/_system" ]; then
+  SYSTEM_DIR="$SYNC_DIR/abash/_system"
+else
+  SYSTEM_DIR="$SYNC_DIR/abash"
+fi
+RUN_DIR="${ABASH_RUN_DIR:-$SYSTEM_DIR/run}"
+FLUSH_DIR="${ABASH_FLUSH_DIR:-$SYSTEM_DIR/flushed}"
+REGISTRY_DIR="${ABASH_REGISTRY_DIR:-$SYSTEM_DIR/session_registry}"
 SCRIPT_OUTPUT_DIR="${ABASH_SCRIPT_OUTPUT_DIR:-$SYNC_DIR/abash/output}"
 SCRIPT_ARCHIVE_DIR="$SCRIPT_OUTPUT_DIR/archived"
 
@@ -266,7 +274,7 @@ COMMIT_REMINDER
     close)
       /root/atools/bin/abash-registry close "${2:-}"
       ;;
-    sessions)
+    list|sessions)
       /root/atools/bin/abash-registry list
       ;;
     readme)
