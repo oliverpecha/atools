@@ -35,6 +35,10 @@
         "--guide",
         "--readme",
         "--help"
+      ],
+      "help_cmd": [
+        "bin/arouter",
+        "--help"
       ]
     },
     {
@@ -102,6 +106,76 @@
         "dir": "src/bash/lib",
         "glob": "*.sh"
       }
+    },
+    {
+      "id": "asessions-cli-help",
+      "tool": "asessions",
+      "sources": [
+        "bin/asessions"
+      ],
+      "docs": [
+        "docs/guide/asessions_guide.md"
+      ],
+      "help_cmd": [
+        "bin/asessions",
+        "--help"
+      ],
+      "enforced_flags": [
+        "--list",
+        "--summary",
+        "--markdown",
+        "--label",
+        "--resume",
+        "--depth",
+        "--guide",
+        "--readme",
+        "--help"
+      ]
+    },
+    {
+      "id": "abench-cli-help",
+      "tool": "abench",
+      "sources": [
+        "bin/abench"
+      ],
+      "docs": [
+        "docs/guide/abench_guide.md"
+      ],
+      "help_cmd": [
+        "bin/abench",
+        "--help"
+      ],
+      "enforced_subcmds": [
+        "validate",
+        "probe",
+        "run",
+        "status",
+        "stop",
+        "index"
+      ]
+    },
+    {
+      "id": "qctl-cli-help",
+      "tool": "qctl",
+      "sources": [
+        "bin/qctl",
+        "src/qctl/cli.py"
+      ],
+      "docs": [
+        "docs/QCTL.md",
+        "src/qctl/README.md"
+      ],
+      "help_cmd": [
+        "bin/qctl",
+        "--help"
+      ],
+      "enforced_subcmds": [
+        "status",
+        "approve",
+        "hold",
+        "resume",
+        "selftest"
+      ]
     }
   ]
 }

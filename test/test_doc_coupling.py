@@ -81,3 +81,22 @@ def test_dir_module_parity() -> None:
             doc_text = (REPO_ROOT / rel).read_text(encoding="utf-8")
             for fname in files:
                 assert fname in doc_text, f"{item['id']}: module '{fname}' missing from {rel}"
+
+
+def test_binary_help_and_doc_parity() -> None:
+    manifest = _load_manifest()
+    for item in manifest["couplings"]:
+        if "help_cmd" not in item:
+            continue
+        tokens = list(item.get("enforced_flags") or []) + list(item.get("enforced_subcmds") or [])
+        if not tokens:
+            continue
+        help_cmd = [str(REPO_ROOT / item["help_cmd"][0]), *item["help_cmd"][1:]]
+        proc = subprocess.run(help_cmd, cwd=REPO_ROOT, capture_output=True, text=True, check=False)
+        assert proc.returncode == 0, f"{item['id']}: --help failed: {proc.stderr}"
+        help_text = proc.stdout + "\n" + proc.stderr
+        docs_text = {rel: (REPO_ROOT / rel).read_text(encoding="utf-8") for rel in (item.get("help_docs") or [d for d in item["docs"] if not d.endswith("_readme.md")])}
+        for tok in tokens:
+            assert _has_token(help_text, tok), f"{item['id']}: '{tok}' missing from --help"
+            for rel, text in docs_text.items():
+                assert _has_token(text, tok), f"{item['id']}: '{tok}' missing from {rel}"
