@@ -686,7 +686,7 @@ Guide & Extension:
 
 Staging, Merge & Registry:
   stage [ref|--reset]  Stage a wip/* branch for UAT (no args: status; --reset: restore main)
-  merge <wip/*>        Owner-gated merge of wip/* into main (wraps bin/amerge)
+  merge <wip/*>        Owner-gated merge of wip/* into main (lib/merge.sh)
   list|sessions        List active agent symbol assignments in session registry
   close <sym|session>  Close an active agent symbol/session in session registry
 HELP

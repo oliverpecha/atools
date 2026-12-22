@@ -39,7 +39,7 @@ abash_guard_script() {
   fi
 
   if printf '%s\n' "$stripped" | grep -Eq '(^|[^A-Za-z0-9_])(ATOOLS_ALLOW_MAIN|ATOOLS_ALLOW_PUSH)[[:space:]]*=|(^|[[:space:];|&(])export[[:space:]]+([^;|&]*[^A-Za-z0-9_])?(ATOOLS_ALLOW_MAIN|ATOOLS_ALLOW_PUSH)([^A-Za-z0-9_]|$)'; then
-    echo "blocked token: ATOOLS_ALLOW_MAIN / ATOOLS_ALLOW_PUSH (Hint: main/push overrides are Owner-only via amerge.)"
+    echo "blocked token: ATOOLS_ALLOW_MAIN / ATOOLS_ALLOW_PUSH (Hint: main/push overrides are Owner-only via abash merge.)"
     return 1
   fi
   if printf '%s\n' "$stripped" | grep -Eq '(^|[[:space:]"'"'"'])--no-verify([[:space:]"'"'"';|&]|$)'; then
@@ -51,11 +51,11 @@ abash_guard_script() {
     return 1
   fi
   if printf '%s\n' "$stripped" | grep -Eq '(^|[[:space:];|&(])git([[:space:]]+[^;|&]+)?[[:space:]]+(merge|checkout|switch)[[:space:]]+([^;|&]*[[:space:]])?(refs/heads/)?(main|master)([[:space:];|&"'"'"')]|$)'; then
-    echo "blocked direct main/master git merge/checkout/switch (Hint: work on wip/<slug> or wip/train-<domain> and hand off to Owner via amerge.)"
+    echo "blocked direct main/master git merge/checkout/switch (Hint: work on wip/<slug> or wip/train-<domain> and hand off to Owner via abash merge.)"
     return 1
   fi
   if printf '%s\n' "$stripped" | grep -Eq '(^|[[:space:];|&(])git([[:space:]]+[^;|&]+)?[[:space:]]+update-ref[[:space:]]+([^;|&]*[[:space:]])?refs/heads/(main|master)([[:space:];|&"'"'"')]|$)'; then
-    echo "blocked direct refs/heads/main|master update-ref (Hint: work on wip/<slug> or wip/train-<domain> and hand off to Owner via amerge.)"
+    echo "blocked direct refs/heads/main|master update-ref (Hint: work on wip/<slug> or wip/train-<domain> and hand off to Owner via abash merge.)"
     return 1
   fi
   if printf '%s\n' "$stripped" | grep -Eq '\.git/hooks/'; then

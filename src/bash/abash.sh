@@ -74,7 +74,7 @@ fi
 
 ABASH_SELF="$(readlink -f "${BASH_SOURCE[0]}" 2>/dev/null || printf '%s' "${BASH_SOURCE[0]}")"
 ABASH_LIB_DIR="$(cd "$(dirname "$ABASH_SELF")" && pwd)/lib"
-for _abash_lib in helpers.sh executor.sh status.sh commands.sh paste.sh stage.sh; do
+for _abash_lib in helpers.sh executor.sh status.sh commands.sh paste.sh stage.sh merge.sh; do
   if [[ ! -r "${ABASH_LIB_DIR}/${_abash_lib}" ]]; then
     echo "FATAL: missing or unreadable ${ABASH_LIB_DIR}/${_abash_lib}" >&2
     exit 1
@@ -158,7 +158,7 @@ abash_main() {
       cmd_stage "${@:2}"
       ;;
     merge)
-      exec "$REPO_ROOT/bin/amerge" "${@:2}"
+      cmd_merge "${@:2}"
       ;;
     flush)
       cmd_flush "${@:2}"

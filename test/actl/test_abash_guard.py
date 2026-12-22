@@ -141,7 +141,7 @@ def test_guard_blocked_hints_present(tmp_path):
     script = tmp_path / 'hints.sh'
     cases = [
         ('git config core.hooksPath /tmp/h\n', 'wt/<repo>/<slug>'),
-        ('ATOOLS_ALLOW_MAIN=1 git push\n', 'amerge'),
+        ('ATOOLS_ALLOW_MAIN=1 git push\n', 'abash merge'),
         ('git switch main\n', 'wip/train-<domain>'),
     ]
     for body, expected_hint in cases:
