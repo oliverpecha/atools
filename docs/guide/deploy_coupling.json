@@ -25,6 +25,18 @@
       "source": "src/qctl/README.md",
       "target": "/home/syncer/Sync/qctl/README.md",
       "sync_cmd": "cp /root/atools/src/qctl/README.md /home/syncer/Sync/qctl/README.md"
+    },
+    {
+      "id": "abash-worker-systemd-unit",
+      "source": "systemd/abash-worker.service",
+      "target": "/etc/systemd/system/abash-worker.service",
+      "sync_cmd": "cp /root/atools/systemd/abash-worker.service /etc/systemd/system/abash-worker.service && systemctl daemon-reload && systemctl restart abash-worker.service"
+    },
+    {
+      "id": "nim-proxy-systemd-unit",
+      "source": "systemd/atools-nim-proxy.service",
+      "target": "/etc/systemd/system/atools-nim-proxy.service",
+      "sync_cmd": "cp /root/atools/systemd/atools-nim-proxy.service /etc/systemd/system/atools-nim-proxy.service && systemctl daemon-reload && systemctl restart atools-nim-proxy.service"
     }
   ]
 }
