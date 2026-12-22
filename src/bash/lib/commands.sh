@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # CLI subcommand handlers (start/stop/kill/retry/replay/flush/cat/std/log/help) (sourced by src/bash/abash.sh)
 # shellcheck shell=bash
+# STIGMERGY [doc-coupling: abash-cli]: Keep cmd_help() (--help) in sync with src/bash/abash.sh and docs/guide/abash_guide.md (enforced by test/test_doc_coupling.py).
 
 cmd_start() {
   ensure_runtime_dirs

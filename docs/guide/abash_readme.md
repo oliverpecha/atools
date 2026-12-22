@@ -52,7 +52,7 @@ This document specifies the internal architecture, filesystem layout, and mainte
   - `abash merge <wip/*>` (`src/bash/lib/merge.sh`): Owner-gated merge helper (replaces `bin/amerge`) with confirmation, `--no-ff` merge to `main`, local bare-repo push, automatic `stage --reset`, and optional GitHub push.
   - `abash list|sessions` / `abash close <sym|session>`: Registry inspection and manual symbol release backed by `bin/abash-registry`.
 - **Automatic `bot` Privilege Drop:** When invoked as `root` against `/var/log/abash`, mutating and execution subcommands (`start`, `stop`, `restart`, `kill`, `retry`, `run`, `replay`, `flush`, `clear`, `__worker`) automatically re-exec as `bot` via `runuser` with `ABASH_RUNTIME_DIR=/var/log/abash`, and `abash paste` stages files as `bot`.
-- **Doc Coupling (`docs/guide/doc_coupling.json`):** Changes to `src/bash/abash.sh` or `src/bash/lib/*.sh` are checked by `test/test_doc_parity.py` against `abash --help`, `docs/guide/abash_guide.md`, and `docs/guide/abash_readme.md`.
+- **Doc Coupling (`docs/guide/doc_coupling.json`):** Changes to `src/bash/abash.sh` or `src/bash/lib/*.sh` are checked by `test/test_doc_coupling.py` against `abash --help`, `docs/guide/abash_guide.md`, and `docs/guide/abash_readme.md`.
 
 - **Provider Emoji Registry:** `/root/atools/config/abash_providers.conf` maps `# abash: provider=<name>` (first 5 lines) or `gemini-code*` to a status/log emoji column.
 - **Output Exit Suffixing:** `.txt` reports created in `/home/syncer/Sync/abash/output/` are automatically renamed to `*_OK.txt` or `*_FAIL.txt` on exit.

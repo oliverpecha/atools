@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # ==============================================================================
 # ABASH - Execution daemon and queue manager for code snippets
+# STIGMERGY [doc-coupling: abash-cli / abash-modules]: Keep cmd_help() (--help), docs/guide/abash_guide.md (users), and docs/guide/abash_readme.md (maintainers) in sync (enforced by test/test_doc_coupling.py).
 # ==============================================================================
 
 # Directory configuration (supports hermetic test overrides).
