@@ -1,0 +1,21 @@
+[Unit]
+Description=ABASH Execution Daemon (bot sandbox)
+After=network.target local-fs.target
+
+[Service]
+Type=forking
+PIDFile=/var/log/abash/daemon.pid
+User=bot
+Group=bot
+SupplementaryGroups=syncer
+Environment=ABASH_RUNTIME_DIR=/var/log/abash
+ExecStart=/root/atools/bin/abash start
+ExecStop=/root/atools/bin/abash stop
+Restart=always
+RestartSec=2
+TasksMax=2048
+OOMScoreAdjust=-900
+OOMPolicy=continue
+
+[Install]
+WantedBy=multi-user.target
