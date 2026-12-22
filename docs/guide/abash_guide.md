@@ -47,7 +47,7 @@ _Guide Version: 2026-12-20 | Runtime copy: `/var/log/abash/guide.md`_
 - **Live Stream (From Line 1):** `abash live` or `abash live <id>` (`Ctrl+C` or `q` detaches viewer without killing the job).
 - **Control:** `abash status` (1s live explorer: Running + 10-line preview, Pending, Last 10 Recent), `abash run <id|range>`, `abash flush <id|range>`, `abash cat <id>`, `abash retry [id]`, `abash kill [id]`.
 
-  - **Registry:** `abash close <symbol>` and `abash list` (backed by `/root/atools/bin/abash-registry`).
+  - **Registry & Merge:** `abash close <symbol>`, `abash list` (or `sessions`), and `abash merge <wip/*>` (Owner-gated wrapper around `bin/amerge`).
   - **Restart Worker (Owner SSH):** `systemctl restart abash-worker` (persistent systemd unit in `/system.slice/abash-worker.service` with `User=bot`, `TasksMax=2048`, `OOMScoreAdjust=-900`, `OOMPolicy=continue`, `Restart=always`). Non-systemd fallback only: `su -s /bin/bash - bot -c 'ABASH_RUNTIME_DIR=/var/log/abash /root/atools/bin/abash start'` (must use `ABASH_RUNTIME_DIR`, not `ABASH_DIR`).
   - **Stage Prototype UAT (Owner SSH):** `abash stage <wip/*>` (checks out isolated staging worktree, writes systemd drop-in, restarts `abash-worker`, and shows a `Staging:` banner in `abash status`); `abash stage` shows status; `abash stage --reset` restores `main` (also called automatically by `amerge`).
 

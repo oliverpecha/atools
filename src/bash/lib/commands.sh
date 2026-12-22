@@ -683,5 +683,11 @@ Output & Logs:
 Guide & Extension:
   guide                Print specification & prompt guide for LLMs generating code for this setup
   readme               Print internal developer manual & extension contract for AI agents
+
+Staging, Merge & Registry:
+  stage [ref|--reset]  Stage a wip/* branch for UAT (no args: status; --reset: restore main)
+  merge <wip/*>        Owner-gated merge of wip/* into main (wraps bin/amerge)
+  list|sessions        List active agent symbol assignments in session registry
+  close <sym|session>  Close an active agent symbol/session in session registry
 HELP
 }

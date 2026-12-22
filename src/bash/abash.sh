@@ -157,6 +157,9 @@ abash_main() {
     stage)
       cmd_stage "${@:2}"
       ;;
+    merge)
+      exec "$REPO_ROOT/bin/amerge" "${@:2}"
+      ;;
     flush)
       cmd_flush "${@:2}"
       ;;
