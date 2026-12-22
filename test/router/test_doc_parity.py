@@ -32,10 +32,10 @@ def test_doc_coupling_sources_and_docs_exist() -> None:
     assert manifest["version"] == 1
     assert manifest["trailer_convention"] == "Docs: <repo-relative-doc-path> | none"
     ids = {item["id"] for item in manifest["couplings"]}
-    assert ids == {"arouter-cli-options", "arouter-runtime-defaults"}
+    assert {"arouter-cli-options", "arouter-runtime-defaults"}.issubset(ids)
     for item in manifest["couplings"]:
         for rel in item["sources"] + item["docs"]:
-            assert (REPO_ROOT / rel).is_file(), rel
+            assert (REPO_ROOT / rel).exists(), rel
     runtime = next(item for item in manifest["couplings"] if item["id"] == "arouter-runtime-defaults")
     assert runtime["symbol"] == "router.config:resolve_runtime_defaults"
     assert runtime["enforced_keys"] == [

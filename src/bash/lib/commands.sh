@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # CLI subcommand handlers (start/stop/kill/retry/replay/flush/cat/std/log/help) (sourced by src/bash/abash.sh)
 # shellcheck shell=bash
+# STIGMERGY [doc-coupling: abash-cli]: Keep cmd_help() (--help) in sync with src/bash/abash.sh and docs/guide/abash_guide.md (enforced by test/test_doc_coupling.py).
 
 cmd_start() {
   ensure_runtime_dirs
@@ -683,5 +684,11 @@ Output & Logs:
 Guide & Extension:
   guide                Print specification & prompt guide for LLMs generating code for this setup
   readme               Print internal developer manual & extension contract for AI agents
+
+Staging, Merge & Registry:
+  stage [ref|--reset]  Stage a wip/* branch for UAT (no args: status; --reset: restore main)
+  merge <wip/*>        Owner-gated merge of wip/* into main (lib/merge.sh)
+  list|sessions        List active agent symbol assignments in session registry
+  close <sym|session>  Close an active agent symbol/session in session registry
 HELP
 }

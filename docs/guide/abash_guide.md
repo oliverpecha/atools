@@ -5,9 +5,9 @@ _Guide Version: 2026-12-20 | Runtime copy: `/var/log/abash/guide.md`_
 - **Transfer:** User drops `[YYYYMMDD]T[HHMM]Z_<purpose>.sh` (valid UTC `0000Z`–`2359Z`) or `gemini-code-<epoch_ms>.sh` into `~/Sync` (Syncthing -> `/home/syncer/Sync/` on `MochiClaw`).
 - **Attempt Numbering (Retries):** Name each script `<YYYYMMDDTHHMMZ>_<n>_<filename>.<ext>` (incrementing `n`: 1, 2, 3... on each new run attempt for the same script that failed and is seeking a clean run).
   - **Filename Self-ID (Assigned Symbol):** Once assigned a symbol (e.g., `⌖`), include it in the filename too: `<YYYYMMDDTHHMMZ>_<symbol>_<n>_<purpose>.sh` (e.g., `20261220T1853Z_⌖_3_patch_abash_hardening.sh`). Match the exact same filename in `echo "▶ ..."` and `$OUT`.
-- **Execution:** `abash` moves incoming scripts to `/home/syncer/Sync/abash/run/` (collision-safe `<stem>.<run-id>.sh`), logs combined stdout/stderr to `/var/log/abash/outputs/<id>.log` (7-char ID), and appends summaries to `/var/log/abash/history.log`.
+- **Execution:** `abash` moves incoming scripts to `/home/syncer/Sync/abash/_system/run/` (fallback: legacy `abash/run/` until migrated; collision-safe `<stem>.<run-id>.sh`), logs combined stdout/stderr to `/var/log/abash/outputs/<id>.log` (7-char ID), and appends summaries to `/var/log/abash/history.log`.
 - **Auto-Suffix & Auto-Archive:** `.txt` reports in `/home/syncer/Sync/abash/output/` are automatically renamed to `*_OK.txt` or `*_FAIL.txt` on exit (do NOT append `_OK`/`_FAIL` yourself) and moved to `output/archived/` after 30 minutes.
-- **Persistent Artifacts:** Store multi-hour logs, JSON results, checkpoints, bundles needed >30m, and helper workers under `/home/syncer/Sync/abash/<job_name>/`, `abash/bundles/`, or `abash/jobs/`—never in `output/` (30m archive) and never as `.sh` files in root `/home/syncer/Sync/` (auto-executed).
+- **Directory Layout:** Non-user-editable runtime folders live under `/home/syncer/Sync/abash/_system/` (`run/`, `flushed/`, `backups/`, `session_registry/`, `uat_attestations/`). User-facing drop-ins live in `/home/syncer/Sync/abash/handoffs/` (persistent artifacts, thread handoffs, and >30m upload bundles) and `/home/syncer/Sync/abash/output/` (30m auto-archive). Canonical copy: `/home/syncer/Sync/abash/GUIDE.md` (mirrored from `docs/guide/abash_guide.md` and `/var/log/abash/guide.md`). Never leave `.sh` files in root `/home/syncer/Sync/` (auto-executed).
 
 ## 2. Script Header Directives (First 5 Lines)
 - **Provider & Session Self-ID (Mandatory):** Every script must include `# abash: provider=<name> session=<short_slug> symbol=<callsign|tbd>` in its first 5 lines.
@@ -45,9 +45,9 @@ _Guide Version: 2026-12-20 | Runtime copy: `/var/log/abash/guide.md`_
 ## 4. Follow-Up Commands
 - **Inspect:** `abash` (latest), `abash -N` (last N), `abash <id>` (specific/detached run).
 - **Live Stream (From Line 1):** `abash live` or `abash live <id>` (`Ctrl+C` or `q` detaches viewer without killing the job).
-- **Control:** `abash status` (1s live explorer: Running + 10-line preview, Pending, Last 10 Recent), `abash run <id|range>`, `abash flush <id|range>`, `abash cat <id>`, `abash retry [id]`, `abash kill [id]`.
+- **Control:** `abash status` (1s live explorer: Running + 10-line preview, Pending, Last 10 Recent), `abash start`, `abash stop`, `abash restart`, `abash run <id|range>`, `abash flush <id|range>`, `abash cat <id>`, `abash paste [label]`, `abash retry [id]`, `abash kill [id]`, `abash clear [+<n>]`, `abash std [-<n>]`, `abash log [-<n>]`, `abash guide`, `abash readme`, `abash --help`.
 
-  - **Registry:** `abash close <symbol>` and `abash list` (backed by `/root/atools/bin/abash-registry`).
+  - **Registry & Merge:** `abash close <symbol>`, `abash list` (or `sessions`), and `abash merge <wip/*>` (Owner-gated merge helper in `src/bash/lib/merge.sh`).
   - **Restart Worker (Owner SSH):** `systemctl restart abash-worker` (persistent systemd unit in `/system.slice/abash-worker.service` with `User=bot`, `TasksMax=2048`, `OOMScoreAdjust=-900`, `OOMPolicy=continue`, `Restart=always`). Non-systemd fallback only: `su -s /bin/bash - bot -c 'ABASH_RUNTIME_DIR=/var/log/abash /root/atools/bin/abash start'` (must use `ABASH_RUNTIME_DIR`, not `ABASH_DIR`).
   - **Stage Prototype UAT (Owner SSH):** `abash stage <wip/*>` (checks out isolated staging worktree, writes systemd drop-in, restarts `abash-worker`, and shows a `Staging:` banner in `abash status`); `abash stage` shows status; `abash stage --reset` restores `main` (also called automatically by `amerge`).
 
@@ -63,7 +63,7 @@ _Apply whenever the user requests a single attachment or compact bundle for uplo
 - **Chunk Provenance Breadcrumbs:** RAG strips top-of-file indexes during chunking. Repeat a compact tag (`[DOC-NN | <filename> | <section>]`) at every subheading or every ~50 lines of raw text so every retrieved chunk self-identifies.
 - **Lexical Anchor Headers:** Prefix each bundled doc with 4 lines (`ROLE`, `DATE`, `ENTITIES`, `SUMMARY`) to boost hybrid keyword + vector recall.
 - **JSONL & Deduplication:** Convert dense row lists, logs, or census arrays to `.jsonl` (`{"doc":"...","section":"...","content":"..."}`) to prevent mid-record chunk splits, and strip duplicate artifacts/boilerplate so identical chunks do not consume top-k slots.
-- **Storage Location:** Write one-off upload bundles to `/home/syncer/Sync/abash/output/` (if uploaded within 30m) or `/home/syncer/Sync/abash/bundles/` (if needed longer).
+- **Storage Location:** Write one-off upload bundles to `/home/syncer/Sync/abash/output/` (if uploaded within 30m) or `/home/syncer/Sync/abash/handoffs/<YYYYMMDDTHHMMZ>_<topic>/` (if needed longer). Do not create new drops in `abash/bundles/`.
 
 ## 7. Thread Handoff & Task Forking (`"handoff"`)
 - **Trigger:** When the user asks for a `handoff` (e.g., `handoff`, `handoff: <focus>`, or `handoff <branch B> and continue <A, C>`):

@@ -62,7 +62,7 @@ def _env(tmp_path: Path, remote: Path, repo: Path, euid: str = "0"):
 
 
 def test_bash_n_stage_and_amerge():
-    for rel in ("src/bash/lib/stage.sh", "src/bash/abash.sh", "src/bash/lib/status.sh", "bin/amerge"):
+    for rel in ("src/bash/lib/stage.sh", "src/bash/lib/merge.sh", "src/bash/abash.sh", "src/bash/lib/status.sh"):
         res = subprocess.run(["bash", "-n", str(ROOT / rel)], check=False)
         assert res.returncode == 0, rel
 

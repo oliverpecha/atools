@@ -39,7 +39,7 @@ abash_guard_script() {
   fi
 
   if printf '%s\n' "$stripped" | grep -Eq '(^|[^A-Za-z0-9_])(ATOOLS_ALLOW_MAIN|ATOOLS_ALLOW_PUSH)[[:space:]]*=|(^|[[:space:];|&(])export[[:space:]]+([^;|&]*[^A-Za-z0-9_])?(ATOOLS_ALLOW_MAIN|ATOOLS_ALLOW_PUSH)([^A-Za-z0-9_]|$)'; then
-    echo "blocked token: ATOOLS_ALLOW_MAIN / ATOOLS_ALLOW_PUSH (Hint: main/push overrides are Owner-only via amerge.)"
+    echo "blocked token: ATOOLS_ALLOW_MAIN / ATOOLS_ALLOW_PUSH (Hint: main/push overrides are Owner-only via abash merge.)"
     return 1
   fi
   if printf '%s\n' "$stripped" | grep -Eq '(^|[[:space:]"'"'"'])--no-verify([[:space:]"'"'"';|&]|$)'; then
@@ -51,11 +51,11 @@ abash_guard_script() {
     return 1
   fi
   if printf '%s\n' "$stripped" | grep -Eq '(^|[[:space:];|&(])git([[:space:]]+[^;|&]+)?[[:space:]]+(merge|checkout|switch)[[:space:]]+([^;|&]*[[:space:]])?(refs/heads/)?(main|master)([[:space:];|&"'"'"')]|$)'; then
-    echo "blocked direct main/master git merge/checkout/switch (Hint: work on wip/<slug> or wip/train-<domain> and hand off to Owner via amerge.)"
+    echo "blocked direct main/master git merge/checkout/switch (Hint: work on wip/<slug> or wip/train-<domain> and hand off to Owner via abash merge.)"
     return 1
   fi
   if printf '%s\n' "$stripped" | grep -Eq '(^|[[:space:];|&(])git([[:space:]]+[^;|&]+)?[[:space:]]+update-ref[[:space:]]+([^;|&]*[[:space:]])?refs/heads/(main|master)([[:space:];|&"'"'"')]|$)'; then
-    echo "blocked direct refs/heads/main|master update-ref (Hint: work on wip/<slug> or wip/train-<domain> and hand off to Owner via amerge.)"
+    echo "blocked direct refs/heads/main|master update-ref (Hint: work on wip/<slug> or wip/train-<domain> and hand off to Owner via abash merge.)"
     return 1
   fi
   if printf '%s\n' "$stripped" | grep -Eq '\.git/hooks/'; then
@@ -142,6 +142,41 @@ execute_file() {
     return 0
   fi
 
+  local _hdr="" _prov="" _sess="" _sym="" _reg_out="" _reg_sym="" _reg_glyph="" _reg_sess=""
+  local _hline="" _hn=0
+  while [ "$_hn" -lt 5 ] && IFS= read -r _hline; do
+    _hn=$((_hn + 1))
+    if [[ "$_hline" =~ ^[[:space:]]*#[[:space:]]*abash: ]]; then
+      _hdr="$_hline"
+      break
+    fi
+  done < "$destpath"
+  if [ -n "$_hdr" ]; then
+    [[ "$_hdr" =~ provider=([A-Za-z0-9_.-]+) ]] && _prov="${BASH_REMATCH[1]}"
+    [[ "$_hdr" =~ session=([A-Za-z0-9_.-]+) ]] && _sess="${BASH_REMATCH[1]}"
+    [[ "$_hdr" =~ symbol=([A-Za-z0-9_.-]+) ]] && _sym="${BASH_REMATCH[1]}"
+  fi
+  [ -z "$_prov" ] && [[ "$archived_fname" == gemini-code* ]] && _prov="gemini"
+  if [ -n "$_sess" ] || [ -n "$_sym" ]; then
+    _reg_out=$($REPO_ROOT/bin/abash-registry assign --provider "$_prov" --session "$_sess" --symbol "${_sym:-tbd}" 2>/dev/null || true)
+    if [ -n "$_reg_out" ]; then
+      _reg_sym=$(printf '%s' "$_reg_out" | cut -f1)
+      _reg_glyph=$(printf '%s' "$_reg_out" | cut -f2)
+      _reg_sess=$(printf '%s' "$_reg_out" | cut -f3)
+      local _tbd_banner=""
+      if [ -z "$_sym" ] || [ "$_sym" = "tbd" ]; then
+        local _clean_sess="${_reg_sess//_/ }"
+        _tbd_banner="[ABASH SYMBOL ASSIGNED] session=${_reg_sess} -> symbol=${_reg_sym} (${_reg_glyph}).
+1) STOP using symbol=tbd; put 'symbol=${_reg_sym}' in the # abash: header of all subsequent scripts in this thread.
+2) Identity Tag: Your assigned symbol ${_reg_glyph} (callsign: agent ${_reg_sym}) is your unique tag for this thread; user and inter-agent messages will use it to address you.
+3) In your very next reply, explicitly ask the user to rename this chat topic title to: \"${_reg_glyph} ${_clean_sess}\""
+        printf "%s\n\n" "$_tbd_banner" >> "$OUTPUT_DIR/$sha.log"
+        printf "%s\n" "$_tbd_banner" >> "$LIVE_STREAM"
+      else
+        printf "[abash] session=%s -> symbol=%s (%s)\n" "$_reg_sess" "$_reg_sym" "$_reg_glyph" >> "$OUTPUT_DIR/$sha.log"
+      fi
+    fi
+  fi
   local detach_label=""
   if detach_label=$(parse_detach_directive "$destpath"); then
     if ! command -v tmux >/dev/null 2>&1; then
@@ -217,41 +252,6 @@ WRAP_EOF
   fi
   local out_mark="$ABASH_DIR/.outmark.$sha.$$"
   touch "$out_mark" 2>/dev/null || true
-  local _hdr="" _prov="" _sess="" _sym="" _reg_out="" _reg_sym="" _reg_glyph="" _reg_sess=""
-  local _hline="" _hn=0
-  while [ "$_hn" -lt 5 ] && IFS= read -r _hline; do
-    _hn=$((_hn + 1))
-    if [[ "$_hline" =~ ^[[:space:]]*#[[:space:]]*abash: ]]; then
-      _hdr="$_hline"
-      break
-    fi
-  done < "$destpath"
-  if [ -n "$_hdr" ]; then
-    [[ "$_hdr" =~ provider=([A-Za-z0-9_.-]+) ]] && _prov="${BASH_REMATCH[1]}"
-    [[ "$_hdr" =~ session=([A-Za-z0-9_.-]+) ]] && _sess="${BASH_REMATCH[1]}"
-    [[ "$_hdr" =~ symbol=([A-Za-z0-9_.-]+) ]] && _sym="${BASH_REMATCH[1]}"
-  fi
-  [ -z "$_prov" ] && [[ "$archived_fname" == gemini-code* ]] && _prov="gemini"
-  if [ -n "$_sess" ] || [ -n "$_sym" ]; then
-    _reg_out=$($REPO_ROOT/bin/abash-registry assign --provider "$_prov" --session "$_sess" --symbol "${_sym:-tbd}" 2>/dev/null || true)
-    if [ -n "$_reg_out" ]; then
-      _reg_sym=$(printf '%s' "$_reg_out" | cut -f1)
-      _reg_glyph=$(printf '%s' "$_reg_out" | cut -f2)
-      _reg_sess=$(printf '%s' "$_reg_out" | cut -f3)
-      local _tbd_banner=""
-      if [ -z "$_sym" ] || [ "$_sym" = "tbd" ]; then
-        local _clean_sess="${_reg_sess//_/ }"
-        _tbd_banner="[ABASH SYMBOL ASSIGNED] session=${_reg_sess} -> symbol=${_reg_sym} (${_reg_glyph}).
-1) STOP using symbol=tbd; put 'symbol=${_reg_sym}' in the # abash: header of all subsequent scripts in this thread.
-2) Identity Tag: Your assigned symbol ${_reg_glyph} (callsign: agent ${_reg_sym}) is your unique tag for this thread; user and inter-agent messages will use it to address you.
-3) In your very next reply, explicitly ask the user to rename this chat topic title to: \"${_reg_glyph} ${_clean_sess}\""
-        printf "%s\n\n" "$_tbd_banner" >> "$OUTPUT_DIR/$sha.log"
-        printf "%s\n" "$_tbd_banner" >> "$LIVE_STREAM"
-      else
-        printf "[abash] session=%s -> symbol=%s (%s)\n" "$_reg_sess" "$_reg_sym" "$_reg_glyph" >> "$OUTPUT_DIR/$sha.log"
-      fi
-    fi
-  fi
   echo "$archived_fname (ID: $sha | Started: $ts_utc UTC)" > "$ACTIVE_FILE"
   printf "\n${BOLD}${CYAN}==== RUNTIME LOG START: %s | %s UTC ====${RESET}\n" "$archived_fname" "$ts_utc" >> "$LIVE_STREAM"
 
@@ -321,7 +321,7 @@ WRAP_EOF
   printf "%s\t%s\t%s\t%s\n" "$sha" "$ts_utc" "$status" "$archived_fname" >> "$LOG_INDEX"
   local _disp_fn
   _disp_fn=$(resolve_desired_filename "$archived_fname" "$sha" 2>/dev/null || echo "$archived_fname")
-  local _reg_dir="${SYNC_DIR}/abash/session_registry"
+  local _reg_dir="${REGISTRY_DIR:-${SYSTEM_DIR:-${SYNC_DIR}/abash}/session_registry}"
   [ -d "$_reg_dir" ] || mkdir -p "$_reg_dir"
   printf "%s\t%s\t%s\t%s\t%s\t%s\n" "$sha" "$status" "${_prov:-unknown}" "${_reg_sym:-}" "${_reg_glyph:-}" "$_disp_fn" > "$_reg_dir/latest.tsv"
   local end_utc=""

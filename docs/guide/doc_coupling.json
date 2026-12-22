@@ -4,22 +4,104 @@
   "couplings": [
     {
       "id": "arouter-cli-options",
-      "sources": ["bin/arouter", "src/router/cli.py"],
-      "docs": ["docs/guide/arouter_guide.md", "docs/guide/arouter_readme.md"],
+      "sources": [
+        "bin/arouter",
+        "src/router/cli.py"
+      ],
+      "docs": [
+        "docs/guide/arouter_guide.md",
+        "docs/guide/arouter_readme.md"
+      ],
       "enforced_flags": [
-        "--detach", "--label", "--name", "--timeout", "--engine",
-        "--tier", "--model", "--thinking", "--turns", "--max-turns",
-        "--actions", "--max-actions", "--single-shot", "--instructions",
-        "--set-default", "--set", "--show", "--get", "--config",
-        "--guide", "--readme", "--help"
+        "--detach",
+        "--label",
+        "--name",
+        "--timeout",
+        "--engine",
+        "--tier",
+        "--model",
+        "--thinking",
+        "--turns",
+        "--max-turns",
+        "--actions",
+        "--max-actions",
+        "--single-shot",
+        "--instructions",
+        "--set-default",
+        "--set",
+        "--show",
+        "--get",
+        "--config",
+        "--guide",
+        "--readme",
+        "--help"
       ]
     },
     {
       "id": "arouter-runtime-defaults",
-      "sources": ["src/router/config.py", "bin/arouter"],
-      "docs": ["docs/guide/arouter_guide.md"],
+      "sources": [
+        "src/router/config.py",
+        "bin/arouter"
+      ],
+      "docs": [
+        "docs/guide/arouter_guide.md"
+      ],
       "symbol": "router.config:resolve_runtime_defaults",
-      "enforced_keys": ["default_engine", "default_tier", "default_turns", "default_timeout"]
+      "enforced_keys": [
+        "default_engine",
+        "default_tier",
+        "default_turns",
+        "default_timeout"
+      ]
+    },
+    {
+      "id": "abash-cli",
+      "tool": "abash",
+      "sources": [
+        "bin/abash",
+        "src/bash/abash.sh",
+        "src/bash/lib/commands.sh"
+      ],
+      "docs": [
+        "docs/guide/abash_guide.md",
+        "docs/guide/abash_readme.md"
+      ],
+      "help_cmd": [
+        "bin/abash",
+        "--help"
+      ],
+      "extract": {
+        "type": "bash_case_subcmds",
+        "source": "src/bash/abash.sh",
+        "ignore": [
+          "__worker",
+          "__status_frame",
+          "-h",
+          "help",
+          "replay",
+          "logs",
+          "sessions"
+        ]
+      },
+      "stigmergy_markers": {
+        "src/bash/abash.sh": "# STIGMERGY [doc-coupling: abash-cli / abash-modules]:",
+        "src/bash/lib/commands.sh": "# STIGMERGY [doc-coupling: abash-cli]:"
+      }
+    },
+    {
+      "id": "abash-modules",
+      "tool": "abash",
+      "sources": [
+        "src/bash/lib"
+      ],
+      "docs": [
+        "docs/guide/abash_readme.md"
+      ],
+      "extract": {
+        "type": "dir_globs",
+        "dir": "src/bash/lib",
+        "glob": "*.sh"
+      }
     }
   ]
 }

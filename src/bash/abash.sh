@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # ==============================================================================
 # ABASH - Execution daemon and queue manager for code snippets
+# STIGMERGY [doc-coupling: abash-cli / abash-modules]: Keep cmd_help() (--help), docs/guide/abash_guide.md (users), and docs/guide/abash_readme.md (maintainers) in sync (enforced by test/test_doc_coupling.py).
 # ==============================================================================
 
 # Directory configuration (supports hermetic test overrides).
@@ -13,8 +14,16 @@ else
 fi
 
 SYNC_DIR="${ABASH_SYNC_DIR:-/home/syncer/Sync}"
-RUN_DIR="${ABASH_RUN_DIR:-$SYNC_DIR/abash/run}"
-FLUSH_DIR="${ABASH_FLUSH_DIR:-$SYNC_DIR/abash/flushed}"
+if [ -n "${ABASH_SYSTEM_DIR:-}" ]; then
+  SYSTEM_DIR="$ABASH_SYSTEM_DIR"
+elif [ -d "$SYNC_DIR/abash/_system" ]; then
+  SYSTEM_DIR="$SYNC_DIR/abash/_system"
+else
+  SYSTEM_DIR="$SYNC_DIR/abash"
+fi
+RUN_DIR="${ABASH_RUN_DIR:-$SYSTEM_DIR/run}"
+FLUSH_DIR="${ABASH_FLUSH_DIR:-$SYSTEM_DIR/flushed}"
+REGISTRY_DIR="${ABASH_REGISTRY_DIR:-$SYSTEM_DIR/session_registry}"
 SCRIPT_OUTPUT_DIR="${ABASH_SCRIPT_OUTPUT_DIR:-$SYNC_DIR/abash/output}"
 SCRIPT_ARCHIVE_DIR="$SCRIPT_OUTPUT_DIR/archived"
 
@@ -66,7 +75,7 @@ fi
 
 ABASH_SELF="$(readlink -f "${BASH_SOURCE[0]}" 2>/dev/null || printf '%s' "${BASH_SOURCE[0]}")"
 ABASH_LIB_DIR="$(cd "$(dirname "$ABASH_SELF")" && pwd)/lib"
-for _abash_lib in helpers.sh executor.sh status.sh commands.sh paste.sh stage.sh; do
+for _abash_lib in helpers.sh executor.sh status.sh commands.sh paste.sh stage.sh merge.sh; do
   if [[ ! -r "${ABASH_LIB_DIR}/${_abash_lib}" ]]; then
     echo "FATAL: missing or unreadable ${ABASH_LIB_DIR}/${_abash_lib}" >&2
     exit 1
@@ -148,6 +157,9 @@ abash_main() {
       ;;
     stage)
       cmd_stage "${@:2}"
+      ;;
+    merge)
+      cmd_merge "${@:2}"
       ;;
     flush)
       cmd_flush "${@:2}"
@@ -266,7 +278,7 @@ COMMIT_REMINDER
     close)
       /root/atools/bin/abash-registry close "${2:-}"
       ;;
-    sessions)
+    list|sessions)
       /root/atools/bin/abash-registry list
       ;;
     readme)
