@@ -112,4 +112,7 @@ cmd_merge() {
   echo "Merged $branch into main and pushed to $local_remote."
   _abash_merge_reset_stage
   _abash_merge_push_origin "$repo" "$origin_remote"
+  if declare -F _abash_deploy_drift_banner >/dev/null 2>&1; then
+    _abash_deploy_drift_banner "$repo"
+  fi
 }

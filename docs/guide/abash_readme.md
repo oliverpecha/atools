@@ -13,6 +13,7 @@ This document specifies the internal architecture, filesystem layout, and mainte
 |---|---|---|
 | Canonical Binary | `/usr/local/bin/abash` -> `atools/bin/abash` | Primary CLI and background daemon entrypoint |
 | Core Implementation | `atools/src/bash/abash.sh` + `src/bash/lib/*.sh` | Modular libraries: `helpers.sh`, `executor.sh`, `status.sh`, `commands.sh`, `paste.sh`, `stage.sh`, `merge.sh` |
+- `src/bash/lib/deploy_drift.sh`: Checks `docs/guide/deploy_coupling.json`, powers `abash drift [--fix]`, and emits `[DRIFT]` banners in `abash merge` and `abash status`.
 | Symbol Registry | `atools/bin/abash-registry` + `src/bash/registry_pool.py` | B&W revolver symbol assignment (`_system/session_registry/registry.tsv`) with 24h MIA expiry and 48h cooldown |
 | Sync Ingestion | `/home/syncer/Sync` | Ingestion directory (`gemini-code-*.sh` and `[0-9]*T*Z_*.sh`) |
 | Executed Archive | `/home/syncer/Sync/abash/_system/run/` | Archive of executed scripts (legacy fallback: `abash/run/`; collision-safe `<stem>.<id>.sh`) |
