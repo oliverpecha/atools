@@ -1,6 +1,9 @@
 # ABASH Bridge Specification & Agent Prompting Guide
 _Guide Version: 2026-12-20 | Runtime copy: `/var/log/abash/guide.md`_
 
+
+- **Mandatory `model=` in `# abash:` header:** Always include `model=<id>` (e.g. `model=helium:4.0:medium`, `model=gemini-3.8-flash`) alongside `provider=`, `session=`, and `symbol=` so `abash` can attribute commits via `GIT_AUTHOR_NAME` (`<glyph> <symbol> session=<session> engine=abash provider=<provider> model=<model>`) and `GIT_AUTHOR_EMAIL=bot@atools.local`. If you do not know your exact model identifier, **ask the owner** rather than guessing (omitting it falls back to `model=unknown` with a warning).
+
 ## 1. Architecture & Lifecycle
 - **Transfer:** User drops `[YYYYMMDD]T[HHMM]Z_<purpose>.sh` (valid UTC `0000Z`–`2359Z`) or `gemini-code-<epoch_ms>.sh` into `~/Sync` (Syncthing -> `/home/syncer/Sync/` on `MochiClaw`).
 - **Attempt Numbering (Retries):** Name each script `<YYYYMMDDTHHMMZ>_<n>_<filename>.<ext>` (incrementing `n`: 1, 2, 3... on each new run attempt for the same script that failed and is seeking a clean run).
