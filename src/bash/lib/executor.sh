@@ -142,7 +142,7 @@ execute_file() {
     return 0
   fi
 
-  local _hdr="" _prov="" _sess="" _sym="" _reg_out="" _reg_sym="" _reg_glyph="" _reg_sess=""
+  local _hdr="" _prov="" _sess="" _sym="" _model="" _reg_out="" _reg_sym="" _reg_glyph="" _reg_sess=""
   local _hline="" _hn=0
   while [ "$_hn" -lt 5 ] && IFS= read -r _hline; do
     _hn=$((_hn + 1))
@@ -155,6 +155,7 @@ execute_file() {
     [[ "$_hdr" =~ provider=([A-Za-z0-9_.-]+) ]] && _prov="${BASH_REMATCH[1]}"
     [[ "$_hdr" =~ session=([A-Za-z0-9_.-]+) ]] && _sess="${BASH_REMATCH[1]}"
     [[ "$_hdr" =~ symbol=([A-Za-z0-9_.-]+) ]] && _sym="${BASH_REMATCH[1]}"
+    [[ "$_hdr" =~ model=([A-Za-z0-9_.:-]+) ]] && _model="${BASH_REMATCH[1]}"
   fi
   [ -z "$_prov" ] && [[ "$archived_fname" == gemini-code* ]] && _prov="gemini"
   if [ -n "$_sess" ] || [ -n "$_sym" ]; then
@@ -175,6 +176,15 @@ execute_file() {
       else
         printf "[abash] session=%s -> symbol=%s (%s)\n" "$_reg_sess" "$_reg_sym" "$_reg_glyph" >> "$OUTPUT_DIR/$sha.log"
       fi
+      if [ -z "$_model" ]; then
+        _model="unknown"
+        local _mwarn="[WARN] Missing mandatory model=<name> in # abash: header; defaulting to model=unknown. Ask the owner if you do not know your model."
+        printf "%s\n" "$_mwarn" >> "$OUTPUT_DIR/$sha.log"
+        printf "%s\n" "$_mwarn" >> "$LIVE_STREAM"
+      fi
+      export ABASH_PROVIDER="${_prov:-unknown}" ABASH_SESSION="$_reg_sess" ABASH_SYMBOL="$_reg_sym" ABASH_GLYPH="$_reg_glyph" ABASH_MODEL="$_model"
+      export GIT_AUTHOR_NAME="${_reg_glyph} ${_reg_sym} session=${_reg_sess} engine=abash provider=${_prov:-unknown} model=${_model}"
+      export GIT_AUTHOR_EMAIL="bot@atools.local"
     fi
   fi
   local detach_label=""
