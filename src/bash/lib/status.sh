@@ -421,6 +421,9 @@ render_status_frame() {
 }
 render_status() {
   render_status_frame 0 0 ""
+  if declare -F _abash_deploy_drift_banner >/dev/null 2>&1; then
+    _abash_deploy_drift_banner "${REPO_ROOT:-/root/atools}"
+  fi
 }
 
 _cmd_status_render() {

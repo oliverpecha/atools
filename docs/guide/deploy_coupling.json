@@ -1,0 +1,30 @@
+{
+  "version": 1,
+  "description": "Repo-tracked files deployed to live host paths; checked by abash merge, abash status, and abash drift.",
+  "deployments": [
+    {
+      "id": "qctl-systemd-unit",
+      "source": "systemd/qctl.service",
+      "target": "/etc/systemd/system/qctl.service",
+      "sync_cmd": "cp /root/atools/systemd/qctl.service /etc/systemd/system/qctl.service && systemctl daemon-reload && systemctl restart qctl.service"
+    },
+    {
+      "id": "llm-proxy-systemd-unit",
+      "source": "systemd/atools-llm-proxy.service",
+      "target": "/etc/systemd/system/atools-llm-proxy.service",
+      "sync_cmd": "cp /root/atools/systemd/atools-llm-proxy.service /etc/systemd/system/atools-llm-proxy.service && systemctl daemon-reload && systemctl restart atools-llm-proxy.service"
+    },
+    {
+      "id": "abash-runtime-guide",
+      "source": "docs/guide/abash_guide.md",
+      "target": "/var/log/abash/guide.md",
+      "sync_cmd": "cp /root/atools/docs/guide/abash_guide.md /var/log/abash/guide.md"
+    },
+    {
+      "id": "qctl-sync-readme",
+      "source": "src/qctl/README.md",
+      "target": "/home/syncer/Sync/qctl/README.md",
+      "sync_cmd": "cp /root/atools/src/qctl/README.md /home/syncer/Sync/qctl/README.md"
+    }
+  ]
+}
