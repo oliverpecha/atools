@@ -1,14 +1,3 @@
-#!/usr/bin/env bash
-# Shell entry so `bash -n` accepts this frozen Python CLI.
-# Execution compiles the embedded py_main body with this path as __file__.
-_real=$(readlink -f -- "$0" 2>/dev/null || realpath "$0")
-exec python3 -c '
-import sys
-code = open(3, encoding="utf-8").read()
-real = sys.argv[1]
-sys.argv = [real, *sys.argv[2:]]
-exec(compile(code, real, "exec"), {"__name__": "__main__", "__file__": real, "__package__": None})
-' "$_real" "$@" 3<<'ATOOLS_PY_END'
 #!/usr/bin/env python3
 import sys
 import os
@@ -152,4 +141,3 @@ def main():
 
 if __name__ == "__main__":
     main()
-ATOOLS_PY_END

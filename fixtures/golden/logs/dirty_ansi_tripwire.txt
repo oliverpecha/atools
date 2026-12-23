@@ -1,0 +1,1 @@
+[1;31mcat records/target-repo/oracle-003/proofs/01_public.sh[0m

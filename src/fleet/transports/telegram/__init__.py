@@ -62,10 +62,16 @@ def _tg_token() -> str:
 
 
 def _answer_callback_query(callback_query_id: str) -> None:
+    if os.environ.get("ATOOLS_NOTIFY_DISABLE") == "1":
+        return
     token = _tg_hook("_tg_token", _tg_token)()
     if not token or not callback_query_id:
         return
     url = f"https://api.telegram.org/bot{token}/answerCallbackQuery"
+    from fleet.transports.telegram.api import is_live_outbound_blocked
+
+    if is_live_outbound_blocked(url):
+        return
     body = json.dumps({"callback_query_id": callback_query_id}).encode("utf-8")
     try:
         req = urllib.request.Request(url, data=body, method="POST")
@@ -116,13 +122,18 @@ def route_telegram_update(update: dict) -> str:
             _tg_hook("reconcile_inbound_topic", reconcile_inbound_topic)(message, chat_id)
         except Exception:
             pass
+    text = message.get("text") or message.get("caption") or ""
     if isinstance(msg_id, int) and msg_id > 0 and (thread_id is None or int(thread_id or 0) <= 1):
         try:
             from fleet.notify import remember_topic_message
-            remember_topic_message(FLEET_SESSION_NAME, msg_id, thread_id=0)
+            from fleet.transports.telegram.general_consolidator import compact_general_summary
+            _u_meta = {"group": "user", "summary": compact_general_summary(str(text), group="user")}
+            try:
+                remember_topic_message(FLEET_SESSION_NAME, msg_id, thread_id=0, meta=_u_meta)
+            except TypeError:
+                remember_topic_message(FLEET_SESSION_NAME, msg_id, thread_id=0)
         except Exception:
             pass
-    text = message.get("text") or message.get("caption") or ""
     if isinstance(text, str) and text.startswith("/"):
         parts = text.split(maxsplit=1)
         command = parts[0]
@@ -185,11 +196,17 @@ def _save_tg_offset(offset: int) -> None:
 
 
 def poll_telegram_once(offset: int, timeout: int = 2, apply: bool = True) -> int:
+    if os.environ.get("ATOOLS_NOTIFY_DISABLE") == "1":
+        return offset
     token = _tg_hook("_tg_token", _tg_token)()
     if not token:
         return offset
 
     url = f"https://api.telegram.org/bot{token}/getUpdates"
+    from fleet.transports.telegram.api import is_live_outbound_blocked
+
+    if is_live_outbound_blocked(url):
+        return offset
     payload = {
         "offset": int(offset),
         "timeout": int(timeout),

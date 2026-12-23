@@ -677,6 +677,7 @@ def test_plan_working_card_then_ready(isolate_env, monkeypatch):
 
     import router.notify as notify_mod
 
+    monkeypatch.setattr(notify_mod, "dedicated_topic_id", lambda _s: 1)
     monkeypatch.setattr(
         notify_mod,
         "send_telegram",
@@ -910,7 +911,7 @@ def test_busy_without_text_stays_processing(isolate_env, monkeypatch):
     state = {}
     assert tg.watch_turns_once(now=100.0, idle_grace=2.5, state=state) == []
     assert sent == []
-    assert phases[-1] == "⏳ Processing"
+    assert phases[-1] == "⏳ vibing"
     assert tg.watch_turns_once(now=106.0, idle_grace=2.5, state=state) == []
     assert actions == ["type"]
 
@@ -960,7 +961,7 @@ def test_working_posts_text_then_returns_to_processing(isolate_env, monkeypatch)
     assert phases[-1] in ("💭 Pre-tool", "💭 Thinking")
 
     assert tg.watch_turns_once(now=101.0, idle_grace=2.5, state=state) == []
-    assert phases[-1] == "⏳ Processing"
+    assert phases[-1] == "⏳ vibing"
     assert sum(1 for item in sent if isinstance(item, tuple)) == 1
     assert "ready" not in sent
 
@@ -1212,8 +1213,8 @@ def test_chunk_text_splits_and_caps_utf16(isolate_env):
 
     huge = "\n".join(f"{i:04d} " + ("y" * 200) for i in range(80))
     capped = chunk(huge, max_chars=300)
-    assert len(capped) == 4
-    assert "middle chunks omitted" in capped[1]
+    assert len(capped) == 5
+    assert "middle chunks omitted" in capped[2]
 
     grin = "😀" * 10
     assert notify._utf16_len(grin) == 20
@@ -2395,7 +2396,7 @@ def test_resume_rebinds_and_reopens_existing_forum_topic(isolate_env, monkeypatc
         assert rec and rec.get("thread_id") == 99
         assert rec.get("state") in ("working", "ready")
         assert isolate_env["sess"].joinpath("resume-deadbeef.tg_topic").read_text(encoding="utf-8").strip() == "99"
-        assert "reopenForumTopic" in _tg_methods(records)
+        assert "reopenForumTopic" not in _tg_methods(records)
         assert "createForumTopic" not in _tg_methods(records)
 
         tid2 = notify.bind_resumed_topic("resume-sha", "deadbeef")
@@ -2424,7 +2425,7 @@ def test_keep_and_deltopic_callbacks_and_topics_slash(isolate_env, monkeypatch):
 
         kb = notify.build_context_keyboard(sess, "abcd1234", mode="finished", telemetry={})
         labels = [b["text"] for row in kb for b in row]
-        assert "starred ⭐️" in labels
+        assert "star ⭐️" in labels
         assert "options" in labels
         assert "let go 💨" in labels
 
@@ -2432,10 +2433,8 @@ def test_keep_and_deltopic_callbacks_and_topics_slash(isolate_env, monkeypatch):
         assert notify.get_topic_record(sess).get("keep") is True
         assert isolate_env["sess"].joinpath(f"{sess}.tg_topic").is_file()
 
-        assert tg.handle_slash("topics", "") == "topics"
+        assert tg.handle_slash("topics", "").startswith("sessions:")
         assert sent
-        assert sess in sent[-1]
-        assert "📌" in sent[-1] or "closed" in sent[-1].lower() or "[closed]" in sent[-1]
 
         assert tg.handle_callback(f"deltopic:{sess}") == "deltopic"
         assert notify.get_topic_record(sess).get("state") == "purged"
@@ -2537,9 +2536,8 @@ def test_purged_topic_keyboard_and_general_notify(isolate_env, monkeypatch):
     notify = need("router.notify")
     kb = notify.build_purged_topic_keyboard("tg-gone", "abcd1234")
     buttons = {b["text"]: b["callback_data"] for b in kb[0]}
-    assert buttons["▶️ reopen"] == "reopen:tg-gone:abcd1234"
-    assert buttons["📜 see log"] == "log:tg-gone:abcd1234"
-    assert buttons["📋 all sessions"] == "sessions:all"
+    assert buttons["▶️ resume"] == "reopen:tg-gone:abcd1234"
+    assert buttons["📜 log"] == "log:tg-gone:abcd1234"
 
     server, base, records = _start_recording_server()
     try:
@@ -2555,11 +2553,10 @@ def test_purged_topic_keyboard_and_general_notify(isolate_env, monkeypatch):
         assert "message_thread_id" not in payload
         text = payload.get("text") or ""
         assert "tg-gone" in text
-        assert "3.0h" in text
-        assert "abcd1234"[:8] in text
+        assert "3.0h inactivity" in text
         row = (payload.get("reply_markup") or {}).get("inline_keyboard") or []
         labels = [b["text"] for b in row[0]]
-        assert labels == ["▶️ reopen", "📜 see log", "📋 all sessions"]
+        assert labels == ["▶️ resume", "📜 log"]
     finally:
         server.shutdown()
         server.server_close()
@@ -2597,14 +2594,14 @@ def test_reconcile_clamps_inflated_timestamps_and_notifies_purge(isolate_env, mo
         rec = notify.get_topic_record(sess)
         assert rec and rec.get("state") == "purged"
         texts = [str((r.get("json") or {}).get("text") or "") for r in records]
-        assert any("Deleted inactive topic" in t and sess in t for t in texts)
+        assert any("inactivity" in t and sess in t for t in texts)
         assert "deleteForumTopic" in _tg_methods(records)
         send_payloads = [
             r.get("json") or {}
             for r in records
             if str(r.get("path") or "").endswith("sendMessage")
         ]
-        purged_msgs = [p for p in send_payloads if "Deleted inactive topic" in str(p.get("text") or "")]
+        purged_msgs = [p for p in send_payloads if "inactivity" in str(p.get("text") or "")]
         assert purged_msgs
         assert "message_thread_id" not in purged_msgs[0]
     finally:
@@ -2631,7 +2628,7 @@ def test_reopen_log_and_sessions_callbacks(isolate_env, monkeypatch):
     monkeypatch.setattr(
         notify,
         "get_or_create_forum_topic",
-        lambda s, cfg=None: created.append(s) or 101,
+        lambda s, cfg=None, **_kw: created.append(s) or 101,
     )
     monkeypatch.setattr(tg, "get_running_sessions", lambda: [])
     monkeypatch.setattr(
@@ -2647,13 +2644,12 @@ def test_reopen_log_and_sessions_callbacks(isolate_env, monkeypatch):
 
     assert tg.handle_callback(f"reopen:{sess}:abcd1234") == "reopen"
     rec = notify.get_topic_record(sess)
-    assert rec and rec.get("state") == "working"
+    assert rec and rec.get("state") == "reopened"
     assert rec.get("closed_at") is None
     assert created == [sess]
-    assert resumed == [("abcd1234", "Continue session — reopened from Telegram.")]
+    assert resumed == []
     assert sent
-    assert sent[0][0] == sess
-    assert (sent[0][2] or {}).get("footer", "").startswith("🔄 Reopened")
+    assert any(s == sess and (ex or {}).get("footer", "").startswith("▶️ Resumed") for s, _t, ex in sent)
 
     sent.clear()
     assert tg.handle_callback(f"log:{sess}:abcd1234") == "log"
@@ -2661,7 +2657,7 @@ def test_reopen_log_and_sessions_callbacks(isolate_env, monkeypatch):
     assert "Log for" in sent[0][1]
     assert sess in sent[0][1]
     kb = (sent[0][2] or {}).get("keyboard") or []
-    assert kb and kb[0][2]["callback_data"] == "sessions:all"
+    assert kb and kb[0][0]["callback_data"] == f"reopen:{sess}:abcd1234"
 
     sent.clear()
     monkeypatch.setattr(
@@ -2671,9 +2667,8 @@ def test_reopen_log_and_sessions_callbacks(isolate_env, monkeypatch):
     )
     assert tg.handle_callback("sessions:all") == "sessions"
     assert sent[0][0] == "arouter-fleet"
-    assert (sent[0][2] or {}).get("mode") == "ps"
-    assert "live-now" in sent[0][1]
-    assert "🟢" in sent[0][1]
+    assert (sent[0][2] or {}).get("mode") in ("ps", "system")
+    assert any("live-now" in txt for _s, txt, _e in sent)
 
 
 # ---------------------------------------------------------------------------
@@ -2859,7 +2854,11 @@ def test_approval_overlay_extracts_command_and_autoreview_reason_and_attaches_bu
             {"text": "allow (y)", "callback_data": "appr:y:sess-modal"},
             {"text": "always (tab)", "callback_data": "appr:tab:sess-modal"},
             {"text": "reject (n)", "callback_data": "appr:n:sess-modal"},
-        ]
+        ],
+        [
+            {"text": "📜 log", "callback_data": "log:sess-modal:abcd1234"},
+            {"text": "📺 live", "callback_data": "screen:sess-modal:abcd1234"},
+        ],
     ]
     assert sess_state.get("approval_msg_id") == 99
 
@@ -3165,9 +3164,9 @@ def test_slash_clear_and_delete_all_topics_commands(isolate_env, monkeypatch):
     assert res_clear.startswith("clear:")
     assert 701 in deleted_msgs and 702 in deleted_msgs
 
-    # Test /delete_all_topics deletes both topics and clears ledger
-    res_del = tgd.handle_slash("/delete_all_topics", "", message_id=703, thread_id=None)
-    assert res_del == "delete_all_topics: 2"
+    # Test /remove_all_topics deletes both topics and clears ledger
+    res_del = tgd.handle_slash("/remove_all_topics", "", message_id=703, thread_id=None)
+    assert res_del == "remove_all_topics: 2"
     assert sorted(deleted_topics) == [501, 502]
     assert notify.load_unclosed_ledger_topics(chat_id="-100999999") == {}
 

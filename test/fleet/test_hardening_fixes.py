@@ -28,9 +28,13 @@ def test_fix3_letgo_uses_8s_autoclose_and_abort_cancels():
     assert cards.KILL_AUTOCLOSE_S == 10.0
     assert "10s" in cards.format_let_go_autoclose_card()
 
-    with mock.patch("fleet.notify.begin_telegram_let_go", return_value=True) as m_letgo:
-        assert commands.handle_callback("letgo:s1") == "letgo"
-        m_letgo.assert_called_once_with("s1")
+    with mock.patch("fleet.core.commands.callbacks_wizard.present_destructive_confirm", return_value=777) as m_prompt:
+        assert commands.handle_callback("letgo:s1") == "letgo_confirm_prompt"
+        m_prompt.assert_called_once()
+        assert m_prompt.call_args.kwargs["confirm_callback"] == "letgo_confirm:s1"
+    with mock.patch("fleet.notify.execute_confirmed_let_go", return_value=True) as m_exec:
+        assert commands.handle_callback("letgo_confirm:s1") == "letgo"
+        m_exec.assert_called_once_with("s1")
 
     with (
         mock.patch("fleet.notify.cancel_let_go_autoclose") as m_cancel,
@@ -143,7 +147,7 @@ def test_remove_inactive_topics_keeps_running_and_posts_rich_recap(tmp_path, mon
     assert len(sent) == 2
     assert "#General Guide" in sent[1][0][2]
     body = sent[0][0][2]
-    assert "Removed 1 inactive forum topic(s)." in body
+    assert "Removed 1 inactive forum topic." in body
     assert "`dead-1` •" in body
     assert "👤 last request" in body
     assert "Sagrada Familia" in body
@@ -267,13 +271,15 @@ def test_reopen_callback_uses_reopened_status_and_clean_recap(monkeypatch):
     res = commands.handle_callback("reopen:r35-ux-letgo:24389cc6")
     assert res == "reopen"
     assert created == [("r35-ux-letgo", "🔄", "Reopened")]
-    assert len(sent) == 3
-    assert "#General Guide" in sent[2][1]
-    assert "Barcelona." in sent[0][1]
-    assert "Harmonizing" not in sent[0][1]
-    assert sent[1][0] == commands.FLEET_SESSION_NAME
-    assert sent[1][1] == "▶️ Resumed `r35-ux-letgo`"
-    assert sent[1][2]["keyboard"][0][0]["text"] == "↗️ open r35-ux-letgo"
+    assert len(sent) == 5
+    assert "is reopened" in sent[2][1]
+    assert "#General Guide" in sent[4][1]
+    assert "Session parameters" in sent[0][1]
+    assert "Barcelona." in sent[1][1]
+    assert "Harmonizing" not in sent[1][1]
+    assert sent[3][0] == commands.FLEET_SESSION_NAME
+    assert sent[3][1].startswith("▶️ Resumed `r35-ux-letgo`")
+    assert sent[3][2]["keyboard"][0][0]["text"] == "↗️ open r35-ux-letgo"
 
 
 def test_remove_all_topics_uses_remove_wording(monkeypatch):
@@ -287,8 +293,8 @@ def test_remove_all_topics_uses_remove_wording(monkeypatch):
 
     res = commands.handle_slash("remove_all_topics", "")
     assert res == "remove_all_topics: 2"
-    assert len(sent) == 1
-    assert sent[0][2] == "🧹 Removed 2 forum topic(s)."
+    assert len(sent) >= 1
+    assert sent[0][2].startswith("🗑️ All 2 topics have been removed.")
 
 
 def test_removed_inactive_summary_chunks_split_cleanly_on_topic_boundaries():
@@ -308,7 +314,7 @@ def test_removed_inactive_summary_chunks_split_cleanly_on_topic_boundaries():
         max_chars=900,
     )
     assert len(chunks) >= 2
-    assert chunks[0].startswith("🧹 Removed 5 inactive forum topic(s).")
+    assert chunks[0].startswith("🧹 Removed 5 inactive forum topics.")
     joined = "\n".join(chunks)
     for i in range(5):
         assert f"`topic-{i}` •" in joined

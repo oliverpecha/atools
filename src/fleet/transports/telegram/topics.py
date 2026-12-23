@@ -219,6 +219,9 @@ def get_or_create_forum_topic(
                 state="working",
                 closed_at=None,
                 last_active_at=time.time(),
+                last_topic_name=str(payload.get("name") or "")[:120],
+                last_topic_icon=str(payload.get("icon_custom_emoji_id") or ""),
+                tg_closed=False,
             )
             return thread_id
     except Exception:
@@ -266,14 +269,19 @@ def update_forum_topic_status(
     token, chat_id = creds_fn(cfg)
     if not token or not chat_id:
         return False
+    existing_rec = get_record_fn(session_name) or {}
+    if str(existing_rec.get("state") or "") == "purged":
+        return False
     label = topic_title_fn(session_name, icon, suffix)
+    want_name = label[:120]
+    custom = custom_emoji_id_fn(icon, cfg)
+    want_icon = str(custom or "")
     url = f"https://api.telegram.org/bot{token}/editForumTopic"
     payload: Dict[str, Any] = {
         "chat_id": chat_id,
         "message_thread_id": thread_id,
-        "name": label[:120],
+        "name": want_name,
     }
-    custom = custom_emoji_id_fn(icon, cfg)
     if custom:
         payload["icon_custom_emoji_id"] = custom
 
@@ -282,13 +290,34 @@ def update_forum_topic_status(
         state = rec.get("state") or "working"
         if icon in ("✅", "🟢"):
             state = "ready"
+        elif icon == "🔄" and str(suffix or "").strip().lower() == "reopened":
+            state = "reopened" if state != "purged" else state
         elif icon in ("⏳", "⚡️", "🧠", "✍️", "💻", "🔐", "💡", "👤", "📱", "🔄", "💭", "🖥", "🚀"):
             state = "working"
         elif icon in ("⚠️", "❗️") or str(suffix or "").strip().lower() == "error":
             state = "error" if state != "purged" else state
         elif icon in ("🏁", "‼️", "🚨", "🛑", "🏴‍☠️"):
             state = "closed" if state != "purged" else state
-        upsert_record_fn(session_name, thread_id=thread_id, last_active_at=time.time(), state=state)
+        upsert_record_fn(
+            session_name,
+            thread_id=thread_id,
+            last_active_at=time.time(),
+            state=state,
+            last_topic_name=want_name,
+            last_topic_icon=want_icon,
+        )
+
+    try:
+        cached_tid = int(existing_rec.get("thread_id") or 0)
+    except (TypeError, ValueError):
+        cached_tid = 0
+    if (
+        cached_tid == thread_id
+        and existing_rec.get("last_topic_name") == want_name
+        and str(existing_rec.get("last_topic_icon") or "") == want_icon
+    ):
+        _record_state()
+        return True
 
     try:
         post_fn(url, json.dumps(payload).encode("utf-8"), {"Content-Type": "application/json; charset=utf-8"}, timeout=5.0)
@@ -299,9 +328,26 @@ def update_forum_topic_status(
             err_body = exc.read().decode("utf-8", "replace")
         except Exception:
             err_body = ""
-        if exc.code == 400 and "TOPIC_NOT_MODIFIED" in err_body:
+        err_low = err_body.lower()
+        if exc.code == 400 and ("topic_not_modified" in err_low or "not modified" in err_low):
             _record_state()
             return True
+        if exc.code == 400 and any(
+            k in err_low for k in ("not found", "topic_id_invalid", "topic_deleted", "message_thread_not_found")
+        ):
+            try:
+                topic_path_fn(session_name).unlink(missing_ok=True)
+            except Exception:
+                pass
+            upsert_record_fn(
+                session_name,
+                thread_id=0,
+                state="purged",
+                closed_at=None,
+                last_topic_name="",
+                last_topic_icon="",
+            )
+            return False
         return False
     except Exception:
         return False
@@ -318,6 +364,7 @@ def reopen_forum_topic(
     icon: str = "🔄",
     suffix: str = "Reopened",
     cfg: Optional[Dict[str, Any]] = None,
+    state: str = "working",
     *,
     transmit_allowed_fn: Callable[[str], bool],
     dedicated_topic_id_fn: Callable[[str], Optional[int]],
@@ -343,25 +390,59 @@ def reopen_forum_topic(
     if cfg is None:
         cfg = cfg_loader()
     token, chat_id = creds_fn(cfg)
+    rec_before = get_record_fn(session_name) or {}
     ok = False
-    if token and chat_id:
+    dead_topic = False
+    # close_forum_topic is permanently disabled, so calling /reopenForumTopic on an
+    # already-open topic triggers Telegram HTTP 400. Only call it if explicitly closed.
+    if token and chat_id and rec_before.get("tg_closed") is True:
         url = f"https://api.telegram.org/bot{token}/reopenForumTopic"
         payload = {"chat_id": chat_id, "message_thread_id": thread_id}
         try:
             post_fn(url, json.dumps(payload).encode("utf-8"), {"Content-Type": "application/json; charset=utf-8"})
             ok = True
-        except Exception:
-            ok = False
-    sync_topic_file_fn(session_name, thread_id)
+        except Exception as exc:
+            err_body = ""
+            if isinstance(exc, urllib.error.HTTPError):
+                try:
+                    err_body = exc.read().decode("utf-8", errors="replace") if exc.fp else ""
+                except Exception:
+                    err_body = ""
+            err_s = f"{exc} {err_body}".lower()
+            if "topic_not_modified" in err_s or "not modified" in err_s:
+                ok = True
+            elif any(k in err_s for k in ("not found", "topic_id_invalid", "topic_deleted", "message_thread_not_found")):
+                dead_topic = True
+            ok = ok and not dead_topic
+    if dead_topic:
+        upsert_record_fn(
+            session_name,
+            thread_id=0,
+            state="purged",
+            closed_at=None,
+            last_topic_name="",
+            last_topic_icon="",
+            tg_closed=False,
+        )
+        return False
+    now_ts = time.time()
     upsert_record_fn(
         session_name,
         thread_id=thread_id,
-        state="working",
+        state=state,
         closed_at=None,
-        last_active_at=time.time(),
+        last_active_at=now_ts,
+        reopened_at=now_ts if state == "reopened" else None,
+        tg_closed=False,
     )
-    update_status_fn(session_name, icon=icon, suffix=suffix, cfg=cfg)
-    return ok
+    status_ok = bool(update_status_fn(session_name, icon=icon, suffix=suffix, cfg=cfg))
+    if not status_ok:
+        after_rec = get_record_fn(session_name) or {}
+        if str(after_rec.get("state") or "") == "purged":
+            return False
+    if ok or status_ok:
+        sync_topic_file_fn(session_name, thread_id)
+    return bool(ok or status_ok)
 
 
 def delete_forum_topic(
@@ -412,7 +493,7 @@ def delete_forum_topic(
             except Exception:
                 pass
             err_s = f"{exc} {body}"
-            if getattr(exc, "code", None) == 400 or "TOPIC_ID_INVALID" in err_s or "TOPIC_DELETED" in err_s:
+            if "TOPIC_ID_INVALID" in err_s or "TOPIC_DELETED" in err_s:
                 append_ledger_fn("invalid", str(chat_id), int(thread_id), session_name)
                 confirmed_gone = True
             ok = False
@@ -433,7 +514,7 @@ def delete_forum_topic(
                     tpath.unlink()
             except Exception:
                 pass
-            upsert_record_fn(alias, thread_id=thread_id, state="purged", kill_close_at=None, close_kind=None)
+            upsert_record_fn(alias, thread_id=0, state="purged", kill_close_at=None, close_kind=None, last_topic_name="", last_topic_icon="")
     return confirmed_gone
 
 
@@ -583,21 +664,34 @@ def bind_resumed_topic(
         return None
     if not transmit_allowed_fn(new_session):
         return None
+    def _is_id_token(val: str) -> bool:
+        s = (val or "").strip()
+        return bool(s) and 8 <= len(s) <= 64 and all(c in "0123456789abcdefABCDEF-_" for c in s) and any(c in "0123456789abcdefABCDEF" for c in s) and ("-" not in s or len(s) >= 32)
+
     found_tid: Optional[int] = None
+    matched_rec: Optional[Dict[str, Any]] = None
     data = load_registry_fn()
-    best_ts = -1.0
+    best_rank = (-1, -1.0)
     for name, rec in (data.get("topics") or {}).items():
         if not isinstance(rec, dict) or rec.get("state") == "purged":
             continue
         session = str(rec.get("session") or name)
-        sha = str(rec.get("sha") or "")
-        full_id = str(rec.get("full_id") or "")
-        matched = (
+        sha = str(rec.get("sha") or "").strip()
+        full_id = str(rec.get("full_id") or "").strip()
+        sha_valid = len(sha) >= 6 and sha != "-"
+        fid_valid = len(full_id) >= 8 and full_id != "-"
+        exact = (
             session == rf
-            or (sha and (sha == rf or sha == rf[:8] or rf.startswith(sha)))
-            or (full_id and (full_id == rf or full_id.startswith(rf) or rf.startswith(full_id)))
+            or (fid_valid and full_id == rf)
+            or (sha_valid and sha == rf)
         )
-        if not matched:
+        prefix = False
+        if not exact:
+            prefix = (
+                (sha_valid and _is_id_token(rf) and (sha == rf[:8] or rf.startswith(sha)))
+                or (fid_valid and _is_id_token(rf) and (full_id.startswith(rf) or rf.startswith(full_id)))
+            )
+        if not (exact or prefix):
             continue
         try:
             tid = int(rec.get("thread_id") or 0)
@@ -606,9 +700,11 @@ def bind_resumed_topic(
         if tid <= 0:
             continue
         ts = float(rec.get("last_active_at") or rec.get("created_at") or 0.0)
-        if ts >= best_ts:
+        rank = (2 if exact else 1, ts)
+        if rank >= best_rank:
             found_tid = tid
-            best_ts = ts
+            matched_rec = rec
+            best_rank = rank
     if found_tid is None:
         tpath = topic_path_fn(rf)
         if tpath.is_file():
@@ -625,16 +721,35 @@ def bind_resumed_topic(
     if not found_tid:
         return None
     sync_topic_file_fn(new_session, found_tid)
-    upsert_record_fn(
-        new_session,
-        thread_id=found_tid,
-        state="working",
-        closed_at=None,
-        last_active_at=time.time(),
-        sha=rf[:8],
-        full_id=rf if len(rf) > 8 else "",
-    )
-    reopen_topic_fn(new_session, cfg=cfg)
+    was_tg_closed = bool(isinstance(matched_rec, dict) and matched_rec.get("tg_closed") is True)
+    upsert_kw: Dict[str, Any] = {
+        "thread_id": found_tid,
+        "state": "working",
+        "closed_at": None,
+        "last_active_at": time.time(),
+        "reopened_at": None,
+    }
+    if was_tg_closed:
+        upsert_kw["tg_closed"] = True
+    if _is_id_token(rf) and rf != new_session:
+        upsert_kw["sha"] = rf[:8]
+        if len(rf) > 8:
+            upsert_kw["full_id"] = rf
+    elif isinstance(matched_rec, dict):
+        m_sha = str(matched_rec.get("sha") or "").strip()
+        m_fid = str(matched_rec.get("full_id") or "").strip()
+        if m_sha and m_sha != "-":
+            upsert_kw["sha"] = m_sha
+        if m_fid and m_fid != "-":
+            upsert_kw["full_id"] = m_fid
+    upsert_record_fn(new_session, **upsert_kw)
+    # Keep topic binding presentation-neutral: never emit a 🔄 Reopened title edit
+    # on an already-open topic. Only invoke reopen_topic_fn if Telegram had closed it.
+    if was_tg_closed:
+        try:
+            reopen_topic_fn(new_session, icon="⏳", suffix="vibing", cfg=cfg)
+        except TypeError:
+            reopen_topic_fn(new_session, cfg=cfg)
     return found_tid
 
 

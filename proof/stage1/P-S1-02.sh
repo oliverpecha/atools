@@ -243,8 +243,8 @@ assert not pin_drift_errors({"src/actl/verify.py"})
 
 # D-41 pin is the annotated tag name only (never a commit SHA in this proof;
 # never read ACTL_S1_AUTHORING_PIN -- env HEAD/SHA bypass stays closed).
-AUTHORING_PIN_TAG = "stage-1-authoring-verified"
-assert AUTHORING_PIN_TAG == "stage-1-authoring-verified"
+AUTHORING_PIN_TAG = "stage-1-authoring-verified-r2"
+assert AUTHORING_PIN_TAG == "stage-1-authoring-verified-r2"
 assert "ACTL_S1_AUTHORING_PIN" not in AUTHORING_PIN_TAG
 
 print("OK: P-S1-02 validator self-tests passed.")

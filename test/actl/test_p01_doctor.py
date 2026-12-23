@@ -50,7 +50,13 @@ def test_doctor_reports_every_field_with_correct_values(tmp_path):
     if d["log_dir"] != str(tmp_path / "logs"): fail("log_dir must honour ATOOLS_LOG_DIR (F4)")
     if d["metadata_dir"] != str(tmp_path / "sess"): fail("metadata_dir must honour ATOOLS_SESSION_DIR (F4)")
     if not isinstance(d["timeout_available"], bool): fail("timeout_available must be bool")
-    has = "def read_exit_code" in (repo / "src" / "router" / "process.py").read_text()
+    _proc_py = repo / "src" / "router" / "process.py"
+    _proc_pkg = repo / "src" / "router" / "process"
+    has = (
+        ("def read_exit_code" in _proc_py.read_text())
+        if _proc_py.is_file()
+        else any("def read_exit_code" in p.read_text() for p in sorted(_proc_pkg.glob("*.py")))
+    )
     if d["router_has_read_exit_code"] is not has: fail("router_has_read_exit_code probe wrong (expected %s)" % has)
     for s in ("engines", "session_persistence", "exit_code"):
         if set(d["suites"][s]) != SUITE_KEYS: fail("suites.%s keys wrong" % s)

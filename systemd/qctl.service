@@ -1,0 +1,21 @@
+[Unit]
+Description=MochiClaw qctl Queue Daemon
+After=network.target
+
+[Service]
+Type=simple
+WorkingDirectory=/var/lib/qctl
+Environment=PYTHONDONTWRITEBYTECODE=1
+Environment=QCTL_CODE_ROOT=/root/atools/src/qctl
+Environment=QCTL_VAR_DIR=/var/lib/qctl
+Environment=QCTL_SYNC_DIR=/home/syncer/Sync/qctl
+ExecStart=/usr/bin/env bash /root/atools/src/qctl/daemon.sh
+Restart=always
+RestartSec=5
+KillMode=control-group
+StandardOutput=journal
+StandardError=journal
+SyslogIdentifier=qctl
+
+[Install]
+WantedBy=multi-user.target

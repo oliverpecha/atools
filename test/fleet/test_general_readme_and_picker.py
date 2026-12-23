@@ -292,7 +292,7 @@ def test_remove_inactive_options_picker_resumes_and_deletes_picker(monkeypatch):
     picker_extra = sent[2][1]["extra"]
     assert "Resume Removed Session" in picker_text
     assert "apollo-11" in picker_text
-    assert picker_extra["ttl_s"] == 30.0
+    assert picker_extra["ttl_s"] == 15.0
     pick_cb = picker_extra["keyboard"][0][0]["callback_data"]
     assert pick_cb.startswith("remgo:")
 
@@ -322,7 +322,7 @@ def test_fleet_options_includes_explanation_and_ttl(monkeypatch):
     assert "clear General" in body
     assert "remove inactive topics" in body
     assert "remove all topics" in body
-    assert extra["ttl_s"] == 30.0
+    assert extra["ttl_s"] == 15.0
 
 
 def test_readme_guide_swaps_buttons_in_place_and_posts_selected_card(monkeypatch):
@@ -595,7 +595,7 @@ def test_grouped_timers_json_all_25_keys_comments_hot_reload_and_error_handling(
     assert sum(len(v) for v in raw.values()) == 25
 
     # Edit grouped values (keeping // comments) and bump mtime -> hot-reloads immediately
-    edited_text = text.replace('"fleet_options_ttl_s": 30.0', '"fleet_options_ttl_s": 42.0')
+    edited_text = text.replace('"fleet_options_ttl_s": 15.0', '"fleet_options_ttl_s": 42.0')
     edited_text = edited_text.replace('"daemon_loop_sleep_s": 2.0', '"daemon_loop_sleep_s": 1.5')
     edited_text = edited_text.replace('"spawn_cmd_timeout_s": 60.0', '"spawn_cmd_timeout_s": 90.0')
     timers_p.write_text(edited_text, encoding="utf-8")
@@ -967,7 +967,7 @@ def test_wizard_spawn_posts_open_topic_url_banner(monkeypatch):
 
     assert commands.handle_callback("new:mode:pennies", message_id=750) == "new:mode:pennies"
     res = commands.handle_pending_general_prompt("Give-a-go", message_id=751)
-    assert res == "spawned cursor/cheap:Give-a-go"
+    assert res == "spawned grok/cheap:Give-a-go"
     assert len(sent) == 1
     assert "Give-a-go" in sent[0][0][2]
     kb = sent[0][1]["extra"]["keyboard"]

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import io
 import json
 import os
 import re
@@ -15,7 +16,31 @@ _REACTION_EMOJI = ("⚡", "🔥", "👍", "👀", "❤", "🎉")
 
 
 def _default_is_pytest() -> bool:
-    return bool(os.environ.get("PYTEST_CURRENT_TEST") or "pytest" in sys.modules)
+    return bool(
+        os.environ.get("PYTEST_CURRENT_TEST")
+        or os.environ.get("ATOOLS_TEST_MODE") == "1"
+        or os.environ.get("ATOOLS_RUST_TEST") == "1"
+        or "pytest" in sys.modules
+    )
+
+
+def _is_loopback_url(url: str) -> bool:
+    from urllib.parse import urlsplit
+
+    host = (urlsplit(url).hostname or "").strip().lower()
+    return host in ("127.0.0.1", "localhost", "::1")
+
+
+def is_live_outbound_blocked(
+    url: str,
+    *,
+    is_pytest_fn: Callable[[], bool] = _default_is_pytest,
+) -> bool:
+    if not url or _is_loopback_url(url):
+        return False
+    if not is_pytest_fn():
+        return False
+    return os.environ.get("ATOOLS_ALLOW_LIVE_TG_IN_PYTEST") != "1"
 
 
 def telegram_creds(cfg: Dict[str, Any]) -> Tuple[str, str]:
@@ -38,9 +63,9 @@ def post(
     *,
     is_pytest_fn: Callable[[], bool] = _default_is_pytest,
 ) -> bytes:
-    if "api.telegram.org" in url and is_pytest_fn():
-        if os.environ.get("ATOOLS_ALLOW_LIVE_TG_IN_PYTEST") != "1":
-            raise urllib.error.URLError("Live api.telegram.org calls are blocked under pytest")
+    if is_live_outbound_blocked(url, is_pytest_fn=is_pytest_fn):
+        target = "api.telegram.org" if "api.telegram.org" in url else "outbound notification"
+        raise urllib.error.URLError(f"Live {target} calls are blocked under pytest")
     req = urllib.request.Request(url, data=body, method="POST")
     for k, v in headers.items():
         req.add_header(k, v)
@@ -54,6 +79,15 @@ def post(
         err_raw = b""
         try:
             err_raw = exc.read()
+        except Exception:
+            pass
+        # Rewind HTTPError stream (CPython HTTPError caches self.read = fp.read on init)
+        try:
+            _buf = io.BytesIO(err_raw)
+            exc.fp = _buf
+            exc.read = _buf.read  # type: ignore[method-assign]
+            exc.readline = _buf.readline  # type: ignore[method-assign]
+            exc.readlines = _buf.readlines  # type: ignore[method-assign]
         except Exception:
             pass
         _audit_telegram_wire(
@@ -170,12 +204,20 @@ def delete_telegram_message(
         except Exception:
             pass
         err_s = f"{exc} {body}".lower()
-        if "message to delete not found" in err_s or "message_id_invalid" in err_s:
+        if (
+            "message to delete not found" in err_s
+            or "message_id_invalid" in err_s
+            or "message can't be deleted" in err_s
+        ):
             return True
         return False
     except Exception as exc:
         err_s = str(exc).lower()
-        if "message to delete not found" in err_s or "message_id_invalid" in err_s:
+        if (
+            "message to delete not found" in err_s
+            or "message_id_invalid" in err_s
+            or "message can't be deleted" in err_s
+        ):
             return True
         return False
 
@@ -404,6 +446,32 @@ def pin_telegram_message(
         return False
 
 
+def _remember_with_general_meta(
+    remember_topic_message_fn: Callable[..., None],
+    session_name: str,
+    mid: int,
+    thread_id: Any,
+    body_text: str,
+    extra: Dict[str, Any],
+    *,
+    is_ephemeral: bool,
+) -> None:
+    is_general = not thread_id or (isinstance(thread_id, int) and thread_id <= 1)
+    if is_general:
+        try:
+            from fleet.transports.telegram.general_consolidator import classify_general_message
+            meta = classify_general_message(
+                session_name, body_text, extra=extra, is_ephemeral=is_ephemeral
+            )
+            remember_topic_message_fn(session_name, mid, thread_id=thread_id, meta=meta)
+            return
+        except TypeError:
+            pass
+        except Exception:
+            pass
+    remember_topic_message_fn(session_name, mid, thread_id=thread_id)
+
+
 def send_telegram(
     session_name: str,
     sha: str,
@@ -511,7 +579,15 @@ def send_telegram(
             if mid:
                 last_mid = mid
                 if cat_policy.track_in_tg_msgs:
-                    remember_topic_message_fn(session_name, mid, thread_id=thread_id)
+                    _remember_with_general_meta(
+                        remember_topic_message_fn,
+                        session_name,
+                        mid,
+                        thread_id,
+                        plain,
+                        extra,
+                        is_ephemeral=(cat_policy.persistence == "ephemeral" or extra.get("ttl_s") is not None),
+                    )
         except (urllib.error.HTTPError, urllib.error.URLError, TimeoutError, OSError, ValueError) as exc:
             err = str(getattr(exc, "reason", "") or exc)
             err_body = ""
@@ -530,11 +606,12 @@ def send_telegram(
                     time.sleep(min(max(retry_after, 0.5), 35.0))
                 else:
                     payload.pop("parse_mode", None)
-                    payload.pop("reply_markup", None)
+                    err_low = f"{err} {err_body}".lower()
+                    if any(k in err_low for k in ("reply_markup", "inline_keyboard", "button_")):
+                        payload.pop("reply_markup", None)
                     payload["text"] = plain
             else:
                 payload.pop("parse_mode", None)
-                payload.pop("reply_markup", None)
                 payload["text"] = plain
             try:
                 raw = post_fn(url, json.dumps(payload).encode("utf-8"), headers)
@@ -543,7 +620,15 @@ def send_telegram(
                 if mid:
                     last_mid = mid
                     if cat_policy.track_in_tg_msgs:
-                        remember_topic_message_fn(session_name, mid, thread_id=thread_id)
+                        _remember_with_general_meta(
+                            remember_topic_message_fn,
+                            session_name,
+                            mid,
+                            thread_id,
+                            plain,
+                            extra,
+                            is_ephemeral=(cat_policy.persistence == "ephemeral" or extra.get("ttl_s") is not None),
+                        )
                 continue
             except (urllib.error.URLError, urllib.error.HTTPError, TimeoutError, OSError, ValueError) as exc2:
                 notify_fail_fn(
@@ -613,15 +698,29 @@ def edit_telegram_message(
         payload["parse_mode"] = "HTML"
     if keyboard is not None:
         payload["reply_markup"] = {"inline_keyboard": keyboard}
+    _encoded = json.dumps(payload).encode("utf-8")
+    _headers = {"Content-Type": "application/json; charset=utf-8"}
     try:
-        post_fn(
-            url,
-            json.dumps(payload).encode("utf-8"),
-            {"Content-Type": "application/json; charset=utf-8"},
-            timeout=5.0,
-        )
-        return True
-    except Exception:
+        try:
+            post_fn(url, _encoded, _headers, timeout=10.0)
+            return True
+        except Exception as exc_first:
+            if isinstance(exc_first, TimeoutError) or "timed out" in str(exc_first).lower():
+                post_fn(url, _encoded, _headers, timeout=10.0)
+                return True
+            raise
+    except Exception as exc:
+        err_body = ""
+        if isinstance(exc, urllib.error.HTTPError):
+            try:
+                err_body = exc.read().decode("utf-8", errors="replace")
+            except Exception:
+                pass
+        err_l = f"{exc} {err_body}".lower()
+        if "message is not modified" in err_l:
+            return True
+        if "message to edit not found" in err_l or "message_id_invalid" in err_l:
+            return False
         if payload.get("parse_mode") == "HTML":
             plain_payload: Dict[str, Any] = {
                 "chat_id": chat_id,
@@ -636,10 +735,16 @@ def edit_telegram_message(
                     url,
                     json.dumps(plain_payload).encode("utf-8"),
                     {"Content-Type": "application/json; charset=utf-8"},
-                    timeout=5.0,
+                    timeout=10.0,
                 )
                 return True
             except Exception as exc2:
-                if "message is not modified" in str(exc2).lower():
+                err2_body = ""
+                if isinstance(exc2, urllib.error.HTTPError):
+                    try:
+                        err2_body = exc2.read().decode("utf-8", errors="replace")
+                    except Exception:
+                        pass
+                if "message is not modified" in f"{exc2} {err2_body}".lower():
                     return True
         return False

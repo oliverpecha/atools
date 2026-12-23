@@ -1,4 +1,12 @@
-"""Telegram Forum Topic registry, TTL policy, and message-id tracking store."""
+"""Telegram Forum Topic registry, TTL policy, and message-id tracking store.
+
+DEV POLICY NOTE (#General Control-Plane Contract):
+#General is an interactive workaround to manage fleet prior to a dedicated app.
+Do NOT manually pin messages, rename #General/the group, or alter group members
+(Telegram service notices cannot be bot-deleted or consolidated). Any non-archived
+tracked #General message aging past 48h is a bug and is logged to
+arouter-fleet.general_anomalies.json.
+"""
 
 from __future__ import annotations
 
@@ -8,7 +16,7 @@ import os
 import os
 import time
 from pathlib import Path
-from typing import Any, Callable, Dict, List, Optional, Set
+from typing import Any, Callable, Dict, List, Optional, Set, Tuple
 
 _MAX_TOPIC_MSG_IDS = 4000
 
@@ -230,6 +238,12 @@ def clamp_stale_topic_timestamps(
         return dict(rec) if isinstance(rec, dict) else {}
     rec = dict(rec)
     activity = last_activity_fn(session_name)
+    try:
+        reopened_at = float(rec.get("reopened_at") or 0.0)
+    except (TypeError, ValueError):
+        reopened_at = 0.0
+    if reopened_at > activity:
+        activity = reopened_at
     if activity <= 0:
         return rec
     fields: Dict[str, Any] = {}
@@ -374,7 +388,26 @@ def load_topic_message_records(
             thread = 0
         if mid > 0 and mid not in seen:
             seen.add(mid)
-            out.append({"id": mid, "thread": thread if thread > 0 else 0})
+            rec_out: Dict[str, Any] = {"id": mid, "thread": thread if thread > 0 else 0}
+            if isinstance(item, dict):
+                if item.get("ts") is not None:
+                    try:
+                        ts_val = float(item.get("ts") or 0.0)
+                        if ts_val > 0.0:
+                            rec_out["ts"] = ts_val
+                    except (TypeError, ValueError):
+                        pass
+                if isinstance(item.get("group"), str) and item["group"].strip():
+                    rec_out["group"] = item["group"].strip()
+                if isinstance(item.get("summary"), str) and item["summary"].strip():
+                    rec_out["summary"] = item["summary"].strip()
+                if item.get("is_digest"):
+                    rec_out["is_digest"] = True
+                if item.get("archived"):
+                    rec_out["archived"] = True
+                if isinstance(item.get("items"), list):
+                    rec_out["items"] = [str(x) for x in item["items"] if str(x).strip()]
+            out.append(rec_out)
     return out
 
 
@@ -384,6 +417,98 @@ def load_topic_message_ids(
     meta_dir_fn: Callable[[], Path],
 ) -> List[int]:
     return [row["id"] for row in load_topic_message_records(session_name, meta_dir_fn=meta_dir_fn)]
+
+
+_TELEGRAM_MAX_DELETE_AGE_S = 48.0 * 3600.0
+_MAX_GENERAL_ANOMALIES = 500
+
+
+def general_anomalies_path(*, meta_dir_fn: Callable[[], Path]) -> Path:
+    return meta_dir_fn() / "arouter-fleet.general_anomalies.json"
+
+
+def load_general_expiry_anomalies(*, meta_dir_fn: Callable[[], Path]) -> List[Dict[str, Any]]:
+    path = general_anomalies_path(meta_dir_fn=meta_dir_fn)
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+        rows = data.get("anomalies") if isinstance(data, dict) else data
+        if isinstance(rows, list):
+            return [r for r in rows if isinstance(r, dict)]
+    except Exception:
+        pass
+    return []
+
+
+def record_general_expiry_anomalies(
+    entries: List[Dict[str, Any]],
+    *,
+    meta_dir_fn: Callable[[], Path],
+) -> int:
+    if not entries:
+        return 0
+    existing = load_general_expiry_anomalies(meta_dir_fn=meta_dir_fn)
+    seen_ids = {int(r.get("id") or 0) for r in existing if int(r.get("id") or 0) > 0}
+    added = 0
+    for item in entries:
+        try:
+            mid = int(item.get("id") or 0)
+        except (TypeError, ValueError, AttributeError):
+            continue
+        if mid <= 0 or mid in seen_ids:
+            continue
+        seen_ids.add(mid)
+        existing.append(dict(item))
+        added += 1
+    if len(existing) > _MAX_GENERAL_ANOMALIES:
+        existing = existing[-_MAX_GENERAL_ANOMALIES:]
+    try:
+        path = general_anomalies_path(meta_dir_fn=meta_dir_fn)
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(
+            json.dumps({"anomalies": existing}, indent=2) + "\n", encoding="utf-8"
+        )
+    except Exception:
+        pass
+    return added
+
+
+def _partition_ids_by_age(
+    ids: List[int],
+    ts_by_id: Dict[int, float],
+    *,
+    now: Optional[float] = None,
+) -> tuple[List[int], List[int]]:
+    """Split message IDs into (deletable_recent_ids, expired_over_48h_ids)."""
+    cur = time.time() if now is None else float(now)
+    recent: List[int] = []
+    expired: List[int] = []
+    for mid in ids:
+        ts = float(ts_by_id.get(mid, 0.0) or 0.0)
+        if ts > 0.0 and (cur - ts) >= _TELEGRAM_MAX_DELETE_AGE_S:
+            expired.append(mid)
+        else:
+            recent.append(mid)
+    return recent, expired
+
+
+def prune_topic_message_id(
+    session_name: str,
+    message_id: int,
+    *,
+    meta_dir_fn: Callable[[], Path],
+) -> bool:
+    try:
+        mid = int(message_id)
+    except (TypeError, ValueError):
+        return False
+    if not session_name or mid <= 0:
+        return False
+    rows = load_topic_message_records(session_name, meta_dir_fn=meta_dir_fn)
+    kept = [r for r in rows if int(r.get("id") or 0) != mid]
+    if len(kept) == len(rows):
+        return False
+    save_topic_message_records(session_name, kept, meta_dir_fn=meta_dir_fn)
+    return True
 
 
 def save_topic_message_records(
@@ -404,7 +529,26 @@ def save_topic_message_records(
             continue
         if mid > 0 and mid not in seen:
             seen.add(mid)
-            uniq.append({"id": mid, "thread": thread if thread > 0 else 0})
+            rec_save: Dict[str, Any] = {"id": mid, "thread": thread if thread > 0 else 0}
+            if isinstance(item, dict):
+                if item.get("ts") is not None:
+                    try:
+                        ts_val = float(item.get("ts") or 0.0)
+                        if ts_val > 0.0:
+                            rec_save["ts"] = ts_val
+                    except (TypeError, ValueError):
+                        pass
+                if isinstance(item.get("group"), str) and item["group"].strip():
+                    rec_save["group"] = item["group"].strip()
+                if isinstance(item.get("summary"), str) and item["summary"].strip():
+                    rec_save["summary"] = item["summary"].strip()
+                if item.get("is_digest"):
+                    rec_save["is_digest"] = True
+                if item.get("archived"):
+                    rec_save["archived"] = True
+                if isinstance(item.get("items"), list):
+                    rec_save["items"] = [str(x) for x in item["items"] if str(x).strip()]
+            uniq.append(rec_save)
     if len(uniq) > _MAX_TOPIC_MSG_IDS:
         uniq = uniq[-_MAX_TOPIC_MSG_IDS:]
     try:
@@ -435,6 +579,8 @@ def remember_topic_message(
     thread_id: Optional[int] = None,
     *,
     meta_dir_fn: Callable[[], Path],
+    meta: Optional[Dict[str, Any]] = None,
+    now: Optional[float] = None,
 ) -> None:
     try:
         mid = int(message_id)
@@ -450,14 +596,31 @@ def remember_topic_message(
             thread = 0
         if thread < 0:
             thread = 0
+    ts_now = time.time() if now is None else float(now)
     rows = load_topic_message_records(session_name, meta_dir_fn=meta_dir_fn)
     for row in rows:
         if row["id"] == mid:
-            if thread_id is not None:
+            changed = False
+            if thread_id is not None and row.get("thread") != thread:
                 row["thread"] = thread
+                changed = True
+            if isinstance(meta, dict):
+                for k in ("group", "summary", "is_digest", "archived", "items"):
+                    if k in meta and meta[k] is not None:
+                        row[k] = meta[k]
+                        changed = True
+            if not row.get("ts"):
+                row["ts"] = ts_now
+                changed = True
+            if changed:
                 save_topic_message_records(session_name, rows, meta_dir_fn=meta_dir_fn)
             return
-    rows.append({"id": mid, "thread": thread})
+    entry: Dict[str, Any] = {"id": mid, "thread": thread, "ts": ts_now}
+    if isinstance(meta, dict):
+        for k in ("group", "summary", "is_digest", "archived", "items"):
+            if k in meta and meta[k] is not None:
+                entry[k] = meta[k]
+    rows.append(entry)
     save_topic_message_records(session_name, rows, meta_dir_fn=meta_dir_fn)
 
 
@@ -562,23 +725,72 @@ def clear_forum_topic_messages(
             if mid not in skip_owned and mid not in seen:
                 seen.add(mid)
                 wipe.append(mid)
-        res = delete_messages_fn(wipe, cfg=cfg)
+        ts_map: Dict[int, float] = {}
+        row_meta_map: Dict[int, Tuple[str, Dict[str, Any]]] = {}
+        for _sname in ([session_name] + other_general_files):
+            for _row in load_topic_message_records(_sname, meta_dir_fn=meta_dir_fn):
+                _mid = int(_row.get("id") or 0)
+                _ts = float(_row.get("ts") or 0.0)
+                if _mid > 0 and _ts > 0.0:
+                    ts_map.setdefault(_mid, _ts)
+                    row_meta_map.setdefault(_mid, (_sname, _row))
+        now_ts = time.time()
+        wipe_recent, wipe_expired = _partition_ids_by_age(wipe, ts_map, now=now_ts)
+        if wipe_expired:
+            anom_rows = []
+            for _emid in wipe_expired:
+                _esname, _erow = row_meta_map.get(_emid, (session_name, {}))
+                _egroup = str(_erow.get("group") or "unknown")
+                if bool(_erow.get("archived")) or _egroup == "archived_digest":
+                    # Archived overflow cards stay fixed past 48h by design; prune locally without anomaly
+                    continue
+                _ets = float(ts_map.get(_emid, 0.0) or 0.0)
+                anom_rows.append(
+                    {
+                        "id": _emid,
+                        "session": _esname,
+                        "group": _egroup,
+                        "age_h": round((now_ts - _ets) / 3600.0, 2) if _ets > 0 else 48.0,
+                        "summary": str(_erow.get("summary") or ""),
+                        "detected_at": now_ts,
+                        "source": "clear",
+                    }
+                )
+            if anom_rows:
+                record_general_expiry_anomalies(anom_rows, meta_dir_fn=meta_dir_fn)
+                try:
+                    from fleet.supervisor import _fleet_log
+                    _fleet_log(
+                        f"BUG: /clear encountered {len(anom_rows)} #General message(s) aged >=48h "
+                        f"(mids={[a['id'] for a in anom_rows[:10]]}; skipped deleteMessage and logged anomaly)"
+                    )
+                except Exception:
+                    pass
+        res = delete_messages_fn(wipe_recent, cfg=cfg) if wipe_recent else []
         if isinstance(res, (list, set, tuple)):
-            confirmed_wiped = {int(x) for x in res if int(x) in seen}
+            confirmed_wiped = {int(x) for x in res if int(x) in set(wipe_recent)}
             deleted = len(confirmed_wiped)
         else:
             deleted = int(res or 0)
-            confirmed_wiped = set(wipe) if (wipe and deleted >= len(wipe)) else set()
-        if confirmed_wiped:
+            confirmed_wiped = set(wipe_recent) if (wipe_recent and deleted >= len(wipe_recent)) else set()
+        prune_set = set(confirmed_wiped) | set(wipe_expired)
+        if prune_set:
             remaining = [
                 row
                 for row in load_topic_message_records(session_name, meta_dir_fn=meta_dir_fn)
-                if row["id"] not in confirmed_wiped
+                if row["id"] not in prune_set
             ]
             save_topic_message_records(session_name, remaining, meta_dir_fn=meta_dir_fn)
+            for sname in other_general_files:
+                rem_other = [
+                    row
+                    for row in load_topic_message_records(sname, meta_dir_fn=meta_dir_fn)
+                    if row["id"] not in prune_set
+                ]
+                save_topic_message_records(sname, rem_other, meta_dir_fn=meta_dir_fn)
             keep_eph = []
             for row in load_ephemeral_fn():
-                if int(row.get("id") or 0) not in confirmed_wiped:
+                if int(row.get("id") or 0) not in prune_set:
                     keep_eph.append(row)
             save_ephemeral_fn(keep_eph)
         return deleted

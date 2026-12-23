@@ -82,7 +82,7 @@ def list_sessions() -> None:
         model_disp = (r["model"] or "-")[:14]
         q_raw = r.get("query") or "N/A"
         query = (q_raw[:38] + "..") if len(q_raw) > 38 else q_raw
-        eng = (r.get("engine") or "cursor")[:7]
+        eng = (r.get("engine") or "grok")[:7]
         disp_uid = re.sub(r"^\d{4}(\d{4}_\d+)$", r"\1", uid) if re.match(r"^20\d{6}_\d+$", uid) else uid[:8]
         id_cell = f"[{disp_uid:<8}]"
         print(
@@ -128,7 +128,7 @@ def get_all_history_records(limit: Optional[int] = None, *, strict: bool = True)
 
         sdir = Path(cmeta["_canonical_dir"])
         label = str(cmeta.get("label") or cmeta.get("session") or cid)
-        engine = str(cmeta.get("engine") or "cursor").lower()
+        engine = str(cmeta.get("engine") or "grok").lower()
         tier = str(cmeta.get("tier") or "—")
         model = str(cmeta.get("model") or "-")
         c_sec = parse_utc_to_epoch(cmeta.get("created_at") or cmeta.get("start_time")) or 0.0
@@ -223,7 +223,14 @@ def get_all_history_records(limit: Optional[int] = None, *, strict: bool = True)
                 "until": "",
                 "finished": " ".join(x for x in (clock_str, date_str) if x and x != "N/A") or "—",
                 "query": query,
-                "engine": next((str(r.get("engine") or "cursor") for r in (session_records or []) if r.get("session") == session_name), "cursor"),
+                "engine": next(
+                    (
+                        str(r.get("engine"))
+                        for r in (session_records or [])
+                        if r.get("session") == session_name and str(r.get("engine") or "").strip()
+                    ),
+                    "cursor" if "/.cursor/" in str(p).replace("\\", "/") else "grok",
+                ),
             },
         ))
 

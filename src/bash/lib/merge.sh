@@ -1,0 +1,118 @@
+#!/usr/bin/env bash
+# ==============================================================================
+# ABASH - Owner-gated merge helper (replaces bin/amerge)
+# ==============================================================================
+
+_abash_merge_print_chain() {
+  local repo="$1" local_remote="$2" origin_remote="$3" branch="$4"
+  printf "%s\n" \
+    "--- Command chain ---" \
+    "1. cd $repo" \
+    "2. git fetch $local_remote $branch" \
+    "3. ATOOLS_ALLOW_MAIN=1 git merge --no-ff FETCH_HEAD -m \"Merge branch '$branch' into main\"" \
+    "4. ATOOLS_ALLOW_PUSH=1 git push $local_remote main" \
+    "5. (optional, prompted next) ATOOLS_ALLOW_PUSH=1 git push $origin_remote main" \
+    "---------------------"
+}
+
+_abash_merge_confirm() {
+  local repo="$1" local_remote="$2" origin_remote="$3" branch="$4"
+  local ans="" ans2=""
+  while true; do
+    echo "Are you sure to merge $branch to main as root?  []"
+    read -r -p "*git will fetch bot's local, merge and push back to local, [(y)es / (n)o / (d)etails]: " ans
+    case "${ans,,}" in
+      y|yes)
+        return 0
+        ;;
+      n|no|"")
+        echo "Cancelled. No changes made."
+        return 1
+        ;;
+      d|details)
+        echo ""
+        _abash_merge_print_chain "$repo" "$local_remote" "$origin_remote" "$branch"
+        echo ""
+        read -r -p "Proceed with merge and push to local? [(y)es / (n)o]: " ans2
+        case "${ans2,,}" in
+          y|yes) return 0 ;;
+          *)
+            echo "Cancelled. No changes made."
+            return 1
+            ;;
+        esac
+        ;;
+      *)
+        echo "Please enter y, n, or d."
+        ;;
+    esac
+  done
+}
+
+_abash_merge_reset_stage() {
+  local dropin="${ABASH_STAGE_DROPIN:-/etc/systemd/system/abash-worker.service.d/staging.conf}"
+  if [ -f "$dropin" ]; then
+    echo "Resetting staged abash-worker back to main..."
+    cmd_stage --reset || true
+  fi
+}
+
+_abash_merge_push_origin() {
+  local repo="$1" origin_remote="$2" push_ans=""
+  read -r -p "Also push main to $origin_remote (GitHub)? [(y)es / (n)o]: " push_ans
+  case "${push_ans,,}" in
+    y|yes)
+      ATOOLS_ALLOW_PUSH=1 git push "$origin_remote" main
+      echo "Pushed main to $origin_remote."
+      ;;
+    *)
+      echo "Skipped push to $origin_remote. Push later with: ATOOLS_ALLOW_PUSH=1 git -C $repo push $origin_remote main"
+      ;;
+  esac
+}
+
+cmd_merge() {
+  local repo="${AMERGE_REPO:-/root/atools}"
+  local local_remote="${AMERGE_LOCAL_REMOTE:-/srv/git/atools.git}"
+  local origin_remote="${AMERGE_ORIGIN_REMOTE:-origin}"
+  local branch="${1:-}"
+
+  if [ -z "$branch" ] || [[ "$branch" != wip/* ]]; then
+    echo "Usage: abash merge <wip/*>" >&2
+    return 2
+  fi
+
+  cd "$repo" || return 1
+
+  if [ -n "$(git status --porcelain)" ]; then
+    echo "ABORT: $repo working tree is not clean." >&2
+    git status -sb >&2
+    return 1
+  fi
+
+  local cur_branch
+  cur_branch="$(git branch --show-current)"
+  if [ "$cur_branch" != "main" ]; then
+    echo "ABORT: $repo is on '$cur_branch' (expected 'main')." >&2
+    return 1
+  fi
+
+  git fetch "$local_remote" "$branch"
+  echo ""
+  echo "=== Preview: main..FETCH_HEAD ($branch) ==="
+  git log --oneline --stat "main..FETCH_HEAD"
+  echo ""
+
+  _abash_merge_confirm "$repo" "$local_remote" "$origin_remote" "$branch" || return 0
+
+  ATOOLS_ALLOW_MAIN=1 git merge --no-ff FETCH_HEAD -m "Merge branch '$branch' into main"
+  ATOOLS_ALLOW_PUSH=1 git push "$local_remote" main
+
+  echo ""
+  echo "Merged $branch into main and pushed to $local_remote."
+  _abash_merge_reset_stage
+  _abash_merge_push_origin "$repo" "$origin_remote"
+  if declare -F _abash_deploy_drift_banner >/dev/null 2>&1; then
+    _abash_deploy_drift_banner "$repo"
+  fi
+}

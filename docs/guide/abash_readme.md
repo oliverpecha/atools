@@ -12,10 +12,14 @@ This document specifies the internal architecture, filesystem layout, and mainte
 | Component | Path | Description |
 |---|---|---|
 | Canonical Binary | `/usr/local/bin/abash` -> `atools/bin/abash` | Primary CLI and background daemon entrypoint |
-| Core Implementation | `atools/src/bash/abash.sh` | Execution lock, FIFO logger, detached tmux runner, process-tree control, queue & history logic |
+| Core Implementation | `atools/src/bash/abash.sh` + `src/bash/lib/*.sh` | Modular libraries: `helpers.sh`, `executor.sh`, `status.sh`, `commands.sh`, `paste.sh`, `stage.sh`, `merge.sh` |
+- `src/bash/lib/deploy_drift.sh`: Checks `docs/guide/deploy_coupling.json`, powers `abash drift [--fix]`, and emits `[DRIFT]` banners in `abash merge` and `abash status`.
+| Symbol Registry | `atools/bin/abash-registry` + `src/bash/registry_pool.py` | B&W revolver symbol assignment (`_system/session_registry/registry.tsv`) with 24h MIA expiry and 48h cooldown |
 | Sync Ingestion | `/home/syncer/Sync` | Ingestion directory (`gemini-code-*.sh` and `[0-9]*T*Z_*.sh`) |
-| Executed Archive | `/home/syncer/Sync/abash/run/` | Archive of executed scripts (collision-safe naming `<stem>.<id>.sh` on duplicate arrival) |
-| Flushed Archive | `/home/syncer/Sync/abash/flushed/` | Archive of scripts bypassed via `abash flush` |
+| Executed Archive | `/home/syncer/Sync/abash/_system/run/` | Archive of executed scripts (legacy fallback: `abash/run/`; collision-safe `<stem>.<id>.sh`) |
+| Flushed Archive | `/home/syncer/Sync/abash/_system/flushed/` | Archive of scripts bypassed via `abash flush` (legacy fallback: `abash/flushed/`) |
+| Handoffs & Bundles | `/home/syncer/Sync/abash/handoffs/` | Unified user-facing drop-ins for thread handoffs, persistent artifacts, and >30m upload bundles |
+| User Guide Mirror | `/home/syncer/Sync/abash/GUIDE.md` | Canonical Sync mirror of `docs/guide/abash_guide.md` and `/var/log/abash/guide.md` |
 | Script Output Reports | `/home/syncer/Sync/abash/output/` | User-facing report files; entries older than 30m are auto-archived to `output/archived/` |
 | Base Data Dir | `/var/log/abash/` (root) or `~/.abash/` | Runtime storage and logs directory |
 | Execution Index | `/var/log/abash/history.log` | Tab-delimited record: `ID \t RUN_TS \t STATUS \t ARCHIVED_FILENAME` (`OK`, `FAIL`, `DETACHED`) |
@@ -44,6 +48,12 @@ This document specifies the internal architecture, filesystem layout, and mainte
   - `abash live [id]`: Streams a running job's output log from line 1 (`tail -n +1 -f`) so early output is always visible, or dumps the current `live.stream` buffer and tails live.
   - `abash restart`: Terminates the background polling worker and starts a fresh worker while preserving `hold.list` (`KEEP_HOLD`).
   - `abash retry [id]`: Re-executes the archived script from `run/` under the shared `exec.lock`.
+  - `abash paste [-n|--no-wait] [label]`: Captures a script via terminal bracketed paste (`ESC[?2004h`/`ESC[201~`, with `Ctrl-D`/EOF fallback), strips web-UI copy noise, drops atomically into `Sync/` as `bot`, and prints `*_OK.txt`/`*_FAIL.txt` (or `[BLOCKED]` log) directly to stdout.
+  - `abash stage [ref|--reset]` (`src/bash/lib/stage.sh`): Owner-gated systemd drop-in manager for testing `wip/*` branches in an isolated staging worktree without merging to `main`.
+  - `abash merge <wip/*>` (`src/bash/lib/merge.sh`): Owner-gated merge helper (replaces `bin/amerge`) with confirmation, `--no-ff` merge to `main`, local bare-repo push, automatic `stage --reset`, and optional GitHub push.
+  - `abash list|sessions` / `abash close <sym|session>`: Registry inspection and manual symbol release backed by `bin/abash-registry`.
+- **Automatic `bot` Privilege Drop:** When invoked as `root` against `/var/log/abash`, mutating and execution subcommands (`start`, `stop`, `restart`, `kill`, `retry`, `run`, `replay`, `flush`, `clear`, `__worker`) automatically re-exec as `bot` via `runuser` with `ABASH_RUNTIME_DIR=/var/log/abash`, and `abash paste` stages files as `bot`.
+- **Doc Coupling (`docs/guide/doc_coupling.json`):** Changes to `src/bash/abash.sh` or `src/bash/lib/*.sh` are checked by `test/test_doc_coupling.py` against `abash --help`, `docs/guide/abash_guide.md`, and `docs/guide/abash_readme.md`.
 
 - **Provider Emoji Registry:** `/root/atools/config/abash_providers.conf` maps `# abash: provider=<name>` (first 5 lines) or `gemini-code*` to a status/log emoji column.
 - **Output Exit Suffixing:** `.txt` reports created in `/home/syncer/Sync/abash/output/` are automatically renamed to `*_OK.txt` or `*_FAIL.txt` on exit.

@@ -120,7 +120,7 @@ def _build_resume_preview_banner(full_uuid: str, name_only: bool = False, last_t
     return buf.getvalue()
 
 
-def resume_cursor_session(
+def resume_agent_session(
     full_uuid: str,
     detach: bool = False,
     watchdog: str = "8h",
@@ -143,6 +143,9 @@ def resume_cursor_session(
         skip_history_replay=True,
         preview_banner=banner,
     )
+
+
+resume_cursor_session = resume_agent_session
 
 
 def _preview_session_turns(sel: Dict[str, Any], last_turns: int = DEFAULT_RESUME_LAST_TURNS) -> None:

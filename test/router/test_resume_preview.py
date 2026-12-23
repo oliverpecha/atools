@@ -194,10 +194,14 @@ def test_resume_tracked_skips_history_replay(tmp_path, monkeypatch):
         "attach_session",
         lambda n, **k: attached.append(k.get("force_tmux")) or 0,
     )
-    monkeypatch.setattr(proc.shutil, "which", lambda n: "/bin/agent" if n == "agent" else None)
+    monkeypatch.setenv("ATOOLS_SKIP_GROK_AUTH_PREFLIGHT", "1")
+    monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.delenv("GROK_HOME", raising=False)
+    monkeypatch.delenv("ATOOLS_GROK_BIN", raising=False)
+    monkeypatch.setattr(proc.shutil, "which", lambda n: "/bin/grok" if n == "grok" else None)
     monkeypatch.setattr(
         "sessions.storage.resolve_session_path",
-        lambda target, name_only=False: ("/tmp/t.jsonl", "deadbeef-0000-0000-0000-000000000000"),
+        lambda target, name_only=False: ("/tmp/.grok/sessions/cwd/deadbeef-0000-0000-0000-000000000000/updates.jsonl", "deadbeef-0000-0000-0000-000000000000"),
     )
     monkeypatch.setattr("sessions.storage._first_user_query", lambda p: "hello")
     monkeypatch.setattr(proc, "load_session_metadata", lambda n: None)

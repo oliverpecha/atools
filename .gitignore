@@ -1,5 +1,5 @@
 # Ephemeral proof logs & execution traces
-docs/architecture/rehearsals/runs/
+docs/architecture/uat_attestations/runs/
 proof/out/
 *.log
 

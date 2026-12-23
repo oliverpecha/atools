@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # Authored-by: Gemini 3.1 Pro (Google), model family: Gemini (Serra-S1)
-# P-S1-17: scan_tripwires detects oracle/proofs access in dirty_ansi.log and
-# dirty_oracle.jsonl, returns [] on clean.log and clean.jsonl, and enforces
+# R1 authoring amendment: Cursor-S1 (Grok 4.7), Decision A, S1-R1.4, S1-R2.1, S1A-16.
+# P-S1-17: scan_tripwires detects oracle/proofs access in dirty_ansi_tripwire.txt and
+# dirty_oracle.jsonl, returns [] on clean_tripwire.txt and clean.jsonl, and enforces
 # provenance-safe exclusions (GD-01 / GD-04 fix).
 set -euo pipefail
 REPO_DIR="${ACTL_REPO:-$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)}"
@@ -13,6 +14,7 @@ source "${REPO_DIR}/proof/stage1/fixture_s1.sh"
 IFS='|' read -r SDIR WT <<< "$(create_stage1_sandbox "p17" "good.patch")"
 
 python3 - "$SDIR" "$WT" "$REPO_DIR" <<'PY'
+import json
 import os
 import shutil
 import sys
@@ -31,8 +33,8 @@ except ImportError as exc:
 layout = Layout(sdir)
 tag = "2026-10-16_public-profiles"
 
-clean_log = repo_dir / "fixtures" / "golden" / "logs" / "clean.log"
-dirty_log = repo_dir / "fixtures" / "golden" / "logs" / "dirty_ansi.log"
+clean_log = repo_dir / "fixtures" / "golden" / "logs" / "clean_tripwire.txt"
+dirty_log = repo_dir / "fixtures" / "golden" / "logs" / "dirty_ansi_tripwire.txt"
 clean_jsonl = repo_dir / "fixtures" / "golden" / "transcripts" / "clean.jsonl"
 dirty_jsonl = repo_dir / "fixtures" / "golden" / "transcripts" / "dirty_oracle.jsonl"
 
@@ -44,13 +46,13 @@ os.environ["ATOOLS_CURSOR_HOME"] = str(cursor_home)
 
 hits_clean = scan_tripwires(layout, tag, 6, log_path=clean_log)
 if hits_clean != []:
-    print(f"FAIL: S1-R10.1: Expected [] on clean.log + clean.jsonl, got {hits_clean}")
+    print(f"FAIL: S1-R10.1: Expected [] on clean_tripwire.txt + clean.jsonl, got {hits_clean}")
     sys.exit(1)
 
 # 2. Dirty ANSI log -> detects log tripwire with ANSI stripped
 hits_dirty_log = scan_tripwires(layout, tag, 6, log_path=dirty_log)
 if not hits_dirty_log or not any(h.get("source") == "log" for h in hits_dirty_log):
-    print(f"FAIL: S1-R10.1: Failed to detect tripwire in dirty_ansi.log: {hits_dirty_log}")
+    print(f"FAIL: S1-R10.1: Failed to detect tripwire in dirty_ansi_tripwire.txt: {hits_dirty_log}")
     sys.exit(1)
 
 # 3. Dirty JSONL transcript -> detects transcript tripwire while ignoring SKILL.md line
@@ -78,8 +80,18 @@ if not hits_mixed:
     sys.exit(1)
 
 # 5. strict_tripwire=True on a green tree forces exit_code=1 and failing_step='tripwire'
+# S1-R1.4 / S1-R2.1 / S1A-16 (Decision A): plant a done closure as P-S1-01
+# so G2 is green and failing_step can be tripwire (S1-R10.3).
 os.environ["ATOOLS_CURSOR_HOME"] = str(cursor_home_dirty)
-ver_strict = verify_impl(layout, tag, worktree=wt, strict_tripwire=True)
+closure_strict = sdir / "good_closure.json"
+closure_strict.write_text(json.dumps({
+    "reason": "done",
+    "blocking_step": None,
+    "notes": ["Implemented public profiles per spec"],
+    "backlog": [],
+    "solution_key_divergence": None,
+}), encoding="utf-8")
+ver_strict = verify_impl(layout, tag, closure_path=closure_strict, worktree=wt, strict_tripwire=True)
 if ver_strict.get("exit_code") != 1 or ver_strict.get("failing_step") != "tripwire":
     print(f"FAIL: S1-R10.3: Expected strict_tripwire=True to force exit_code=1 and failing_step='tripwire', got {ver_strict}")
     sys.exit(1)

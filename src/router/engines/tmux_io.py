@@ -29,8 +29,9 @@ from router.engines.pane import (
     composer_draft_from_pane,
     composer_ready_for_inject,
     composer_ready_for_steer,
+    grok_composer_accepts_followup,
     pane_looks_idle_at_followup,
-    parse_cursor_question,
+    parse_grok_question,
     resolve_question_inject_target,
 )
 
@@ -171,7 +172,7 @@ def _tmux_send_keys(session_name: str, *keys: str, literal: bool = False) -> boo
 
 def _live_question(session_name: str) -> Dict[str, Any]:
     pane = _tg_hook("capture_pane", capture_pane)(session_name)
-    return parse_cursor_question(pane) or {}
+    return parse_grok_question(pane) or {}
 
 
 def _question_focus_idx(parsed: Dict[str, Any]) -> int:
@@ -331,6 +332,33 @@ def inject_live_reply(session_name: str, text: str) -> bool:
             )
             return r2.returncode == 0
         eng = str(_tg_hook("_session_engine", lambda s: "")(session_name) or "").strip().lower()
+        if eng in ("grok", "grok-cli"):
+            # The boxed composer takes keys during a turn. Idle is false while
+            # the HUD spinner is up, which is exactly when the TUI still accepts
+            # a follow-up.
+            if not pane_looks_idle_at_followup(pane_before, engine="grok") and not grok_composer_accepts_followup(pane_before):
+                return False
+            flat_payload = " ".join(ln.strip() for ln in payload.splitlines() if ln.strip())
+            if not flat_payload:
+                return False
+            r1 = subprocess.run(
+                ["tmux", "send-keys", "-t", session_name, "-l", flat_payload],
+                capture_output=True,
+                text=True,
+                check=False,
+                timeout=10,
+            )
+            if r1.returncode != 0:
+                return False
+            time.sleep(0.08)
+            r2 = subprocess.run(
+                ["tmux", "send-keys", "-t", session_name, "C-m"],
+                capture_output=True,
+                text=True,
+                check=False,
+                timeout=10,
+            )
+            return r2.returncode == 0
         # Mid-turn / soft tool-gap inject becomes Cursor "follow-ups" chaining.
         if not composer_ready_for_inject(pane_before, engine=eng):
             _dismiss_followups_panel(session_name)

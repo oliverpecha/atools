@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
 # Authored-by: Gemini 3.1 Pro (Google), model family: Gemini (Serra-S1)
+# R1 authoring amendment: Cursor-S1 (Grok 4.7), Decision A, S1-R1.4, S1-R2.1, S1A-16.
 # Gate-D-remediation: Cursor-S1 (Grok 4.6)
 # P-S1-12: G5 clean/exempted positive, secret negative, [[allow]] exemption,
 # and redaction (S1-R3.5).
@@ -40,9 +41,19 @@ if g5_ok is None or g5_ok.exit_code != 0:
     print(f"FAIL: S1-R3.5: Expected G5 exit 0 on clean good.patch, got {g5_ok}")
     sys.exit(1)
 
-# 2. Diff secret caught and scrubbed
+# 2. Diff secret caught and scrubbed (S1-R3.5).
+# S1-R1.4 / S1-R2.1 / S1A-16 (Decision A): a missing closure is G2 before G3.
+# Plant a done closure as P-S1-01 so G2 is green and this assertion still fails at G5.
 layout_bad = Layout(sdir_bad)
-ver_bad = verify_impl(layout_bad, tag, worktree=wt_bad)
+closure_bad = sdir_bad / "good_closure.json"
+closure_bad.write_text(json.dumps({
+    "reason": "done",
+    "blocking_step": None,
+    "notes": ["Implemented public profiles per spec"],
+    "backlog": [],
+    "solution_key_divergence": None,
+}), encoding="utf-8")
+ver_bad = verify_impl(layout_bad, tag, closure_path=closure_bad, worktree=wt_bad)
 if ver_bad.get("exit_code") != 1 or ver_bad.get("failing_step") != "G5":
     print(f"FAIL: S1-R3.5: Expected verify_impl exit 1 at G5 on bad_secret.patch, got {ver_bad}")
     sys.exit(1)

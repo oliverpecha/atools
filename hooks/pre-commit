@@ -2,11 +2,71 @@
 set -e
 
 CURRENT_BRANCH=$(git branch --show-current 2>/dev/null || true)
-if [[ "$CURRENT_BRANCH" == "main" || "$CURRENT_BRANCH" == "master" || ! "$CURRENT_BRANCH" =~ ^wip/ ]]; then
-  echo "🚨 [BLOCKED] Commits to '$CURRENT_BRANCH' are prohibited by global policy."
-  echo "   All agent work must occur on a branch prefixed with 'wip/' (e.g., git checkout -b wip/<task>)."
-  echo "   Humans may override with: git commit --no-verify -m '...'"
-  exit 1
+IS_PROTECTED=0
+case "$CURRENT_BRANCH" in
+  main|master|release|release/*|release-*)
+    IS_PROTECTED=1
+    ;;
+esac
+
+if [ "$(id -u)" -ne 0 ]; then
+  if [[ "$IS_PROTECTED" -eq 1 ]]; then
+    if [ "${ATOOLS_ALLOW_MAIN:-}" != "1" ]; then
+      echo "BLOCKED: update of refs/heads/$CURRENT_BRANCH refused (protected branch). Work on a wip/* branch and report; landing is Owner-only." >&2
+      exit 1
+    fi
+  elif [[ ! "$CURRENT_BRANCH" =~ ^wip/ ]]; then
+    TARGET_LABEL="${CURRENT_BRANCH:-HEAD}"
+    echo "BLOCKED: update of $TARGET_LABEL refused (protected branch). Work on a wip/* branch and report; landing is Owner-only." >&2
+    exit 1
+  fi
+fi
+
+# Doc-coupling gate: enforce docs/guide/doc_coupling.json when coupled files are staged.
+STAGED_FILES=$(git diff --cached --name-only --diff-filter=ACMRD 2>/dev/null || true)
+if [[ -n "$STAGED_FILES" ]]; then
+  python3 - "$STAGED_FILES" << 'PY_DOC_GATE'
+import json
+import subprocess
+import sys
+from pathlib import Path
+
+staged = [line.strip() for line in sys.argv[1].splitlines() if line.strip()]
+top = subprocess.check_output(["git", "rev-parse", "--show-toplevel"], text=True).strip()
+manifest_path = Path(top) / "docs" / "guide" / "doc_coupling.json"
+if manifest_path.is_file():
+    manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+    triggered = []
+    if "docs/guide/doc_coupling.json" in staged:
+        triggered.append("manifest")
+    else:
+        for item in manifest.get("couplings", []):
+            sources = item.get("sources", [])
+            for sf in staged:
+                for src in sources:
+                    src_norm = src.rstrip("/")
+                    if sf == src_norm or sf.startswith(src_norm + "/"):
+                        triggered.append(item.get("id", src_norm))
+                        break
+    if triggered:
+        uniq = ", ".join(sorted(set(triggered)))
+        print(f"[pre-commit] doc-coupling triggered ({uniq}); running test/test_doc_coupling.py", file=sys.stderr)
+        import importlib.util
+        if importlib.util.find_spec("pytest") is None:
+            print("BLOCKED: doc-coupling gate requires pytest (not installed in this python3).", file=sys.stderr)
+            sys.exit(1)
+        proc = subprocess.run(
+            ["python3", "-m", "pytest", "-q", "test/test_doc_coupling.py"],
+            cwd=top,
+            check=False,
+        )
+        if proc.returncode != 0:
+            print(
+                "BLOCKED: doc-coupling parity check failed. Update coupled docs or fix drift before committing.",
+                file=sys.stderr,
+            )
+            sys.exit(proc.returncode)
+PY_DOC_GATE
 fi
 
 GIT_DIR=$(git rev-parse --git-dir 2>/dev/null || true)

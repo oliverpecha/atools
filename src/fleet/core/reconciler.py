@@ -53,21 +53,35 @@ def reconcile_inbound_topic(message: Dict[str, Any], chat_id: Any) -> Optional[s
     if existing:
         return existing
 
-    # Check forum_topic_created / forum_topic_edited service messages
+    # Check forum_topic_created / forum_topic_edited (including reply_to_message root header)
     title = ""
     ftc = message.get("forum_topic_created")
     fte = message.get("forum_topic_edited")
+    rtm = message.get("reply_to_message") if isinstance(message.get("reply_to_message"), dict) else {}
+    r_ftc = rtm.get("forum_topic_created") if isinstance(rtm, dict) else None
     if isinstance(ftc, dict) and ftc.get("name"):
         title = str(ftc.get("name") or "")
     elif isinstance(fte, dict) and fte.get("name"):
         title = str(fte.get("name") or "")
+    elif isinstance(r_ftc, dict) and r_ftc.get("name"):
+        title = str(r_ftc.get("name") or "")
 
     sess = _session_name_from_topic_title(title) if title else None
+    if not sess and thread_id > 1:
+        from fleet.notify import load_topics_registry
+        reg_topics = (load_topics_registry().get("topics") or {})
+        for rname, rrec in reg_topics.items():
+            if isinstance(rrec, dict) and int(rrec.get("thread_id") or 0) == thread_id:
+                sess = str(rrec.get("session") or rname)
+                if not title:
+                    title = str(rrec.get("title") or "")
+                break
     if not sess:
         return None
 
     _append_topic_ledger("created", str(chat_id), thread_id, sess, title=title)
-    upsert_topic_record(sess, thread_id=thread_id, state="working", title=title)
+    revived_state = "working" if (isinstance(ftc, dict) or isinstance(fte, dict)) else "closed"
+    upsert_topic_record(sess, thread_id=thread_id, state=revived_state, title=title)
     return sess
 
 
@@ -165,6 +179,8 @@ def reconcile_forum_topics(
             result["reopened"].append(session)
         elif prev_state not in ("working", "ready", "error"):
             fields["state"] = "working"
+            if prev_state == "reopened":
+                fields["reopened_at"] = None
         upsert_topic_record(session, **fields)
 
     live_tids: set[int] = set()
@@ -187,7 +203,7 @@ def reconcile_forum_topics(
         for p in meta.glob("*.tg_topic"):
             cname = p.name[: -len(".tg_topic")]
             crec = reg_topics.get(cname) if isinstance(reg_topics, dict) else None
-            if isinstance(crec, dict) and crec.get("state") in ("closed", "purged", "killed", "letting_go"):
+            if isinstance(crec, dict) and crec.get("state") in ("closed", "purged", "killed", "letting_go", "reopened"):
                 continue
             candidates.add(cname)
     for name, rec in reg_topics.items():
@@ -285,8 +301,14 @@ def reconcile_forum_topics(
                 closed_ref = float(rec.get("closed_at") or rec.get("last_active_at") or rec.get("created_at") or 0.0)
             except (TypeError, ValueError):
                 closed_ref = 0.0
+            try:
+                reopened_at = float(rec.get("reopened_at") or 0.0)
+            except (TypeError, ValueError):
+                reopened_at = 0.0
             ref_candidates = [v for v in (activity, closed_ref) if v and v > 0]
             ref_ts = min(ref_candidates) if ref_candidates else 0.0
+            if reopened_at > ref_ts:
+                ref_ts = reopened_at
             idle_long = ref_ts > 0 and (ts - ref_ts) >= ttl
             if not idle_long:
                 continue

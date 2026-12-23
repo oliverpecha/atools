@@ -177,6 +177,14 @@ Deliverables
 5. expected.d/s1.json mapping each golden case to the expected step, exit code, failing_step and failing_line substring.
 6. In the Ambiguity register flag anything unclear or contradictory in S1-R1..R15; the 2026-10-18 revisions (S1-R2 session_info, S1-R4 out-of-tree oracle staging, S1-R6 argv allowlist, S1-R9 attempt.json) have had no independent review.
 Do not write src/actl/*.py, skills/*, config/*.toml.
+
+Defect classes to hunt (each is a blocker if present):
+(1) spies or counters counting os.replace/os.open or similar without restricting to the target path;
+(2) ordering oracles that check fsync/replace order but do not observe that the file was already written;
+(3) a classifier or wrapper that treats rc 0 as PASS while the log has a FAIL: line, or takes a reason from the first OK:/FAIL: line instead of the last FAIL:;
+(4) path containment by substring or startswith instead of canonical resolve plus is_relative_to or equality.
+
+Before you submit, run the full Stage 0 suite on your branch (ACTL_FORKPOINT unset) and attach the counts; tests over a fixture directory must assert union or subset semantics.
 ```
 
 ---
@@ -196,6 +204,14 @@ Deliverables
 5. prompts/*.md requirements as a checklist test (S2-R11): required statements present per persona; the output contract is appended from a single file.
 6. In the Ambiguity register flag anything unclear or contradictory in S2-R1..R12; the 2026-10-18 revisions (S2-R4 atomic outbox swap, S2-R5 hermetic patch synthesis, S2-R9 dedup by (kind, parent, sha256), fence="N") have had no independent review.
 Do not write src/actl/*.py or prompts/*.md themselves.
+
+Defect classes to hunt (each is a blocker if present):
+(1) spies or counters counting os.replace/os.open or similar without restricting to the target path;
+(2) ordering oracles that check fsync/replace order but do not observe that the file was already written;
+(3) a classifier or wrapper that treats rc 0 as PASS while the log has a FAIL: line, or takes a reason from the first OK:/FAIL: line instead of the last FAIL:;
+(4) path containment by substring or startswith instead of canonical resolve plus is_relative_to or equality.
+
+Before you submit, run the full Stage 0 suite on your branch (ACTL_FORKPOINT unset) and attach the counts; tests over a fixture directory must assert union or subset semantics.
 ```
 
 ---
@@ -224,4 +240,8 @@ CHECKS (do all; report evidence for each)
 
 OUTPUT
 A table of findings: id, severity (blocker/major/minor), location (file and line or requirement id), evidence (command and output, or counter-example), suggested fix. Then one verdict per Stage: ready / ready after fixes / not ready, with the blockers listed. Then a log of every command you ran. Do not edit the authors' files.
+
+For every runtime-behavior blocker give the exact commands the Owner can run to reproduce it, and apply the pre-registered rules in the Owner's header (if absent, say so and stop).
+
+Begin the reply with: MODEL: <model>, FAMILY: <family>. End the reply with exactly two lines: FINAL_VERDICT: ACCEPT or REJECT or NOT READY, and BLOCKERS: <count>.
 ```

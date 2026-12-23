@@ -12,6 +12,7 @@ from .base import (
     load_secret_from_env_or_dotenv,
 )
 from .cursor_cli import CursorCliAdapter
+from .grok_cli import GrokCliAdapter
 from .direct_openai_sse import DirectOpenAISSEAdapter
 from .litellm_adapter import LiteLLMAdapter
 
@@ -19,6 +20,7 @@ ADAPTER_REGISTRY: Dict[str, Type[BaseAdapter]] = {
     "arouter_goose": ArouterGooseAdapter,
     "litellm": LiteLLMAdapter,
     "direct_openai_sse": DirectOpenAISSEAdapter,
+    "grok_cli": GrokCliAdapter,
     "cursor_cli": CursorCliAdapter,
 }
 

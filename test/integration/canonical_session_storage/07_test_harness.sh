@@ -45,20 +45,26 @@ cat > "${TESTBIN}/mock_${RUN_ID}" <<'MOCK_L1'
 #!/usr/bin/env bash
 if [[ "${1:-}" == session ]]; then
   echo "Goose extensions ready"
+  echo "> "
+  echo "Enter to send · Ctrl+J newline"
   IFS= read -r line || exit 41
   echo "WRAPPER_RECEIVED:${line}"
-  sleep 0.3
+  sleep 0.5
 fi
 MOCK_L1
 chmod 0755 "${TESTBIN}/mock_${RUN_ID}"
 if command -v tmux >/dev/null 2>&1; then
   S="v4t1-${RUN_ID}"
-  tmux new-session -d -s "$S" -n main "bash --norc --noprofile"
-  tmux split-window -t "$S" "bash --norc --noprofile"
-  tmux send-keys -t "${S}.0" "ATOOLS_TEST_MODE=1 ATOOLS_TEST_GOOSE_BIN='${TESTBIN}/mock_${RUN_ID}' ATOOLS_SESSION_NAME='${S}' /bin/bash '${WRAPPER}' cheap 'V4_INTERACTIVE_PING'" C-m
-  sleep 2
-  P0="$(tmux capture-pane -p -t "${S}.0" 2>/dev/null || true)"
-  P1="$(tmux capture-pane -p -t "${S}.1" 2>/dev/null || true)"
+  T1_P0_ID="$(tmux new-session -d -P -F '#{pane_id}' -s "$S" -n main "bash --norc --noprofile")"
+  T1_P1_ID="$(tmux split-window -P -F '#{pane_id}' -t "$T1_P0_ID" "bash --norc --noprofile")"
+  tmux send-keys -t "$T1_P0_ID" "clear && ATOOLS_TEST_MODE=1 ATOOLS_TEST_API_KEY=dummy-test-key ATOOLS_TEST_GOOSE_BIN='${TESTBIN}/mock_${RUN_ID}' ATOOLS_SESSION_NAME='${S}' /bin/bash '${WRAPPER}' cheap 'V4_INTERACTIVE_PING'" C-m
+  P0=""
+  for _ in $(seq 1 40); do
+    P0="$(tmux capture-pane -p -t "$T1_P0_ID" 2>/dev/null || true)"
+    [[ "$P0" == *"WRAPPER_RECEIVED:V4_INTERACTIVE_PING"* ]] && break
+    sleep 0.25
+  done
+  P1="$(tmux capture-pane -p -t "$T1_P1_ID" 2>/dev/null || true)"
   tmux kill-session -t "$S" 2>/dev/null || true
   [[ "$P0" == *"WRAPPER_RECEIVED:V4_INTERACTIVE_PING"* && "$P1" != *V4_INTERACTIVE_PING* ]] || T1=1
 else T1=1; fi
@@ -126,7 +132,7 @@ record T3 "host-enforced FILES allowlist, resume integrity, verifier isolation, 
 # T4: budget and concurrency clamps; invalid values exit with stable codes.
 T4=0
 set +e
-ATOOLS_TEST_MODE=1 ATOOLS_TEST_GOOSE_BIN="${TESTBIN}/mock_${RUN_ID}" ATOOLS_DRY_RUN_FLAGS=1 ATOOLS_SESSION_NAME=x-L2 ATOOLS_MAX_TURNS=0 /bin/bash "$WRAPPER" cheap noop >/dev/null 2>&1; R0=$?
+ATOOLS_TEST_MODE=1 ATOOLS_TEST_GOOSE_BIN="${TESTBIN}/mock_${RUN_ID}" ATOOLS_DRY_RUN_FLAGS=1 ATOOLS_SESSION_NAME=x-L2 ATOOLS_MAX_TURNS=-1 /bin/bash "$WRAPPER" cheap noop >/dev/null 2>&1; R0=$?
 ATOOLS_TEST_MODE=1 ATOOLS_TEST_GOOSE_BIN="${TESTBIN}/mock_${RUN_ID}" ATOOLS_DRY_RUN_FLAGS=1 ATOOLS_SESSION_NAME=x-L2 ATOOLS_MAX_CONCURRENT_PODS=0 /bin/bash "$WRAPPER" cheap noop >/dev/null 2>&1; C0=$?
 set -e
 D1="$(ATOOLS_TEST_MODE=1 ATOOLS_TEST_GOOSE_BIN="${TESTBIN}/mock_${RUN_ID}" ATOOLS_DRY_RUN_FLAGS=1 ATOOLS_SESSION_NAME=x-L2 ATOOLS_MAX_TURNS=26 ATOOLS_MAX_CONCURRENT_PODS=4 /bin/bash "$WRAPPER" cheap noop)"
@@ -561,8 +567,16 @@ grep -q '# RUNNER_EXIT_CODE: 0' "$VFY_DIGEST" 2>/dev/null || T17=1
 grep -q '# VERIFIER_EXIT_CODE: 42' "$VFY_DIGEST" 2>/dev/null || T17=1
 record T17 "host verification failure blocks publish and returns non-zero" "$T17" "wrapper_rc=${VFY_RC}; no file published; verifier=42; Gate2 FAILED_TESTS"
 
+if [[ "${ATOOLS_HARNESS_FORCE_FAIL:-0}" == "1" ]]; then
+  record T_FORCED_FAIL "forced fail-closed gate verification" 1 "synthetic failure injected"
+fi
+EXPECTED_TESTS=17
+UNRUN=$(( EXPECTED_TESTS - (PASS + FAIL) ))
+(( UNRUN < 0 )) && UNRUN=0 || true
 echo "================================================================================"
-echo "V4 DETERMINISTIC SUMMARY: ${PASS}/17 PASSED | ${FAIL}/17 FAILED"
+echo "V4 DETERMINISTIC SUMMARY: ${PASS}/${EXPECTED_TESTS} PASSED | ${FAIL}/${EXPECTED_TESTS} FAILED | ${UNRUN} UNRUN"
 printf '%s\n' "${rows[@]}"
 echo "================================================================================"
-(( FAIL == 0 ))
+if (( FAIL != 0 || PASS != EXPECTED_TESTS || ${#rows[@]} != EXPECTED_TESTS )); then
+  exit 1
+fi

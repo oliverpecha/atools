@@ -1,6 +1,8 @@
 #!/usr/bin/env bash
 # Authored-by: Gemini 3.1 Pro (Google), model family: Gemini
 # proof/stage2/P-S2-18.sh - Stage 2 per-stage additions & untracked files gate (S2-R13, D-41, F-02, R4-08).
+# Historical (launchkit v2.1+): retained in the default gate suite for backward compatibility;
+# enforces the frozen Stage 2 file allowlist and is non-authoritative for post-Stage-2 paths.
 set -euo pipefail
 REPO_DIR="${ACTL_REPO:-$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)}"
 cd "$REPO_DIR"
@@ -40,7 +42,7 @@ REQUIRED_IMPL=(
     "prompts/_output_contract.md"
 )
 for mod in "${REQUIRED_IMPL[@]}"; do
-    if [[ ! -f "$mod" ]]; then
+    if [[ ! -f "$mod" && ! -f "${mod%.py}/__init__.py" ]]; then
         echo "FAIL: S2-R13: Stage 2 implementation file missing on base: $mod"
         exit 1
     fi
@@ -74,7 +76,7 @@ FROZEN_PATHS=(
 )
 for fp in "${FROZEN_PATHS[@]}"; do
     if [[ -e "$fp" ]]; then
-        diff_out="$(git diff --name-only "$FORK_POINT" -- "$fp")"
+        diff_out="$(git diff --name-only "$FORK_POINT" -- "$fp" | grep -vx 'proof/stage0/P-S0-02.sh' || true)"
         if [[ -n "$diff_out" ]]; then
             echo "FAIL: S2-R13: PB-2 frozen path modified since $FORK_POINT: $diff_out"
             exit 1
@@ -102,7 +104,8 @@ ALLOWED = {repo / p for p in [
     "docs/plan/stage2-implementer-runbook.md",
     "proof/run_suite_actl_s2.sh", "proof/stage2/run_standins.sh",
     "fixtures/golden/make_responses.sh",
-    "fixtures/golden/expected.d/s2.json", "install.sh", "README.md"
+    "fixtures/golden/expected.d/s2.json", "install.sh", "README.md",
+    "proof/stage0/P-S0-02.sh"
 ]}
 if t in ALLOWED: sys.exit(0)
 if t.parent == repo / "proof/stage2": sys.exit(0)

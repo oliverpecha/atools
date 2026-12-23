@@ -1,0 +1,17 @@
+[Unit]
+Description=atools Scoped NVIDIA NIM Pre-First-Byte Retry Proxy
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+ExecStart=/usr/bin/python3 -u /root/atools/src/router/nim_retry_proxy.py
+Restart=always
+RestartSec=2
+Environment=NIM_PROXY_HOST=127.0.0.1
+Environment=NIM_PROXY_PORT=18432
+Environment=NIM_PROXY_MAX_CONCURRENCY=2
+Environment=NIM_PROXY_LOG=/var/log/atools/nim_retry_proxy.jsonl
+
+[Install]
+WantedBy=multi-user.target

@@ -1,0 +1,19 @@
+#!/usr/bin/env bash
+# Refuse local updates to protected branches when atools.guardMain=true unless root or Owner override is active.
+[ "${1:-}" = "prepared" ] || exit 0
+[ "$(git config --bool atools.guardMain 2>/dev/null || true)" = "true" ] || exit 0
+if [ "$(id -u)" -eq 0 ] || [ "${ATOOLS_ALLOW_MAIN:-}" = "1" ]; then
+  exit 0
+fi
+
+while read -r old new ref; do
+  case "$ref" in
+    refs/heads/main|refs/heads/master|refs/heads/release|refs/heads/release/*|refs/heads/release-*)
+      if [ "$old" != "$new" ]; then
+        echo "BLOCKED: update of $ref refused (protected branch). Work on a wip/* branch and report; landing is Owner-only." >&2
+        exit 1
+      fi
+      ;;
+  esac
+done
+exit 0

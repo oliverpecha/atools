@@ -8,6 +8,7 @@ import os
 import re
 import shutil
 import subprocess
+from concurrent.futures import Future, ThreadPoolExecutor
 from pathlib import Path
 from typing import Any
 
@@ -64,6 +65,194 @@ def _parse_audit_counts(text: str) -> dict[str, int]:
     return counts
 
 
+def _submit_run(
+    pool: ThreadPoolExecutor, cmd: list[str], **kwargs: Any
+) -> Future[subprocess.CompletedProcess[str]]:
+    return pool.submit(_run, cmd, **kwargs)
+
+
+def _submit_probes(
+    pool: ThreadPoolExecutor, effective_user: str
+) -> dict[str, Any]:
+    audit_script = REPO_ROOT / "audit" / "atools-compliance_audit.sh"
+    ancestor_futs = {
+        sha: _submit_run(
+            pool,
+            ["git", "-C", str(REPO_ROOT), "merge-base", "--is-ancestor", sha, "HEAD"],
+        )
+        for sha in ANCESTORS
+    }
+    version_futs = {
+        "python3": _submit_run(pool, ["python3", "--version"]),
+        "git": _submit_run(pool, ["git", "--version"]),
+        "bash": _submit_run(pool, ["bash", "--version"]),
+    }
+    tmux_fut: Future[subprocess.CompletedProcess[str]] | None = None
+    if shutil.which("tmux"):
+        tmux_fut = _submit_run(pool, ["tmux", "-V"])
+    linger_fut: Future[subprocess.CompletedProcess[str]] | None = None
+    if shutil.which("loginctl"):
+        linger_fut = _submit_run(
+            pool, ["loginctl", "show-user", effective_user, "-p", "Linger"]
+        )
+    suite_futs: dict[str, Future[subprocess.CompletedProcess[str]]] = {}
+    for key, rel in SUITE_SCRIPTS.items():
+        script = REPO_ROOT / rel
+        if script.is_file():
+            suite_futs[key] = _submit_run(
+                pool, ["bash", str(script)], cwd=str(REPO_ROOT), timeout=600
+            )
+    audit_cursor_fut: Future[subprocess.CompletedProcess[str]] | None = None
+    audit_self_fut: Future[subprocess.CompletedProcess[str]] | None = None
+    if audit_script.is_file():
+        audit_cursor_fut = _submit_run(
+            pool,
+            ["bash", str(audit_script), "--cursor"],
+            cwd=str(REPO_ROOT),
+            timeout=600,
+        )
+        audit_self_fut = _submit_run(
+            pool,
+            ["bash", str(audit_script), "--self-test"],
+            cwd=str(REPO_ROOT),
+            timeout=600,
+        )
+    diff_futs: dict[str, Future[subprocess.CompletedProcess[str]]] = {}
+    for rel, installed in SYNC_TARGETS.items():
+        if installed.is_file():
+            diff_futs[rel] = _submit_run(
+                pool, ["diff", "-u", str(REPO_ROOT / rel), str(installed)]
+            )
+    return {
+        "ancestor_futs": ancestor_futs,
+        "version_futs": version_futs,
+        "tmux_fut": tmux_fut,
+        "linger_fut": linger_fut,
+        "suite_futs": suite_futs,
+        "audit_cursor_fut": audit_cursor_fut,
+        "audit_self_fut": audit_self_fut,
+        "diff_futs": diff_futs,
+    }
+
+
+def _assemble_probes(pending: dict[str, Any]) -> dict[str, Any]:
+    """Fold futures back in ``ANCESTORS`` / ``SUITE_SCRIPTS`` / ``SYNC_TARGETS`` order."""
+    ancestor_futs = pending["ancestor_futs"]
+    version_futs = pending["version_futs"]
+    ancestors = {
+        sha: ancestor_futs[sha].result().returncode == 0 for sha in ANCESTORS
+    }
+    py = version_futs["python3"].result()
+    tool_versions: dict[str, str | None] = {
+        "python3": _first_line(py.stdout or py.stderr),
+        "git": _first_line(version_futs["git"].result().stdout),
+        "bash": _first_line(version_futs["bash"].result().stdout),
+        "tmux": None,
+    }
+    tmux_fut = pending["tmux_fut"]
+    if tmux_fut is not None:
+        tv = _first_line(tmux_fut.result().stdout)
+        tool_versions["tmux"] = tv if tv.startswith("tmux") else tv
+    linger_fut = pending["linger_fut"]
+    if linger_fut is not None:
+        lr = linger_fut.result()
+        linger_state = lr.stdout.strip() if lr.returncode == 0 else "unknown"
+    else:
+        linger_state = "unknown"
+
+    suite_futs = pending["suite_futs"]
+    suite_warnings: list[str] = []
+    suites: dict[str, dict[str, Any]] = {}
+    for key, rel in SUITE_SCRIPTS.items():
+        fut = suite_futs.get(key)
+        if fut is None:
+            suites[key] = {"present": False, "exit_code": None, "tail": ""}
+            if key == "exit_code":
+                suite_warnings.append(f"suite script missing: {rel}")
+        else:
+            r = fut.result()
+            suites[key] = {
+                "present": True,
+                "exit_code": r.returncode,
+                "tail": _tail((r.stdout or "") + (r.stderr or "")),
+            }
+
+    audit_cursor_fut = pending["audit_cursor_fut"]
+    audit_self_fut = pending["audit_self_fut"]
+    if audit_cursor_fut is None or audit_self_fut is None:
+        audit: dict[str, Any] = {
+            "present": False,
+            "exit_code": None,
+            "pass": 0,
+            "fail": 0,
+            "skip": 0,
+            "warn": 0,
+            "self_test_exit_code": None,
+            "tail": "",
+        }
+    else:
+        r1 = audit_cursor_fut.result()
+        r2 = audit_self_fut.result()
+        text = (r1.stdout or "") + (r1.stderr or "")
+        counts = _parse_audit_counts(text)
+        audit = {
+            "present": True,
+            "exit_code": r1.returncode,
+            "pass": counts["pass"],
+            "fail": counts["fail"],
+            "skip": counts["skip"],
+            "warn": counts["warn"],
+            "self_test_exit_code": r2.returncode,
+            "tail": _tail(text),
+        }
+
+    diff_futs = pending["diff_futs"]
+    sync_warnings: list[str] = []
+    installed_sync_diffs: dict[str, str] = {}
+    for rel in SYNC_TARGETS:
+        fut = diff_futs.get(rel)
+        if fut is None:
+            installed_sync_diffs[rel] = "MISSING"
+            sync_warnings.append(f"installed sync target missing: {rel}")
+        else:
+            r = fut.result()
+            if r.returncode == 0:
+                installed_sync_diffs[rel] = ""
+            else:
+                installed_sync_diffs[rel] = r.stdout or r.stderr or "DIFF"
+                sync_warnings.append(f"installed sync target differs: {rel}")
+
+    return {
+        "ancestors": ancestors,
+        "tool_versions": tool_versions,
+        "linger_state": linger_state,
+        "suites": suites,
+        "suite_warnings": suite_warnings,
+        "audit": audit,
+        "installed_sync_diffs": installed_sync_diffs,
+        "sync_warnings": sync_warnings,
+    }
+
+
+def _parallel_probes(effective_user: str) -> dict[str, Any]:
+    """Run independent doctor subprocesses together and reassemble in stable order."""
+    with ThreadPoolExecutor(max_workers=8) as pool:
+        return _assemble_probes(_submit_probes(pool, effective_user))
+
+
+def _router_has_read_exit_code() -> bool:
+    process_py = REPO_ROOT / "src" / "router" / "process.py"
+    process_pkg = REPO_ROOT / "src" / "router" / "process"
+    if process_py.is_file():
+        return "def read_exit_code" in process_py.read_text(encoding="utf-8")
+    if process_pkg.is_dir():
+        return any(
+            "def read_exit_code" in p.read_text(encoding="utf-8")
+            for p in sorted(process_pkg.glob("*.py"))
+        )
+    return False
+
+
 def run_doctor(layout: Layout, refresh: bool = False) -> dict[str, Any]:
     warnings: list[str] = []
     proof_out = REPO_ROOT / "proof" / "out"
@@ -94,21 +283,6 @@ def run_doctor(layout: Layout, refresh: bool = False) -> dict[str, Any]:
         ).stdout.rstrip("\n")
         git_dirty = bool(git_status_porcelain.strip())
 
-        ancestors: dict[str, bool] = {}
-        for sha in ANCESTORS:
-            r = _run(["git", "-C", str(REPO_ROOT), "merge-base", "--is-ancestor", sha, "HEAD"])
-            ancestors[sha] = r.returncode == 0
-
-        tool_versions: dict[str, str | None] = {
-            "python3": _first_line(_run(["python3", "--version"]).stdout or _run(["python3", "--version"]).stderr),
-            "git": _first_line(_run(["git", "--version"]).stdout),
-            "bash": _first_line(_run(["bash", "--version"]).stdout),
-            "tmux": None,
-        }
-        if shutil.which("tmux"):
-            tv = _first_line(_run(["tmux", "-V"]).stdout)
-            tool_versions["tmux"] = tv if tv.startswith("tmux") else tv
-
         python_packages = {
             "pytest": importlib.util.find_spec("pytest") is not None,
             "jsonschema": importlib.util.find_spec("jsonschema") is not None,
@@ -126,75 +300,20 @@ def run_doctor(layout: Layout, refresh: bool = False) -> dict[str, Any]:
             Path.home() / ".cursor" / "sessions"
         )
 
-        if shutil.which("loginctl"):
-            lr = _run(["loginctl", "show-user", effective_user, "-p", "Linger"])
-            linger_state = lr.stdout.strip() if lr.returncode == 0 else "unknown"
-        else:
-            linger_state = "unknown"
+        probes = _parallel_probes(effective_user)
+        ancestors = probes["ancestors"]
+        tool_versions = probes["tool_versions"]
+        linger_state = probes["linger_state"]
 
-        process_py = REPO_ROOT / "src" / "router" / "process.py"
-        router_has_read_exit_code = bool(
-            process_py.is_file() and "def read_exit_code" in process_py.read_text(encoding="utf-8")
-        )
+        router_has_read_exit_code = _router_has_read_exit_code()
         if not router_has_read_exit_code:
             warnings.append("router.process.read_exit_code is not present")
+        warnings.extend(probes["suite_warnings"])
 
-        suites: dict[str, dict[str, Any]] = {}
-        for key, rel in SUITE_SCRIPTS.items():
-            script = REPO_ROOT / rel
-            if not script.is_file():
-                suites[key] = {"present": False, "exit_code": None, "tail": ""}
-                if key == "exit_code":
-                    warnings.append(f"suite script missing: {rel}")
-            else:
-                r = _run(["bash", str(script)], cwd=str(REPO_ROOT), timeout=600)
-                suites[key] = {
-                    "present": True,
-                    "exit_code": r.returncode,
-                    "tail": _tail((r.stdout or "") + (r.stderr or "")),
-                }
-
-        audit_script = REPO_ROOT / "audit" / "atools-compliance_audit.sh"
-        if not audit_script.is_file():
-            audit: dict[str, Any] = {
-                "present": False,
-                "exit_code": None,
-                "pass": 0,
-                "fail": 0,
-                "skip": 0,
-                "warn": 0,
-                "self_test_exit_code": None,
-                "tail": "",
-            }
-        else:
-            r1 = _run(["bash", str(audit_script), "--cursor"], cwd=str(REPO_ROOT), timeout=600)
-            r2 = _run(["bash", str(audit_script), "--self-test"], cwd=str(REPO_ROOT), timeout=600)
-            text = (r1.stdout or "") + (r1.stderr or "")
-            counts = _parse_audit_counts(text)
-            audit = {
-                "present": True,
-                "exit_code": r1.returncode,
-                "pass": counts["pass"],
-                "fail": counts["fail"],
-                "skip": counts["skip"],
-                "warn": counts["warn"],
-                "self_test_exit_code": r2.returncode,
-                "tail": _tail(text),
-            }
-
-        installed_sync_diffs: dict[str, str] = {}
-        for rel, installed in SYNC_TARGETS.items():
-            repo_file = REPO_ROOT / rel
-            if not installed.is_file():
-                installed_sync_diffs[rel] = "MISSING"
-                warnings.append(f"installed sync target missing: {rel}")
-            else:
-                r = _run(["diff", "-u", str(repo_file), str(installed)])
-                if r.returncode == 0:
-                    installed_sync_diffs[rel] = ""
-                else:
-                    installed_sync_diffs[rel] = r.stdout or r.stderr or "DIFF"
-                    warnings.append(f"installed sync target differs: {rel}")
+        suites = probes["suites"]
+        audit = probes["audit"]
+        installed_sync_diffs = probes["installed_sync_diffs"]
+        warnings.extend(probes["sync_warnings"])
 
         report: dict[str, Any] = {
             "version": version,
