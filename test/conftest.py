@@ -62,6 +62,28 @@ def _hermetic_fleet_notify_env(request, monkeypatch):
     monkeypatch.delenv("ATOOLS_TG_CHAT_ID", raising=False)
 
 
+@pytest.fixture(autouse=True)
+def _hermetic_root_cursor_home_for_legacy_gap_tests(request, monkeypatch):
+    """Pin legacy gap tests to ``/root/.cursor`` under non-root HOME.
+
+    ``test_s0_gap8_c_seed20261102.py`` and ``test_s0_gap9_storage_r1f_seed20261102.py``
+    mock ``glob`` with ``str(pat).startswith("/root/.cursor/")`` and do not set
+    ``ATOOLS_CURSOR_HOME``. Production ``deletion.py`` otherwise uses
+    ``~/.cursor``, which is ``/home/bot/.cursor`` for qctl. Tests in those
+    files that call ``monkeypatch.setenv("ATOOLS_CURSOR_HOME", ...)`` still
+    override this default.
+    """
+    path = Path(str(getattr(request.node, "fspath", "")))
+    if path.name not in {
+        "test_s0_gap8_c_seed20261102.py",
+        "test_s0_gap9_storage_r1f_seed20261102.py",
+    }:
+        return
+    if os.environ.get("ATOOLS_CURSOR_HOME"):
+        return
+    monkeypatch.setenv("ATOOLS_CURSOR_HOME", "/root/.cursor")
+
+
 def pytest_collection_modifyitems(config, items):
     """Attach ``slow_e2e`` to pinned ``test_p01_doctor.py`` without editing it."""
     del config
