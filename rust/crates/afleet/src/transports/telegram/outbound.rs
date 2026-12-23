@@ -213,7 +213,7 @@ pub fn notify_turn_ready<P: Poster>(session_name: &str, telemetry: &Map<String, 
     if let Some(parent) = stamp.parent() {
         let _ = std::fs::create_dir_all(parent);
     }
-    let _ = std::fs::write(&stamp, format!("{fingerprint}\n"));
+    let _ = crate::atomic_file::atomic_write_text(&stamp, &format!("{fingerprint}\n"));
     outbox_record(session_name, &event_id, Some(&meta_dir()));
     let note = |url: &str, body: &[u8], headers: &HashMap<String, String>| {
         super::http::post(url, body, headers, 8.0).map(|_| ()).map_err(|_| NotifierError::Contract("post".into()))

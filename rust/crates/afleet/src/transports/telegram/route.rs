@@ -79,7 +79,7 @@ pub fn save_tg_offset(offset: i64) {
     if let Some(parent) = path.parent() {
         let _ = std::fs::create_dir_all(parent);
     }
-    let _ = std::fs::write(path, offset.to_string());
+    let _ = crate::atomic_file::atomic_write_text(&path, &offset.to_string());
 }
 
 pub fn answer_callback_query<P: Poster>(callback_query_id: &str, post: &P) {

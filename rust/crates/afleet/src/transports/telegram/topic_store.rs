@@ -57,10 +57,7 @@ fn save_topics_registry_unlocked(data: &Map<String, Value>, meta: &Path) {
     if let Some(parent) = path.parent() {
         let _ = std::fs::create_dir_all(parent);
     }
-    let tmp = path.with_extension(format!("json.{}.{}.tmp", std::process::id(), now_epoch() as u128));
-    if std::fs::write(&tmp, text).is_ok() {
-        let _ = std::fs::rename(&tmp, &path);
-    }
+    let _ = crate::atomic_file::atomic_write_text(&path, &text);
 }
 
 fn with_registry_lock<T>(meta: &Path, f: impl FnOnce() -> T) -> Option<T> {
@@ -239,7 +236,7 @@ pub fn sync_tg_topic_file(session_name: &str, thread_id: i64, meta: &Path) {
     if let Some(parent) = path.parent() {
         let _ = std::fs::create_dir_all(parent);
     }
-    let _ = std::fs::write(path, format!("{thread_id}\n"));
+    let _ = crate::atomic_file::atomic_write_text(&path, &format!("{thread_id}\n"));
 }
 
 pub fn ensure_topic_registry(session_name: &str, thread_id: i64, extra: &Map<String, Value>, meta: &Path) {

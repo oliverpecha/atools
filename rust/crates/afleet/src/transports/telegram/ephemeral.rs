@@ -144,7 +144,7 @@ pub fn save_ephemeral_messages(rows: &[Map<String, Value>], meta: &Path) {
     }
     let body = serde_json::json!({"messages": rows});
     let text = format!("{}\n", dumps_indent(&body, 2, false));
-    let _ = std::fs::write(path, text);
+    let _ = crate::atomic_file::atomic_write_text(&path, &text);
 }
 
 pub fn schedule_telegram_message_delete(message_id: i64, delay_s: f64, kind: &str, now: Option<f64>, meta: &Path) {

@@ -314,7 +314,7 @@ where
         dest = folder.join(format!("{stem}_{sess}_{}{suffix}", super::timefmt::now_epoch() as i64));
     }
     let blob = get_bytes_fn(&format!("https://api.telegram.org/file/bot{token}/{file_path}"), 20.0).ok()?;
-    std::fs::write(&dest, blob).ok()?;
+    crate::atomic_file::atomic_write_bytes(&dest, &blob).ok()?;
     dest.canonicalize().ok().or(Some(dest))
 }
 

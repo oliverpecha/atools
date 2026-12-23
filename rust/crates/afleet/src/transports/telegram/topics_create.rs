@@ -97,7 +97,7 @@ pub fn get_or_create_forum_topic<P: Poster>(
         if let Some(parent) = tpath.parent() {
             let _ = std::fs::create_dir_all(parent);
         }
-        let _ = std::fs::write(&tpath, format!("{thread_id}\n"));
+        let _ = crate::atomic_file::atomic_write_text(&tpath, &format!("{thread_id}\n"));
         let mut fields = Map::new();
         fields.insert("thread_id".into(), Value::from(thread_id));
         fields.insert("state".into(), Value::String("working".into()));

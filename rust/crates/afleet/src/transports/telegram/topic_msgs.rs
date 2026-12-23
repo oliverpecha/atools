@@ -116,7 +116,7 @@ pub fn save_topic_message_records(session_name: &str, rows: &[Map<String, Value>
         let _ = std::fs::create_dir_all(parent);
     }
     let body = serde_json::json!({"messages": uniq});
-    let _ = std::fs::write(path, format!("{}\n", python_json_dumps(&body)));
+    let _ = crate::atomic_file::atomic_write_text(&path, &format!("{}\n", python_json_dumps(&body)));
 }
 
 pub fn save_topic_message_ids(session_name: &str, ids: &[i64], meta: &Path) {
