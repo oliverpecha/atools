@@ -175,6 +175,7 @@ export ATOOLS_SESSION_LABEL={_process_facade().shlex.quote(session_name)}
 export ATOOLS_SESSION_NAME={_process_facade().shlex.quote(session_name)}
 export ATOOLS_CANONICAL_ID={_process_facade().shlex.quote(cid)}
 export ATOOLS_TIER={_process_facade().shlex.quote(str(tier or ""))}
+export WATCHDOG_TIMEOUT={_process_facade().shlex.quote(str(watchdog_timeout or ""))}
 {env_exports}
 
 GUARD_PID=""
@@ -427,6 +428,9 @@ def spawn_detached_session(
                     dispatch_args = [f"{explicit_prov}:{dispatch_args[0]}"] + list(dispatch_args[1:])
 
     preview_banner = str(meta_extra.pop("preview_banner", "") or "")
+    from router.process.metadata import d61_audit_fields
+
+    meta_extra.update(d61_audit_fields(session_name, resolved_model_arg, engine))
 
     mpath = _process_facade().save_session_metadata(
         session_name,

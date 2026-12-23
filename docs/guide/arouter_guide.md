@@ -12,7 +12,7 @@ How autonomous agents launch, label, monitor, resume, and orchestrate multi-engi
 
 ## 2. Launching Runs (`--detach`)
 
-Always pass `--detach`, an explicit `--engine`, a tier (`cheap`, `balanced`, `smart`) or `--model`, and a unique `--label` (short flags like `-d`/`-e`/`-l`/`-m`/`-t`/`-a` are rejected):
+Always pass `--detach`, an explicit `--engine`, a tier (`cheap`, `balanced`, `smart`) or `--model`, and a unique `--label` (short flags like `-d`/`-e`/`-l`/`-m`/`-t`/`-a` are rejected). Worktree sprints pass `--worktree-mode` so Goose keeps `.git` and skips `pod_fs.py` (subworkers fail closed with exit `64`):
 
 ```bash
 arouter --engine goose cheap --label audit-db-L2 --actions 15 --timeout 20m --detach "inspect schema migrations"
@@ -27,7 +27,8 @@ acheap --label hotfix --detach "fix the flaky test"
   - `--single-shot` and `--instructions <path>`: Run a pure 1-turn, tool-free full-context pass (`goose run --no-session --no-profile --max-turns 1 --instructions <file> -q` using `single_shot.yaml`), bypassing `MAX_ARG_STRLEN` (128 KB) and the 256 KB stdin cap (up to 4 MB), setting `GOOSE_AUTO_COMPACT_THRESHOLD=0.0` (auto-compaction disabled) and `GOOSE_DISABLE_SESSION_NAMING=true`, and recording `exit.code` in canonical storage for both standalone and `-L2` labels.
   - `--thinking`: Thinking level (`none`, `minimal`, `low`, `medium`, `high`). Capability-aware: L1 defaults ≥ `medium`, L2 defaults to `low`, clamped to model floor, and omitted on non-thinking models.
   - `--model`: Target a specific `<model>` or `<provider>:<model>` directly.
-  - `--timeout`: Watchdog timeout. `30m` is the code fallback default for new spawns when `config.json` does not set `default_timeout`. A live `~/.atools/arouter/config.json` value (for example `"default_timeout": "1h"`) overrides the active default at runtime and is shown by `arouter --help`. Resume keeps its own default of `8h` unless `--timeout` is passed explicitly. Bare integer = minutes; `off` or `0` disables.
+  - `--timeout`: Watchdog timeout. `30m` is the code fallback default for new spawns when `config.json` does not set `default_timeout`. A live `~/.atools/arouter/config.json` value (for example `"default_timeout": "1h"`) overrides the active default at runtime and is shown by `arouter --help`. Resume keeps its own default of `8h` unless `--timeout` is passed explicitly. Bare integer = minutes; `off` or `0` disables. Goose systemd units derive `RuntimeMaxSec` from this watchdog (fallback `1800s`).
+  - `--worktree-mode`: Export `ATOOLS_WORKTREE_MODE=1`. Goose runs in the caller git worktree (`.git` preserved). Subworker labels (`-L2`+) fail closed (`64`). Without this flag, Goose pods still require `FILES:`/`VERIFY:` headers.
 - **Quoting Rule**: Avoid unescaped backticks inside double-quoted prompt strings; use single quotes or `printf` when passing shell snippets.
 
 ---

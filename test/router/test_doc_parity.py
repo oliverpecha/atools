@@ -27,6 +27,18 @@ def _has_flag(text: str, flag: str) -> bool:
     return re.search(rf"(?<![\w-]){re.escape(flag)}(?![\w-])", text) is not None
 
 
+def _maybe_in_tree_arouter(env: dict) -> None:
+    """Point bin/arouter at rust/target/debug/arouter only if install lacks --worktree-mode."""
+    installed = Path("/usr/local/libexec/atools/arouter")
+    rust_bin = REPO_ROOT / "rust" / "target" / "debug" / "arouter"
+    installed_has = False
+    if installed.is_file() and os.access(installed, os.X_OK):
+        proc = subprocess.run([str(installed), "--help"], capture_output=True, text=True, check=False)
+        installed_has = "--worktree-mode" in (proc.stdout or "")
+    if not installed_has and rust_bin.is_file() and os.access(rust_bin, os.X_OK):
+        env["ATOOLS_AROUTER_BIN"] = str(rust_bin)
+
+
 def test_doc_coupling_sources_and_docs_exist() -> None:
     manifest = _load_manifest()
     assert manifest["version"] == 1
@@ -58,6 +70,7 @@ def test_enforced_flags_match_bin_help_and_guides(tmp_path: Path) -> None:
     env["PYTHONPATH"] = str(REPO_ROOT / "src")
     env["PYTHONDONTWRITEBYTECODE"] = "1"
     env["ATOOLS_NOTIFY_DISABLE"] = "1"
+    _maybe_in_tree_arouter(env)
     proc = subprocess.run(
         [sys.executable, "-m", "router.cli", "--help"],
         cwd=REPO_ROOT,
@@ -70,12 +83,26 @@ def test_enforced_flags_match_bin_help_and_guides(tmp_path: Path) -> None:
     help_text = proc.stdout
     bin_flags = set(FLAG_RE.findall(bin_text))
     help_flags = set(FLAG_RE.findall(help_text))
+    rust_help = (REPO_ROOT / "rust" / "crates" / "arouter" / "src" / "cli" / "help.rs").read_text(encoding="utf-8")
+    py_env = env.copy()
+    py_env["ATOOLS_USE_PY"] = "1"
+    bin_py = subprocess.run(
+        ["bash", str(REPO_ROOT / "bin" / "arouter"), "--help"],
+        cwd=REPO_ROOT,
+        env=py_env,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert bin_py.returncode == 0, bin_py.stderr
     for flag in cli["enforced_flags"]:
         assert flag in bin_flags, flag
         assert flag in help_flags, flag
         assert _has_flag(bin_text, flag), flag
         assert _has_flag(help_text, flag), flag
         assert _has_flag(guide, flag) or _has_flag(readme, flag), flag
+        assert _has_flag(rust_help, flag), f"rust help.rs missing {flag}"
+        assert _has_flag(bin_py.stdout, flag), f"ATOOLS_USE_PY=1 --help missing {flag}"
 
 
 def test_runtime_defaults_match_bin_config_and_guide(tmp_path: Path, monkeypatch) -> None:

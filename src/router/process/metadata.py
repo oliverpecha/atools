@@ -187,6 +187,149 @@ def _wait_pids_gone(pids: List[str], timeout: float = 2.0) -> bool:
         _process_facade().time.sleep(0.05)
     return False
 
+_ROUTE_PREFIXES = (
+    "openrouter:",
+    "google_flex:",
+    "gemini_flex:",
+    "google:",
+    "nvidia:",
+    "anthropic:",
+    "openai:",
+    "native:",
+)
+_VENDOR_PREFIXES = (
+    "anthropic/",
+    "google/",
+    "meta-llama/",
+    "mistralai/",
+    "deepseek/",
+    "qwen/",
+    "x-ai/",
+)
+
+
+def _strip_model_prefixes(model: str) -> str:
+    s = str(model or "").strip()
+    lower = s.lower()
+    for prefix in _ROUTE_PREFIXES:
+        if lower.startswith(prefix):
+            s = s[len(prefix) :]
+            break
+    lower = s.lower()
+    for prefix in _VENDOR_PREFIXES:
+        if lower.startswith(prefix):
+            s = s[len(prefix) :]
+            break
+    return s.strip()
+
+
+def _family_from_prefix(bare: str) -> Optional[str]:
+    if bare.startswith("claude"):
+        return "anthropic"
+    if bare.startswith("gemini") or bare.startswith("gemma"):
+        return "google"
+    if bare.startswith("grok"):
+        return "xai"
+    if (
+        bare.startswith("gpt")
+        or bare.startswith("o1")
+        or bare.startswith("o3")
+        or bare.startswith("o4")
+        or bare.startswith("codex")
+        or bare.startswith("chatgpt")
+    ):
+        return "openai"
+    if (
+        bare.startswith("mistral")
+        or bare.startswith("codestral")
+        or bare.startswith("ministral")
+        or bare.startswith("pixtral")
+    ):
+        return "mistral"
+    if bare.startswith("deepseek"):
+        return "deepseek"
+    if bare.startswith("qwen") or bare.startswith("qwq"):
+        return "qwen"
+    if bare.startswith("llama"):
+        return "meta"
+    return None
+
+
+def _family_from_substring(bare: str) -> Optional[str]:
+    if "claude" in bare:
+        return "anthropic"
+    if "gemini" in bare or "gemma" in bare:
+        return "google"
+    if "grok" in bare:
+        return "xai"
+    if "chatgpt" in bare or "codex" in bare or "gpt-" in bare:
+        return "openai"
+    if "mistral" in bare or "codestral" in bare or "ministral" in bare or "pixtral" in bare:
+        return "mistral"
+    if "deepseek" in bare:
+        return "deepseek"
+    if "qwen" in bare or "qwq" in bare:
+        return "qwen"
+    if "llama" in bare:
+        return "meta"
+    return None
+
+
+def resolved_family(model: str, engine: str = "") -> str:
+    """Q1 prefix then substring mapper. Fail-closed sentinel is ``unknown``."""
+    bare = _strip_model_prefixes(model).lower()
+    fam = _family_from_prefix(bare) or _family_from_substring(bare)
+    if fam:
+        return fam
+    if bare in ("", "default", "auto"):
+        eng = str(engine or "").strip().lower()
+        if eng in ("grok", "cursor", "grok-cli", "cursor-agent"):
+            return "xai"
+        if eng in ("claude", "claude-code"):
+            return "anthropic"
+        if eng in ("codex", "openai-codex"):
+            return "openai"
+        if eng in ("vibe", "mistral-vibe"):
+            return "mistral"
+        if eng in ("agy", "google-agy"):
+            return "google"
+    return "unknown"
+
+
+def execution_class_for_audit(session_name: str) -> str:
+    raw = str(_process_facade().os.environ.get("ATOOLS_EXECUTION_CLASS") or "").strip().upper()
+    if raw in ("L0", "L1", "L2"):
+        return raw
+    sub = _process_facade().os.environ.get("ATOOLS_SUBWORKER_ACTIVE") == "1"
+    from core.labels import label_depth_level
+
+    level = label_depth_level(session_name)
+    if sub or (level is not None and level >= 2):
+        return "L2"
+    if level == 0:
+        return "L0"
+    return "L1"
+
+
+def d61_audit_fields(session_name: str, model: str, engine: str) -> Dict[str, Any]:
+    return {
+        "resolved_engine": engine,
+        "resolved_model": model,
+        "resolved_family": resolved_family(model, engine),
+        "execution_class": execution_class_for_audit(session_name),
+    }
+
+
+def _inject_d61_fields(data: Dict[str, Any], session_name: str, model: str, engine: str) -> None:
+    for key, value in d61_audit_fields(session_name, model, engine).items():
+        data.setdefault(key, value)
+
+
+def write_foreground_session_audit(session_name: str, tier: str, model: str, engine: str) -> Path:
+    extra = d61_audit_fields(session_name, model, engine)
+    return save_session_metadata(session_name, tier, model, engine, extra=extra)
+
+
 def _inject_env_notify_metadata(target: Dict[str, Any]) -> None:
     env = _process_facade().os.environ
     pol = (env.get("ATOOLS_NOTIFY_POLICY") or "").strip().lower()
@@ -230,11 +373,13 @@ def save_session_metadata(
             data.update(clean_extra)
             if not str(data.get("label") or "").strip():
                 data["label"] = session_name
+        _inject_d61_fields(data, session_name, model, engine)
         mpath = _process_facade().get_metadata_path(session_name)
         _process_facade().atomic_write_json(mpath, data, mode=0o600)
         return mpath
 
     extra_dict = dict(extra or {})
+    _inject_d61_fields(extra_dict, session_name, model, engine)
     cwd = str(extra_dict.get("cwd") or _process_facade().os.getcwd())
     keep_log = bool(extra_dict.pop("_keep_log", False))
     cid, sdir, _meta = _process_facade().get_or_create_canonical_session_for_spawn(

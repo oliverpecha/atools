@@ -1,5 +1,6 @@
 //! `arouter` command dispatch. Arguments come from `args_os`.
 
+mod audit_cmd;
 pub mod help;
 mod spawn_cmd;
 mod tiers;
@@ -204,6 +205,11 @@ pub fn consume_launch_flags(argv: &[String]) -> Vec<String> {
     let mut i = 1;
     while i < argv.len() {
         let tok = argv[i].as_str();
+        if tok == "--worktree-mode" {
+            env::set_var("ATOOLS_WORKTREE_MODE", "1");
+            i += 1;
+            continue;
+        }
         if tok == "--one-shot" || tok == "--single-shot" {
             env::set_var("ATOOLS_SINGLE_SHOT", "1");
             i += 1;
@@ -318,6 +324,9 @@ pub fn run_from(argv: &[String]) -> i32 {
         }
         if arg == "spawn-detached" {
             return spawn_cmd::cmd_spawn_detached(tail);
+        }
+        if arg == "write-session-meta" {
+            return audit_cmd::cmd_write_session_meta(tail);
         }
         if arg == "cost" || arg == "session-cost" {
             return crate::session_cost_report::run(tail);

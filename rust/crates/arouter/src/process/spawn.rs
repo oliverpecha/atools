@@ -16,7 +16,7 @@ use super::store::{
 };
 use crate::hooks::{emit_session_started, emit_user_turn};
 use crate::io_util::{shell_quote, writeln_stderr, writeln_stdout};
-use atools_core::labels::label_depth_level;
+use super::family::inject_d61_fields;
 
 pub const RESUME_WATCHDOG_DEFAULT: &str = "8h";
 
@@ -37,21 +37,7 @@ pub fn parse_max_turns_env() -> Option<i64> {
     clean.parse::<i64>().ok().filter(|_| clean.chars().all(|c| c.is_ascii_digit()))
 }
 
-pub fn execution_class_for_session(session_name: &str, explicit_class: Option<&str>, subworker_active: Option<bool>) -> String {
-    let raw = explicit_class.unwrap_or("").trim().to_ascii_uppercase();
-    if matches!(raw.as_str(), "L0" | "L1" | "L2") {
-        return raw;
-    }
-    let sub = subworker_active.unwrap_or_else(|| env::var("ATOOLS_SUBWORKER_ACTIVE").ok().as_deref() == Some("1"));
-    let level = label_depth_level(session_name);
-    if sub || level.is_some_and(|n| n >= 2) {
-        return "L2".into();
-    }
-    if level == Some(0) {
-        return "L0".into();
-    }
-    "L1".into()
-}
+pub use super::family::execution_class_for_session;
 
 pub fn resolve_goose_auto_compact_threshold(
     session_name: &str,
@@ -123,6 +109,13 @@ pub struct SpawnRequest<'a> {
     pub auto_stream: bool,
     pub keep_log: bool,
     pub extra: Option<Value>,
+}
+
+pub fn write_foreground_session_audit(session_name: &str, tier: &str, model: &str, engine: &str) -> Result<std::path::PathBuf, super::store::ProcessError> {
+    ensure_environment();
+    let mut extra = json!({});
+    inject_d61_fields(&mut extra, session_name, model, engine);
+    save_session_metadata(session_name, tier, model, engine, Some(&extra))
 }
 
 pub fn spawn_detached_session(req: SpawnRequest<'_>) -> i32 {
@@ -197,6 +190,7 @@ pub fn spawn_detached_session(req: SpawnRequest<'_>) -> i32 {
     if let Some(obj) = meta_extra.as_object_mut() {
         obj.remove("preview_banner");
     }
+    inject_d61_fields(&mut meta_extra, req.session_name, &resolved_model, req.engine);
     let Ok(mpath) = save_session_metadata(req.session_name, req.tier, &resolved_model, req.engine, Some(&meta_extra)) else {
         let _ = writeln_stderr("🚨 [ERROR] Failed to save session metadata.");
         return 1;
@@ -400,5 +394,23 @@ mod tests {
         let args = vec!["model".into(), "--session-id".into(), "abc".into(), "do the thing".into()];
         assert_eq!(prompt_from_dispatch(&args), "do the thing");
         assert!(!goose_default_provider().is_empty());
+    }
+
+    #[test]
+    fn foreground_audit_writes_d61_fields() {
+        let _g = env_guard();
+        let dir = std::env::temp_dir().join(format!("fg-d61-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        env::set_var("ATOOLS_SESSION_DIR", &dir);
+        env::set_var("ATOOLS_LOG_DIR", &dir);
+        env::remove_var("ATOOLS_EXECUTION_CLASS");
+        let path = write_foreground_session_audit("fg-job", "cheap", "google_flex:gemini-2.5-flash", "goose").unwrap();
+        let data: Value = serde_json::from_str(&fs::read_to_string(&path).unwrap()).unwrap();
+        assert_eq!(data["resolved_engine"], "goose");
+        assert_eq!(data["resolved_model"], "google_flex:gemini-2.5-flash");
+        assert_eq!(data["resolved_family"], "google");
+        assert_eq!(data["execution_class"], "L1");
+        let _ = fs::remove_dir_all(&dir);
     }
 }

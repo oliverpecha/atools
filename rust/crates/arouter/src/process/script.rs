@@ -175,6 +175,7 @@ export ATOOLS_SESSION_LABEL={label}
 export ATOOLS_SESSION_NAME={label}
 export ATOOLS_CANONICAL_ID={cidq}
 export ATOOLS_TIER={tierq}
+export WATCHDOG_TIMEOUT={watchdog_q}
 {env_exports}
 GUARD_PID=""
 cleanup() {{

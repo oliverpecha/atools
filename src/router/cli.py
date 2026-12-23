@@ -1,6 +1,7 @@
 import sys
 import os
 from pathlib import Path
+from typing import List, Optional
 from router.config import load_tier_config, resolve_runtime_defaults, TIER_MAP
 from router.menu import display_interactive_menu
 from router.process import (
@@ -58,6 +59,7 @@ PROCESS MANAGEMENT & PERSISTENCE:
 
 EXECUTION OPTIONS:
   --detach                Launch detached (new run or resume)
+  --worktree-mode         Git worktree cwd (export ATOOLS_WORKTREE_MODE=1; skip Goose pod_fs)
   --label <tag>           arouter label (tmux/metadata; default: arun-<tier>-<ts>)
                           Alias: --name. Engine session title is NAME, not label.
   --timeout <dur>         Watchdog (e.g. 5s, 30m, 1h, 8h, off; new runs default 30m, resume 8h)
@@ -111,7 +113,7 @@ SHELL WRAPPERS & STDIN PIPING:
     git diff | asmart "Review staged changes for regressions"
 
 Short flags -d/-l/-m/-t/-e/-h/-s are unsupported. Use long flags
-(--detach, --label, --model, --timeout, --engine, --help, --show).
+(--detach, --worktree-mode, --label, --model, --timeout, --engine, --help, --show).
 ======================================================================
 """
     print(help_text.strip())
@@ -196,7 +198,43 @@ def _reject_short_flag(flag: str, long_flag: str) -> int:
     return 2
 
 
+def consume_launch_flags(argv: Optional[List[str]] = None) -> List[str]:
+    """Strip launch-only flags (worktree/single-shot/instructions) and export env."""
+    src = list(sys.argv if argv is None else argv)
+    if not src:
+        return src
+    out = [src[0]]
+    i = 1
+    while i < len(src):
+        tok = src[i]
+        if tok == "--worktree-mode":
+            os.environ["ATOOLS_WORKTREE_MODE"] = "1"
+            i += 1
+            continue
+        if tok in ("--one-shot", "--single-shot"):
+            os.environ["ATOOLS_SINGLE_SHOT"] = "1"
+            i += 1
+            continue
+        if tok == "--instructions":
+            if i + 1 >= len(src):
+                print("🚨 [ERROR] Missing value for --instructions.", file=sys.stderr)
+                sys.exit(2)
+            os.environ["ATOOLS_INSTRUCTIONS_FILE"] = src[i + 1]
+            i += 2
+            continue
+        if tok.startswith("--instructions="):
+            os.environ["ATOOLS_INSTRUCTIONS_FILE"] = tok.split("=", 1)[1]
+            i += 1
+            continue
+        out.append(tok)
+        i += 1
+    if argv is None:
+        sys.argv = out
+    return out
+
+
 def main() -> None:
+    consume_launch_flags()
     if len(sys.argv) > 1:
         raw_arg = sys.argv[1]
         arg = raw_arg.lower()
@@ -265,6 +303,8 @@ def main() -> None:
             sys.exit(kill_session(session))
         elif arg == 'resume':
             sys.exit(_cmd_resume(sys.argv[2:]))
+        elif arg == 'write-session-meta':
+            sys.exit(_cmd_write_session_meta(sys.argv[2:]))
         elif arg == 'notify':
             sys.exit(_cmd_notify(sys.argv[2:]))
         elif arg == 'fleet':
@@ -353,6 +393,49 @@ def _wire_optional_fleet_hooks() -> None:
             print(f"warning: register_fleet_hooks failed: {exc}", file=sys.stderr)
     except Exception as exc:
         print(f"warning: register_fleet_hooks failed: {exc}", file=sys.stderr)
+
+
+def _cmd_write_session_meta(args: list) -> int:
+    """Foreground run_supervised seam: persist D-61 fields to <session>.json."""
+    usage = "Usage: arouter write-session-meta --session-name <s> --tier <t> --model <m> --engine <e>"
+    session_name = ""
+    tier = ""
+    model = ""
+    engine = ""
+    i = 0
+    while i < len(args):
+        a = args[i]
+        if a.startswith("--") and "=" in a:
+            key, val = a.split("=", 1)
+            i += 1
+        else:
+            key, val = a, None
+            if key in ("--session-name", "--session", "--label", "--tier", "--model", "--engine"):
+                if i + 1 >= len(args):
+                    print(usage, file=sys.stderr)
+                    return 2
+                val = args[i + 1]
+                i += 2
+            else:
+                print(f"🚨 [ERROR] Unrecognized argument '{a}'.", file=sys.stderr)
+                return 2
+        if key in ("--session-name", "--session", "--label"):
+            session_name = val or ""
+        elif key == "--tier":
+            tier = val or ""
+        elif key == "--model":
+            model = val or ""
+        elif key == "--engine":
+            engine = val or ""
+        else:
+            print(f"🚨 [ERROR] Unrecognized argument '{a}'.", file=sys.stderr)
+            return 2
+    if not session_name or not engine:
+        print(usage, file=sys.stderr)
+        return 2
+    from router.process.metadata import write_foreground_session_audit
+    write_foreground_session_audit(session_name, tier, model, engine)
+    return 0
 
 
 def _cmd_resume(args: list) -> int:
