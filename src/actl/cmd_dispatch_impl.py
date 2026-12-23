@@ -15,6 +15,7 @@ from actl.layout import Layout
 from actl.schemas import validate
 from actl.seq import read_state, reserve, update_state
 from actl.session import (
+    _sprint_session_dir,
     archive_session_log,
     compute_wait_timeout,
     start_session,
@@ -220,66 +221,83 @@ def handler(args: argparse.Namespace, layout: Layout) -> int:
         return 0
 
     instruction = (
-        "Read mailboxes/implementer/inbox/ for attempt.json, spec, contract, "
+        "Read ../../mailboxes/implementer/inbox/ for attempt.json, spec, contract, "
         "optional solution_key.patch and prior_attempt.json. "
         "Commit on branch wip/NNN, verify git status, and write "
-        "mailboxes/implementer/outbox/closure.json."
+        "../../mailboxes/implementer/outbox/closure.json."
     )
     wall = ((sprint.get("hard_cap") or {}).get("implementer") or {}).get("wall_clock", "45m")
+
+    # Parent+child lockstep: router.process readers (wait/archive/verify) still
+    # honor the parent os.environ until S4-E1a. Bind the sprint ledger for the
+    # whole start->wait->archive->verify window, then restore (pytest tripwire).
+    ledger = _sprint_session_dir(ws)
+    if ledger is None:
+        ledger = layout.runs_dir(tag).parent / "runs-sessions" / "implementer"
+    ledger.mkdir(parents=True, exist_ok=True)
+    _had_session_dir = "ATOOLS_SESSION_DIR" in os.environ
+    _prev_session_dir = os.environ.get("ATOOLS_SESSION_DIR")
+    os.environ["ATOOLS_SESSION_DIR"] = str(ledger)
     try:
-        start_session(
-            session_name,
-            ws,
-            instruction,
-            mode=args.mode,
-            tier=args.tier,
-            engine=args.engine,
-            wall_clock=wall,
+        try:
+            start_session(
+                session_name,
+                ws,
+                instruction,
+                mode=args.mode,
+                tier=args.tier,
+                engine=args.engine,
+                wall_clock=wall,
+            )
+        except ValueError as exc:
+            raise UsageError(str(exc)) from exc
+        except RuntimeError as exc:
+            raise EnvError(str(exc)) from exc
+
+        update_state(
+            layout,
+            tag,
+            {"tmux_sessions": list(state.get("tmux_sessions") or []) + [session_name]},
         )
-    except ValueError as exc:
-        raise UsageError(str(exc)) from exc
-    except RuntimeError as exc:
-        raise EnvError(str(exc)) from exc
 
-    update_state(
-        layout,
-        tag,
-        {"tmux_sessions": list(state.get("tmux_sessions") or []) + [session_name]},
-    )
+        timeout_s = compute_wait_timeout(sprint)
+        try:
+            info = wait_session(session_name, timeout_s=timeout_s)
+        except RuntimeError as exc:
+            raise EnvError(str(exc)) from exc
 
-    timeout_s = compute_wait_timeout(sprint)
-    try:
-        info = wait_session(session_name, timeout_s=timeout_s)
-    except RuntimeError as exc:
-        raise EnvError(str(exc)) from exc
+        log_sha = archive_session_log(layout, tag, seq, session_name)
+        if log_sha:
+            info["log_sha256"] = log_sha
 
-    log_sha = archive_session_log(layout, tag, seq, session_name)
-    if log_sha:
-        info["log_sha256"] = log_sha
+        # Remove from tmux_sessions
+        st = read_state(layout, tag)
+        sessions = [s for s in (st.get("tmux_sessions") or []) if s != session_name]
+        update_state(layout, tag, {"tmux_sessions": sessions})
 
-    # Remove from tmux_sessions
-    st = read_state(layout, tag)
-    sessions = [s for s in (st.get("tmux_sessions") or []) if s != session_name]
-    update_state(layout, tag, {"tmux_sessions": sessions})
+        # Closure from outbox only (D-42)
+        cpath = closure_path if closure_path.is_file() else None
+        ver = verify_impl(
+            layout,
+            tag,
+            closure_path=cpath,
+            worktree=ws,
+            session_info=info,
+            strict_tripwire=bool(args.strict_tripwire),
+        )
+        result["verification_id"] = ver.get("id")
+        if ver.get("halt") is not None:
+            result["exit_code"] = 3
+            cli_rc = 3
+        else:
+            result["exit_code"] = ver.get("exit_code") or 0
+            cli_rc = 0 if ver.get("exit_code") == 0 else 1
 
-    # Closure from outbox only (D-42)
-    cpath = closure_path if closure_path.is_file() else None
-    ver = verify_impl(
-        layout,
-        tag,
-        closure_path=cpath,
-        worktree=ws,
-        session_info=info,
-        strict_tripwire=bool(args.strict_tripwire),
-    )
-    result["verification_id"] = ver.get("id")
-    if ver.get("halt") is not None:
-        result["exit_code"] = 3
-        cli_rc = 3
-    else:
-        result["exit_code"] = ver.get("exit_code") or 0
-        cli_rc = 0 if ver.get("exit_code") == 0 else 1
-
-    if args.json:
-        print(json.dumps(result, indent=2))
-    return cli_rc
+        if args.json:
+            print(json.dumps(result, indent=2))
+        return cli_rc
+    finally:
+        if _had_session_dir:
+            os.environ["ATOOLS_SESSION_DIR"] = _prev_session_dir or ""
+        else:
+            os.environ.pop("ATOOLS_SESSION_DIR", None)
