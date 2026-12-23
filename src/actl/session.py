@@ -62,6 +62,22 @@ def compute_wait_timeout(sprint_toml: dict[str, Any]) -> int:
     return _parse_duration(wall) + grace_s + 30
 
 
+_WORKSPACE_NAME_RE = re.compile(
+    r"^(architect|challenger|implementer|curator)-[0-9]{3}$"
+)
+
+
+def _sprint_session_dir(worktree: Path) -> Path | None:
+    """Option C ledger dir: <sprint>/runs-sessions/<role>/ from a layout workspace."""
+    ws = Path(worktree)
+    if not _WORKSPACE_NAME_RE.fullmatch(ws.name):
+        return None
+    if ws.parent.name != "workspaces":
+        return None
+    role = ws.name.rsplit("-", 1)[0]
+    return ws.parent.parent / "runs-sessions" / role
+
+
 def start_session(
     session_name: str,
     worktree: Path,
@@ -98,9 +114,19 @@ def start_session(
         cmd.append("--detach")
     cmd.extend([tier, instruction])
 
+    env = os.environ.copy()
+    env.setdefault("ATOOLS_NOTIFY_POLICY", "silent")
+    env.pop("ATOOLS_SUBWORKER_ACTIVE", None)
+    session_dir = _sprint_session_dir(worktree)
+    if session_dir is not None:
+        session_dir.mkdir(parents=True, exist_ok=True)
+        if not str(env.get("ATOOLS_SESSION_DIR") or "").strip():
+            env["ATOOLS_SESSION_DIR"] = str(session_dir)
+
     proc = subprocess.run(
         cmd,
         cwd=str(worktree),
+        env=env,
         stdin=subprocess.DEVNULL,
         capture_output=True,
         text=True,
