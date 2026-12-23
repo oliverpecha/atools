@@ -13,6 +13,8 @@ use std::time::Duration;
 use serde_json::{json, Value};
 use tempfile::NamedTempFile;
 
+use super::family::inject_d61_fields;
+
 use atools_core::duration::format_two_col_duration;
 
 #[derive(Debug)]
@@ -398,6 +400,7 @@ pub fn save_session_metadata(session_name: &str, tier: &str, model: &str, engine
                 }
             }
         }
+        inject_d61_fields(&mut data, session_name, model, engine);
         let path = get_metadata_path(session_name);
         atomic_write_json(&path, &data, 0o600)?;
         return Ok(path);
@@ -440,6 +443,7 @@ pub fn save_session_metadata(session_name: &str, tier: &str, model: &str, engine
             }
         }
     }
+    inject_d61_fields(&mut data, session_name, model, engine);
     let path = dir.join("meta.json");
     atomic_write_json(&path, &data, 0o600)?;
     remember(session_name, &cid);

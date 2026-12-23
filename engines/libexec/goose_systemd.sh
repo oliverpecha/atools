@@ -2,15 +2,33 @@
 # Transient systemd-run sandbox service helpers (sourced by engines/goose.sh)
 # shellcheck shell=bash
 
+watchdog_to_runtime_max_sec() {
+  local raw="${WATCHDOG_TIMEOUT:-${ATOOLS_TIMEOUT:-}}"
+  raw="${raw,,}"
+  raw="${raw// /}"
+  if [[ -z "$raw" || "$raw" == "off" || "$raw" == "0" || "$raw" == "0s" || "$raw" == "0m" || "$raw" == "0h" ]]; then
+    printf '%s' 1800
+    return
+  fi
+  if [[ "$raw" =~ ^([0-9]+)(\.[0-9]+)?s$ ]]; then printf '%s' "${BASH_REMATCH[1]}"; return; fi
+  if [[ "$raw" =~ ^([0-9]+)m$ ]]; then printf '%s' $((10#${BASH_REMATCH[1]} * 60)); return; fi
+  if [[ "$raw" =~ ^([0-9]+)h$ ]]; then printf '%s' $((10#${BASH_REMATCH[1]} * 3600)); return; fi
+  if [[ "$raw" =~ ^([0-9]+)d$ ]]; then printf '%s' $((10#${BASH_REMATCH[1]} * 86400)); return; fi
+  if [[ "$raw" =~ ^[0-9]+$ ]]; then printf '%s' $((10#$raw * 60)); return; fi
+  printf '%s' 1800
+}
+
 service_base_props() {
   local uid="$1" gid="$2" workdir="$3" rw_paths="$4" extra_inaccessible="${5:-}"
+  local runtime_max
+  runtime_max="$(watchdog_to_runtime_max_sec)"
   local -a inaccessible_paths=()
   local candidate
   for candidate in /etc/shadow /etc/gshadow /run/dbus/system_bus_socket /run/systemd/private /run/docker.sock /var/run/docker.sock; do
     [[ -e "$candidate" || -L "$candidate" ]] && inaccessible_paths+=("$candidate")
   done
-  [[ -n "$AROUTER_BIN" && "$AROUTER_BIN" != /root/* && "$AROUTER_BIN" != /home/* && ( -e "$AROUTER_BIN" || -L "$AROUTER_BIN" ) ]] && inaccessible_paths+=("$AROUTER_BIN")
-  [[ -n "$AROUTER_REAL" && "$AROUTER_REAL" != "$AROUTER_BIN" && "$AROUTER_REAL" != /root/* && "$AROUTER_REAL" != /home/* && ( -e "$AROUTER_REAL" || -L "$AROUTER_REAL" ) ]] && inaccessible_paths+=("$AROUTER_REAL")
+  [[ -n "${AROUTER_BIN:-}" && "$AROUTER_BIN" != /root/* && "$AROUTER_BIN" != /home/* && ( -e "$AROUTER_BIN" || -L "$AROUTER_BIN" ) ]] && inaccessible_paths+=("$AROUTER_BIN")
+  [[ -n "${AROUTER_REAL:-}" && "$AROUTER_REAL" != "${AROUTER_BIN:-}" && "$AROUTER_REAL" != /root/* && "$AROUTER_REAL" != /home/* && ( -e "$AROUTER_REAL" || -L "$AROUTER_REAL" ) ]] && inaccessible_paths+=("$AROUTER_REAL")
   if [[ -n "$extra_inaccessible" ]]; then
     local -a extras=(); read -r -a extras <<< "$extra_inaccessible"
     for candidate in "${extras[@]}"; do [[ -e "$candidate" || -L "$candidate" ]] && inaccessible_paths+=("$candidate"); done
@@ -28,7 +46,7 @@ service_base_props() {
     # Hide other users' process details without removing /proc system metadata
     # some CLI/runtime libraries expect to read.
     -p ProtectProc=invisible
-    -p KillMode=control-group -p TimeoutStopSec=3s -p SendSIGKILL=yes -p RuntimeMaxSec=900
+    -p KillMode=control-group -p TimeoutStopSec=3s -p SendSIGKILL=yes -p "RuntimeMaxSec=${runtime_max}"
     -p TasksMax=128 -p MemoryMax=2G -p UMask=0077
     -p "ReadWritePaths=${rw_paths}" -p "InaccessiblePaths=${inaccessible}"
   )
@@ -158,4 +176,174 @@ CFG
   userdel "$ret_user" >/dev/null 2>&1 || true
   printf '%s' "$ret_out"
   return "$ret_rc"
+}
+
+# Headless ATOOLS_WORKTREE_MODE=1: goose run in caller git cwd (no TUI, no pod_fs).
+run_worktree_headless() {
+  local CUR_CWD WT_HOME WT_TMP TEMP_INSTR="" SESSION_UUID WT_EC=0 WT_CRED_FILE=""
+  local -a WT_NAME_FLAGS=() WT_RUN=() WT_ENV=() WT_PROPS=() WT_RW=() WT_BIND_RO=()
+  CUR_CWD="$(pwd -P)"
+  [[ -n "$GOOSE_BIN" && -x "$GOOSE_BIN" ]] || { echo "goose not found" >&2; exit 127; }
+
+  WT_HOME="$(mktemp -d "${TMPDIR:-/tmp}/atools-wt-home-XXXXXX")"
+  WT_TMP="${WT_HOME}/tmp"
+  mkdir -p "$WT_HOME/.config/goose" "$WT_HOME/.local/share" "$WT_TMP"
+  if [[ -d /root/.config/goose/custom_providers && -r /root/.config/goose/custom_providers ]]; then
+    cp -a /root/.config/goose/custom_providers "$WT_HOME/.config/goose/" 2>/dev/null || true
+  fi
+  cleanup_worktree_headless() {
+    [[ -n "${TEMP_INSTR:-}" && -f "$TEMP_INSTR" ]] && rm -f "$TEMP_INSTR" 2>/dev/null || true
+    [[ -n "${WT_HOME:-}" && -d "$WT_HOME" ]] && rm -rf "$WT_HOME" 2>/dev/null || true
+    [[ -n "${WT_CRED_FILE:-}" && -f "$WT_CRED_FILE" ]] && rm -f "$WT_CRED_FILE" 2>/dev/null || true
+  }
+  trap cleanup_worktree_headless EXIT
+
+  SESSION_UUID="${ATOOLS_CANONICAL_ID:-}"
+  if [[ -n "$SESSION_LABEL" || -n "$SESSION_UUID" ]]; then
+    local -a WT_INIT_ARGS=(init-session --label "${SESSION_LABEL:-worktree-$(date +%s)}" --engine goose --model "$MODEL" --cwd "$CUR_CWD")
+    [[ -n "${ATOOLS_TIER:-}" ]] && WT_INIT_ARGS+=(--tier "$ATOOLS_TIER")
+    [[ -n "$SESSION_UUID" ]] && WT_INIT_ARGS+=(--canonical-id "$SESSION_UUID")
+    SESSION_UUID="$(_atools_storage "${WT_INIT_ARGS[@]}" 2>/dev/null || echo "$SESSION_UUID")"
+    [[ -n "$SESSION_UUID" ]] && export ATOOLS_CANONICAL_ID="$SESSION_UUID"
+  fi
+  if [[ -n "$SESSION_UUID" ]]; then
+    WT_NAME_FLAGS=(--name "$SESSION_UUID")
+  else
+    WT_NAME_FLAGS=(--no-session)
+  fi
+
+  local SYS_FLAGS=() SYS_PROMPT=""
+  SYS_PROMPT="$(load_recipe "$RECIPE_DIR/pacer.yaml" "${SESSION_LABEL:-worktree}" "${MAX_TURNS_VAL:-50}" 0 || true)"
+  [[ -n "$SYS_PROMPT" ]] && SYS_FLAGS+=(--system "$SYS_PROMPT")
+
+  local EFFECTIVE_INSTR=""
+  if [[ -n "${INSTR_FILE:-}" && -n "$PROMPT" ]]; then
+    [[ -f "$INSTR_FILE" && -r "$INSTR_FILE" ]] || { echo "instructions file not found or unreadable: $INSTR_FILE" >&2; exit 64; }
+    TEMP_INSTR="$(mktemp "$WT_TMP/atools-wt-instr-XXXXXX.txt")"
+    cat "$INSTR_FILE" > "$TEMP_INSTR"
+    printf '\n\n%s\n' "$PROMPT" >> "$TEMP_INSTR"
+    EFFECTIVE_INSTR="$TEMP_INSTR"
+  elif [[ -n "${INSTR_FILE:-}" ]]; then
+    [[ -f "$INSTR_FILE" && -r "$INSTR_FILE" ]] || { echo "instructions file not found or unreadable: $INSTR_FILE" >&2; exit 64; }
+    EFFECTIVE_INSTR="$INSTR_FILE"
+  fi
+
+  WT_RUN=("$GOOSE_BIN" run "${WT_NAME_FLAGS[@]}" "${RESUME_FLAGS[@]}" "${SYS_FLAGS[@]}" \
+    --provider "$GOOSE_WIRE_PROVIDER" --model "$MODEL" "${MAX_TURNS_FLAGS[@]}" --max-tool-repetitions 3)
+  if [[ -n "$EFFECTIVE_INSTR" && -z "$PROMPT" ]]; then
+    WT_RUN+=(--instructions "$EFFECTIVE_INSTR")
+  elif [[ -n "$EFFECTIVE_INSTR" ]]; then
+    WT_RUN+=(--instructions "$EFFECTIVE_INSTR")
+  else
+    WT_RUN+=(--text "$PROMPT")
+  fi
+
+  WT_ENV=(env -u ATOOLS_USE_PY -u ATOOLS_RUST_ALL -u ATOOLS_RUST_ASESSIONS -u ATOOLS_RUST_ABENCH \
+    -u ATOOLS_RUST_AROUTER -u ATOOLS_RUST_AFLEET -u ATOOLS_RUST_TMUX \
+    "HOME=$WT_HOME" "XDG_CONFIG_HOME=$WT_HOME/.config" "XDG_DATA_HOME=$WT_HOME/.local/share" \
+    "TMPDIR=$WT_TMP")
+  [[ -n "${GOOGLE_HOST:-}" ]] && WT_ENV+=("GOOGLE_HOST=${GOOGLE_HOST}")
+  [[ -n "${ATOOLS_THINKING:-}" ]] && WT_ENV+=("ATOOLS_THINKING=${ATOOLS_THINKING}")
+  [[ -n "${GOOSE_THINKING_EFFORT:-}" ]] && WT_ENV+=("GOOSE_THINKING_EFFORT=${GOOSE_THINKING_EFFORT}")
+  [[ -n "${EFFECTIVE_COMPACT_THRESHOLD:-}" ]] && WT_ENV+=("GOOSE_AUTO_COMPACT_THRESHOLD=${EFFECTIVE_COMPACT_THRESHOLD}")
+
+  local -a WT_SD_ENV=(
+    --setenv="GOOSE_AUTO_COMPACT_THRESHOLD=${EFFECTIVE_COMPACT_THRESHOLD}"
+    --setenv="GOOSE_CONTEXT_STRATEGY=${GOOSE_CONTEXT_STRATEGY:-summarize}"
+    --setenv="GOOSE_MAX_TOKENS=${GOOSE_MAX_TOKENS:-65536}"
+    ${GOOGLE_HOST:+--setenv="GOOGLE_HOST=${GOOGLE_HOST}"}
+    ${ATOOLS_THINKING:+--setenv="ATOOLS_THINKING=${ATOOLS_THINKING}"}
+    ${GOOSE_THINKING_EFFORT:+--setenv="GOOSE_THINKING_EFFORT=${GOOSE_THINKING_EFFORT}"}
+  )
+
+  local wt_direct=0
+  if [[ "${ATOOLS_IN_SANDBOX_UNIT:-0}" == "1" ]]; then
+    wt_direct=1
+  elif [[ "${ATOOLS_TEST_MODE:-0}" == "1" && "${ATOOLS_WORKTREE_NO_SYSTEMD:-0}" == "1" ]]; then
+    wt_direct=1
+  fi
+
+  set +e
+  if (( wt_direct == 1 )); then
+    "${WT_ENV[@]}" "${WT_RUN[@]}"
+    WT_EC=$?
+  else
+    [[ "$EUID" -eq 0 ]] || { echo "worktree systemd-run requires root or ATOOLS_IN_SANDBOX_UNIT=1" >&2; exit 77; }
+    local runtime_max unit outbox inbox extra p
+    runtime_max="$(watchdog_to_runtime_max_sec)"
+    unit="atools-wt-${SESSION_LABEL:-$$}-$$"
+    WT_RW=("$CUR_CWD" "$WT_HOME")
+    if [[ -n "${ATOOLS_EXTRA_RW_PATHS:-}" ]]; then
+      # shellcheck disable=SC2206
+      extra=(${ATOOLS_EXTRA_RW_PATHS})
+      for p in "${extra[@]}"; do
+        [[ -e "$p" || -d "$p" ]] && WT_RW+=("$p")
+      done
+    fi
+    outbox="$(realpath -m "${CUR_CWD}/../../mailboxes/implementer/outbox")"
+    [[ -d "$outbox" ]] && WT_RW+=("$outbox")
+    inbox="$(realpath -m "${CUR_CWD}/../../mailboxes/implementer/inbox")"
+    [[ -d "$inbox" ]] && WT_BIND_RO+=(-p "BindReadOnlyPaths=${inbox}:${inbox}")
+    if [[ -d /root/atools ]]; then
+      WT_BIND_RO+=(-p "BindReadOnlyPaths=/root/atools:/root/atools")
+    fi
+    local goose_dir
+    goose_dir="$(dirname "$GOOSE_BIN")"
+    [[ "$goose_dir" != /usr/bin && "$goose_dir" != /usr/local/bin && "$goose_dir" != /bin ]] && WT_RW+=("$goose_dir")
+
+    local cred_bind=()
+    if [[ "${ATOOLS_TEST_MODE:-0}" != "1" && -n "${CRED_ENV_KEY:-}" && -n "${!CRED_ENV_KEY:-}" ]]; then
+      install -d -o root -g root -m 0700 /run/atools-v4/credentials
+      WT_CRED_FILE="/run/atools-v4/credentials/wt_${SESSION_LABEL:-$$}_$$.cred"
+      printf '%s' "${!CRED_ENV_KEY}" > "$WT_CRED_FILE"
+      chmod 0600 "$WT_CRED_FILE"
+      cred_bind=(-p "LoadCredential=provider_api_key:${WT_CRED_FILE}")
+      if [[ "${LIBEXEC}/credential_exec.sh" != "/usr/local/libexec/atools/credential_exec.sh" ]]; then
+        cred_bind+=(-p "BindReadOnlyPaths=${LIBEXEC}/credential_exec.sh:/usr/local/libexec/atools/credential_exec.sh")
+      fi
+    fi
+
+    WT_PROPS=(
+      -p "WorkingDirectory=${CUR_CWD}"
+      -p "RuntimeMaxSec=${runtime_max}"
+      -p KillMode=control-group -p TimeoutStopSec=3s -p SendSIGKILL=yes
+      -p ProtectSystem=strict -p ProtectHome=tmpfs -p PrivateTmp=no
+      -p "ReadWritePaths=${WT_RW[*]}"
+      "${WT_BIND_RO[@]}"
+      "${cred_bind[@]}"
+    )
+    if [[ -n "$WT_CRED_FILE" ]]; then
+      env -u ATOOLS_USE_PY -u ATOOLS_RUST_ALL -u ATOOLS_RUST_ASESSIONS -u ATOOLS_RUST_ABENCH \
+        -u ATOOLS_RUST_AROUTER -u ATOOLS_RUST_AFLEET -u ATOOLS_RUST_TMUX \
+        -u GOOGLE_API_KEY -u GEMINI_API_KEY -u NVIDIA_API_KEY -u "${CRED_ENV_KEY}" \
+        systemd-run --unit="$unit" --wait --pipe --collect "${WT_PROPS[@]}" \
+        --setenv="HOME=${WT_HOME}" --setenv="XDG_CONFIG_HOME=${WT_HOME}/.config" \
+        --setenv="XDG_DATA_HOME=${WT_HOME}/.local/share" --setenv="TMPDIR=${WT_TMP}" \
+        --setenv="PATH=/usr/local/bin:/usr/bin:/bin" \
+        --setenv="GOOSE_PROVIDER=${GOOSE_WIRE_PROVIDER}" --setenv="GOOSE_MODEL=${MODEL}" \
+        --setenv="ATOOLS_CRED_ENV_KEY=${CRED_ENV_KEY}" --setenv="GOOSE_DISABLE_KEYRING=1" \
+        --setenv="ATOOLS_WORKTREE_MODE=1" --setenv="ATOOLS_IN_SANDBOX_UNIT=1" \
+        "${WT_SD_ENV[@]}" \
+        -- /usr/local/libexec/atools/credential_exec.sh -- "${WT_RUN[@]}"
+      WT_EC=$?
+    else
+      env -u ATOOLS_USE_PY -u ATOOLS_RUST_ALL -u ATOOLS_RUST_ASESSIONS -u ATOOLS_RUST_ABENCH \
+        -u ATOOLS_RUST_AROUTER -u ATOOLS_RUST_AFLEET -u ATOOLS_RUST_TMUX \
+        systemd-run --unit="$unit" --wait --pipe --collect "${WT_PROPS[@]}" \
+        --setenv="HOME=${WT_HOME}" --setenv="XDG_CONFIG_HOME=${WT_HOME}/.config" \
+        --setenv="XDG_DATA_HOME=${WT_HOME}/.local/share" --setenv="TMPDIR=${WT_TMP}" \
+        --setenv="PATH=/usr/local/bin:/usr/bin:/bin" \
+        --setenv="GOOSE_PROVIDER=${GOOSE_WIRE_PROVIDER}" --setenv="GOOSE_MODEL=${MODEL}" \
+        --setenv="GOOSE_DISABLE_KEYRING=1" --setenv="ATOOLS_WORKTREE_MODE=1" \
+        --setenv="ATOOLS_IN_SANDBOX_UNIT=1" \
+        "${WT_SD_ENV[@]}" \
+        -- "${WT_RUN[@]}"
+      WT_EC=$?
+    fi
+  fi
+  set -e
+  if [[ -n "${SESSION_UUID:-}" ]]; then
+    _atools_storage record-exit --canonical-id "$SESSION_UUID" --exit-code "$WT_EC" >/dev/null 2>&1 || true
+  fi
+  exit "$WT_EC"
 }

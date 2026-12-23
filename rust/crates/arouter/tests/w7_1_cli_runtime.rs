@@ -46,6 +46,10 @@ fn launch_flags_one_shot_instructions_and_detach_resume() {
     let _g = env_guard();
     std::env::remove_var("ATOOLS_SINGLE_SHOT");
     std::env::remove_var("ATOOLS_INSTRUCTIONS_FILE");
+    std::env::remove_var("ATOOLS_WORKTREE_MODE");
+    let rc = run_from(&["arouter".into(), "--worktree-mode".into(), "--help".into()]);
+    assert_eq!(rc, 0);
+    assert_eq!(std::env::var("ATOOLS_WORKTREE_MODE").unwrap(), "1");
     let rc = run_from(&["arouter".into(), "--single-shot".into(), "--help".into()]);
     assert_eq!(rc, 0);
     assert_eq!(std::env::var("ATOOLS_SINGLE_SHOT").unwrap(), "1");

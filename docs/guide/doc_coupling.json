@@ -14,6 +14,7 @@
       ],
       "enforced_flags": [
         "--detach",
+        "--worktree-mode",
         "--label",
         "--name",
         "--timeout",

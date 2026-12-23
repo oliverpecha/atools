@@ -87,9 +87,13 @@ else
 fi
 
 if [[ "${ATOOLS_TEST_MODE:-0}" == 1 ]]; then
-  [[ "$EUID" -eq 0 ]] || { echo "TEST_MODE is root-supervisor only" >&2; exit 77; }
   GOOSE_BIN="${ATOOLS_TEST_GOOSE_BIN:-}"
-  [[ -n "$GOOSE_BIN" && -x "$GOOSE_BIN" && "$(stat -c %u "$GOOSE_BIN")" == 0 ]] || { echo "invalid root-owned test Goose executable" >&2; exit 78; }
+  if [[ "${ATOOLS_WORKTREE_MODE:-0}" == "1" ]]; then
+    [[ -n "$GOOSE_BIN" && -x "$GOOSE_BIN" ]] || { echo "invalid test Goose executable" >&2; exit 78; }
+  else
+    [[ "$EUID" -eq 0 ]] || { echo "TEST_MODE is root-supervisor only" >&2; exit 77; }
+    [[ -n "$GOOSE_BIN" && -x "$GOOSE_BIN" && "$(stat -c %u "$GOOSE_BIN")" == 0 ]] || { echo "invalid root-owned test Goose executable" >&2; exit 78; }
+  fi
 else
   GOOSE_BIN="$(command -v goose 2>/dev/null || true)"
   [[ -n "$GOOSE_BIN" && -x "$GOOSE_BIN" ]] || { echo "goose not found" >&2; exit 127; }
@@ -104,6 +108,12 @@ if [[ -n "$SESSION_LABEL" ]]; then
 fi
 IS_SUBWORKER=false
 [[ "$SESSION_LABEL" =~ -[Ll]([2-9]|[1-9][0-9]+)$ ]] && IS_SUBWORKER=true || true
+if [[ "${ATOOLS_WORKTREE_MODE:-0}" == "1" ]]; then
+  if [[ "$IS_SUBWORKER" == true || "${ATOOLS_SUBWORKER_ACTIVE:-0}" == "1" ]]; then
+    echo "ATOOLS_WORKTREE_MODE rejected for subworker (64)" >&2
+    exit 64
+  fi
+fi
 if [[ "${ATOOLS_SUBWORKER_ACTIVE:-0}" == 1 && "$IS_SUBWORKER" == true ]]; then
   echo "nested Runner dispatch rejected (77)" >&2; exit 77
 fi
@@ -166,8 +176,8 @@ RAW_CONC="${ATOOLS_MAX_CONCURRENT_PODS:-3}"
 [[ "$RAW_CONC" =~ ^[1-9][0-9]{0,8}$ ]] || { echo "invalid concurrency limit" >&2; exit 66; }
 (( 10#$RAW_CONC > 3 )) && MAX_CONCURRENT_PODS=3 || MAX_CONCURRENT_PODS=$((10#$RAW_CONC))
 if [[ "${ATOOLS_DRY_RUN_FLAGS:-0}" == 1 ]]; then
-  printf 'MAX_TURNS_VAL=%s UNLIMITED_TURNS=%s MAX_TURNS_FLAGS=%s SINGLE_SHOT=%s INSTRUCTIONS_FILE=%s MAX_CONCURRENT_PODS=%s IS_SUBWORKER=%s SESSION_LABEL=%s EXECUTION_CLASS=%s GOOSE_AUTO_COMPACT_THRESHOLD=%s GOOSE_DISABLE_SESSION_NAMING=%s\n' \
-    "$MAX_TURNS_VAL" "$UNLIMITED_TURNS" "${MAX_TURNS_FLAGS[*]:-none}" "$SINGLE_SHOT_MODE" "${ATOOLS_INSTRUCTIONS_FILE:-}" "$MAX_CONCURRENT_PODS" "$IS_SUBWORKER" "$SESSION_LABEL" "$EXECUTION_CLASS" "$GOOSE_AUTO_COMPACT_THRESHOLD" "${GOOSE_DISABLE_SESSION_NAMING:-}"
+  printf 'MAX_TURNS_VAL=%s UNLIMITED_TURNS=%s MAX_TURNS_FLAGS=%s SINGLE_SHOT=%s INSTRUCTIONS_FILE=%s MAX_CONCURRENT_PODS=%s IS_SUBWORKER=%s SESSION_LABEL=%s EXECUTION_CLASS=%s GOOSE_AUTO_COMPACT_THRESHOLD=%s GOOSE_DISABLE_SESSION_NAMING=%s WORKTREE_MODE=%s\n' \
+    "$MAX_TURNS_VAL" "$UNLIMITED_TURNS" "${MAX_TURNS_FLAGS[*]:-none}" "$SINGLE_SHOT_MODE" "${ATOOLS_INSTRUCTIONS_FILE:-}" "$MAX_CONCURRENT_PODS" "$IS_SUBWORKER" "$SESSION_LABEL" "$EXECUTION_CLASS" "$GOOSE_AUTO_COMPACT_THRESHOLD" "${GOOSE_DISABLE_SESSION_NAMING:-}" "${ATOOLS_WORKTREE_MODE:-0}"
   exit 0
 fi
 
@@ -279,6 +289,19 @@ fi
 if [[ "$SINGLE_SHOT_MODE" != true ]]; then
   PROMPT_BYTES="$(printf '%s' "$PROMPT" | wc -c)"
   if (( PROMPT_BYTES > 65536 )); then echo "prompt exceeds 65536-byte limit" >&2; exit 65; fi
+fi
+if [[ "${ATOOLS_WORKTREE_MODE:-0}" == "1" ]]; then
+  while IFS= read -r _wt_line || [[ -n "${_wt_line:-}" ]]; do
+    if [[ "$_wt_line" =~ ^[[:space:]]*(FILES|VERIFY): ]]; then
+      echo "ATOOLS_WORKTREE_MODE rejects mixed FILES:/VERIFY: pod headers (64)" >&2
+      exit 64
+    fi
+  done <<< "$PROMPT"
+  unset _wt_line
+  if [[ "$has_res" != true && -z "${INSTR_FILE:-}" && -z "$PROMPT" ]]; then
+    echo "ATOOLS_WORKTREE_MODE requires prompt, --instructions, or --resume (64)" >&2
+    exit 64
+  fi
 fi
 export GOOSE_PROVIDER="$PROVIDER"
 export GOOSE_MODEL="$MODEL"
@@ -449,6 +472,11 @@ if [[ "$SINGLE_SHOT_MODE" == true ]]; then
     echo "🚨 [single-shot] Goose exited with status ${SS_EC} (session=${SESSION_LABEL:-none})" >&2
   fi
   exit "$SS_EC"
+fi
+
+# Headless git-worktree: never enter interactive `goose session` TUI or pod_fs.
+if [[ "${ATOOLS_WORKTREE_MODE:-0}" == "1" && "$SINGLE_SHOT_MODE" != true && "$IS_SUBWORKER" != true ]]; then
+  run_worktree_headless
 fi
 
 # L1: Pacer remains interactive and does not use the L2 sandbox.
@@ -893,6 +921,10 @@ trap cleanup_wrapper_resources EXIT
 
 # Build workspace from FILES only. A missing file is allowed as a new target.
 RESUME_MODE=0; ((${#RESUME_FLAGS[@]})) && RESUME_MODE=1
+if [[ "${ATOOLS_WORKTREE_MODE:-0}" == "1" ]]; then
+  echo "ATOOLS_WORKTREE_MODE must not enter pod_fs path (64)" >&2
+  exit 64
+fi
 PREP=(prepare --source "$(pwd -P)" --workspace "$POD_WORKSPACE" --meta "$POD_META" --prompt "$PROMPT" --uid "$POD_UID" --gid "$POD_GID")
 (( RESUME_MODE == 1 )) && PREP+=(--resume)
 if ! python3 "$LIBEXEC/pod_fs.py" "${PREP[@]}" > "${POD_META}/allowlist.txt"; then

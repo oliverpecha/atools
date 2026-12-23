@@ -82,7 +82,8 @@ Canonical `meta.json` keys (`schema_version=1`): `id`, `label`, `session`, `name
 | `--engine` | Target engine (`goose`, `grok`, `codex`, `claude`, `agy`, `aider`, `vibe`; `cursor` is a retired alias that routes to `grok`) |
 | `--label`, `--name` | Label (arouter). Short flags `-l`/`-n` rejected |
 | `--detach` | Do not attach/stream (short flag `-d` rejected) |
-| `--timeout` | Watchdog (`off` / `0` disables; bare int = minutes) |
+| `--worktree-mode` | Git worktree cwd (`ATOOLS_WORKTREE_MODE=1`; Goose skips `pod_fs`, preserves `.git`; subworkers exit `64`) |
+| `--timeout` | Watchdog (`off` / `0` disables; bare int = minutes; Goose `RuntimeMaxSec` follows this) |
 | `--model` | Direct `<model>` or `<provider>:<model>` target |
 | `--thinking` | Thinking level (`none`, `minimal`, `low`, `medium`, `high`; clamped per model, L1 ≥ medium, L2 = low) |
 | `--turns`, `--max-turns` | Max turn budget (`0` or `unlimited` omits `--max-turns`) |

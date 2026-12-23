@@ -58,6 +58,7 @@ PROCESS MANAGEMENT & PERSISTENCE:
 
 EXECUTION OPTIONS:
   --detach                Launch detached (new run or resume)
+  --worktree-mode         Git worktree cwd (export ATOOLS_WORKTREE_MODE=1; skip Goose pod_fs)
   --label <tag>           arouter label (tmux/metadata; default: arun-<tier>-<ts>)
                           Alias: --name. Engine session title is NAME, not label.
   --timeout <dur>         Watchdog (e.g. 5s, 30m, 1h, 8h, off; new runs default 30m, resume 8h)
@@ -112,7 +113,7 @@ SHELL WRAPPERS & STDIN PIPING:
     git diff | asmart "Review staged changes for regressions"
 
 Short flags -d/-l/-m/-t/-e/-h/-s are unsupported. Use long flags
-(--detach, --label, --model, --timeout, --engine, --help, --show).
+(--detach, --worktree-mode, --label, --model, --timeout, --engine, --help, --show).
 ======================================================================"#
     )
 }
