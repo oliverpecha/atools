@@ -160,8 +160,9 @@ def delete_sessions(targets: List[str], dry_run: bool = False, force: bool = Fal
 
     for uid in sorted(resolved_ids):
         short = uid[:8]
-        t_dirs = _storage_facade().glob.glob("/root/.cursor/projects/*/agent-transcripts/*" + short + "*")
-        c_dirs = _storage_facade().glob.glob("/root/.cursor/chats/*/*" + short + "*")
+        _ch = (_storage_facade().os.environ.get("ATOOLS_CURSOR_HOME") or _storage_facade().os.path.join(_storage_facade().os.path.expanduser("~"), ".cursor")).rstrip("/")
+        t_dirs = _storage_facade().glob.glob(_ch + "/projects/*/agent-transcripts/*" + short + "*")
+        c_dirs = _storage_facade().glob.glob(_ch + "/chats/*/*" + short + "*")
         found = sorted(set(t_dirs + c_dirs))
         for d in found:
             size = sum(f.stat().st_size for f in Path(d).rglob("*") if f.is_file())

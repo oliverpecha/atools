@@ -75,17 +75,27 @@ def _delete_goose_session_records(target_id: str) -> bool:
     elif re.fullmatch(r"20\d{6}_\d+", target):
         candidates_id.append(target[4:])
 
-    db_paths = [
-        pathlib.Path("/root/.local/share/goose/sessions/sessions.db"),
-        pathlib.Path("/root/.local/share/goose/sessions.db"),
-        pathlib.Path("/home/atools_worker/.local/share/goose/sessions/sessions.db"),
-        pathlib.Path("/home/atools_worker/.local/share/goose/sessions.db"),
-        pathlib.Path.home() / ".local/share/goose/sessions/sessions.db",
-        pathlib.Path.home() / ".local/share/goose/sessions.db",
-    ]
-    custom_db = os.environ.get("GOOSE_SESSIONS_DB")
+    custom_db = (os.environ.get("GOOSE_SESSIONS_DB") or "").strip()
+    xdg_data = (os.environ.get("XDG_DATA_HOME") or "").strip()
+    home_dir = pathlib.Path.home()
     if custom_db:
-        db_paths.insert(0, pathlib.Path(custom_db))
+        db_paths = [pathlib.Path(custom_db)]
+    else:
+        db_paths = []
+        if xdg_data:
+            db_paths.extend([
+                pathlib.Path(xdg_data) / "goose/sessions/sessions.db",
+                pathlib.Path(xdg_data) / "goose/sessions.db",
+            ])
+        db_paths.extend([
+            home_dir / ".local/share/goose/sessions/sessions.db",
+            home_dir / ".local/share/goose/sessions.db",
+        ])
+        if not xdg_data and str(home_dir) == "/root":
+            db_paths.extend([
+                pathlib.Path("/home/atools_worker/.local/share/goose/sessions/sessions.db"),
+                pathlib.Path("/home/atools_worker/.local/share/goose/sessions.db"),
+            ])
 
     deleted = False
     seen_dbs = set()

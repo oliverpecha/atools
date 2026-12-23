@@ -58,7 +58,7 @@ _atools_tmux_check() {
 
 export PYTHONPATH="${REPO_DIR}/src:${PYTHONPATH:-}"
 
-if [[ -f "${ROOT_HOME}/.env" ]]; then
+if [[ -f "${ROOT_HOME}/.env" && -r "${ROOT_HOME}/.env" ]]; then
   set -a
   # shellcheck disable=SC1091
   source "${ROOT_HOME}/.env"
@@ -293,7 +293,7 @@ case "$PROVIDER" in
   *)          CRED_ENV_KEY="${PROVIDER^^}_API_KEY"; CRED_ENV_FALLBACKS="$CRED_ENV_KEY" ;;
 esac
 
-if [[ -z "${!CRED_ENV_KEY:-}" && -f /root/.env ]]; then
+if [[ -z "${!CRED_ENV_KEY:-}" && -f /root/.env && -r /root/.env ]]; then
   _LOADED_KEY="$(python3 - /root/.env "$CRED_ENV_FALLBACKS" <<'PY'
 import sys
 want = [k.strip() for k in sys.argv[2].split(",") if k.strip()]
@@ -862,7 +862,7 @@ if [[ "${ATOOLS_TEST_MODE:-0}" == 1 ]]; then
   API_KEY="${ATOOLS_TEST_API_KEY:-test-placeholder-only}"
 else
   API_KEY="${!CRED_ENV_KEY:-}"
-  if [[ -z "$API_KEY" && -f /root/.env ]]; then
+  if [[ -z "$API_KEY" && -f /root/.env && -r /root/.env ]]; then
     API_KEY="$(python3 - /root/.env "$CRED_ENV_FALLBACKS" <<'PY'
 import sys
 for raw in open(sys.argv[1],encoding="utf-8",errors="replace"):

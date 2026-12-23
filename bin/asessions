@@ -13,7 +13,9 @@ REPO_DIR="$(cd -P "$(dirname "$SOURCE")/.." >/dev/null 2>&1 && pwd)"
 export ATOOLS_DOCS_ROOT="${ATOOLS_DOCS_ROOT:-$REPO_DIR}"
 
 if [[ "${ATOOLS_USE_PY:-0}" != "1" ]] && [[ "${ATOOLS_RUST_ALL:-0}" == "1" || "${ATOOLS_RUST_ASESSIONS:-0}" == "1" ]] && [[ -x /usr/local/libexec/atools/asessions ]]; then
-    exec /usr/local/libexec/atools/asessions "$@"
+    if [[ $# -gt 0 || ! -t 0 || ! -t 1 ]]; then
+        exec /usr/local/libexec/atools/asessions "$@"
+    fi
 fi
 
 export PYTHONPATH="$REPO_DIR/src:${PYTHONPATH:-}"

@@ -23,7 +23,7 @@ PY
 
 goose_load_supervisor_env() {
   local env_file; env_file="$(goose_env_file)"
-  if [[ "$env_file" == "/root/.env" && -f "$env_file" ]]; then
+  if [[ "$env_file" == "/root/.env" && -f "$env_file" && -r "$env_file" ]]; then
     set -a; # shellcheck disable=SC1090
     source "$env_file"; set +a
   fi

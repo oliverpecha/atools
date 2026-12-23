@@ -15,6 +15,9 @@ _CHAT_DIR_LIST: Optional[List[str]] = None
 def _chat_dir_list() -> List[str]:
     """One filesystem walk of ~/.cursor/chats/*/* instead of a glob per session."""
     global _CHAT_DIR_LIST
+    _ch = (os.environ.get("ATOOLS_CURSOR_HOME") or os.path.join(os.path.expanduser("~"), ".cursor")).rstrip("/")
+    if _ch != "/root/.cursor":
+        return glob.glob(os.path.join(_ch, "chats", "*", "*"))
     if _CHAT_DIR_LIST is None:
         _CHAT_DIR_LIST = glob.glob("/root/.cursor/chats/*/*")
     return _CHAT_DIR_LIST
