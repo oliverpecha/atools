@@ -99,6 +99,10 @@ def test_parse_coverage_map_rejects_malformed_and_duplicate(tmp_path):
     _write_cov(empty_rhs, "foo.patch -> ,,,\n")
     with pytest.raises(StateIntegrityError, match="coverage.md"):
         parse_coverage_map(empty_rhs)
+    empty_r = tmp_path / "empty_r.md"
+    _write_cov(empty_r, "R1 -> ,,,\n")
+    with pytest.raises(StateIntegrityError, match="coverage.md"):
+        parse_coverage_map(empty_r)
 
 
 def test_locate_proof_two_digit_unique_zero_and_ambiguous(tmp_path):
@@ -135,7 +139,7 @@ def _bind_qual(tmp_path: Path, *, base: str = BASE40, key_bytes: bytes = b"key-a
     doc["base_sha"] = base
     doc["spec"] = "spec-001.md"
     (sdir / "qualification-004.json").write_text(json.dumps(doc), encoding="utf-8")
-    (sdir / "solution_key.meta.json").write_text(json.dumps({"sha256": file_sha256(key)}), encoding="utf-8")
+    (sdir / f".{doc['id']}.key.json").write_text(json.dumps({"sha256": file_sha256(key)}), encoding="utf-8")
     return _fresh_qual, sdir, draft, key, doc
 
 
@@ -151,7 +155,7 @@ def test_fresh_qual_binds_base_sha_and_solution_key_digest(tmp_path):
 
 def test_fresh_qual_stale_without_sidecar_or_on_draft_edit(tmp_path):
     _fresh_qual, sdir, draft, key, _doc = _bind_qual(tmp_path)
-    (sdir / "solution_key.meta.json").unlink()
+    (sdir / ".qualification-004.key.json").unlink()
     assert _fresh_qual(sdir, draft, "spec-001.md", BASE40, key) is None
     _fresh_qual2, sdir2, draft2, key2, _ = _bind_qual(tmp_path / "edit")
     (draft2 / "extra.txt").write_text("touched\n", encoding="utf-8")
@@ -190,11 +194,14 @@ def test_lock_oracle_validates_schema_before_write(tmp_path):
     else:
         body += 'live_run = "bogus"\n'
     path.write_text(body + "# canary-no-rewrite\n", encoding="utf-8")
+    sdir = layout.sprint_dir(TAG)
+    before_oracles = {p.name for p in sdir.glob("oracle-*") if p.is_dir()}
     with pytest.raises(StateIntegrityError, match="sprint schema"):
         q.lock_oracle(layout, TAG)
     after = path.read_text(encoding="utf-8")
     assert 'live_run = "bogus"' in after
     assert "# canary-no-rewrite" in after
+    assert {p.name for p in sdir.glob("oracle-*") if p.is_dir()} == before_oracles
 
 
 def test_lock_oracle_requalifies_when_solution_key_bytes_change(tmp_path, monkeypatch):
@@ -205,7 +212,10 @@ def test_lock_oracle_requalifies_when_solution_key_bytes_change(tmp_path, monkey
     (sdir / "oracle-draft-003" / "mutants" / "avatar_drop.patch").unlink()
     first = q.qualify_oracle(layout, TAG)
     assert first["diagnostic_case"] == "none"
-    (sdir / "solution_key.meta.json").write_text(json.dumps({"sha256": "0" * 64}), encoding="utf-8")
+    key = sdir / "solution_key-002.patch"
+    payload = key.read_bytes()
+    key.unlink()
+    key.write_bytes(payload + b"\n")
     calls = {"n": 0}
     real = q.qualify_oracle
 

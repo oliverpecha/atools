@@ -31,7 +31,7 @@ def parse_coverage_map(coverage_path: Path) -> dict[str, list[str]]:
         m = _COV_ROW.match(line)
         if not m: raise StateIntegrityError("coverage.md row rejected")
         name, proofs = m.group(1).split("/", 1)[-1], [p.strip() for p in m.group(2).split(",") if p.strip()]
-        if name in seen or (name.endswith(".patch") and not proofs): raise StateIntegrityError("coverage.md row rejected")
+        if name in seen or not proofs: raise StateIntegrityError("coverage.md row rejected")
         seen.add(name)
         if name.endswith(".patch"): out[name] = proofs
     return out
@@ -142,7 +142,7 @@ def _run_mapped(draft: Path, wt: Path, names: list[str]) -> list[Any]:
         for name in names:
             src = _locate_proof(draft, name)
             if src is None:
-                continue
+                return []
             found = True
             dest = oracle / "probe.sh" if src.name == "probe.sh" else oracle / "proofs" / src.name
             shutil.copy(src, dest)
@@ -200,7 +200,7 @@ def qualify_oracle(layout: Layout, tag: str) -> dict[str, Any]:
     if errs:
         raise StateIntegrityError(f"qualification schema: {errs}")
     _atomic_json(sdir / format_artifact_filename("qualification", seq), doc, 0o440)
-    _atomic_json(sdir / "solution_key.meta.json", {"sha256": file_sha256(key)}, 0o440)
+    _atomic_json(sdir / f".{doc['id']}.key.json", {"sha256": file_sha256(key)}, 0o440)
     update_state(layout, tag, {"attempts": {"oracle": int(read_state(layout, tag)["attempts"]["oracle"]) + 1}})
     return doc
 def _fresh_qual(sdir: Path, draft: Path, active_spec: str, base: str, key: Path) -> dict[str, Any] | None:
@@ -210,7 +210,8 @@ def _fresh_qual(sdir: Path, draft: Path, active_spec: str, base: str, key: Path)
     if best is None: return None
     try:
         doc = json.loads(best[1].read_text(encoding="utf-8"))
-        meta = json.loads((sdir / "solution_key.meta.json").read_text(encoding="utf-8")) if (sdir / "solution_key.meta.json").is_file() else {}
+        kpath = sdir / f".{best[1].stem}.key.json"
+        meta = json.loads(kpath.read_text(encoding="utf-8")) if kpath.is_file() else {}
         key_sha = file_sha256(key)
     except (OSError, json.JSONDecodeError, ValueError):
         return None
@@ -239,12 +240,12 @@ def lock_oracle(layout: Layout, tag: str) -> dict[str, Any]:
         state = read_state(layout, tag)
     if qual.get("diagnostic_case") != "none":
         return {"locked": False, "route": "architect_review", "qualification": qual}
-    oseq = reserve(layout, tag, "oracle")
-    oid, dest = format_artifact_id("oracle", oseq), sdir / format_artifact_id("oracle", oseq)
-    _copy_tree_modes(draft, dest)
     sprint.setdefault("live_run", "none"); sprint["status"] = "frozen"
     if (errs := schemas.validate("sprint", sprint)):
         raise StateIntegrityError(f"sprint schema: {errs}")
+    oseq = reserve(layout, tag, "oracle")
+    oid, dest = format_artifact_id("oracle", oseq), sdir / format_artifact_id("oracle", oseq)
+    _copy_tree_modes(draft, dest)
     _write_sprint_toml(layout.sprint_toml(tag), sprint)
     cseq = reserve(layout, tag, "contract")
     cid, spec_name = format_artifact_id("contract", cseq), str(state["active_spec"])
