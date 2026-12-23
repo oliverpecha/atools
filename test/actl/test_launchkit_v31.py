@@ -476,10 +476,14 @@ def test_rust_w7_sccache_and_slot_target_dirs(tmp_path):
     wrap = tmp_path / "cargo-wrap"
     home = tmp_path / "home"
     home.mkdir()
-    cargo_bin = Path("/var/tmp/s3-cargo-bin/cargo")
-    cfg = Path("/var/tmp/atools-w7-cargo-home/config.toml")
-    cargo_bak = cargo_bin.read_bytes() if cargo_bin.is_file() else None
-    cfg_bak = cfg.read_bytes() if cfg.is_file() else None
+    profile_text = (KIT / "profiles" / "rust-w7.sh").read_text(encoding="utf-8")
+    wrap_src = profile_text.split("cat > \"$wdir/cargo.$$\" << 'WRAP'\n", 1)[1].split("\nWRAP\n", 1)[0]
+    wrap_src = wrap_src.replace(
+        'REAL_CARGO="/usr/local/rustup/toolchains/stable-x86_64-unknown-linux-gnu/bin/cargo"',
+        f'REAL_CARGO="{mock_cargo}"',
+    )
+    wrap.write_text(wrap_src, encoding="utf-8")
+    wrap.chmod(0o755)
     env = os.environ.copy()
     env["HOME"] = str(home)
     env["PATH"] = f"{bindir}:{env.get('PATH', '')}"
@@ -492,10 +496,10 @@ def test_rust_w7_sccache_and_slot_target_dirs(tmp_path):
     script = f'''
 set -euo pipefail
 source "{KIT / "profiles" / "rust-w7.sh"}"
+# Non-root worktrees cannot rewrite root-owned /var/tmp cargo wrapper files.
+profile_ensure_cargo_wrapper() {{ profile_apply_sccache; }}
 echo "===RUNENV==="
 profile_run_in_env bash -c 'printf "RUSTC_WRAPPER=%s\\nSCCACHE_DIR=%s\\nSCCACHE_CACHE_SIZE=%s\\n" "$RUSTC_WRAPPER" "$SCCACHE_DIR" "$SCCACHE_CACHE_SIZE"'
-cp -f /var/tmp/s3-cargo-bin/cargo "{wrap}"
-sed -i 's#^REAL_CARGO=.*#REAL_CARGO="{mock_cargo}"#' "{wrap}"
 run_one() {{
   local dir=$1 mp=$2 locked=$3
   echo "===SLOT==="
@@ -522,59 +526,47 @@ MAXPAR=1 profile_cleanup_slot_target "{clean}"
 if [ -d "$slot" ]; then echo KEEP_OK; else echo KEEP_FAIL; fi
 rm -rf "$slot"
 '''
-    try:
-        proc = _run(["flock", "-w", "60", "/tmp/atools-cargo.lock", "bash", "-c", script], env=env)
-        assert proc.returncode == 0, proc.stdout
-        text = proc.stdout
-        runenv = text.split("===RUNENV===", 1)[1].split("===SLOT===", 1)[0]
-        assert f"RUSTC_WRAPPER={sccache}" in runenv
-        assert "SCCACHE_DIR=/var/tmp/atools-sccache" in runenv
-        assert "SCCACHE_CACHE_SIZE=1G" in runenv
-        slots = text.split("===SLOT===")[1:]
-        parsed = []
-        for block in slots:
-            body = block.split("===", 1)[0]
-            fields = {}
-            for line in body.splitlines():
-                if "=" in line:
-                    key, val = line.split("=", 1)
-                    fields[key] = val
-            parsed.append(fields)
-        assert len(parsed) == 6
-        for fields in parsed:
-            assert fields["RUSTC_WRAPPER"] == str(sccache)
-            assert fields["SCCACHE_DIR"] == "/var/tmp/atools-sccache"
-            assert fields["SCCACHE_CACHE_SIZE"] == "1G"
+    proc = _run(["flock", "-w", "60", "/tmp/atools-cargo.lock", "bash", "-c", script], env=env)
+    assert proc.returncode == 0, proc.stdout
+    text = proc.stdout
+    runenv = text.split("===RUNENV===", 1)[1].split("===SLOT===", 1)[0]
+    assert f"RUSTC_WRAPPER={sccache}" in runenv
+    assert "SCCACHE_DIR=/var/tmp/atools-sccache" in runenv
+    assert "SCCACHE_CACHE_SIZE=1G" in runenv
+    slots = text.split("===SLOT===")[1:]
+    parsed = []
+    for block in slots:
+        body = block.split("===", 1)[0]
+        fields = {}
+        for line in body.splitlines():
+            if "=" in line:
+                key, val = line.split("=", 1)
+                fields[key] = val
+        parsed.append(fields)
+    assert len(parsed) == 6
+    for fields in parsed:
+        assert fields["RUSTC_WRAPPER"] == str(sccache)
+        assert fields["SCCACHE_DIR"] == "/var/tmp/atools-sccache"
+        assert fields["SCCACHE_CACHE_SIZE"] == "1G"
 
-        def expect_slot(fields):
-            digest = hashlib.sha256(fields["PWD"].encode()).hexdigest()[:8]
-            return f"/var/tmp/atools-w7-target-{digest}"
+    def expect_slot(fields):
+        digest = hashlib.sha256(fields["PWD"].encode()).hexdigest()[:8]
+        return f"/var/tmp/atools-w7-target-{digest}"
 
-        assert parsed[0]["CARGO_TARGET_DIR"] == expect_slot(parsed[0])
-        assert parsed[1]["CARGO_TARGET_DIR"] == expect_slot(parsed[1])
-        assert parsed[2]["CARGO_TARGET_DIR"] == expect_slot(parsed[2])
-        assert parsed[0]["CARGO_TARGET_DIR"] != parsed[1]["CARGO_TARGET_DIR"]
-        assert parsed[3]["CARGO_TARGET_DIR"] == "/var/tmp/atools-w7-target"
-        assert parsed[4]["CARGO_TARGET_DIR"] == "/var/tmp/atools-w7-target"
-        assert parsed[5]["CARGO_TARGET_DIR"] == "/var/tmp/atools-w7-target"
-        assert "UNSET" in text.split("===OFF===", 1)[1]
-        assert "CLEAN_OK" in text
-        assert "KEEP_OK" in text
-        for fields in parsed[:3]:
-            target = Path(fields["CARGO_TARGET_DIR"])
-            if target.is_dir():
-                target.rmdir()
-    finally:
-        if cargo_bak is None:
-            cargo_bin.unlink(missing_ok=True)
-        else:
-            cargo_bin.parent.mkdir(parents=True, exist_ok=True)
-            cargo_bin.write_bytes(cargo_bak)
-        if cfg_bak is None:
-            cfg.unlink(missing_ok=True)
-        else:
-            cfg.parent.mkdir(parents=True, exist_ok=True)
-            cfg.write_bytes(cfg_bak)
+    assert parsed[0]["CARGO_TARGET_DIR"] == expect_slot(parsed[0])
+    assert parsed[1]["CARGO_TARGET_DIR"] == expect_slot(parsed[1])
+    assert parsed[2]["CARGO_TARGET_DIR"] == expect_slot(parsed[2])
+    assert parsed[0]["CARGO_TARGET_DIR"] != parsed[1]["CARGO_TARGET_DIR"]
+    assert parsed[3]["CARGO_TARGET_DIR"] == "/var/tmp/atools-w7-target"
+    assert parsed[4]["CARGO_TARGET_DIR"] == "/var/tmp/atools-w7-target"
+    assert parsed[5]["CARGO_TARGET_DIR"] == "/var/tmp/atools-w7-target"
+    assert "UNSET" in text.split("===OFF===", 1)[1]
+    assert "CLEAN_OK" in text
+    assert "KEEP_OK" in text
+    for fields in parsed[:3]:
+        target = Path(fields["CARGO_TARGET_DIR"])
+        if target.is_dir():
+            target.rmdir()
 
 
 def test_exit_137_records_oom_sigkill_reason(tmp_path):

@@ -61,11 +61,17 @@ def test_campaign_merge_plan_blocks_on_integ_fail(tmp_path):
 
 def test_fanout_per_worktree_identity_and_det_checks_author():
     fanout = (LK / "fanout.sh").read_text(encoding="utf-8")
+    identity = (
+        "agent ${RUNNER_SYMBOL} ${RUNNER_GLYPH} session=${id} "
+        "engine=qctl+${RUNNER_ENGINE} provider=${RUNNER_ENGINE} model=${RUNNER_MODEL}"
+    )
     assert "config extensions.worktreeConfig true" in fanout
-    assert 'config --worktree user.name "${RUNNER_ENGINE}:${RUNNER_MODEL} (qctl-runner)"' in fanout
-    assert 'config --worktree user.email "runner+${RUNNER_ENGINE}@atools.local"' in fanout
+    assert f'config --worktree user.name "{identity}"' in fanout
+    assert 'config --worktree user.email "qrunner@atools.local"' in fanout
     assert "git -C \"$wt\" log -1 --format='%an <%ae>'" in fanout
     assert "FAIL author: expected" in fanout
+    assert f"GIT_AUTHOR_NAME={identity}" in fanout
+    assert "GIT_AUTHOR_EMAIL=qrunner@atools.local" in fanout
 
 
 def test_qctl_lessons_render_degrades_cleanly():
