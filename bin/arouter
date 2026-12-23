@@ -41,7 +41,7 @@ export PYTHONPATH="$REPO_DIR/src:${PYTHONPATH:-}"
 export ATOOLS_TELEGRAM_AUDIT_LOG="${ATOOLS_TELEGRAM_AUDIT_LOG-/var/log/atools/telegram_wiretap.jsonl}"
 export ATOOLS_DOCS_ROOT="${ATOOLS_DOCS_ROOT:-$REPO_DIR}"
 _use_rust_arouter() {
-    [[ "${ATOOLS_USE_PY:-0}" != "1" ]] && [[ "${ATOOLS_RUST_ALL:-0}" == "1" || "${ATOOLS_RUST_AROUTER:-0}" == "1" ]] && [[ -x /usr/local/libexec/atools/arouter ]]
+    [[ "${ATOOLS_USE_PY:-0}" != "1" ]] && [[ -x /usr/local/libexec/atools/arouter ]]
 }
 
 show_help() {

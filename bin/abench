@@ -12,7 +12,7 @@ done
 REPO_DIR="$(cd -P "$(dirname "$SOURCE")/.." >/dev/null 2>&1 && pwd)"
 export ATOOLS_DOCS_ROOT="${ATOOLS_DOCS_ROOT:-$REPO_DIR}"
 
-if [[ "${ATOOLS_USE_PY:-0}" != "1" ]] && [[ "${ATOOLS_RUST_ALL:-0}" == "1" || "${ATOOLS_RUST_ABENCH:-0}" == "1" ]] && [[ -x /usr/local/libexec/atools/abench ]]; then
+if [[ "${ATOOLS_USE_PY:-0}" != "1" ]] && [[ -x /usr/local/libexec/atools/abench ]]; then
     exec /usr/local/libexec/atools/abench "$@"
 fi
 

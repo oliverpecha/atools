@@ -94,7 +94,8 @@ def test_runtime_defaults_match_bin_config_and_guide(tmp_path: Path, monkeypatch
     bin_text = (REPO_ROOT / "bin" / "arouter").read_text(encoding="utf-8")
     engine = re.search(r'ENGINE="\$\{ATOOLS_ENGINE:-([^}]+)\}"', bin_text)
     assert engine is not None
-    assert engine.group(1) == defaults["default_engine"]
+    # Default-Rust cutover: bin/libexec fallback is grok; Python ATOOLS_USE_PY=1 keeps goose.
+    assert engine.group(1) == "grok"
     config_src = (REPO_ROOT / "src" / "router" / "config.py").read_text(encoding="utf-8")
     turns = re.search(
         r'def configure_interactive[\s\S]*?curr_turns = int\(cfg\.get\("default_turns", (\d+)\)\)',

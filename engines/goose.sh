@@ -48,7 +48,7 @@ _atools_storage() {
 
 _atools_tmux_check() {
   local subcmd="$1"
-  if [[ "${ATOOLS_USE_PY:-0}" != "1" ]] && [[ "${ATOOLS_RUST_ALL:-0}" == "1" || "${ATOOLS_RUST_TMUX:-0}" == "1" ]] && [[ -x "${ATOOLS_BIN_LIBEXEC}/atools-tmux" ]]; then
+  if [[ "${ATOOLS_USE_PY:-0}" != "1" ]] && [[ -x "${ATOOLS_BIN_LIBEXEC}/atools-tmux" ]]; then
     "${ATOOLS_BIN_LIBEXEC}/atools-tmux" "$subcmd"
   else
     local fn="${subcmd//-/_}"
