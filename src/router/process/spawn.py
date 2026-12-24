@@ -154,6 +154,12 @@ exec bash {_process_facade().shlex.quote(str(runner_path))}
         "GOOSE_AUTO_COMPACT_TOKEN_LIMIT",
         "GOOSE_DISABLE_SESSION_NAMING",
         "ATOOLS_FORCE_SINGLE_SHOT_COMPACT",
+        "ATOOLS_WORKTREE_MODE",
+        "ATOOLS_SESSION_DIR",
+        "ATOOLS_NOTIFY_POLICY",
+        "ATOOLS_LOG_DIR",
+        "ATOOLS_IN_SANDBOX_UNIT",
+        "ATOOLS_WORKTREE_NO_SYSTEMD",
     ):
         env_val = _process_facade().os.environ.get(env_key)
         if env_val is not None and str(env_val).strip() != "":

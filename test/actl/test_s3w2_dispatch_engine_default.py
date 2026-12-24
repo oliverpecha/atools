@@ -1,4 +1,4 @@
-"""WI-ACTL_S3W2-ENGDEFAULT: dispatch-impl defaults to the goose engine and always passes the engine on (D-56)."""
+"""WI-ACTL_S3-BLACKBOX: dispatch-impl defaults --engine to empty (D-61)."""
 import argparse
 import ast
 from pathlib import Path
@@ -13,8 +13,8 @@ def _parse(argv):
     return parser.parse_args(argv)
 
 
-def test_dispatch_impl_engine_defaults_to_goose():
-    assert _parse(["dispatch-impl", "--sprint", "T"]).engine == "goose"
+def test_dispatch_impl_engine_defaults_to_empty():
+    assert _parse(["dispatch-impl", "--sprint", "T"]).engine == ""
 
 
 def test_dispatch_impl_engine_can_be_overridden():

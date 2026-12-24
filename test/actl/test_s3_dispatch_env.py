@@ -48,7 +48,7 @@ def test_dispatch_impl_mailbox_paths_are_relative_to_workspace() -> None:
 
 def test_dispatch_impl_engine_default_unchanged() -> None:
     src = Path(cmd_dispatch_impl.__file__).read_text(encoding="utf-8")
-    assert 'p.add_argument("--engine", default="goose")' in src
+    assert 'p.add_argument("--engine", default="")' in src
 
 
 def test_start_session_engine_signature_default_remains_cursor() -> None:

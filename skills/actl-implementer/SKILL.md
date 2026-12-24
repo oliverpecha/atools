@@ -17,3 +17,6 @@ Implement the current sprint contract in an isolated workspace and submit a clos
 Never access `records/`, `oracle-` trees, `proofs/`, `probe.sh`, or `mutants/`.
 Do not run `proof/run_suite_*.sh`.
 These oracle and proof paths are forbidden for the implementer role.
+
+## Black-box arouter
+Treat bin/arouter as a strict black box. Never call engines/*, /usr/local/libexec/atools/*, *-rs, raw goose/grok/claude/codex CLIs, read arouter/config.json, or import router.* from control-plane code; pass only documented arouter --help flags and read resolved_* from <session>.json.

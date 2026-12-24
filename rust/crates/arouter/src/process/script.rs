@@ -126,6 +126,12 @@ exec bash {runner}
         "GOOSE_AUTO_COMPACT_TOKEN_LIMIT",
         "GOOSE_DISABLE_SESSION_NAMING",
         "ATOOLS_FORCE_SINGLE_SHOT_COMPACT",
+        "ATOOLS_WORKTREE_MODE",
+        "ATOOLS_SESSION_DIR",
+        "ATOOLS_NOTIFY_POLICY",
+        "ATOOLS_LOG_DIR",
+        "ATOOLS_IN_SANDBOX_UNIT",
+        "ATOOLS_WORKTREE_NO_SYSTEMD",
     ] {
         if let Ok(val) = env::var(key) {
             if !val.trim().is_empty() {
@@ -278,6 +284,37 @@ mod tests {
         assert!(boot.is_file());
         let mode = std::fs::metadata(&runner).unwrap().permissions().mode() & 0o777;
         assert_eq!(mode, 0o700);
+        env::remove_var("ATOOLS_SESSION_DIR");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn runner_exports_worktree_mode_when_set() {
+        let _g = env_guard();
+        let dir = std::env::temp_dir().join(format!("proc-script-wt-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        env::set_var("ATOOLS_SESSION_DIR", &dir);
+        env::set_var("ATOOLS_WORKTREE_MODE", "1");
+        let _boot = create_runner_script(
+            "job-wt",
+            "/bin/echo",
+            &["noop".into()],
+            "30s",
+            "3s",
+            "cheap",
+            "google:gemini-3",
+            "goose",
+            None,
+            None,
+        )
+        .unwrap();
+        let text = std::fs::read_to_string(dir.join("job-wt.run.sh")).unwrap();
+        assert!(
+            text.contains("export ATOOLS_WORKTREE_MODE=1") || text.contains("export ATOOLS_WORKTREE_MODE='1'"),
+            "{text}"
+        );
+        env::remove_var("ATOOLS_WORKTREE_MODE");
         env::remove_var("ATOOLS_SESSION_DIR");
         let _ = std::fs::remove_dir_all(&dir);
     }

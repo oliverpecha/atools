@@ -32,7 +32,7 @@ def register(subparsers: argparse._SubParsersAction) -> None:
     p.add_argument("--sprint", required=True)
     p.add_argument("--mode", choices=("detach", "foreground"), default="detach")
     p.add_argument("--tier", choices=("cheap", "balanced", "smart"), default="balanced")
-    p.add_argument("--engine", default="goose")
+    p.add_argument("--engine", default="")
     p.add_argument("--no-run", action="store_true")
     p.add_argument("--strict-tripwire", action="store_true")
     p.add_argument("--json", action="store_true")
