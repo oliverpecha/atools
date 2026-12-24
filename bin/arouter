@@ -805,6 +805,14 @@ write_foreground_d61_audit() {
     python3 -m router.cli write-session-meta --session-name "$SESSION_LABEL" --tier "$TARGET" --model "$MODEL" --engine "$ENGINE"
 }
 
+write_flat_session_exit() {
+    local ec="$1"
+    [[ -n "${SESSION_LABEL:-}" && -n "${ATOOLS_SESSION_DIR:-}" ]] || return 0
+    local dest="$ATOOLS_SESSION_DIR/${SESSION_LABEL}.exit"
+    local tmp="${dest}.tmp"
+    printf '%s\n' "$ec" > "$tmp" && mv -f "$tmp" "$dest"
+}
+
 run_supervised() {
     local script="$1"
     shift
@@ -854,6 +862,7 @@ run_supervised() {
         if [[ -n "$sup_label" && "${ATOOLS_NOTIFY_DISABLE:-0}" != "1" && ! "$sup_label" =~ -L([2-9]|[1-9][0-9]+)$ ]]; then
             if _use_rust_arouter && [[ -x /usr/local/libexec/atools/afleet ]]; then /usr/local/libexec/atools/afleet notify "$sup_label" "$ec" >/dev/null 2>&1 || true; else python3 -m fleet.notify "$sup_label" "$ec" >/dev/null 2>&1 || true; fi
         fi
+        write_flat_session_exit "$ec"
         exit $ec
     else
         set +e
@@ -866,6 +875,7 @@ run_supervised() {
         if [[ -n "$sup_label" && "${ATOOLS_NOTIFY_DISABLE:-0}" != "1" && ! "$sup_label" =~ -L([2-9]|[1-9][0-9]+)$ ]]; then
             if _use_rust_arouter && [[ -x /usr/local/libexec/atools/afleet ]]; then /usr/local/libexec/atools/afleet notify "$sup_label" "$ec" >/dev/null 2>&1 || true; else python3 -m fleet.notify "$sup_label" "$ec" >/dev/null 2>&1 || true; fi
         fi
+        write_flat_session_exit "$ec"
         exit $ec
     fi
 }
