@@ -13,7 +13,6 @@ pub const DEFAULT_ROUTE_PRIORITY: &[&str] = &[
     "goose/nvidia",
     "goose/google",
     "grok/native",
-    "cursor/native",
     "goose/openrouter",
     "claude/native",
     "codex/native",
@@ -50,6 +49,7 @@ pub fn provider_env_keys(provider: &str) -> &'static [&'static str] {
 
 pub fn cli_binaries(engine: &str) -> &'static [&'static str] {
     match engine {
+        "grok" => &["grok"],
         "cursor" => &["cursor-agent", "cursor", "agent"],
         "claude" => &["claude"],
         "codex" => &["codex"],
@@ -142,6 +142,15 @@ pub fn load_env_keys(env_file: Option<&Path>) -> BTreeMap<String, String> {
     merged
 }
 
+pub fn normalize_route_name(route: &str) -> String {
+    let low = route.trim().to_ascii_lowercase();
+    if low == "cursor/native" || low == "cursor-agent/native" {
+        "grok/native".into()
+    } else {
+        route.to_string()
+    }
+}
+
 pub fn load_route_priority(config_path: Option<&Path>) -> Vec<String> {
     let cfg_path = config_path.map(Path::to_path_buf).unwrap_or_else(get_config_path);
     if cfg_path.is_file() {
@@ -149,7 +158,14 @@ pub fn load_route_priority(config_path: Option<&Path>) -> Vec<String> {
             if let Ok(data) = serde_json::from_str::<Value>(&text) {
                 if let Some(rp) = data.get("route_priority").and_then(|v| v.as_array()) {
                     if rp.iter().all(|x| x.as_str().is_some_and(|s| s.contains('/'))) {
-                        return rp.iter().filter_map(|x| x.as_str().map(|s| s.to_string())).collect();
+                        let mut out = Vec::new();
+                        for item in rp.iter().filter_map(|x| x.as_str()) {
+                            let norm = normalize_route_name(item);
+                            if !out.iter().any(|existing| existing == &norm) {
+                                out.push(norm);
+                            }
+                        }
+                        return out;
                     }
                 }
             }
@@ -466,8 +482,11 @@ mod tests {
         assert_eq!(map.get("FOO").map(String::as_str), Some("bar"));
         let cfg = dir.join("c.json");
         fs::write(&cfg, r#"{"route_priority":["goose/google","cursor/native"]}"#).unwrap();
-        assert_eq!(load_route_priority(Some(&cfg)), vec!["goose/google".to_string(), "cursor/native".to_string()]);
+        assert_eq!(load_route_priority(Some(&cfg)), vec!["goose/google".to_string(), "grok/native".to_string()]);
+        fs::write(&cfg, r#"{"route_priority":["goose/google","cursor/native","grok/native"]}"#).unwrap();
+        assert_eq!(load_route_priority(Some(&cfg)), vec!["goose/google".to_string(), "grok/native".to_string()]);
         assert_eq!(canonical_engine(Some("Claude-Code")).as_deref(), Some("claude"));
+        assert_eq!(canonical_engine(Some("cursor")).as_deref(), Some("grok"));
         assert!(canonical_engine(None).is_none());
         let _ = fs::remove_dir_all(&dir);
     }

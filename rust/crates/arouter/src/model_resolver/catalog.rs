@@ -33,9 +33,12 @@ pub fn load_or_refresh_catalog(
     if !force_refresh && cpath.is_file() {
         if let Ok(text) = fs::read_to_string(&cpath) {
             if let Ok(cached) = serde_json::from_str::<Value>(&text) {
-                let fresh = cached.get("routes").and_then(|v| v.as_object()).is_some()
+                let routes_obj = cached.get("routes").and_then(|v| v.as_object());
+                let fresh = routes_obj.is_some()
                     && now - cached.get("fetched_at").and_then(|v| v.as_f64()).unwrap_or(0.0) < ttl_seconds as f64;
-                if fresh {
+                let stale_cursor = route_list.iter().any(|r| r == "grok/native")
+                    && routes_obj.is_some_and(|routes| !routes.contains_key("grok/native") && routes.contains_key("cursor/native"));
+                if fresh && !stale_cursor {
                     return cached;
                 }
             }

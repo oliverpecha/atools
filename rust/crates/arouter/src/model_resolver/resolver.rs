@@ -65,6 +65,11 @@ fn route_models_of(catalog: &Value) -> BTreeMap<String, Vec<String>> {
             out.insert(k.clone(), models);
         }
     }
+    if !out.contains_key("grok/native") {
+        if let Some(models) = out.get("cursor/native").cloned() {
+            out.insert("grok/native".into(), models);
+        }
+    }
     out
 }
 
@@ -319,7 +324,7 @@ mod tests {
                 "ttl_seconds": 3600,
                 "routes": {
                     "goose/google": ["gemini-3.8-flash", "Gemini-Extra"],
-                    "cursor/native": ["gpt-4o", "auto"]
+                    "grok/native": ["gpt-4o", "auto", "grok-4.6"]
                 },
                 "metadata": {}
             }))
@@ -329,6 +334,10 @@ mod tests {
         let hit = resolve_model("gemini-3.8-flash", None, Some(&cfg), Some(&cat), None, false).unwrap();
         assert_eq!(hit["dispatch_model"], "google:gemini-3.8-flash");
         assert_eq!(hit["route"], "goose/google");
+        let grok = resolve_model("grok-4.6", Some("grok"), Some(&cfg), Some(&cat), None, false).unwrap();
+        assert_eq!(grok["route"], "grok/native");
+        assert_eq!(grok["engine"], "grok");
+        assert_eq!(grok["dispatch_model"], "grok-4.6");
         let ci = resolve_model("gemini-extra", Some("goose"), Some(&cfg), Some(&cat), None, false).unwrap();
         assert_eq!(ci["model"], "Gemini-Extra");
         let err = resolve_model("geminii", None, Some(&cfg), Some(&cat), None, false).unwrap_err();
