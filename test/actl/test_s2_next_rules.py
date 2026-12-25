@@ -106,7 +106,7 @@ def test_next_rules_phase12_ten_states(tmp_path: Path, monkeypatch: pytest.Monke
     update_state(layout, tag, {"active_oracle_draft": "oracle-draft-003"})
     r8 = decide_next(layout, tag)
     assert r8["action"] == "ready_for_qualification"
-    assert r8["command"] == ""
+    assert r8["command"] == f"actl qualify --sprint {tag}"
 
     (layout.sprint_dir(tag) / "qualification-004.json").write_text("{}", encoding="utf-8")
     r9 = decide_next(layout, tag)
@@ -135,7 +135,7 @@ def test_next_rules_phase12_ten_states(tmp_path: Path, monkeypatch: pytest.Monke
     )
     r10b = decide_next(layout, tag)
     assert r10b["action"] == "qualify_lock"
-    assert r10b["command"] == ""
+    assert r10b["command"] == f"actl lock --sprint {tag}"
 
 def test_next_rules_active_contract_bypass(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
     """Proves R4-07 & S2-R10.1: active_contract makes phase12 yield; decide_next must not emit phase12 actions.
