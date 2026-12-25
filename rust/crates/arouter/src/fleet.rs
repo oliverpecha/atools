@@ -193,11 +193,15 @@ pub fn cross_check_ledger_sessions() -> Vec<Value> {
 }
 
 pub fn session_meta_dir() -> PathBuf {
-    env::var_os("ATOOLS_SESSION_DIR").map(PathBuf::from).filter(|p| !p.as_os_str().is_empty()).unwrap_or_else(|| PathBuf::from("/var/log/atools/sessions"))
+    env::var_os("ATOOLS_SESSION_DIR").map(PathBuf::from).filter(|p| !p.as_os_str().is_empty()).unwrap_or_else(crate::process::store::get_sessions_root)
 }
 
 pub fn meta_dirs() -> Vec<PathBuf> {
     let mut dirs = vec![session_meta_dir()];
+    let root = crate::process::store::get_sessions_root();
+    if !dirs.contains(&root) {
+        dirs.push(root);
+    }
     let default = PathBuf::from("/var/log/atools/sessions");
     if !dirs.contains(&default) {
         dirs.push(default);

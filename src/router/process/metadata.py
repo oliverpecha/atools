@@ -34,9 +34,16 @@ def _process_facade():
     return mod
 
 
-LOG_DIR = Path(os.environ.get("ATOOLS_LOG_DIR", "/var/log/atools/sessions"))
+def _default_sessions_dir() -> str:
+    try:
+        return str(get_sessions_root())
+    except Exception:
+        return "/var/log/atools/sessions"
 
-METADATA_DIR = Path(os.environ.get("ATOOLS_SESSION_DIR", "/var/log/atools/sessions"))
+
+LOG_DIR = Path(os.environ["ATOOLS_LOG_DIR"]) if os.environ.get("ATOOLS_LOG_DIR") else Path(_default_sessions_dir())
+
+METADATA_DIR = Path(os.environ["ATOOLS_SESSION_DIR"]) if os.environ.get("ATOOLS_SESSION_DIR") else Path(_default_sessions_dir())
 
 _SESSION_CANONICAL_MAP: Dict[str, str] = {}
 

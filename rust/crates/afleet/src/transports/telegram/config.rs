@@ -253,13 +253,7 @@ fn append_log_line(msg: &str) {
 }
 
 pub fn sessions_root() -> PathBuf {
-    let raw = std::env::var("ATOOLS_SESSIONS_ROOT").unwrap_or_default();
-    let trimmed = raw.trim();
-    if trimmed.is_empty() {
-        PathBuf::from("/var/log/atools/sessions")
-    } else {
-        expanduser(trimmed)
-    }
+    atools_core::sessions_root::resolve_sessions_root()
 }
 
 pub fn file_mtime(path: &Path) -> f64 {

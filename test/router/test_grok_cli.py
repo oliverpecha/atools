@@ -86,6 +86,11 @@ echo "GROK_ARGS:$*"
     env["ATOOLS_GROK_BIN"] = str(fake_grok)
     env["ATOOLS_THINKING"] = "high"
     env.pop("ATOOLS_GROK_ALWAYS_APPROVE", None)
+    env.pop("ATOOLS_GROK_PERMISSION_MODE", None)
+    env.pop("ATOOLS_WORKTREE_MODE", None)
+    env.pop("ATOOLS_HEADLESS", None)
+    env.pop("ATOOLS_DETACHED", None)
+    env.pop("ATOOLS_GROK_OUTPUT_FORMAT", None)
     env.pop("XAI_API_KEY", None)
 
     res = subprocess.run([str(GROK_SH), "auto", "fix bug"], env=env, capture_output=True, text=True, check=False)

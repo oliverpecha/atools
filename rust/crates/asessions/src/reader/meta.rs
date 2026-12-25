@@ -242,11 +242,7 @@ fn meta_dirs() -> Vec<PathBuf> {
             return vec![PathBuf::from(env_dir)];
         }
     }
-    let sess_root = std::env::var("ATOOLS_SESSIONS_ROOT")
-        .ok()
-        .filter(|s| !s.trim().is_empty())
-        .map(PathBuf::from)
-        .unwrap_or_else(|| PathBuf::from("/var/log/atools/sessions"));
+    let sess_root = atools_core::sessions_root::resolve_sessions_root();
     let custom = std::env::var("ATOOLS_LEGACY_META_DIRS").unwrap_or_default();
     let custom = custom.trim();
     let mut dirs = vec![sess_root];
@@ -262,7 +258,13 @@ fn meta_dirs() -> Vec<PathBuf> {
         dirs.push(home.join(".atools/sessions"));
         dirs.push(home.join(".cursor/sessions"));
     }
-    dirs
+    let mut uniq = Vec::new();
+    for d in dirs {
+        if !uniq.contains(&d) {
+            uniq.push(d);
+        }
+    }
+    uniq
 }
 
 fn list_meta_files(dir: &Path) -> Vec<PathBuf> {

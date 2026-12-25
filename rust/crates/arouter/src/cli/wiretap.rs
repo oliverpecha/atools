@@ -1,8 +1,7 @@
 //! Telegram wiretap rendering for `arouter logs <session> --wiretap`.
 
-use std::env;
 use std::fs;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 
 use serde_json::Value;
 
@@ -206,9 +205,9 @@ pub fn cmd_fleet_wiretap(args: &[String]) -> i32 {
     if !canonical_id.is_empty() {
         needles.push(canonical_id.chars().take(8).collect());
     }
-    let sessions_root = env::var("ATOOLS_SESSIONS_ROOT").unwrap_or_else(|_| "/var/log/atools/sessions".into());
-    let canonical_wire = if canonical_id.is_empty() { None } else { Some(PathBuf::from(sessions_root.trim()).join(&canonical_id).join("tg_wire.jsonl")) };
-    let global_wire = PathBuf::from(env::var("ATOOLS_TELEGRAM_AUDIT_LOG").unwrap_or_else(|_| "/var/log/atools/telegram_wiretap.jsonl".into()));
+    let sessions_root = crate::process::store::get_sessions_root();
+    let canonical_wire = if canonical_id.is_empty() { None } else { Some(sessions_root.join(&canonical_id).join("tg_wire.jsonl")) };
+    let global_wire = atools_core::sessions_root::resolve_telegram_audit_log();
     let mut matched: Vec<(String, Value)> = Vec::new();
     let source_used: &Path;
     let owned_source;
@@ -340,7 +339,7 @@ mod tests {
         let canon = dir.join("sessions").join("abc123456789");
         fs::create_dir_all(&canon).unwrap();
         fs::write(canon.join("meta.json"), r#"{"id":"abc123456789","label":"job-a","engine_session_id":"es1"}"#).unwrap();
-        env::set_var("ATOOLS_SESSION_DIR", dir.join("sessions"));
+        std::env::set_var("ATOOLS_SESSION_DIR", dir.join("sessions"));
         let (label, cid) = resolve_session_identity("job-a");
         assert_eq!(label, "job-a");
         assert_eq!(cid, "abc123456789");
@@ -349,11 +348,11 @@ mod tests {
             "{\"ts\":1700000000,\"method\":\"sendMessage\",\"status\":200,\"request\":{\"text\":\"hello wiretap world\"}}\n",
         )
         .unwrap();
-        env::set_var("ATOOLS_SESSIONS_ROOT", dir.join("sessions"));
+        std::env::set_var("ATOOLS_SESSIONS_ROOT", dir.join("sessions"));
         let code = cmd_fleet_wiretap(&["job-a".into()]);
         assert_eq!(code, 0);
-        env::remove_var("ATOOLS_SESSION_DIR");
-        env::remove_var("ATOOLS_SESSIONS_ROOT");
+        std::env::remove_var("ATOOLS_SESSION_DIR");
+        std::env::remove_var("ATOOLS_SESSIONS_ROOT");
         let _ = fs::remove_dir_all(&dir);
     }
 }

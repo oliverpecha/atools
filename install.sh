@@ -57,6 +57,7 @@ $SUDO ln -sf "$ROOT_DIR/bin/asessions" /usr/local/bin/asessions
 $SUDO ln -sf "$ROOT_DIR/bin/actl" /usr/local/bin/actl
 $SUDO ln -sf "$ROOT_DIR/bin/abench" /usr/local/bin/abench
 $SUDO ln -sf "$ROOT_DIR/bin/areset" /usr/local/bin/areset
+$SUDO ln -sf "$ROOT_DIR/bin/atools-sync-agent-auth" /usr/local/bin/atools-sync-agent-auth
 mkdir -p "$HOME/.atools/logs" "$HOME/.atools/sessions"
 for tier in acheap abalanced asmart; do
     $SUDO tee "/usr/local/bin/$tier" >/dev/null <<EOF

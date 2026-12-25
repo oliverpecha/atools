@@ -41,21 +41,19 @@ pub fn is_legacy_flat_test_mode() -> bool {
 }
 
 pub fn get_sessions_root() -> PathBuf {
-    let raw = env::var("ATOOLS_SESSIONS_ROOT").unwrap_or_default();
-    let trimmed = raw.trim();
-    if trimmed.is_empty() {
-        PathBuf::from("/var/log/atools/sessions")
-    } else {
-        PathBuf::from(trimmed)
-    }
+    atools_core::sessions_root::resolve_sessions_root()
+}
+
+fn nonempty_env_path(key: &str) -> Option<PathBuf> {
+    env::var(key).ok().map(|s| s.trim().to_string()).filter(|s| !s.is_empty()).map(PathBuf::from)
 }
 
 pub fn metadata_dir_default() -> PathBuf {
-    env::var_os("ATOOLS_SESSION_DIR").map(PathBuf::from).unwrap_or_else(|| PathBuf::from("/var/log/atools/sessions"))
+    nonempty_env_path("ATOOLS_SESSION_DIR").unwrap_or_else(get_sessions_root)
 }
 
 pub fn log_dir_default() -> PathBuf {
-    env::var_os("ATOOLS_LOG_DIR").map(PathBuf::from).unwrap_or_else(|| PathBuf::from("/var/log/atools/sessions"))
+    nonempty_env_path("ATOOLS_LOG_DIR").unwrap_or_else(get_sessions_root)
 }
 
 pub fn resolve_metadata_dir() -> PathBuf {

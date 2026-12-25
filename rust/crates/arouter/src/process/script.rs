@@ -48,12 +48,11 @@ pub fn create_runner_script(
             cid,
         )
     };
-    let boot_root = env::var("ATOOLS_SESSIONS_ROOT").unwrap_or_default();
-    let boot_env = if boot_root.trim().is_empty() {
-        String::new()
-    } else {
-        format!("export ATOOLS_SESSIONS_ROOT={}\n", shell_quote(boot_root.trim()))
-    };
+    let boot_root = super::store::get_sessions_root();
+    let boot_env = format!(
+        "export ATOOLS_SESSIONS_ROOT={}\n",
+        shell_quote(&boot_root.display().to_string())
+    );
     let q = |p: &Path| shell_quote(&p.display().to_string());
     let boot = format!(
         r#"#!/usr/bin/env bash

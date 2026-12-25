@@ -11,6 +11,7 @@ from router.process import (
     kill_session,
     resume_tracked_session,
 )
+from sessions.storage.primitives import get_sessions_root, get_telegram_audit_log_path
 
 # STIGMERGY [doc-coupling: arouter-cli-options]:
 # CLI flags and defaults rendered here are mechanically checked against
@@ -655,7 +656,7 @@ def _resolve_session_identity(target: str) -> tuple[str, str]:
         meta_dirs.append(_session_meta_dir())
     except Exception:
         pass
-    default_meta = Path("/var/log/atools/sessions")
+    default_meta = get_sessions_root()
     if default_meta not in meta_dirs:
         meta_dirs.append(default_meta)
 
@@ -695,7 +696,7 @@ def _resolve_session_topic_ids(label: str, canonical_id: str) -> tuple[set[int],
         meta_dirs.append(_session_meta_dir())
     except Exception:
         pass
-    default_meta = Path("/var/log/atools/sessions")
+    default_meta = get_sessions_root()
     if default_meta not in meta_dirs:
         meta_dirs.append(default_meta)
 
@@ -805,9 +806,9 @@ def _cmd_fleet_wiretap(args: list) -> int:
     topic_ids, msg_ids = _resolve_session_topic_ids(label, canonical_id)
     needles = {s for s in (label, canonical_id[:8] if canonical_id else "") if s}
 
-    sessions_root = Path((os.environ.get("ATOOLS_SESSIONS_ROOT") or "/var/log/atools/sessions").strip()).expanduser()
+    sessions_root = get_sessions_root()
     canonical_wire = (sessions_root / canonical_id / "tg_wire.jsonl") if canonical_id else None
-    global_wire = Path((os.environ.get("ATOOLS_TELEGRAM_AUDIT_LOG") or "/var/log/atools/telegram_wiretap.jsonl").strip()).expanduser()
+    global_wire = get_telegram_audit_log_path()
 
     matched_lines: list[tuple[str, dict]] = []
     source_used: Path | None = None

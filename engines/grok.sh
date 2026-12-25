@@ -1,6 +1,23 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
+resolve_env_file() {
+    if [[ -n "${ATOOLS_ENV_FILE:-}" ]]; then
+        printf '%s\n' "$ATOOLS_ENV_FILE"
+        return 0
+    fi
+    local uid_env="${ATOOLS_ETC_ENV_DIR:-/etc/atools}/uid-${EUID}.env"
+    if [[ -f "$uid_env" && -r "$uid_env" ]]; then
+        printf '%s\n' "$uid_env"
+        return 0
+    fi
+    if [[ -n "${HOME:-}" && -f "${HOME}/.env" && -r "${HOME}/.env" ]]; then
+        printf '%s\n' "${HOME}/.env"
+        return 0
+    fi
+    printf '%s\n' "/root/.env"
+}
+
 resolve_grok_bin() {
     if [[ -n "${ATOOLS_GROK_BIN:-}" ]]; then
         if [[ "$ATOOLS_GROK_BIN" == */* || "$ATOOLS_GROK_BIN" == .* ]]; then
@@ -42,7 +59,8 @@ load_xai_key_from_env_file() {
     if [[ -n "${XAI_API_KEY:-}" ]]; then
         return 0
     fi
-    local env_file="${ATOOLS_ENV_FILE:-/root/.env}"
+    local env_file
+    env_file="$(resolve_env_file)"
     if [[ ! -f "$env_file" || ! -r "$env_file" ]]; then
         return 0
     fi
@@ -85,7 +103,7 @@ check_grok_auth() {
     low="$(printf '%s' "$clean" | tr '[:upper:]' '[:lower:]')"
     if [[ "$rc" -ne 0 ]] || [[ -z "${low//[[:space:]]/}" ]] || [[ "$low" == *"not logged in"* ]] || [[ "$low" == *"not authenticated"* ]] || [[ "$low" == *"not signed in"* ]]; then
         echo "🚨 [ERROR] Grok CLI not authenticated (${clean:-rc=$rc})." >&2
-        echo "   Run 'grok login --device-code' or set XAI_API_KEY in ${ATOOLS_ENV_FILE:-/root/.env}." >&2
+        echo "   Run 'grok login --device-code' or set XAI_API_KEY in $(resolve_env_file)." >&2
         return 1
     fi
     return 0
