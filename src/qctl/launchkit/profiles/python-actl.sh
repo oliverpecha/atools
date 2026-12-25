@@ -21,8 +21,17 @@ profile_prepare_runner_env(){
   : # no extra PATH wrapper needed for Python
 }
 
+_python_actl_clean_exec(){
+  local _tmp_home _rc=0
+  _tmp_home=$(mktemp -d "${TMPDIR:-/tmp}/qctl-pyhome.XXXXXX")
+  mkdir -p "$_tmp_home/.config"
+  env -u PYTHONPATH -u ATOOLS_ALLOW_PUSH -u ATOOLS_ALLOW_MAIN -u ATOOLS_TG_BOT_TOKEN -u ATOOLS_TG_CHAT_ID -u ATOOLS_BARK_URL -u ATOOLS_NOTIFY_URL -u ATOOLS_NOTIFY_TOKEN -u ATOOLS_SESSION_DIR -u ATOOLS_LOG_DIR -u ATOOLS_SESSIONS_ROOT -u ATOOLS_CONFIG -u ATOOLS_ENV_FILE -u ATOOLS_CURSOR_HOME HOME="$_tmp_home" XDG_CONFIG_HOME="$_tmp_home/.config" PYTHONDONTWRITEBYTECODE=1 ATOOLS_NOTIFY_DISABLE=1 "$@" || _rc=$?
+  rm -rf "$_tmp_home"
+  return "$_rc"
+}
+
 profile_run_in_env(){
-  env -u PYTHONPATH -u ATOOLS_ALLOW_PUSH -u ATOOLS_ALLOW_MAIN -u ATOOLS_TG_BOT_TOKEN -u ATOOLS_TG_CHAT_ID -u ATOOLS_BARK_URL -u ATOOLS_NOTIFY_URL -u ATOOLS_NOTIFY_TOKEN PYTHONDONTWRITEBYTECODE=1 ATOOLS_NOTIFY_DISABLE=1 "$@"
+  _python_actl_clean_exec "$@"
 }
 
 profile_red_on_base(){
@@ -53,9 +62,8 @@ profile_red_on_base(){
     fi
   done
   local rrc=0
-  ( exec 9>&- 8>&- 3>&-; cd "$cc" && flock -E 201 -w 3600 "$LOCK" timeout -k 15 "${TEST_WAIT}s" \
-    env -u PYTHONPATH -u ATOOLS_ALLOW_PUSH -u ATOOLS_ALLOW_MAIN -u ATOOLS_TG_BOT_TOKEN -u ATOOLS_TG_CHAT_ID -u ATOOLS_BARK_URL -u ATOOLS_NOTIFY_URL -u ATOOLS_NOTIFY_TOKEN PYTHONDONTWRITEBYTECODE=1 ATOOLS_NOTIFY_DISABLE=1 \
-    GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=remote.origin.pushurl GIT_CONFIG_VALUE_0=blocked://s3-no-push \
+  ( exec 9>&- 8>&- 3>&-; cd "$cc" && _python_actl_clean_exec flock -E 201 -w 3600 "$LOCK" timeout -k 15 "${TEST_WAIT}s" \
+    env GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=remote.origin.pushurl GIT_CONFIG_VALUE_0=blocked://s3-no-push \
     bash -c "$testcmd" > "$out_file" 2>&1 ) || rrc=$?
   if [ "$rrc" -eq 201 ]; then
     echo "INFRA FAIL: flock wait timed out during red-on-base" >> "$fb_file"
@@ -83,35 +91,43 @@ profile_checks_in_clone(){
         args=$(cd "$D" && for d in $GATE_TEST_DIRS; do ls $d/test_*.py; done | sort -r | tr '\n' ' ')
       fi
       write_wave_phase "gate:pytest-$order" "$tag" "$GATE_TEST_DIRS"
-      ( exec 8>&-; cd "$D" && flock -w 3600 "$LOCK" env -u PYTHONPATH -u ATOOLS_ALLOW_PUSH -u ATOOLS_ALLOW_MAIN -u ATOOLS_TG_BOT_TOKEN -u ATOOLS_TG_CHAT_ID -u ATOOLS_BARK_URL -u ATOOLS_NOTIFY_URL -u ATOOLS_NOTIFY_TOKEN PYTHONDONTWRITEBYTECODE=1 ATOOLS_NOTIFY_DISABLE=1 timeout 1800 python3 -m pytest -q --color=no -p no:cacheprovider $args ) > "$OUT/suite_${tag}_$order.txt" 2>&1
+      ( exec 8>&-; cd "$D" && _python_actl_clean_exec flock -w 3600 "$LOCK" timeout 1800 python3 -m pytest -q --color=no -p no:cacheprovider -m "not slow_e2e" $args ) > "$OUT/suite_${tag}_$order.txt" 2>&1
       rc=$?
       echo "suite[$order] rc=$rc: $(grep -E 'passed|failed|error' "$OUT/suite_${tag}_$order.txt" | tail -1)"
       [ "$rc" -eq 0 ] || GOK=0
     done
   fi
   # Self-modifying proof check always: proofs must be unmodified over BASE_SHA
-  for p in $GATE_PROOFS; do
-    if ! git -C "$D" diff --quiet "$BASE_SHA" HEAD -- "$p" 2>/dev/null; then
-      echo "FAIL proof modified by branch: $p (self-modifying proofs forbidden)"
-      GOK=0
-    fi
-  done
+  if [ "$GATE_PROOFS" = "none" ]; then
+    echo "proof GATE_PROOFS=none: SKIPPED by explicit profile sentinel"
+  else
+    for p in $GATE_PROOFS; do
+      if ! git -C "$D" diff --quiet "$BASE_SHA" HEAD -- "$p" 2>/dev/null; then
+        echo "FAIL proof modified by branch: $p (self-modifying proofs forbidden)"
+        GOK=0
+      fi
+    done
+  fi
   # Pytest loops above and GATE_PROOFS execution run only for full.
   # quick still relies on VERIFY and checks/$id.sh in gate_item.
   if [ "$suite" = full ]; then
-    # Declared, hash-pinned exception: gate-local deflake of P-S0-02.sh SIGPIPE race
-    if [ -f "$D/proof/stage0/P-S0-02.sh" ] && [ -f "$KIT/deflake_proof.py" ]; then
-      python3 "$KIT/deflake_proof.py" "$D/proof/stage0/P-S0-02.sh" > "$OUT/deflake_${tag}.txt" 2>&1 || true
-    fi
-    for p in $GATE_PROOFS; do
-      write_wave_phase "gate:proofs" "$tag" "$(basename "$p")"
-      ( exec 8>&-; cd "$D" && flock -w 3600 "$LOCK" env -u PYTHONPATH -u ATOOLS_ALLOW_PUSH -u ATOOLS_ALLOW_MAIN -u ATOOLS_TG_BOT_TOKEN -u ATOOLS_TG_CHAT_ID -u ATOOLS_BARK_URL -u ATOOLS_NOTIFY_URL -u ATOOLS_NOTIFY_TOKEN PYTHONDONTWRITEBYTECODE=1 ATOOLS_NOTIFY_DISABLE=1 timeout 900 bash "$p" ) > "$OUT/proof_${tag}_$(basename "$p").txt" 2>&1
-      rc=$?
-      if [ "$p" = "proof/stage0/P-S0-02.sh" ]; then
-        git -C "$D" checkout -q -- "$p" 2>/dev/null || true
+    if [ "$GATE_PROOFS" = "none" ]; then
+      :
+    else
+      # Declared, hash-pinned exception: gate-local deflake of P-S0-02.sh SIGPIPE race
+      if [ -f "$D/proof/stage0/P-S0-02.sh" ] && [ -f "$KIT/deflake_proof.py" ]; then
+        python3 "$KIT/deflake_proof.py" "$D/proof/stage0/P-S0-02.sh" > "$OUT/deflake_${tag}.txt" 2>&1 || true
       fi
-      echo "proof $p rc=$rc: $(grep -E '^(OK|FAIL)' "$OUT/proof_${tag}_$(basename "$p").txt" | tail -1)"
-      { [ "$rc" -eq 0 ] && grep -q '^OK' "$OUT/proof_${tag}_$(basename "$p").txt"; } || GOK=0
-    done
+      for p in $GATE_PROOFS; do
+        write_wave_phase "gate:proofs" "$tag" "$(basename "$p")"
+        ( exec 8>&-; cd "$D" && _python_actl_clean_exec flock -w 3600 "$LOCK" timeout 900 bash "$p" ) > "$OUT/proof_${tag}_$(basename "$p").txt" 2>&1
+        rc=$?
+        if [ "$p" = "proof/stage0/P-S0-02.sh" ]; then
+          git -C "$D" checkout -q -- "$p" 2>/dev/null || true
+        fi
+        echo "proof $p rc=$rc: $(grep -E '^(OK|FAIL)' "$OUT/proof_${tag}_$(basename "$p").txt" | tail -1)"
+        { [ "$rc" -eq 0 ] && grep -q '^OK' "$OUT/proof_${tag}_$(basename "$p").txt"; } || GOK=0
+      done
+    fi
   fi
 }

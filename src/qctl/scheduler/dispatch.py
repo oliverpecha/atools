@@ -30,21 +30,46 @@ def verify_source_toctou(ctx: QueueContext, task: Dict[str, Any]) -> Tuple[bool,
     src = pathlib.Path(task["source_dir"])
     pp = src / task["prompt"]
     if pp.is_symlink() or not pp.resolve().is_file() or not str(pp.resolve()).startswith(str(src.resolve()) + "/"):
+        try:
+            from qctl.scheduler.outbox_telemetry import maybe_publish_status_snapshot
+            maybe_publish_status_snapshot(ctx)
+        except Exception:
+            pass
         return False, "prompt missing or symlink", b"", None
     pbytes = pp.resolve().read_bytes()
     cbytes: Optional[bytes] = None
     if task.get("check"):
         cp = src / task["check"]
         if cp.is_symlink() or not cp.resolve().is_file() or not str(cp.resolve()).startswith(str(src.resolve()) + "/"):
+            try:
+                from qctl.scheduler.outbox_telemetry import maybe_publish_status_snapshot
+                maybe_publish_status_snapshot(ctx)
+            except Exception:
+                pass
             return False, "check missing or symlink", b"", None
         cbytes = cp.resolve().read_bytes()
     if task.get("pin_base_sha"):
         rev = ctx.git_ro(task["repo"], ["rev-parse", "--verify", f"{task['base_ref']}^{{commit}}"])
         if rev.returncode != 0 or rev.stdout.strip() != task.get("pinned_base_sha"):
+            try:
+                from qctl.scheduler.outbox_telemetry import maybe_publish_status_snapshot
+                maybe_publish_status_snapshot(ctx)
+            except Exception:
+                pass
             return False, "pinned base_sha moved", b"", None
     recalc = compute_task_sha256(task, pbytes, cbytes)
     if recalc != task.get("task_sha256") or not ctx.verify_approval_marker(task["id"], recalc):
+        try:
+            from qctl.scheduler.outbox_telemetry import maybe_publish_status_snapshot
+            maybe_publish_status_snapshot(ctx)
+        except Exception:
+            pass
         return False, "APPROVAL_INVALIDATED_CONTENT_CHANGED", b"", None
+    try:
+        from qctl.scheduler.outbox_telemetry import maybe_publish_status_snapshot
+        maybe_publish_status_snapshot(ctx)
+    except Exception:
+        pass
     return True, "OK", pbytes, cbytes
 
 
@@ -59,23 +84,43 @@ def select_and_stage_wave_locked(
     except Exception:
         pass
     if ctx.pause_path.is_file():
+        try:
+            from qctl.scheduler.outbox_telemetry import maybe_publish_status_snapshot
+            maybe_publish_status_snapshot(ctx)
+        except Exception:
+            pass
         return None
     running_tasks = [t for t in pool if t["state"] == "running"]
     used_slots = sum(int(t.get("slots", 1)) for t in running_tasks)
     free_slots = max(0, int(limits.get("max_slots", 1)) - used_slots)
     if free_slots <= 0:
+        try:
+            from qctl.scheduler.outbox_telemetry import maybe_publish_status_snapshot
+            maybe_publish_status_snapshot(ctx)
+        except Exception:
+            pass
         return None
     busy_targets = {(t["repo"], t["base_ref"]) for t in running_tasks}
     busy_repos = {t["repo"] for t in running_tasks}
     kit_ok, kit_msg = verify_kit_integrity(ctx, limits)
     if not kit_ok:
         ctx.emit_event("INTERLOCK_FAIL", {"reason": kit_msg})
+        try:
+            from qctl.scheduler.outbox_telemetry import maybe_publish_status_snapshot
+            maybe_publish_status_snapshot(ctx)
+        except Exception:
+            pass
         return None
     mem_mb, disk_mb = host_telemetry_mb("/var/tmp")
     min_mem = int(limits.get("min_mem_mb", 1000))
     extra_mem = int(limits.get("min_mem_per_extra_slot_mb", 1200))
     min_disk = int(limits.get("min_disk_var_tmp_mb", 3000))
     if mem_mb < min_mem or disk_mb < min_disk:
+        try:
+            from qctl.scheduler.outbox_telemetry import maybe_publish_status_snapshot
+            maybe_publish_status_snapshot(ctx)
+        except Exception:
+            pass
         return None
 
     now_ts = time.time()
@@ -88,6 +133,11 @@ def select_and_stage_wave_locked(
     selected: List[Dict[str, Any]] = []
     cap = min(free_slots, int(limits.get("max_batch_size", 1)))
     if cap <= 0:
+        try:
+            from qctl.scheduler.outbox_telemetry import maybe_publish_status_snapshot
+            maybe_publish_status_snapshot(ctx)
+        except Exception:
+            pass
         return None
 
     for cand in queued:
@@ -130,6 +180,11 @@ def select_and_stage_wave_locked(
             selected.append(cand)
 
     if not selected:
+        try:
+            from qctl.scheduler.outbox_telemetry import maybe_publish_status_snapshot
+            maybe_publish_status_snapshot(ctx)
+        except Exception:
+            pass
         return None
 
     lead = selected[0]
@@ -137,9 +192,19 @@ def select_and_stage_wave_locked(
     boot_ok, boot_msg = ensure_wip_base_ref(ctx, str(lead["repo"]), str(lead["base_ref"]))
     if not boot_ok:
         ctx.emit_event("INTERLOCK_FAIL", {"reason": boot_msg, "task_id": lead["id"], "base_ref": lead["base_ref"]})
+        try:
+            from qctl.scheduler.outbox_telemetry import maybe_publish_status_snapshot
+            maybe_publish_status_snapshot(ctx)
+        except Exception:
+            pass
         return None
     rev = ctx.git_ro(lead["repo"], ["rev-parse", "--verify", f"{lead['base_ref']}^{{commit}}"])
     if rev.returncode != 0:
+        try:
+            from qctl.scheduler.outbox_telemetry import maybe_publish_status_snapshot
+            maybe_publish_status_snapshot(ctx)
+        except Exception:
+            pass
         return None
     base_sha = rev.stdout.strip()
 
@@ -179,6 +244,11 @@ def select_and_stage_wave_locked(
 
     if not verified_tasks:
         shutil.rmtree(wave_camp_dir, ignore_errors=True)
+        try:
+            from qctl.scheduler.outbox_telemetry import maybe_publish_status_snapshot
+            maybe_publish_status_snapshot(ctx)
+        except Exception:
+            pass
         return None
 
     atomic_write(wave_camp_dir / "manifest.tsv", "\n".join(manifest_lines) + "\n", 0o444)
@@ -207,6 +277,11 @@ def select_and_stage_wave_locked(
         "campaign_lock": str(ctx.wave_lock_path_for(lead["repo"], lead["base_ref"])),
     }
     atomic_write(ctx.waves_dir / f"{wave_id}.json", json.dumps(wave_meta, indent=2) + "\n", 0o644)
+    try:
+        from qctl.scheduler.outbox_telemetry import maybe_publish_status_snapshot
+        maybe_publish_status_snapshot(ctx)
+    except Exception:
+        pass
     return wave_meta
 
 
@@ -214,6 +289,11 @@ def execute_wave_subprocess(ctx: QueueContext, wave_id: str) -> int:
     meta_path = ctx.waves_dir / f"{wave_id}.json"
     if not meta_path.is_file():
         print(f"FATAL: missing wave metadata {meta_path}", file=sys.stderr)
+        try:
+            from qctl.scheduler.outbox_telemetry import maybe_publish_status_snapshot
+            maybe_publish_status_snapshot(ctx)
+        except Exception:
+            pass
         return 2
     meta = json.loads(meta_path.read_text(encoding="utf-8"))
     limits = ctx.load_limits()
@@ -262,6 +342,11 @@ def execute_wave_subprocess(ctx: QueueContext, wave_id: str) -> int:
         reconcile_running_waves_locked(ctx, pool, history, force_wave_id=wave_id)
         ctx.save_pool(pool)
         render_status_md(ctx, pool, ctx.load_history(), ctx.load_limits())
+    try:
+        from qctl.scheduler.outbox_telemetry import maybe_publish_status_snapshot
+        maybe_publish_status_snapshot(ctx)
+    except Exception:
+        pass
     return rc
 
 
@@ -269,13 +354,28 @@ def execute_wave_subprocess(ctx: QueueContext, wave_id: str) -> int:
 def _registry_bin(ctx: QueueContext) -> Optional[str]:
     cand = ctx.code_root.parent.parent / "bin" / "abash-registry"
     if cand.is_file():
+        try:
+            from qctl.scheduler.outbox_telemetry import maybe_publish_status_snapshot
+            maybe_publish_status_snapshot(ctx)
+        except Exception:
+            pass
         return str(cand)
+    try:
+        from qctl.scheduler.outbox_telemetry import maybe_publish_status_snapshot
+        maybe_publish_status_snapshot(ctx)
+    except Exception:
+        pass
     return shutil.which("abash-registry")
 
 
 def _claim_wave_symbol(ctx: QueueContext, wave_id: str) -> Tuple[str, str]:
     reg = _registry_bin(ctx)
     if not reg:
+        try:
+            from qctl.scheduler.outbox_telemetry import maybe_publish_status_snapshot
+            maybe_publish_status_snapshot(ctx)
+        except Exception:
+            pass
         return ("", "")
     try:
         out = subprocess.check_output(
@@ -286,7 +386,17 @@ def _claim_wave_symbol(ctx: QueueContext, wave_id: str) -> Tuple[str, str]:
         ).strip()
         parts = out.split("\t")
         if len(parts) >= 2 and parts[0] and parts[1]:
+            try:
+                from qctl.scheduler.outbox_telemetry import maybe_publish_status_snapshot
+                maybe_publish_status_snapshot(ctx)
+            except Exception:
+                pass
             return (parts[0], parts[1])
+    except Exception:
+        pass
+    try:
+        from qctl.scheduler.outbox_telemetry import maybe_publish_status_snapshot
+        maybe_publish_status_snapshot(ctx)
     except Exception:
         pass
     return ("", "")

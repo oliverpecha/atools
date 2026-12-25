@@ -9,11 +9,13 @@ import os
 import pathlib
 import re
 import shutil
+import stat
 import subprocess
 from typing import Any, Dict, List, Optional, Tuple
 
-_WIP_REF_RE = re.compile(r"^wip/[A-Za-z0-9._/-]+$")
 _TASK_BRANCH_RE = re.compile(r"^wip/(qctl|s3)-.+")
+_TRAIN_BOOTSTRAP_RE = re.compile(r"wip/train-[a-z0-9]+(?:-[a-z0-9]+)*")
+MAX_ACTIVE_TRAINS = 16
 
 
 def _git(repo: str, args: List[str]) -> subprocess.CompletedProcess:
@@ -38,37 +40,128 @@ def _ref_exists(ctx: Any, repo: str, ref: str) -> bool:
     return seen.returncode == 0
 
 
+def _train_ref_ok(base_ref: str) -> bool:
+    return "\n" not in base_ref and "\r" not in base_ref and bool(_TRAIN_BOOTSTRAP_RE.fullmatch(base_ref))
+
+
+def _emit_mirror_warn(ctx: Any, base_ref: str, reason: str) -> None:
+    if ctx is None:
+        return
+    ctx.emit_event("TRAIN_MIRROR_WARN", {"base_ref": base_ref, "reason": reason[:200]})
+
+
+def _owned_nonsymlink(path: str, require_uid: int) -> bool:
+    try:
+        st = os.lstat(path)
+    except OSError:
+        return False
+    return (not stat.S_ISLNK(st.st_mode)) and st.st_uid == require_uid
+
+
+def _bare_repo_owned(bare_repo: str, require_uid: int) -> bool:
+    if not _owned_nonsymlink(bare_repo, require_uid):
+        return False
+    hooks = os.path.join(bare_repo, "hooks")
+    if not os.path.lexists(hooks):
+        return True
+    if not _owned_nonsymlink(hooks, require_uid):
+        return False
+    try:
+        names = os.listdir(hooks)
+    except OSError:
+        return False
+    return all(_owned_nonsymlink(os.path.join(hooks, name), require_uid) for name in names)
+
+
+def mirror_train_ref(
+    repo: str,
+    base_ref: str,
+    bare_repo: str = "/srv/git/atools.git",
+    ctx: Any = None,
+    _canonical_repo: str = "/root/atools",
+    _require_uid: int = 0,
+) -> Tuple[bool, str]:
+    """Best-effort fast-forward push of one wip/train-* ref to the root bare mirror."""
+    if os.path.realpath(repo) != os.path.realpath(_canonical_repo) or not os.path.isdir(bare_repo):
+        return True, "mirror_skipped_non_canonical"
+    if not _bare_repo_owned(bare_repo, _require_uid):
+        _emit_mirror_warn(ctx, base_ref, "bare_repo_not_root_owned")
+        return False, "bare_repo_not_root_owned"
+    if not _train_ref_ok(base_ref):
+        return False, "invalid train ref"
+    pushed = _git(repo, ["push", bare_repo, f"refs/heads/{base_ref}:refs/heads/{base_ref}"])
+    if pushed.returncode != 0:
+        detail = (pushed.stderr or pushed.stdout or "git push failed").strip()[:200]
+        _emit_mirror_warn(ctx, base_ref, detail)
+        return False, detail
+    return True, ""
+
+
+def _resolve_bootstrap_sha(ctx: Any, repo: str, ref: str) -> Tuple[Optional[str], str]:
+    main_sha = ctx.git_ro(repo, ["rev-parse", "--verify", "--quiet", "refs/heads/main^{commit}"])
+    if main_sha.returncode == 0:
+        sha = (main_sha.stdout or "").strip()
+        if sha:
+            return sha, ""
+        return None, f"cannot bootstrap {ref}: main does not resolve"
+    if _ref_exists(ctx, repo, "refs/heads/main"):
+        return None, f"cannot bootstrap {ref}: main does not resolve"
+    head_sha = ctx.git_ro(repo, ["rev-parse", "--verify", "--quiet", "HEAD^{commit}"])
+    if head_sha.returncode != 0:
+        return None, f"cannot bootstrap {ref}: main and HEAD do not resolve"
+    sha = (head_sha.stdout or "").strip()
+    if not sha:
+        return None, f"cannot bootstrap {ref}: main and HEAD do not resolve"
+    return sha, ""
+
+
 def ensure_wip_base_ref(
     ctx: Any,
     repo: str,
     base_ref: str,
     source_ref: str = "main",
 ) -> Tuple[bool, str]:
-    """Create a missing wip/* train ref from source_ref. Never checks out repo.
+    """Create a missing wip/train-* ref from main via CAS. Never checks out repo.
 
-    Protected refs are left untouched. When the default source `main` is absent
-    (hermetic repos), the ref is created from HEAD instead.
+    Protected refs are left untouched. Existing owner-created wip/* refs keep
+    working. When refs/heads/main is absent (hermetic repos), bootstrap uses HEAD.
     """
     from qctl.scheduler import ref_auto_merge_forbidden
 
-    ref = str(base_ref or "").strip()
+    ref = str(base_ref or "")
+    if ref != ref.strip() or "\n" in ref or "\r" in ref:
+        return False, "invalid base_ref whitespace"
     if not ref or ref_auto_merge_forbidden(ref):
         return True, ""
-    if not _WIP_REF_RE.fullmatch(ref) or any(part == ".." for part in ref.split("/")):
-        return True, ""
     if _ref_exists(ctx, repo, f"refs/heads/{ref}"):
+        if _train_ref_ok(ref):
+            mirror_train_ref(repo, ref, ctx=ctx)
         return True, ""
-    source = str(source_ref or "main")
-    if not _ref_exists(ctx, repo, f"{source}^{{commit}}"):
-        if source != "main":
-            return False, f"cannot bootstrap {ref}: source {source} does not resolve"
-        source = "HEAD"
-        if not _ref_exists(ctx, repo, "HEAD^{commit}"):
-            return False, f"cannot bootstrap {ref}: main and HEAD do not resolve"
-    created = _git(repo, ["branch", ref, source])
-    if created.returncode != 0 and not _ref_exists(ctx, repo, f"refs/heads/{ref}"):
-        detail = (created.stderr or created.stdout or "git branch failed").strip()
-        return False, f"cannot bootstrap {ref}: {detail[:200]}"
+    if not ref.startswith("wip/"):
+        return True, ""
+    if not _train_ref_ok(ref):
+        return False, f"missing base_ref {ref}: auto-bootstrap restricted to wip/train-[a-z0-9-]+"
+    if str(source_ref or "main") != "main":
+        return False, "bootstrap_from must be main"
+    listed = ctx.git_ro(
+        repo,
+        ["for-each-ref", "--format=%(refname:short)", "refs/heads/wip/train-", "refs/heads/wip/train-*"],
+    )
+    active = [line for line in (listed.stdout or "").splitlines() if line.strip()]
+    if listed.returncode != 0:
+        return False, f"cannot bootstrap {ref}: unable to count active wip/train-* refs"
+    if len(active) >= MAX_ACTIVE_TRAINS:
+        return False, f"cannot bootstrap {ref}: active wip/train-* cap ({MAX_ACTIVE_TRAINS}) reached"
+    source_sha, sha_err = _resolve_bootstrap_sha(ctx, repo, ref)
+    if not source_sha:
+        return False, sha_err
+    created = _git(repo, ["update-ref", f"refs/heads/{ref}", source_sha, "0" * 40])
+    if created.returncode != 0:
+        raced = ctx.git_ro(repo, ["rev-parse", "--verify", "--quiet", f"refs/heads/{ref}^{{commit}}"])
+        if raced.returncode != 0:
+            detail = (created.stderr or created.stdout or "git update-ref failed").strip()
+            return False, f"cannot bootstrap {ref}: {detail[:200]}"
+    mirror_train_ref(repo, ref, ctx=ctx)
     return True, ""
 
 
@@ -151,8 +244,9 @@ def _merge_passed(
     passed_tasks: List[str],
     res_rows: Dict[str, Dict[str, str]],
     wave_id: str,
-) -> None:
+) -> int:
     passed = set(passed_tasks)
+    merged_count = 0
     for task in wtasks:
         if task.get("id") not in passed:
             continue
@@ -167,6 +261,13 @@ def _merge_passed(
             _git(worktree, ["merge", "--abort"])
             continue
         _emit_merged(ctx, task, repo, worktree, base_ref, branch, wave_id)
+        merged_count += 1
+    return merged_count
+
+
+def _mirror_after_merge(ctx: Any, repo: str, base_ref: str, merged_count: int) -> None:
+    if merged_count > 0 and _train_ref_ok(base_ref):
+        mirror_train_ref(repo, base_ref, ctx=ctx)
 
 
 def auto_merge_staging_wave(
@@ -197,7 +298,8 @@ def auto_merge_staging_wave(
     if checked_out:
         if not _worktree_clean(checked_out):
             return
-        _merge_passed(ctx, checked_out, repo, base_ref, wtasks, passed_tasks, res_rows, wave_id)
+        merged_count = _merge_passed(ctx, checked_out, repo, base_ref, wtasks, passed_tasks, res_rows, wave_id)
+        _mirror_after_merge(ctx, repo, base_ref, merged_count)
         return
     tmp = pathlib.Path(f"/var/tmp/qctl-train-{wave_id}-{os.getpid()}")
     try:
@@ -206,7 +308,8 @@ def auto_merge_staging_wave(
         added = _git(repo, ["worktree", "add", str(tmp), base_ref])
         if added.returncode != 0:
             return
-        _merge_passed(ctx, str(tmp), repo, base_ref, wtasks, passed_tasks, res_rows, wave_id)
+        merged_count = _merge_passed(ctx, str(tmp), repo, base_ref, wtasks, passed_tasks, res_rows, wave_id)
+        _mirror_after_merge(ctx, repo, base_ref, merged_count)
     finally:
         _git(repo, ["worktree", "remove", "--force", str(tmp)])
         shutil.rmtree(tmp, ignore_errors=True)

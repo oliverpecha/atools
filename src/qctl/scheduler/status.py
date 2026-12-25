@@ -540,6 +540,11 @@ def render_status_md(ctx: QueueContext, pool: List[Dict[str, Any]], history: Lis
             ctx.status_path.unlink()
     except OSError:
         pass
+    try:
+        from qctl.scheduler.outbox_telemetry import maybe_publish_status_snapshot
+        maybe_publish_status_snapshot(ctx, pool, history, limits)
+    except Exception:
+        pass
     return text
 
 __all__ = ['_call_stdout_tty', 'task_interlock_blocker', '_hard_interlock_label', '_stall_remediation', '_send_bench_alert', '_fixed_exp_token', '_clear_stall_artifacts', '_clear_stale_pause_artifacts', '_check_stale_pause_alert', 'check_and_emit_stall_alert', '_report_tail', '_stdout_tty', '_emit_live', '_live_snapshot', 'cmd_live', 'render_status_md']

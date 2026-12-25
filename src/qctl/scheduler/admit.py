@@ -187,8 +187,11 @@ def validate_and_admit_workload(
             return False, "auto_merge_staging requires a wip/* base_ref"
     else:
         auto_merge_staging = False
+    if "bootstrap_from" in data and data.get("bootstrap_from") is not None:
+        if data.get("bootstrap_from") != "main":
+            return False, "bootstrap_from must be main"
     from qctl.trains import ensure_wip_base_ref
-    boot_ok, boot_msg = ensure_wip_base_ref(ctx, repo, base_ref)
+    boot_ok, boot_msg = ensure_wip_base_ref(ctx, repo, base_ref, source_ref="main")
     if not boot_ok:
         return False, boot_msg
     rev_res = ctx.git_ro(repo, ["rev-parse", "--verify", f"{base_ref}^{{commit}}"])
@@ -219,19 +222,32 @@ def validate_and_admit_workload(
     env_raw = data.get("env_overrides") or {}
     if not isinstance(env_raw, dict):
         return False, "env_overrides must be object"
+    allowed_models = limits.get("allowed_runner_models")
+    if allowed_models is None:
+        allowed_models = DEFAULT_ALLOWED_RUNNER_MODELS
     clean_env: Dict[str, str] = {}
     for k, v in env_raw.items():
-        if k not in ("RUNNER_WAIT", "MAXRERUN"):
-            return False, f"forbidden env_overrides key: {k}"
-        try:
-            iv = int(str(v))
-        except ValueError:
-            return False, f"non-integer env_overrides[{k}]"
-        if k == "RUNNER_WAIT" and not (60 <= iv <= 14400):
-            return False, "RUNNER_WAIT out of bounds (60..14400)"
-        if k == "MAXRERUN" and not (0 <= iv <= 3):
-            return False, "MAXRERUN out of bounds (0..3)"
-        clean_env[k] = str(iv)
+        if k not in ("RUNNER_WAIT", "MAXRERUN", "RUNNER_MODEL", "RUNNER_THINKING"):
+            return False, f"unsupported env_overrides key: {k}"
+        if k in ("RUNNER_WAIT", "MAXRERUN"):
+            try:
+                iv = int(str(v))
+            except ValueError:
+                return False, f"non-integer env_overrides[{k}]"
+            if k == "RUNNER_WAIT" and not (60 <= iv <= 14400):
+                return False, "RUNNER_WAIT out of bounds (60..14400)"
+            if k == "MAXRERUN" and not (0 <= iv <= 3):
+                return False, "MAXRERUN out of bounds (0..3)"
+            clean_env[k] = str(iv)
+            continue
+        if k == "RUNNER_MODEL":
+            if not isinstance(v, str) or not v or v != v.strip() or "\n" in v or "\r" in v or has_ctrl(v) or v not in allowed_models:
+                return False, f"RUNNER_MODEL {v!r} not in allowed_runner_models"
+            clean_env[k] = v
+            continue
+        if not isinstance(v, str) or v not in ALLOWED_RUNNER_THINKING:
+            return False, f"invalid RUNNER_THINKING: {v!r}"
+        clean_env[k] = v
     sub_by = data.get("submitted_by") or {}
     if not isinstance(sub_by, dict) or not sub_by.get("session") or has_ctrl(str(sub_by.get("session"))):
         return False, "submitted_by.session required"

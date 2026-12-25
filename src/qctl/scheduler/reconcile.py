@@ -365,19 +365,8 @@ def reconcile_running_waves_locked(
             integ_fail=integ_fail, tamper_detected=(exit_code == 13),
         )
 
-        outbox_bundle = ""
-        if bundle_path and pathlib.Path(bundle_path).is_file():
-            dst_bnd = ctx.outbox_dir / f"{wid}_BUNDLE.md"
-            shutil.copyfile(bundle_path, dst_bnd)
-            os.chmod(dst_bnd, 0o644)
-            outbox_bundle = str(dst_bnd)
-
-        outbox_merge_plan = ""
-        if merge_plan and pathlib.Path(merge_plan).is_file():
-            dst_mp = ctx.outbox_dir / f"{wid}_MERGE_PLAN.sh"
-            shutil.copyfile(merge_plan, dst_mp)
-            os.chmod(dst_mp, 0o755)
-            outbox_merge_plan = str(dst_mp)
+        from qctl.scheduler.outbox_telemetry import publish_wave_outbox_artifacts
+        outbox_bundle, outbox_merge_plan = publish_wave_outbox_artifacts(ctx, wid, bundle_path, merge_plan, exit_code)
 
         if exit_code == 13:
             alert_body = (

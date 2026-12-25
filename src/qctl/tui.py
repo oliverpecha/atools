@@ -294,12 +294,14 @@ def cmd_status(ctx: scheduler.QueueContext, argv: Sequence[str]) -> Optional[int
             interval = max(0.5, float(argv[idx + 1]))
     use_color = "--no-color" not in argv and os.environ.get("NO_COLOR") is None and sys.stdout.isatty()
     alt_screen = (not once) and sys.stdout.isatty()
+    last_out: Optional[str] = None
     if alt_screen:
         sys.stdout.write("\033[?1049h")
         sys.stdout.flush()
     try:
         while True:
             out = render_dashboard(ctx, color=use_color)
+            last_out = out
             if alt_screen:
                 sys.stdout.write("\033[2J\033[H")
             print(out, flush=True)
@@ -311,6 +313,8 @@ def cmd_status(ctx: scheduler.QueueContext, argv: Sequence[str]) -> Optional[int
     finally:
         if alt_screen:
             sys.stdout.write("\033[?1049l")
+            if last_out:
+                sys.stdout.write(last_out + ("" if last_out.endswith("\n") else "\n"))
             sys.stdout.flush()
 
 
