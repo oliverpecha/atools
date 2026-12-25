@@ -464,15 +464,22 @@ def verify_impl(
     # Unlink session log/exit AFTER verification fsync (4)/(5)
     if session_info and session_info.get("name"):
         try:
-            from router.process import get_exit_path, get_log_path
+            from actl.session import session_exit_path, session_log_path
 
-            src_log = get_log_path(session_info["name"])
-            src_exit = get_exit_path(session_info["name"])
-            if src_log.is_file():
+            src_log = session_log_path(session_info["name"])
+            src_exit = session_exit_path(session_info["name"])
+            if src_log is not None and src_log.is_file():
                 _verify_facade().os.unlink(src_log)
-            if src_exit.is_file():
+            if src_exit is not None and src_exit.is_file():
                 _verify_facade().os.unlink(src_exit)
         except OSError:
             pass
+
+    try:
+        from actl.escalation import maybe_escalate_after_verify
+
+        maybe_escalate_after_verify(layout, tag, verification, session_info)
+    except Exception:
+        pass
 
     return verification

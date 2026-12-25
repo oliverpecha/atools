@@ -8,7 +8,7 @@ import shutil
 import subprocess
 from pathlib import Path
 
-from actl.errors import EnvError, UsageError
+from actl.errors import EnvError, StateIntegrityError, UsageError
 from actl.hashing import file_sha256
 from actl.ids import format_session_name, slug_from_tag, validate_session_name
 from actl.layout import Layout
@@ -18,6 +18,8 @@ from actl.session import (
     _sprint_session_dir,
     archive_session_log,
     compute_wait_timeout,
+    session_is_active,
+    session_meta,
     start_session,
     wait_session,
 )
@@ -58,12 +60,9 @@ def handler(args: argparse.Namespace, layout: Layout) -> int:
     state = read_state(layout, tag)
     sprint = load_sprint_toml(layout, tag)
 
-    # Active session guard
-    from router.process import list_active_tmux_sessions
-
-    active = list_active_tmux_sessions()
+    # Active session guard (Option C: systemd / tmux / ledger)
     for sess in state.get("tmux_sessions") or []:
-        if sess in active:
+        if session_is_active(sess):
             raise UsageError(f"live tmux session already recorded for sprint: {sess}")
 
     contract_name = state["active_contract"]
@@ -269,6 +268,24 @@ def handler(args: argparse.Namespace, layout: Layout) -> int:
         log_sha = archive_session_log(layout, tag, seq, session_name)
         if log_sha:
             info["log_sha256"] = log_sha
+
+        try:
+            from actl.escalation import enforce_family_diversity, record_session_row
+
+            row = record_session_row(
+                layout,
+                tag,
+                seq=seq,
+                session=session_name,
+                role="implementer",
+                exit_code=info.get("exit_code") if isinstance(info.get("exit_code"), int) else None,
+            )
+            if row.get("model_family"):
+                enforce_family_diversity(layout, tag, "implementer", row["model_family"])
+        except StateIntegrityError:
+            raise
+        except Exception:
+            pass
 
         # Remove from tmux_sessions
         st = read_state(layout, tag)
