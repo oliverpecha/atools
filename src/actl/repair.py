@@ -43,6 +43,12 @@ def build_repair_prompt(
         lines.append("")
 
     lines.append(
+        "Reminders: scope.txt lines are ALLOW: <glob> or FROZEN: <glob>; "
+        "coverage.md maps R<n> or <mutant>.patch to proofs with ->, →, or :. "
+        "Do not wrap the reply in a ````text fence."
+    )
+    lines.append("")
+    lines.append(
         "Reply with only the blocks that must change, and end with the exact sentinel:"
     )
     lines.append(f'<<<END_RESPONSE bundle="{prefix}">>>')

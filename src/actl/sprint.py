@@ -4,6 +4,7 @@ from __future__ import annotations
 import hashlib
 import json
 import os
+import shutil
 import subprocess
 from pathlib import Path
 from typing import Any
@@ -241,7 +242,10 @@ def create_sprint(
     if r.returncode != 0:
         raise ValueError("Failed to resolve base_sha")
     base_sha = r.stdout.strip()
-    defaults = load_graph_defaults()
+    defaults = dict(load_graph_defaults())
+    defaults["repo_test_cmd"] = _detect_repo_test_cmd(
+        target, base_sha, str(defaults["repo_test_cmd"])
+    )
     layout.ensure_sprint_tree(tag)
     layout.sessions_file(tag).write_text(SESSIONS_HEADER, encoding="utf-8")
     run_id = "run-" + hashlib.sha256(tag.encode("utf-8")).hexdigest()[:12]
@@ -317,3 +321,75 @@ def create_sprint(
         "active_spec": active_spec,
         "seq": seq_num,
     }
+
+
+def _detect_repo_test_cmd(target: str, base_sha: str, default: str) -> str:
+    r = subprocess.run(
+        ["git", "-C", target, "ls-tree", "--name-only", base_sha],
+        capture_output=True,
+        text=True,
+        env=_git_env(),
+    )
+    if r.returncode != 0:
+        return default
+    names = {ln.strip() for ln in r.stdout.splitlines() if ln.strip()}
+    if "tests" in names and "test" not in names:
+        if "src" in names:
+            return "python3 -m pytest -o pythonpath=src tests -q -rf"
+        return "python3 -m pytest tests -q -rf"
+    return default
+
+
+def _tmux_session_alive(name: str) -> bool:
+    try:
+        proc = subprocess.run(
+            ["tmux", "has-session", "-t", name],
+            capture_output=True,
+            stdin=subprocess.DEVNULL,
+            timeout=10,
+        )
+        return proc.returncode == 0
+    except (OSError, subprocess.SubprocessError):
+        return False
+
+
+def _has_green_verification(layout: Layout, tag: str) -> bool:
+    runs = layout.runs_dir(tag)
+    if not runs.is_dir():
+        return False
+    for path in runs.glob("verification-*.json"):
+        try:
+            doc = json.loads(path.read_text(encoding="utf-8"))
+        except (OSError, json.JSONDecodeError, UnicodeError):
+            continue
+        if isinstance(doc, dict) and doc.get("exit_code") == 0:
+            return True
+    return False
+
+
+def close_sprint(
+    layout: Layout, tag: str, *, force: bool = False, prune_workspaces: bool = False
+) -> dict[str, Any]:
+    with seq.state_lock(layout, tag):
+        state = seq.read_state(layout, tag)
+        for sess in list(state.get("tmux_sessions") or []):
+            if _tmux_session_alive(str(sess)):
+                raise ValueError(f"tmux session still alive: {sess}")
+        if not force and state.get("status") != "done" and not _has_green_verification(
+            layout, tag
+        ):
+            raise ValueError(
+                "sprint is not done and has no green verification; pass force=True"
+            )
+        state = seq.update_state(
+            layout,
+            tag,
+            {"status": "done", "active_stage": "closeout", "tmux_sessions": []},
+        )
+        if prune_workspaces:
+            ws_root = layout.runs_dir(tag).parent / "workspaces"
+            if ws_root.is_dir():
+                for child in ws_root.iterdir():
+                    if child.is_dir() and child.name.startswith("implementer-"):
+                        shutil.rmtree(child)
+        return state
