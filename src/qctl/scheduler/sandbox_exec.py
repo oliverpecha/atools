@@ -3,11 +3,11 @@ from __future__ import annotations
 
 import os
 import pwd
+import re
 import shutil
 import subprocess
 from pathlib import Path
 from typing import Any, Dict, List, Optional
-
 WORKER_HOME = Path("/var/lib/qctl-worker")
 WAVES_ROOT = WORKER_HOME / "waves"
 HOOKS_PATH = "/root/atools/hooks"
@@ -206,6 +206,10 @@ def worker_env(wave_id: str, wave_dir: Path, meta: Dict[str, Any], kit_dir: Path
     for key, val in (meta.get("env_overrides") or {}).items():
         if key in ("RUNNER_WAIT", "MAXRERUN"):
             env[key] = str(val)
+        elif key == "RUNNER_MODEL" and isinstance(val, str) and bool(val) and "\n" not in val and "\r" not in val and re.fullmatch(r"[A-Za-z0-9._:-]+", val):
+            env[key] = val
+        elif key == "RUNNER_THINKING" and isinstance(val, str) and val in ("low", "medium", "high", "xhigh"):
+            env[key] = val
     env.pop("ATOOLS_SESSION_DIR", None)
     prune_idle = meta.get("prune_idle")
     if prune_idle is True or prune_idle == 1 or str(prune_idle or "").lower() in ("1", "true"):

@@ -44,6 +44,8 @@ DEFAULT_AUTO_APPROVE: Dict[str, Any] = {
     "max_reruns": 2,
     "daily_budget_tasks": 12,
 }
+DEFAULT_ALLOWED_RUNNER_MODELS = ["grok-4.7", "grok-4.7-fast", "grok-4.7-xhigh-fast", "cheap", "balanced", "smart"]
+ALLOWED_RUNNER_THINKING = ("low", "medium", "high", "xhigh")
 
 READONLY_GIT_SUBCMDS = {
     "rev-parse",
@@ -391,6 +393,7 @@ class QueueContext:
             "pinned_kit_sha256sums": PINNED_KIT_SUMS_DEFAULT,
             "auto_approve": dict(DEFAULT_AUTO_APPROVE),
             "auto_merge_refs": [],
+            "allowed_runner_models": list(DEFAULT_ALLOWED_RUNNER_MODELS),
         }
         if self.limits_path.is_file():
             defaults.update(json.loads(self.limits_path.read_text(encoding="utf-8")))
@@ -508,4 +511,4 @@ class QueueLock:
                 os.close(self.fd)
                 self.fd = None
 
-__all__ = ['TAG_RE', 'SLUG_RE', 'WID_RE', 'CTRL_RE', 'PINNED_KIT_SUMS_DEFAULT', 'LANES', 'DEFAULT_REQUIRE_OWNER_PATHS', 'DEFAULT_AUTO_APPROVE', 'READONLY_GIT_SUBCMDS', '_VAR_TMP_ORPHAN_PREFIXES', '_INFRA_MARKERS', 'utc_now', 'utc_iso', 'utc_stamp', 'parse_iso', 'sha256_bytes', 'sha256_file', 'atomic_write', 'append_jsonl', 'has_ctrl', 'validate_scope_entry', '_scope_components', 'scope_touches_sensitive', 'merged_owner_paths', 'resolve_admission_lane', 'scopes_disjoint', 'profile_rules', 'compute_task_sha256', 'QueueContext', 'QueueLock']
+__all__ = ['TAG_RE', 'SLUG_RE', 'WID_RE', 'CTRL_RE', 'PINNED_KIT_SUMS_DEFAULT', 'LANES', 'DEFAULT_REQUIRE_OWNER_PATHS', 'DEFAULT_AUTO_APPROVE', 'DEFAULT_ALLOWED_RUNNER_MODELS', 'ALLOWED_RUNNER_THINKING', 'READONLY_GIT_SUBCMDS', '_VAR_TMP_ORPHAN_PREFIXES', '_INFRA_MARKERS', 'utc_now', 'utc_iso', 'utc_stamp', 'parse_iso', 'sha256_bytes', 'sha256_file', 'atomic_write', 'append_jsonl', 'has_ctrl', 'validate_scope_entry', '_scope_components', 'scope_touches_sensitive', 'merged_owner_paths', 'resolve_admission_lane', 'scopes_disjoint', 'profile_rules', 'compute_task_sha256', 'QueueContext', 'QueueLock']
