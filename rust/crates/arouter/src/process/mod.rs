@@ -2,6 +2,7 @@
 
 pub mod agents;
 pub mod family;
+pub mod foreground;
 mod notify_meta;
 pub mod resume;
 pub mod sandbox;

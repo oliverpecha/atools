@@ -294,13 +294,17 @@ def list_canonical_sessions(include_invalid: bool = False) -> List[Dict[str, Any
     if _storage_facade().is_legacy_flat_test_mode():
         return []
     root = _storage_facade().get_sessions_root()
-    if not root.exists():
+    try:
+        if not root.exists():
+            return []
+        if root.is_symlink():
+            raise StorageContractError(f"Sessions root is a symlink: {root}")
+        root_res = root.resolve()
+        entries = sorted(root.iterdir())
+    except OSError:
         return []
-    if root.is_symlink():
-        raise StorageContractError(f"Sessions root is a symlink: {root}")
-    root_res = root.resolve()
     items: List[Tuple[float, Dict[str, Any]]] = []
-    for entry in sorted(root.iterdir()):
+    for entry in entries:
         try:
             st = os.lstat(entry)
             if stat.S_ISLNK(st.st_mode) or not stat.S_ISDIR(st.st_mode):

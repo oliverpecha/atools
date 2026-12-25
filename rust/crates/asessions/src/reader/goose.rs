@@ -527,7 +527,18 @@ fn load_from_db(dbp: &Path, light: bool) -> Vec<GooseSession> {
 }
 
 pub fn get_goose_sessions(light: bool) -> Vec<GooseSession> {
-    load_from_db(&goose_db_path(), light)
+    let mut out = load_from_db(&goose_db_path(), light);
+    if crate::multi_uid::multi_uid_enabled() {
+        let mut seen: std::collections::HashSet<String> = out.iter().map(|g| g.id.clone()).collect();
+        for (dbp, _) in crate::multi_uid::goose_db_paths() {
+            for g in get_goose_sessions_from_db(&dbp, light) {
+                if seen.insert(g.id.clone()) {
+                    out.push(g);
+                }
+            }
+        }
+    }
+    out
 }
 
 pub fn get_goose_sessions_from_db(dbp: &Path, light: bool) -> Vec<GooseSession> {

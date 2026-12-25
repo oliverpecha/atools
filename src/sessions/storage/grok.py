@@ -37,7 +37,11 @@ def get_grok_session_dirs() -> List[Path]:
     dirs: List[Path] = []
     seen: set[Path] = set()
     ah_root = get_grok_agent_host_sessions_root()
-    if ah_root.is_dir():
+    try:
+        ah_ok = ah_root.is_dir()
+    except OSError:
+        ah_ok = False
+    if ah_ok:
         try:
             for sess_dir in ah_root.iterdir():
                 if sess_dir.is_dir() and sess_dir not in seen:
@@ -46,7 +50,11 @@ def get_grok_session_dirs() -> List[Path]:
         except OSError:
             pass
     root = get_grok_sessions_root()
-    if root.is_dir():
+    try:
+        root_ok = root.is_dir()
+    except OSError:
+        root_ok = False
+    if root_ok:
         try:
             for cwd_dir in root.iterdir():
                 if not cwd_dir.is_dir():

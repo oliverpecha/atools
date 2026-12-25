@@ -200,6 +200,16 @@ pub fn running_sessions() -> Vec<Value> {
             seen.insert(sess.chars().take(8).collect::<String>().to_ascii_lowercase());
         }
     }
+    for live in super::foreground::list_live_foreground_sessions(now) {
+        let key = live.get("session").and_then(|v| v.as_str()).unwrap_or("").chars().take(8).collect::<String>().to_ascii_lowercase();
+        if !key.is_empty() && seen.contains(&key) {
+            continue;
+        }
+        if !key.is_empty() {
+            seen.insert(key);
+        }
+        results.push(live);
+    }
     for live in super::agents::list_live_agent_sessions(true, Some(now)) {
         let cid = live.get("chat_id").and_then(|v| v.as_str()).unwrap_or("").to_ascii_lowercase();
         let key = live.get("session").and_then(|v| v.as_str()).unwrap_or("").chars().take(8).collect::<String>().to_ascii_lowercase();

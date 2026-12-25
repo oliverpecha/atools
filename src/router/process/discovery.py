@@ -326,6 +326,36 @@ def get_running_sessions() -> List[Dict[str, Any]]:
 
     seen = {(r.get("chat_id") or "").lower() for r in results if r.get("chat_id")}
     seen |= {r["session"][:8].lower() for r in results}
+    try:
+        from sessions.multi_uid import list_live_foreground_sessions, pid_alive, should_show_owner
+        for fg in list_live_foreground_sessions():
+            name = str(fg.get("_session_name") or fg.get("session") or fg.get("label") or "")
+            if not name or name[:8].lower() in seen:
+                continue
+            seen.add(name[:8].lower())
+            start_ts = _process_facade()._float_ts(fg.get("started_at") or fg.get("start_time") or fg.get("created_at"), now)
+            owner = str(fg.get("owner_user") or "")
+            results.append({
+                "session": name,
+                "id": str(fg.get("id") or name),
+                "label": str(fg.get("label") or name),
+                "name": str(fg.get("name") or name),
+                "tier": _process_facade().format_active_tier(fg.get("tier") or "-", source="tmux"),
+                "model": str(fg.get("model") or fg.get("resolved_model") or "-"),
+                "engine": str(fg.get("engine") or fg.get("resolved_engine") or "-"),
+                "elapsed": _process_facade().format_duration(now - start_ts),
+                "log_file": str(fg.get("_meta_path") or ""),
+                "prompt": str(fg.get("prompt") or ""),
+                "source": "foreground",
+                "pid": fg.get("pid"),
+                "started": start_ts,
+                "watchdog": str(fg.get("watchdog") or ""),
+                "until": "",
+                "owner_user": owner,
+                "mode": "foreground",
+            })
+    except Exception:
+        pass
     for live in _process_facade().list_live_agent_sessions(exclude_tmux=True, now=now):
         cid = (live.get("chat_id") or "").lower()
         key = live["session"][:8].lower()
@@ -347,5 +377,12 @@ def print_sessions() -> int:
     print("-" * len(header))
     for s in sessions:
         label = s.get("label") or s.get("session") or ""
+        owner = str(s.get("owner_user") or "")
+        try:
+            from sessions.multi_uid import should_show_owner
+            if should_show_owner(owner):
+                label = f"{label}@{owner}"
+        except Exception:
+            pass
         print(f"{label:<28} {s['tier']:<10} {s['model']:<20} {s['elapsed']:<12} {s['log_file']}")
     return 0
