@@ -56,21 +56,37 @@ kill_detached_by_id() {
       fname="$fn"
     fi
   fi
-  if tmux -L "$TMUX_SOCKET" has-session -t "$tmux_sess" 2>/dev/null; then
+  if _abash_tmux has-session -t "$tmux_sess" 2>/dev/null; then
     local pane_pids
-    pane_pids=$(tmux -L "$TMUX_SOCKET" list-panes -t "$tmux_sess" -F '#{pane_pid}' 2>/dev/null || true)
+    pane_pids=$(_abash_tmux list-panes -t "$tmux_sess" -F '#{pane_pid}' 2>/dev/null || true)
     local pp
     for pp in $pane_pids; do
       terminate_process_tree "$pp" TERM
     done
     sleep 0.1
-    tmux -L "$TMUX_SOCKET" kill-session -t "$tmux_sess" 2>/dev/null || true
+    _abash_tmux kill-session -t "$tmux_sess" 2>/dev/null || true
     printf "rc=137\tend=%s\n" "$(date -u '+%Y-%m-%d %H:%M:%S')" > "$DETACHED_DIR/$target_id.done"
     if [ -f "$LOG_INDEX" ]; then
       awk -F'\t' -v OFS='\t' -v id="$target_id" '$1 == id && $3 == "DETACHED" { $3 = "FAIL" } { print }' "$LOG_INDEX" > "$LOG_INDEX.tmp.$target_id" && mv -f "$LOG_INDEX.tmp.$target_id" "$LOG_INDEX"
     fi
     rm -f "$meta_file" "$DETACHED_DIR/$target_id.runner.sh" 2>/dev/null || true
+    if declare -F _abash_preserve_detached_ownership >/dev/null 2>&1; then
+      _abash_preserve_detached_ownership
+    fi
     echo -e "${RED}🛑 Aborted detached job:${RESET} $fname (ID: $target_id, session: $tmux_sess)"
+    return 0
+  fi
+  # Session is gone but metadata remains: reap stale .meta/.runner.sh so kill/status converge.
+  if [ -f "$meta_file" ] && [ ! -f "$DETACHED_DIR/$target_id.done" ]; then
+    printf "rc=137\tend=%s\n" "$(date -u '+%Y-%m-%d %H:%M:%S')" > "$DETACHED_DIR/$target_id.done"
+    if [ -f "$LOG_INDEX" ]; then
+      awk -F'\t' -v OFS='\t' -v id="$target_id" '$1 == id && $3 == "DETACHED" { $3 = "FAIL" } { print }' "$LOG_INDEX" > "$LOG_INDEX.tmp.$target_id" && mv -f "$LOG_INDEX.tmp.$target_id" "$LOG_INDEX"
+    fi
+    rm -f "$meta_file" "$DETACHED_DIR/$target_id.runner.sh" 2>/dev/null || true
+    if declare -F _abash_preserve_detached_ownership >/dev/null 2>&1; then
+      _abash_preserve_detached_ownership
+    fi
+    echo -e "${YELLOW}Reaped stale detached job:${RESET} $fname (ID: $target_id, session: $tmux_sess)"
     return 0
   fi
   return 1
