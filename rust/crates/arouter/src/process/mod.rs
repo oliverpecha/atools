@@ -4,6 +4,7 @@ pub mod agents;
 pub mod family;
 mod notify_meta;
 pub mod resume;
+pub mod sandbox;
 pub mod script;
 pub mod spawn;
 pub mod store;

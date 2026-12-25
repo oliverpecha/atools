@@ -235,6 +235,13 @@ pub fn spawn_detached_session(req: SpawnRequest<'_>) -> i32 {
     if !preview_banner.is_empty() {
         let _ = atomic_write_text(&preview, &preview_banner, 0o600);
     }
+    if super::sandbox::sandbox_requested() {
+        let spec = super::sandbox::spec_from_env(req.session_name, req.watchdog_timeout, Some(Path::new(&work_dir)));
+        if let Err(err) = super::sandbox::validate_spec(&spec) {
+            let _ = writeln_stderr(&format!("🚨 [ERROR] {err}"));
+            return 2;
+        }
+    }
     let boot_result = with_runner_detached(req.auto_stream, || {
         create_runner_script(
             req.session_name,
@@ -250,6 +257,10 @@ pub fn spawn_detached_session(req: SpawnRequest<'_>) -> i32 {
         )
     });
     let Ok(boot) = boot_result else {
+        if super::sandbox::sandbox_requested() {
+            let _ = writeln_stderr("🚨 [ERROR] Failed to write sandboxed runner script.");
+            return 2;
+        }
         let _ = writeln_stderr("🚨 [ERROR] Failed to write runner script.");
         return 1;
     };

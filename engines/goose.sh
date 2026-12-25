@@ -92,7 +92,9 @@ if [[ "${ATOOLS_TEST_MODE:-0}" == 1 ]]; then
   if [[ "${ATOOLS_WORKTREE_MODE:-0}" == "1" ]]; then
     [[ -n "$GOOSE_BIN" && -x "$GOOSE_BIN" ]] || { echo "invalid test Goose executable" >&2; exit 78; }
   else
-    [[ "$EUID" -eq 0 ]] || { echo "TEST_MODE is root-supervisor only" >&2; exit 77; }
+    if [[ "$EUID" -ne 0 ]]; then
+      [[ -n "$GOOSE_BIN" && -x "$GOOSE_BIN" ]] || { echo "TEST_MODE is root-supervisor only" >&2; exit 77; }
+    fi
     [[ -n "$GOOSE_BIN" && -x "$GOOSE_BIN" && "$(stat -c %u "$GOOSE_BIN")" == 0 ]] || { echo "invalid root-owned test Goose executable" >&2; exit 78; }
   fi
 else
@@ -476,6 +478,8 @@ if [[ "$SINGLE_SHOT_MODE" == true ]]; then
 fi
 
 # Headless git-worktree: never enter interactive `goose session` TUI or pod_fs.
+# When arouter already launched arouter-sbx-<session> (ATOOLS_IN_SANDBOX_UNIT=1),
+# run_worktree_headless executes Goose directly and does not nest systemd-run.
 if [[ "${ATOOLS_WORKTREE_MODE:-0}" == "1" && "$SINGLE_SHOT_MODE" != true && "$IS_SUBWORKER" != true ]]; then
   run_worktree_headless
 fi
@@ -677,6 +681,10 @@ fi
 
 # L2: trusted supervisor. All following filesystem, process and digest work is
 # performed as root; only the Goose/verify/Retriever commands enter services.
+if [[ "$PROMPT" != *"FILES:"* || "$PROMPT" != *"VERIFY:"* ]]; then
+  echo "FILES/VERIFY contract rejected; no Runner launched." >&2
+  exit 64
+fi
 [[ "$EUID" -eq 0 ]] || { echo "L2 supervisor must be root" >&2; exit 77; }
 [[ -n "$SESSION_LABEL" ]] || { echo "L2 session label required" >&2; exit 64; }
 

@@ -61,6 +61,10 @@ PROCESS MANAGEMENT & PERSISTENCE:
 EXECUTION OPTIONS:
   --detach                Launch detached (new run or resume)
   --worktree-mode         Git worktree cwd (export ATOOLS_WORKTREE_MODE=1; skip Goose pod_fs)
+  --sandbox-deny <PATH>   Hide PATH behind TemporaryFileSystem=<PATH>:ro (repeatable)
+  --sandbox-ro <PATH>     Bind-mount PATH read-only (repeatable)
+  --sandbox-rw <PATH>     Bind-mount PATH read-write (repeatable)
+  --profile-home <PATH>   Persistent role HOME bound read-write
   --label <tag>           arouter label (tmux/metadata; default: arun-<tier>-<ts>)
                           Alias: --name. Engine session title is NAME, not label.
   --timeout <dur>         Watchdog (e.g. 5s, 30m, 1h, 8h, off; new runs default 30m, resume 8h)
@@ -114,7 +118,7 @@ SHELL WRAPPERS & STDIN PIPING:
     git diff | asmart "Review staged changes for regressions"
 
 Short flags -d/-l/-m/-t/-e/-h/-s are unsupported. Use long flags
-(--detach, --worktree-mode, --label, --model, --timeout, --engine, --help, --show).
+(--detach, --worktree-mode, --sandbox-deny, --sandbox-ro, --sandbox-rw, --profile-home, --label, --model, --timeout, --engine, --help, --show).
 ======================================================================
 """
     print(help_text.strip())
@@ -206,11 +210,40 @@ def consume_launch_flags(argv: Optional[List[str]] = None) -> List[str]:
         return src
     out = [src[0]]
     i = 1
+    keep_sandbox_flags = "sandbox-argv" in src
     while i < len(src):
         tok = src[i]
         if tok == "--worktree-mode":
             os.environ["ATOOLS_WORKTREE_MODE"] = "1"
             i += 1
+            continue
+        sandbox_key = None
+        sandbox_inline = None
+        if tok in ("--sandbox-deny", "--sandbox-ro", "--sandbox-rw", "--profile-home"):
+            sandbox_key = tok
+        elif tok.startswith("--sandbox-deny=") or tok.startswith("--sandbox-ro=") or tok.startswith("--sandbox-rw=") or tok.startswith("--profile-home="):
+            sandbox_key, sandbox_inline = tok.split("=", 1)
+        if sandbox_key and keep_sandbox_flags:
+            out.append(tok)
+            i += 1
+            continue
+        if sandbox_key:
+            env_map = {"--sandbox-deny": "ATOOLS_SANDBOX_DENY", "--sandbox-ro": "ATOOLS_SANDBOX_RO", "--sandbox-rw": "ATOOLS_SANDBOX_RW", "--profile-home": "ATOOLS_PROFILE_HOME"}
+            if sandbox_inline is None:
+                if i + 1 >= len(src):
+                    print(f"🚨 [ERROR] Missing value for {sandbox_key}.", file=sys.stderr)
+                    sys.exit(2)
+                val = src[i + 1]
+                i += 2
+            else:
+                val = sandbox_inline
+                i += 1
+            env_name = env_map[sandbox_key]
+            if sandbox_key == "--profile-home":
+                os.environ[env_name] = val
+            else:
+                prev = os.environ.get(env_name, "")
+                os.environ[env_name] = (prev + "\n" + val) if prev else val
             continue
         if tok in ("--one-shot", "--single-shot"):
             os.environ["ATOOLS_SINGLE_SHOT"] = "1"
@@ -306,6 +339,12 @@ def main() -> None:
             sys.exit(_cmd_resume(sys.argv[2:]))
         elif arg == 'write-session-meta':
             sys.exit(_cmd_write_session_meta(sys.argv[2:]))
+        elif arg == 'sandbox-argv':
+            rust_bin = os.environ.get("ATOOLS_AROUTER_BIN") or "/usr/local/libexec/atools/arouter"
+            if not os.path.isfile(rust_bin) or not os.access(rust_bin, os.X_OK):
+                print("🚨 [ERROR] Rust arouter sandbox-argv is required for --sandbox-* isolation.", file=sys.stderr)
+                sys.exit(2)
+            os.execv(rust_bin, [rust_bin, "sandbox-argv", *sys.argv[2:]])
         elif arg == 'notify':
             sys.exit(_cmd_notify(sys.argv[2:]))
         elif arg == 'fleet':

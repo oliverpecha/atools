@@ -53,6 +53,9 @@ service_base_props() {
 }
 
 run_sandbox_preflight() {
+  if [[ "${ATOOLS_IN_SANDBOX_UNIT:-0}" == "1" ]]; then
+    return 0
+  fi
   service_base_props "$POD_USER" atools_worker "$POD_WORKSPACE" \
     "$POD_WORKSPACE $POD_STATE $POD_CACHE $POD_XDG_STATE $POD_TMP"
   local -a LIBEXEC_CRED_BIND=()
@@ -76,6 +79,11 @@ run_sandbox_preflight() {
 }
 
 run_runner_service() {
+  if [[ "${ATOOLS_IN_SANDBOX_UNIT:-0}" == "1" ]]; then
+    "$GOOSE_BIN" run "${SESS_ARGS[@]}" "${SYS_FLAGS[@]}" \
+      --provider "$GOOSE_WIRE_PROVIDER" --model "$MODEL" "${MAX_TURNS_FLAGS[@]}" --max-tool-repetitions 3 --text "$PROMPT"
+    return $?
+  fi
   local -a LIBEXEC_CRED_BIND=()
   if [[ "${LIBEXEC}/credential_exec.sh" != "/usr/local/libexec/atools/credential_exec.sh" ]]; then
     LIBEXEC_CRED_BIND=(-p "BindReadOnlyPaths=${LIBEXEC}/credential_exec.sh:/usr/local/libexec/atools/credential_exec.sh")
@@ -108,6 +116,10 @@ run_runner_service() {
 }
 
 run_verify_service() {
+  if [[ "${ATOOLS_IN_SANDBOX_UNIT:-0}" == "1" ]]; then
+    /bin/bash --noprofile --norc -euo pipefail -c "$VERIFY_CMD"
+    return $?
+  fi
   service_base_props "$POD_USER" atools_worker "$POD_VERIFY_WORKSPACE" "$POD_VERIFY_WORKSPACE $POD_TMP"
   SERVICE_PROPS+=( -p PrivateNetwork=yes -p "RestrictAddressFamilies=AF_UNIX" )
   env -u GOOGLE_API_KEY -u GEMINI_API_KEY -u NVIDIA_API_KEY -u "$CRED_ENV_KEY" systemd-run --unit="$VERIFY_UNIT" --wait --pipe --collect --quiet \
@@ -258,6 +270,7 @@ run_worktree_headless() {
 
   local wt_direct=0
   if [[ "${ATOOLS_IN_SANDBOX_UNIT:-0}" == "1" ]]; then
+    # Already inside arouter-sbx-<session>.service: do not nest systemd-run.
     wt_direct=1
   elif [[ "${ATOOLS_TEST_MODE:-0}" == "1" && "${ATOOLS_WORKTREE_NO_SYSTEMD:-0}" == "1" ]]; then
     wt_direct=1
@@ -307,6 +320,7 @@ run_worktree_headless() {
       -p "WorkingDirectory=${CUR_CWD}"
       -p "RuntimeMaxSec=${runtime_max}"
       -p KillMode=control-group -p TimeoutStopSec=3s -p SendSIGKILL=yes
+      # RuntimeMaxSec stays aligned with WATCHDOG_TIMEOUT when not already in arouter-sbx.
       -p ProtectSystem=strict -p ProtectHome=tmpfs -p PrivateTmp=no
       -p "ReadWritePaths=${WT_RW[*]}"
       "${WT_BIND_RO[@]}"
