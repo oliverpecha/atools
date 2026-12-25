@@ -179,6 +179,10 @@
     },
     "repo": {
       "type": "string"
+    },
+    "target_cmd": {
+      "type": "string",
+      "minLength": 1
     }
   }
 }
