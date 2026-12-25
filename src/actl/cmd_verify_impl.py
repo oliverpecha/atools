@@ -3,11 +3,14 @@ from __future__ import annotations
 
 import argparse
 import json
+import re
 from pathlib import Path
 
 from actl.errors import UsageError
 from actl.layout import Layout
 from actl.verify import verify_impl
+
+_EXIT_CODE_RE = re.compile(r"[0-9]+\Z")
 
 
 def register(subparsers: argparse._SubParsersAction) -> None:
@@ -21,10 +24,29 @@ def register(subparsers: argparse._SubParsersAction) -> None:
     p.set_defaults(func=handler)
 
 
+def _router_session_api():
+    # Single lazy import site: black-box allowlist permits only this tuple.
+    from router.process import list_active_tmux_sessions, read_exit_code
+
+    return list_active_tmux_sessions, read_exit_code
+
+
+def _ledger_exit_code(layout: Layout, tag: str, session_name: str) -> int | None:
+    path = layout.runs_dir(tag).parent / "runs-sessions" / "implementer" / f"{session_name}.exit"
+    try:
+        text = path.read_text(encoding="utf-8").strip()
+    except Exception:
+        return None
+    if _EXIT_CODE_RE.fullmatch(text):
+        return int(text)
+    return None
+
+
 def _session_info_from_state(layout: Layout, tag: str) -> dict | None:
     try:
         from actl.seq import read_state
-        from router.process import list_active_tmux_sessions, read_exit_code
+
+        list_active_tmux_sessions, read_exit_code = _router_session_api()
 
         st = read_state(layout, tag)
         sessions = list(st.get("tmux_sessions") or [])
@@ -35,6 +57,8 @@ def _session_info_from_state(layout: Layout, tag: str) -> dict | None:
         if s in active:
             return None
         ec = read_exit_code(s)
+        if ec is None:
+            ec = _ledger_exit_code(layout, tag, s)
         if ec is None:
             return {
                 "name": s,
@@ -54,6 +78,18 @@ def _session_info_from_state(layout: Layout, tag: str) -> dict | None:
     except Exception:
         return None
     return None
+
+
+def _pop_inactive_tmux_sessions(layout: Layout, tag: str) -> None:
+    from actl.seq import read_state, update_state
+
+    list_active_tmux_sessions, _read_exit_code = _router_session_api()
+    active = list_active_tmux_sessions()
+    state = read_state(layout, tag)
+    sessions = list(state.get("tmux_sessions") or [])
+    kept = [s for s in sessions if s in active]
+    if kept != sessions:
+        update_state(layout, tag, {"tmux_sessions": kept})
 
 
 def handler(args: argparse.Namespace, layout: Layout) -> int:
@@ -76,6 +112,9 @@ def handler(args: argparse.Namespace, layout: Layout) -> int:
         raise UsageError(str(exc)) from exc
     except ValueError as exc:
         raise UsageError(str(exc)) from exc
+
+    if layout.state_file(args.sprint).is_file():
+        _pop_inactive_tmux_sessions(layout, args.sprint)
 
     if args.json:
         print(json.dumps(ver, indent=2))
