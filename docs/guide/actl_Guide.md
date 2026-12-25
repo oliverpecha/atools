@@ -112,6 +112,18 @@ $ACTL_ROOT/
 
 Artifact receipts use `verification-NNN.json` and `qualification-NNN.json`. Exit codes for every command: `0` ok, `1` red, `2` usage or schema error, `3` halt, `4` environment. Every command accepts `--json` and honours `NO_COLOR`. Contract: `src/actl/INTERFACES.md`; specification: `docs/plan/spec-S0.md`; proofs: `bash proof/run_suite_actl_s0.sh` and `PYTHONPATH=src python3 -m pytest -q test/actl`; golden fixture: `fixtures/golden/`. In local mode (one uid) Invariant P is a convention.
 
+## 2c. actl Stage 3: Oracle Qualification, Lock & Closeout **[new]**
+
+Stage 3 replaces manual "Red on base" checks with mechanical qualification (`Q1-Q5`), contract locking, black-box `arouter` selection (`D-61`), and explicit sprint closeout (see `docs/plan/spec-S3.md` for normative clauses `S3-R1..S3-R4`).
+
+* **`actl qualify --sprint <TAG> [--json]`:** Runs `Q1` (null base red), `Q2` (`solution_key.patch` closure guards `G3`, `G4`, `G5`, `G6`), `Q3` (key passes `proofs/` + `probe.sh` 3/3), `Q4` (repo test suite), and `Q5` (mutants mapped in `coverage.md`), writing `qualification-{seq}.json`. Freshness binds `base_sha` and `active_solution_key`.
+* **`actl lock --sprint <TAG> [--json]`:** Freezes `oracle-{seq}/`, sets `sprint.status = "frozen"` (defaulting `live_run = "none"` and validating `sprint` schema), and mints `contract-{seq}.json`. If a `lock_oracle` re-qualification fails, `actl` routes back to `architect_review` without spending a Challenger attempt.
+* **`actl next --sprint <TAG>`:** Emits executable `actl qualify --sprint <TAG>` (`ready_for_qualification`) and `actl lock --sprint <TAG>` (`qualify_lock`) commands (`S3-R3`).
+* **`actl sprint close <TAG> [--force] [--prune-workspaces] [--json]`:** Marks a completed sprint closed and optionally prunes implementer workspaces.
+* **Black-box `arouter` (`D-61`, supersedes `D-56`):** `actl dispatch-impl` omits `--engine` unless explicitly passed by a human caller; `bin/arouter` resolves the configured default engine/model and writes `resolved_engine`, `resolved_model`, `resolved_family`, and `execution_class` to `<ATOOLS_SESSION_DIR>/<session>.json` for `sessions.tsv` and Invariant `F`.
+* **Locked Stage 4 contracts (`O-12`, `O-16`):** Multi-account sessions use Option C file ledgers under `$ACTL_ROOT/sprints/<repo>/<tag>/runs-sessions/<role>/` (`<session>.json` + `<session>.exit` + conservative `is_active_session()`); `Layout(root, repo="target-repo")` stays unchanged while `cli.py` auto-discovers `cmd_*.py` dynamically and adds global `--repo <NAME>` in `S4-E1b` (`PB-4`).
+* **Self-hosting gate (`ACTL_v2-S3-C`):** `2026-12-24_s3c-hook-guard` passed end-to-end (`verification-012`) and ruled `Path 3` (`Delta_K = 30.21pp > 20.0pp` on held-out `mutmut 3.10.0`), inserting `ACTL_v2-S3-E` (automated `mutmut` AST Q5) before Stage 4 opens.
+
 ## 3. Installation & Setup **[updated]**
 
 ### A. Cursor Agent CLI
@@ -356,6 +368,8 @@ All must pass (and the diff be empty) after every change to `bin/`, `src/router/
 | Log retention owner | **Decided:** mechanisms stay in the suite components; policy for `actl`-dispatched sessions belongs to `actl` |
 | Sessions across several OS accounts | **Open:** options and a recommendation are in the addendum §8.3; decided at the start of Stage 4 |
 | `.git/hooks/pre-commit.local` inside worktrees | Unverified; do not rely on it |
+
+* **Stage 3 (`S3-D`, `spec-S3.md`):** `D-61` recorded (black-box `arouter` selection + `<session>.json` audit); `O-12` closed (Option C file-based session ledger); `O-16` closed (`Layout(root, repo="target-repo")` kept, global `--repo` scheduled for `S4-E1b` `PB-4`, `cli.py` dynamic `cmd_*.py` discovery verified).
 
 ## 10. Keeping this guide current
 
