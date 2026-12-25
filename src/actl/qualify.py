@@ -74,12 +74,11 @@ def _guards_green(wt: Path, base: str, scope_path: Path) -> bool:
         if mode not in {"100644", "100755", "000000"} or _verdict(rules, path) in ("denied", "frozen"):
             return False
     touched = set(g4_tests._touched_test_paths(wt, base))
-    cands = {rel for rel in touched if rel.endswith(".py") and (rel.startswith("test/") or "/test/" in rel)}
-    if (wt / "test").is_dir():
-        for path in (wt / "test").rglob("*.py"):
-            rel = path.relative_to(wt).as_posix()
-            if _verdict(rules, rel) == "allowed" or rel in touched:
-                cands.add(rel)
+    cands = {rel for rel in touched if rel.endswith(".py") and (rel.startswith(("test/", "tests/")) or "/test/" in rel or "/tests/" in rel)}
+    for path in (p for d in ("test", "tests") if (wt / d).is_dir() for p in (wt / d).rglob("*.py")):
+        rel = path.relative_to(wt).as_posix()
+        if _verdict(rules, rel) == "allowed" or rel in touched:
+            cands.add(rel)
     for rel in sorted(cands):
         cand = wt / rel
         if not cand.is_file():
@@ -107,7 +106,7 @@ def _guards_green(wt: Path, base: str, scope_path: Path) -> bool:
     for path, lines in sorted(g6_forbidden._added_by_file(wt, base).items()):
         if _verdict(rules, path) == "frozen":
             continue
-        if any((rule["id"], path, text) not in allows6 and re.search(rule["pattern"], text) for text in lines.values() for rule in regex_rules):
+        if g6_forbidden._added_regex_hit(wt, path, lines, regex_rules, allows6) is not None:
             return False
         full = wt / path
         if not path.endswith(".py") or not full.is_file():
@@ -134,7 +133,7 @@ def _locate_proof(draft: Path, token: str) -> Path | None:
         hits = [p for p in (draft / "proofs").glob(f"{token}_*.sh") if p.is_file()]
         return hits[0] if len(hits) == 1 else None
     return next((p for p in (draft / token, draft / "proofs" / Path(token).name, draft / Path(token).name) if p.is_file()), None)
-def _run_mapped(draft: Path, wt: Path, names: list[str]) -> list[Any]:
+def _run_mapped(draft: Path, wt: Path, names: list[str], target_cmd: str | None = None) -> list[Any]:
     with tempfile.TemporaryDirectory(prefix="actl-q5-", dir="/tmp") as tmp:
         oracle = Path(tmp)
         (oracle / "proofs").mkdir()
@@ -146,8 +145,8 @@ def _run_mapped(draft: Path, wt: Path, names: list[str]) -> list[Any]:
             found = True
             dest = oracle / "probe.sh" if src.name == "probe.sh" else oracle / "proofs" / src.name
             shutil.copy(src, dest)
-        return run_o1(oracle, wt) if found else []
-def _mutant_rows(wt: Path, base: str, key: Path, draft: Path, run: bool) -> list[dict[str, Any]]:
+        return run_o1(oracle, wt, target_cmd=target_cmd) if found else []
+def _mutant_rows(wt: Path, base: str, key: Path, draft: Path, run: bool, target_cmd: str | None = None) -> list[dict[str, Any]]:
     coverage = parse_coverage_map(draft / "coverage.md") if (draft / "coverage.md").is_file() else {}
     mutant_dir = draft / "mutants"
     patches = sorted(mutant_dir.glob("*.patch")) if mutant_dir.is_dir() else []
@@ -159,7 +158,7 @@ def _mutant_rows(wt: Path, base: str, key: Path, draft: Path, run: bool) -> list
             if not (_apply(wt, key) and _apply(wt, patch)):
                 row["apply_error"] = True
             elif coverage.get(patch.name):
-                steps = _run_mapped(draft, wt, coverage[patch.name])
+                steps = _run_mapped(draft, wt, coverage[patch.name], target_cmd=target_cmd)
                 row["killed"] = any(int(getattr(step, "exit_code", 0)) == 1 for step in steps)
         rows.append(row)
     return rows
@@ -175,16 +174,16 @@ def qualify_oracle(layout: Layout, tag: str) -> dict[str, Any]:
         raise StateIntegrityError("oracle draft, solution key, or scope.txt missing")
     repo, wt = layout.target_repo, _add_worktree(layout.target_repo, base)
     try:
-        null_base = "red" if any(int(step.exit_code) != 0 for step in run_o1(draft, wt)) else "green"
+        null_base = "red" if any(int(step.exit_code) != 0 for step in run_o1(draft, wt, target_cmd=sprint.get("target_cmd") or None)) else "green"
         if not _apply(wt, key):
             raise StateIntegrityError("solution_key failed to apply")
         _git(wt, "add", "-A"); _git(wt, "commit", "-m", "solution_key")
         guards = "green" if _guards_green(wt, base, draft / "scope.txt") else "red"
-        passed_runs = sum(_o1_passed(run_o1(draft, wt)) for _ in range(3))
+        passed_runs = sum(_o1_passed(run_o1(draft, wt, target_cmd=sprint.get("target_cmd") or None)) for _ in range(3))
         solution_key_green = f"{passed_runs}/3"
         q4 = run_o2(wt, repo_test_cmd=sprint.get("repo_test_cmd"))
         repo_test = "green" if all(int(step.exit_code) == 0 for step in q4) else "red"
-        mutants = _mutant_rows(wt, base, key, draft, guards == "green" and solution_key_green == "3/3")
+        mutants = _mutant_rows(wt, base, key, draft, guards == "green" and solution_key_green == "3/3", target_cmd=sprint.get("target_cmd") or None)
     finally:
         _drop_worktree(repo, wt)
     diagnostic = "solution_key_conflict" if guards != "green" or solution_key_green != "3/3" or repo_test != "green" else "pure_oracle_failure" if null_base != "red" or any(not row["killed"] for row in mutants) else "none"

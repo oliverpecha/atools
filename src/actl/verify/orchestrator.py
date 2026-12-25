@@ -251,7 +251,11 @@ def verify_impl(
                     bs = (closure_obj or {}).get("blocking_step") or ""
                     run_o1_now = bs.startswith("O1:")
                 if run_o1_now:
-                    o1_steps = _verify_facade().run_o1(oracle_dir, worktree_p)
+                    o1_steps = _verify_facade().run_o1(
+                        oracle_dir,
+                        worktree_p,
+                        target_cmd=sprint.get("target_cmd") or None,
+                    )
                     for s in o1_steps:
                         steps.append(s)
                         if s.exit_code != 0 and effective_ff:

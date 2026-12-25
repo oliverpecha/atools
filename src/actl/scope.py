@@ -118,7 +118,9 @@ def validate(rules: list[ScopeRule]) -> list[str]:
     errs: list[str] = []
     if not any(r.kind == "ALLOW" for r in rules):
         errs.append("at least one ALLOW rule required")
-    if not any(r.kind == "FROZEN" and r.pattern == "test/**" for r in rules):
+    has_frozen_test = any(r.kind == "FROZEN" and r.pattern == "test/**" for r in rules)
+    has_frozen_tests = any(r.kind == "FROZEN" and r.pattern == "tests/**" for r in rules)
+    if not (has_frozen_test or has_frozen_tests):
         errs.append('missing required FROZEN: test/**')
     literals: dict[str, str] = {}
     for r in rules:
@@ -131,7 +133,12 @@ def validate(rules: list[ScopeRule]) -> list[str]:
         if syn:
             errs.append(f"invalid pattern {r.pattern!r}: {syn}")
     allow_globs = [r for r in rules if r.kind == "ALLOW" and not r.is_literal]
-    for probe in ("__root_probe__", "test/__probe__.py", "test/sub/__probe__.py"):
+    probes = ["__root_probe__"]
+    if has_frozen_test:
+        probes.extend(("test/__probe__.py", "test/sub/__probe__.py"))
+    if has_frozen_tests:
+        probes.extend(("tests/__probe__.py", "tests/sub/__probe__.py"))
+    for probe in probes:
         if _match_unchecked(allow_globs, probe) == "allowed":
             errs.append(f"blanket ALLOW matches probe {probe!r}")
             break

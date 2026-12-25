@@ -94,6 +94,10 @@
     "repo_test_cmd": {
       "type": "string"
     },
+    "target_cmd": {
+      "type": "string",
+      "minLength": 1
+    },
     "max_attempts": {
       "type": "object",
       "additionalProperties": false,
