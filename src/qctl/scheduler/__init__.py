@@ -27,6 +27,121 @@ from qctl.scheduler.admit import *  # noqa: F401,F403
 from qctl.scheduler.reconcile import *  # noqa: F401,F403
 from qctl.scheduler.dispatch import *  # noqa: F401,F403
 from qctl.scheduler.selftest import *  # noqa: F401,F403
+from qctl.scheduler.outbox_telemetry import (
+    maybe_publish_status_snapshot,
+    load_status_snapshot,
+    render_status_from_outbox_snapshot,
+    use_lockless_status,
+)
+
+_OrigQueueContext = QueueContext
+
+
+class _FallbackPath:
+    def __init__(self, real: Any, loader: Any, kind: str):
+        self._real, self._loader, self._kind = pathlib.Path(real), loader, kind
+
+    def is_file(self) -> bool:
+        try:
+            return self._real.is_file()
+        except OSError:
+            snap = self._loader()
+            return bool(snap.get("paused")) if self._kind == "pause" and snap else bool(snap)
+
+    def read_text(self, encoding: str = "utf-8", errors: Optional[str] = None) -> str:
+        try:
+            return self._real.read_text(encoding=encoding, errors=errors)
+        except OSError:
+            snap = self._loader() or {}
+            if self._kind == "pause":
+                return str(snap.get("pause_reason") or "manual") + "\n"
+            rows = []
+            for ev in snap.get("recent_waves") or []:
+                rec = dict(ev)
+                rec.setdefault("event", "WAVE_COMPLETED")
+                rows.append(json.dumps(rec))
+            for ev in snap.get("recent_rejections") or []:
+                rec = dict(ev)
+                rec.setdefault("event", "REJECTED")
+                rows.append(json.dumps(rec))
+            return ("\n".join(rows) + "\n") if rows else ""
+
+    def __getattr__(self, name: str) -> Any:
+        return getattr(self._real, name)
+
+    def __fspath__(self) -> str:
+        return os.fspath(self._real)
+
+    def __str__(self) -> str:
+        return str(self._real)
+
+
+def attach_outbox_fallback(ctx: QueueContext) -> None:
+    loader = lambda: load_status_snapshot(ctx)
+    ctx.pause_path = _FallbackPath(ctx.pause_path, loader, "pause")
+    ctx.history_path = _FallbackPath(ctx.history_path, loader, "history")
+
+
+class QueueContext(_OrigQueueContext):
+    def __init__(self, root=None, code_root=None, var_dir=None, sync_dir=None, init_dirs: bool = True):
+        try:
+            super().__init__(root, code_root, var_dir, sync_dir, init_dirs)
+        except OSError:
+            super().__init__(root, code_root, var_dir, sync_dir, False)
+        attach_outbox_fallback(self)
+
+    def load_limits(self) -> Dict[str, Any]:
+        try:
+            return super().load_limits()
+        except OSError:
+            snap = load_status_snapshot(self) or {}
+            limits = dict(snap.get("limits") or {})
+            limits.setdefault("max_slots", (snap.get("slots") or {}).get("max", 1))
+            limits.setdefault("max_batch_size", (snap.get("slots") or {}).get("batch_cap", 1))
+            limits.setdefault("allowed_repos", limits.get("allowed_repos") or [])
+            return limits
+
+    def load_pool(self) -> List[Dict[str, Any]]:
+        try:
+            return super().load_pool()
+        except OSError:
+            snap = load_status_snapshot(self) or {}
+            pool: List[Dict[str, Any]] = []
+            for key in ("running", "awaiting_ok", "queued", "blocked_dependency"):
+                pool.extend(list(snap.get(key) or []))
+            return pool
+
+    def load_history(self) -> List[Dict[str, Any]]:
+        try:
+            return super().load_history()
+        except OSError:
+            snap = load_status_snapshot(self) or {}
+            hist: List[Dict[str, Any]] = []
+            for ev in snap.get("recent_waves") or []:
+                rec = dict(ev)
+                rec.setdefault("event", "WAVE_COMPLETED")
+                hist.append(rec)
+            for ev in snap.get("recent_rejections") or []:
+                rec = dict(ev)
+                rec.setdefault("event", "REJECTED")
+                hist.append(rec)
+            return hist
+
+
+_orig_cmd_live = cmd_live
+
+
+def cmd_live(ctx: QueueContext, args: argparse.Namespace) -> int:
+    if use_lockless_status(ctx):
+        text = render_status_from_outbox_snapshot(ctx)
+        _emit_live(text, "")
+        return 0
+    try:
+        return _orig_cmd_live(ctx, args)
+    except (PermissionError, OSError):
+        text = render_status_from_outbox_snapshot(ctx)
+        _emit_live(text, "")
+        return 0
 
 
 def cmd_approve(ctx: QueueContext, args: argparse.Namespace) -> int:
@@ -280,8 +395,15 @@ def main() -> int:
 
     ctx = QueueContext()
     if args.cmd == "status":
-        with QueueLock(ctx):
-            text = render_status_md(ctx, ctx.load_pool(), ctx.load_history(), ctx.load_limits())
+        if use_lockless_status(ctx):
+            print(render_status_from_outbox_snapshot(ctx), end="")
+            return 0
+        try:
+            with QueueLock(ctx):
+                text = render_status_md(ctx, ctx.load_pool(), ctx.load_history(), ctx.load_limits())
+        except (PermissionError, OSError):
+            print(render_status_from_outbox_snapshot(ctx), end="")
+            return 0
         print(text, end="")
         return 0
     if args.cmd == "live":
@@ -303,11 +425,26 @@ def main() -> int:
     if args.cmd == "run-wave":
         return execute_wave_subprocess(ctx, args.wave_id)
     if args.cmd == "approve":
-        return cmd_approve(ctx, args)
+        _rc = cmd_approve(ctx, args)
+        try:
+            maybe_publish_status_snapshot(ctx)
+        except Exception:
+            pass
+        return _rc
     if args.cmd == "cancel":
-        return cmd_cancel(ctx, args)
+        _rc = cmd_cancel(ctx, args)
+        try:
+            maybe_publish_status_snapshot(ctx)
+        except Exception:
+            pass
+        return _rc
     if args.cmd == "reprioritize":
-        return cmd_reprioritize(ctx, args)
+        _rc = cmd_reprioritize(ctx, args)
+        try:
+            maybe_publish_status_snapshot(ctx)
+        except Exception:
+            pass
+        return _rc
     if args.cmd == "pause":
         return cmd_pause(ctx, " ".join(args.reason))
     if args.cmd == "resume":

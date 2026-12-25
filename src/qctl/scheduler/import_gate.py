@@ -293,4 +293,6 @@ def import_wave_outputs(ctx: Any, wave_id: str, meta: Dict[str, Any], limits: Di
     _emit_summary(wave_id, str(meta.get("profile", "")), exit_code, "FAIL" if integ_fail else "PASS", rows, base_sha, limits)
     if (wave_dir / "work").exists():
         shutil.rmtree(wave_dir / "work", ignore_errors=True)
+    from qctl.scheduler.outbox_telemetry import export_wave_diagnostics_to_outbox
+    export_wave_diagnostics_to_outbox(ctx, wave_id, meta, out_dir, rows, exit_code, integ_fail, secrets)
     return exit_code
