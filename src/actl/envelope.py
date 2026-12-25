@@ -100,12 +100,26 @@ def _is_marker_or_hunk_delim(line: str) -> bool:
     return False
 
 
+def _unwrap_quad_fence(text: str) -> str:
+    lines = text.strip().split("\n")
+    if len(lines) < 3:
+        return text
+    m = re.fullmatch(r"(`{4,})(.*)", lines[0].rstrip(" \t"))
+    if m is None or "`" in m.group(2) or lines[-1].rstrip(" \t") != m.group(1):
+        return text
+    inner = lines[1:-1]
+    if not any(ln.lstrip().startswith("<<<") and ln.rstrip().endswith(">>>") for ln in inner):
+        return text
+    return "\n".join(inner)
+
+
 def normalize_response(raw: bytes) -> str:
     """S2-R4.5 / D-50 normalization."""
     if raw.startswith(b"\xef\xbb\xbf"):
         raw = raw[3:]
     text = raw.decode("utf-8", errors="surrogateescape")
     text = text.replace("\r\n", "\n").replace("\r", "\n")
+    text = _unwrap_quad_fence(text)
 
     lines = text.split("\n")
     # Detect first/last top-level <<< markers (before stripping fences)
