@@ -67,6 +67,39 @@ format_elapsed_compact() {
   fi
 }
 
+# helpers.sh may be sourced without abash.sh; keep ABASH_TEST_EUID usable.
+if ! declare -F _abash_effective_uid >/dev/null 2>&1; then
+  _abash_effective_uid() {
+    printf '%s' "${ABASH_TEST_EUID:-${EUID:-$(id -u)}}"
+  }
+fi
+
+_abash_detached_owner() {
+  printf '%s' "${ABASH_TEST_DETACHED_OWNER:-$(stat -c '%U' "$DETACHED_DIR" 2>/dev/null || true)}"
+}
+
+# Query the detached tmux socket as the directory owner when root inspects a bot-owned runtime.
+_abash_tmux() {
+  local owner
+  owner="$(_abash_detached_owner)"
+  if [ "$(_abash_effective_uid)" -eq 0 ] && [ -n "$owner" ] && [ "$owner" != "root" ]; then
+    runuser -u "$owner" -- tmux -L "$TMUX_SOCKET" "$@"
+  else
+    tmux -L "$TMUX_SOCKET" "$@"
+  fi
+}
+
+# Best-effort: keep detached artifacts owned like $DETACHED_DIR when root writes them.
+_abash_preserve_detached_ownership() {
+  [ "$(_abash_effective_uid)" -eq 0 ] || return 0
+  [ -d "$DETACHED_DIR" ] || return 0
+  local f
+  for f in "$DETACHED_DIR"/* "$LOG_INDEX" "${LOG_INDEX}.tmp"; do
+    [ -e "$f" ] || continue
+    chown --reference="$DETACHED_DIR" "$f" 2>/dev/null || true
+  done
+}
+
 # Reconcile detached jobs (detect dead tmux sessions if wrapper was killed externally)
 reconcile_detached_jobs() {
   [ -d "$DETACHED_DIR" ] || return 0
@@ -80,7 +113,7 @@ reconcile_detached_jobs() {
       rm -f "$meta_file" 2>/dev/null || true
       continue
     fi
-    if ! tmux -L "$TMUX_SOCKET" has-session -t "$tmux_sess" 2>/dev/null; then
+    if ! _abash_tmux has-session -t "$tmux_sess" 2>/dev/null; then
       printf "rc=137\tend=%s\n" "$(date -u '+%Y-%m-%d %H:%M:%S')" > "$DETACHED_DIR/$sha.done"
       if [ -f "$LOG_INDEX" ]; then
         awk -F'\t' -v OFS='\t' -v id="$sha" '$1 == id && $3 == "DETACHED" { $3 = "FAIL" } { print }' "$LOG_INDEX" > "$LOG_INDEX.tmp" && mv -f "$LOG_INDEX.tmp" "$LOG_INDEX"
@@ -88,6 +121,7 @@ reconcile_detached_jobs() {
       rm -f "$meta_file" 2>/dev/null || true
     fi
   done
+  _abash_preserve_detached_ownership
 }
 
 # List active detached jobs: sha \t label \t fname \t start_s \t tmux_sess
@@ -102,7 +136,7 @@ list_active_detached() {
     if [ -f "$DETACHED_DIR/$sha.done" ]; then
       continue
     fi
-    if tmux -L "$TMUX_SOCKET" has-session -t "$tmux_sess" 2>/dev/null; then
+    if _abash_tmux has-session -t "$tmux_sess" 2>/dev/null; then
       printf "%s\t%s\t%s\t%s\t%s\n" "$sha" "${label:--}" "$fname" "${start_s:-0}" "$tmux_sess"
     fi
   done

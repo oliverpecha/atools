@@ -123,6 +123,12 @@ def _pid_under_tmux(pid: int, pane_pids: set) -> bool:
             return False
         if cur in pane_pids:
             return True
+        argv = _process_facade()._proc_cmdline(cur)
+        if argv:
+            raw = str(argv[0] or "").replace("\\", "/")
+            name = _process_facade().os.path.basename(raw)
+            if name == "tmux" or name.startswith("tmux"):
+                return True
         seen.add(cur)
         cur = _process_facade()._proc_ppid(cur)
     return False

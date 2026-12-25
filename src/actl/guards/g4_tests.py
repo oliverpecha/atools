@@ -84,6 +84,15 @@ def _git_show(worktree: Path, base_sha: str, path: str) -> str | None:
     return proc.stdout.decode("utf-8", errors="replace")
 
 
+def _is_test_rel(rel: str) -> bool:
+    norm = rel.replace("\\", "/")
+    return (
+        norm.startswith(("test/", "tests/"))
+        or "/test/" in norm
+        or "/tests/" in norm
+    )
+
+
 def _touched_test_paths(worktree: Path, base_sha: str) -> list[str]:
     proc = subprocess.run(
         ["git", "-C", str(worktree), "diff", "--name-only", "-z", f"{base_sha}..HEAD"],
@@ -92,7 +101,7 @@ def _touched_test_paths(worktree: Path, base_sha: str) -> list[str]:
         check=False,
     )
     paths = [p.decode("utf-8", errors="surrogateescape") for p in proc.stdout.split(b"\x00") if p]
-    return [p for p in paths if p.startswith("test/") or p.startswith("test\\")]
+    return [p for p in paths if _is_test_rel(p)]
 
 
 def run_g4(layout: Layout, tag: str, worktree: Path) -> StepResult:
@@ -105,22 +114,25 @@ def run_g4(layout: Layout, tag: str, worktree: Path) -> StepResult:
     scope_rel = contract["scope"]["path"]
     rules = scope_parse((layout.sprint_dir(tag) / scope_rel).read_text(encoding="utf-8"))
 
-    # Candidates: allowed test/** paths, or any touched test/** when thawed
+    # Candidates: allowed test/** or tests/** paths, or any touched test path when thawed
     touched = _touched_test_paths(worktree, base_sha)
     candidates: set[str] = set()
-    # Walk worktree test/ for allowed paths
-    test_root = worktree / "test"
-    if test_root.is_dir():
-        for p in test_root.rglob("*.py"):
-            rel = str(p.relative_to(worktree)).replace("\\", "/")
-            try:
-                verdict = scope_match(rules, rel)
-            except ValueError:
-                verdict = "denied"
-            if verdict == "allowed" or rel in touched:
-                candidates.add(rel)
+    # Walk worktree test/ and tests/ for allowed paths
+    for dirname in ("test", "tests"):
+        test_root = worktree / dirname
+        if test_root.is_dir():
+            for p in test_root.rglob("*.py"):
+                rel = str(p.relative_to(worktree)).replace("\\", "/")
+                try:
+                    verdict = scope_match(rules, rel)
+                except ValueError:
+                    verdict = "denied"
+                if verdict == "allowed" or rel in touched:
+                    candidates.add(rel)
     for rel in touched:
-        if rel.endswith(".py") and (rel.startswith("test/") or "/test/" in rel):
+        if rel.endswith(".py") and (
+            rel.startswith(("test/", "tests/")) or "/test/" in rel or "/tests/" in rel
+        ):
             candidates.add(rel)
 
     for rel in sorted(candidates):

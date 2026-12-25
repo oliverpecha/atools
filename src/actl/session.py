@@ -261,7 +261,7 @@ def archive_session_log(
     return None
 
 
-def _cursor_transcript_roots(layout: Layout) -> list[Path]:
+def _cursor_transcript_roots(layout: Layout, tag: str) -> list[Path]:
     roots: list[Path] = []
     env_home = os.environ.get("ATOOLS_CURSOR_HOME")
     if env_home:
@@ -271,8 +271,10 @@ def _cursor_transcript_roots(layout: Layout) -> list[Path]:
             roots.append(layout.profile("implementer"))
         except Exception:
             pass
-        for cand in (Path("/root/.cursor"), Path.home() / ".cursor"):
-            roots.append(cand)
+        try:
+            roots.append(layout.runs_dir(tag).parent / "runs-sessions" / "implementer")
+        except Exception:
+            pass
     return roots
 
 
@@ -371,11 +373,19 @@ def scan_tripwires(
             consider("log", i, raw)
 
     # Transcripts
-    for jp in _iter_jsonl(_cursor_transcript_roots(layout)):
+    for jp in _iter_jsonl(_cursor_transcript_roots(layout, tag)):
         try:
             for i, raw in enumerate(jp.read_text(encoding="utf-8", errors="replace").splitlines(), 1):
                 consider("transcript", i, raw)
         except OSError:
             continue
 
-    return hits
+    seen: set[tuple[Any, ...]] = set()
+    deduped: list[dict[str, Any]] = []
+    for hit in hits:
+        key = (hit["source"], hit["line_no"], hit["pattern"], hit["excerpt"])
+        if key in seen:
+            continue
+        seen.add(key)
+        deduped.append(hit)
+    return deduped
