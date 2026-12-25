@@ -27,7 +27,7 @@ Audience: an agent or human who must run or prepare a campaign. Read it fully be
 6. Per item, one at a time (`MAXPAR=1`): the runner works in its own worktree on `wip/qctl-<TAG>-<slug>`.
 7. Deterministic checks: the item's verify command, red-on-base (new tests must fail on the base), tamper detection after each phase.
 8. A tool-free verifier reads the diff and test output; deterministic checks outrank it. Failures become feedback and the runner retries (`MAXRERUN`).
-9. Each APPROVE goes through the campaign gate in a throwaway clone: scope, commit format and tag, merge simulation, item verify, full `test/actl` in both orders, `P-S0-02`, `P-S2-18` (historical Stage 2 gate, retained in v2.1+), then `checks/<TAG>.sh`.
+9. Each APPROVE goes through the campaign gate in a throwaway clone: scope, commit format and tag, merge simulation, item verify, `test/actl` with `-m "not slow_e2e"` in both orders (inside an isolated temp `HOME` via `_python_actl_clean_exec`), `GATE_PROOFS` (default `proof/stage0/P-S0-02.sh`, or skipped when `GATE_PROOFS=none`), then `checks/<TAG>.sh`.
 10. Gate failure: the branch is archived to `refs/qctl-archive/`, the runner is relaunched once with the failure text (`GATE_RETRIES`).
 11. If two or more items pass, an integration gate merges them all in one clone and repeats the checks.
 12. Final tamper check: `main` unchanged, hooks dir unchanged, remote-tracking refs unchanged, checkout clean.
@@ -70,7 +70,7 @@ Executable. Runs inside the merged clone with `CLONE`, `BR`, `BASE` in the envir
 0 all approved and gated | 2 preflight failed | 10 item escalated | 11 item missing | 12 gate red | 13 tamper | 130 aborted.
 
 ## After editing a tool file
-`cd launchkit && sha256sum campaign.sh fanout.sh selftest_tamper.sh > SHA256SUMS`, and re-run `FANOUT=$PWD/fanout.sh bash selftest_tamper.sh` if `fanout.sh` changed (expect `RESULT: PASS`).
+`(cd src/qctl/launchkit && sha256sum campaign.sh fanout.sh common.sh selftest_tamper.sh bundle.sh deflake_proof.py rust_revert_prod.py profiles/python-actl.sh profiles/rust-w7.sh > SHA256SUMS && sha256sum -c SHA256SUMS)` and update `pinned_kit_sha256sums` in `/var/lib/qctl/limits.json`. Re-run `FANOUT=$PWD/fanout.sh bash selftest_tamper.sh` if `fanout.sh` changed (expect `RESULT: PASS`).
 
 ## Known limits
 One item at a time (about 1.4 GB free memory, full swap). Internal names still carry `s3` (branches, tmux, lock). No commit trailers or area vocabulary yet (see the memo). The kit needs tmux for detached launch.
@@ -89,7 +89,7 @@ List `tag<TAB>ref` lines in `<campaign>/regate.tsv` and launch with `REGATE=1`: 
 - **Archive namespaces (both excluded from `snap_refs` tamper snapshots):**
   - `refs/archive/s3/<run_tag>/<id>-v<n>` — written by `fanout.sh` before resetting a worktree for a rerun attempt (`v2+`).
   - `refs/qctl-archive/<id>-<ts>` — written by `campaign.sh` (`retry_item`) before archiving and deleting a branch that failed the independent gate.
-- **Profiles & defaults:** `PROFILE=python-actl` is the default (`ALLOW_DIR_SCOPE=0`, exact file scopes, `test/actl` in default + reversed orders, `P-S0-02` gate-local deflake + historical `P-S2-18`). Non-Python workloads select a pinned profile (e.g. `PROFILE=rust-w7`).
+- **Profiles & defaults:** `PROFILE=python-actl` is the default (`ALLOW_DIR_SCOPE=0`, exact file scopes, `test/actl` with `-m "not slow_e2e"` in default + reversed orders under isolated temp `HOME` scrubbing `ATOOLS_*`, `GATE_PROOFS=proof/stage0/P-S0-02.sh` or `GATE_PROOFS=none` explicit skip sentinel). Non-Python workloads select a pinned profile (e.g. `PROFILE=rust-w7`).
 - **Clone-based campaigns (`REPO=<clone>`):** Set `REPO=/path/to/local-clone` (with `core.hooksPath` pointing to the hooks dir) to run campaigns without freezing `/root/atools`; fetch the passing `wip/qctl-*` branch back into `/root/atools` for Owner merge.
 - **Hook-modifying campaigns:** Campaigns that modify git hooks under `hooks/` will hit the installed host hooks during gating unless gated with a dedicated `HOME` (`S3_HOME=<tmp_home>`) where the candidate hooks are installed.
 - **Bytecode hygiene:** All kit entrypoints export `PYTHONDONTWRITEBYTECODE=1` so `launchkit` stays free of `__pycache__` drift against `SHA256SUMS`.

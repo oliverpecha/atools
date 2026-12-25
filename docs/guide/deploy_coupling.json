@@ -37,6 +37,18 @@
       "source": "systemd/atools-nim-proxy.service",
       "target": "/etc/systemd/system/atools-nim-proxy.service",
       "sync_cmd": "cp /root/atools/systemd/atools-nim-proxy.service /etc/systemd/system/atools-nim-proxy.service && systemctl daemon-reload && systemctl restart atools-nim-proxy.service"
+    },
+    {
+      "id": "abash-sync-guide",
+      "source": "docs/guide/abash_guide.md",
+      "target": "/home/syncer/Sync/abash/GUIDE.md",
+      "sync_cmd": "cp /root/atools/docs/guide/abash_guide.md /home/syncer/Sync/abash/GUIDE.md"
+    },
+    {
+      "id": "stage-graph-sync",
+      "source": "docs/plan/Actl_dec22/Stage_graph.md",
+      "target": "/home/syncer/Sync/CONVERGENCE_3TRACK/Stage_graph.md",
+      "sync_cmd": "cp /root/atools/docs/plan/Actl_dec22/Stage_graph.md /home/syncer/Sync/CONVERGENCE_3TRACK/Stage_graph.md"
     }
   ]
 }

@@ -4,26 +4,28 @@
 
 | Plane | Path | Tracked / Synced | Role |
 | :--- | :--- | :--- | :--- |
-| **1. Code & Binaries** | `/root/atools/` (`bin/qctl`, `src/qctl/`) | Git-tracked | `scheduler.py`, `daemon.sh`, `foreman_lint.py`, hash-pinned `launchkit/`, `templates/qctl/`, `systemd/qctl.service`. |
+| **1. Code & Binaries** | `/root/atools/` (`bin/qctl`, `src/qctl/`) | Git-tracked | `scheduler/` (`admit.py`, `dispatch.py`, `import_gate.py`, `outbox_telemetry.py`, `sandbox_exec.py`, `status.py`), `trains.py`, `tui.py`, `foreman_lint.py`, hash-pinned `launchkit/`, `systemd/qctl.service`. |
 | **2. Local Runtime Storage** | `/var/lib/qctl/` + `/root/.config/qctl/qctl_owner.key` | Local only | `pool.jsonl`, `history.jsonl`, `limits.json`, `.state/`, `campaigns/`, `archive/`. |
-| **3. Human/Agent Bridge** | `/home/syncer/Sync/qctl/` | Syncthing-synced | `inbox/` (`*.workload.json`, `*.cancel.json`), `outbox/` (`<wave_id>_BUNDLE.md`, `*_MERGE_PLAN.sh`, `alerts/`), `README.md`. |
+| **3. Human/Agent Bridge** | `/home/syncer/Sync/qctl/` | Syncthing-synced | `inbox/` (`*.workload.json`, `*.cancel.json`), `outbox/` (`status.json`, `<wave_id>_RESULT.json`, `<wave_id>_BUNDLE.md`, `*_MERGE_PLAN.sh`, `alerts/`), `README.md` (mirrored from `src/qctl/README.md` via `abash drift --fix`). |
 
 ## 2. Environment Contract
 
 - `QCTL_CODE_ROOT` (default `/root/atools/src/qctl`): locates `launchkit/` (`SHA256SUMS`, `campaign.sh`, `profiles/`) and `foreman_lint.py`.
-- `QCTL_VAR_DIR` (default `/var/lib/qctl`): stores runtime queue state, audit ledger, limits, and campaign artifacts.
-- `QCTL_SYNC_DIR` (default `/home/syncer/Sync/qctl`): reads `inbox/` and writes `<wave_id>_BUNDLE.md`, merge plans, and alerts.
+- `QCTL_VAR_DIR` (default `/var/lib/qctl`): stores runtime queue state, audit ledger, limits, and campaign artifacts (`0700 root:root`).
+- `QCTL_SYNC_DIR` (default `/home/syncer/Sync/qctl`): reads `inbox/` and writes `outbox/status.json`, `<wave_id>_RESULT.json`, `<wave_id>_BUNDLE.md`, merge plans, and alerts.
 - `QCTL_ROOT` (sandbox override): maps all three roots under one temporary directory for `qctl selftest` and unit tests.
+- Worker sandbox (`sandbox_exec.py`): runs as unprivileged `qrunner` with `TasksMax=1024`, `EnvironmentFile=-/etc/qctl/qrunner.env`, no `ATOOLS_SESSION_DIR` override (per-session `<cid>/meta.json`), and clean temp `HOME` in `python-actl.sh` (`-m "not slow_e2e"`, `GATE_PROOFS=none` sentinel).
 
 ## 3. Daily Operations
 
 - **Service:** `systemctl status qctl.service` (unit tracked at `/root/atools/systemd/qctl.service`).
-- **Status:** `qctl status` (alt-screen live TUI on TTY; use `--once` or `--md` for non-TTY/agents).
+- **Status (Root & Non-Root `bot`):** `qctl status` prints the live dashboard (or reads `outbox/status.json` locklessly when run as non-root `bot`). Use `qctl live [wave_id] [--once]` for interactive alt-screen tailing (Ctrl+C restores scrollback with the final frame persisted) or single-shot report tails.
 - **Approve:** `qctl approve <WI-TAG> | --p0 | --workload <wid> | --all`.
-- **Safe Merge Window:** `qctl hold` -> execute `outbox/<wave_id>_MERGE_PLAN.sh` -> `qctl resume`.
+- **Train Auto-Bootstrap:** Workloads targeting a missing `wip/train-[a-z0-9-]+` ref atomically CAS-create it from `main` (cap 16) and fast-forward mirror it to `/srv/git/atools.git`.
+- **Workload Overrides:** `env_overrides` permits `RUNNER_WAIT`, `MAXRERUN`, `RUNNER_MODEL` (allowlisted in `limits.json` `allowed_runner_models`), and `RUNNER_THINKING` (`low|medium|high|xhigh`).
+- **Safe Merge Window:** `qctl hold` -> run `abash merge <wip/*>` (or execute `outbox/<wave_id>_MERGE_PLAN.sh`) -> `qctl resume`.
 - **Self-Service Cancel:** drop `*.cancel.json` into `/home/syncer/Sync/qctl/inbox/` matching `submitted_by.session` (and `cancel_token` if configured).
-- **Selftest:** `qctl selftest` or `pytest -q test/actl/test_qctl_scheduler.py`.
-
+- **Selftest:** `qctl selftest` or `pytest -q test/qctl test/actl/test_qctl_scheduler.py`.
 
 ## 4. Express UAT Pattern
 

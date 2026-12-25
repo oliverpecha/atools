@@ -100,3 +100,39 @@ def test_binary_help_and_doc_parity() -> None:
             assert _has_token(help_text, tok), f"{item['id']}: '{tok}' missing from --help"
             for rel, text in docs_text.items():
                 assert _has_token(text, tok), f"{item['id']}: '{tok}' missing from {rel}"
+
+
+def test_enforced_tokens_and_source_regex_sync() -> None:
+    manifest = _load_manifest()
+    for item in manifest["couplings"]:
+        enforced = item.get("enforced_tokens") or {}
+        for rel, tokens in enforced.items():
+            doc_text = (REPO_ROOT / rel).read_text(encoding="utf-8")
+            for tok in tokens:
+                assert tok in doc_text, f"{item['id']}: required contract token {tok!r} missing from {rel}"
+        for rule in item.get("source_regex_sync") or []:
+            src_rel = rule["source"]
+            src_text = (REPO_ROOT / src_rel).read_text(encoding="utf-8")
+            m = re.search(rule["pattern"], src_text)
+            assert m is not None, f"{item['id']}: pattern {rule['pattern']!r} not found in {src_rel}"
+            live_val = m.group(1) if m.groups() else m.group(0)
+            for doc_rel in rule["docs"]:
+                doc_text = (REPO_ROOT / doc_rel).read_text(encoding="utf-8")
+                assert live_val in doc_text, (
+                    f"{item['id']}: live value {live_val!r} from {src_rel} missing from {doc_rel}"
+                )
+
+
+def test_forbidden_doc_tokens_absent() -> None:
+    manifest = _load_manifest()
+    for item in manifest["couplings"]:
+        forbidden = item.get("forbidden_tokens") or []
+        if not forbidden:
+            continue
+        for rel in item.get("docs", []):
+            doc_text = (REPO_ROOT / rel).read_text(encoding="utf-8")
+            for tok in forbidden:
+                if " " in tok:
+                    assert tok not in doc_text, f"{item['id']}: retired/invalid phrase {tok!r} found in {rel}"
+                else:
+                    assert not _has_token(doc_text, tok), f"{item['id']}: retired/invalid token {tok!r} found in {rel}"
