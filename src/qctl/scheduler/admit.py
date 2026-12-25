@@ -187,8 +187,11 @@ def validate_and_admit_workload(
             return False, "auto_merge_staging requires a wip/* base_ref"
     else:
         auto_merge_staging = False
+    if "bootstrap_from" in data and data.get("bootstrap_from") is not None:
+        if data.get("bootstrap_from") != "main":
+            return False, "bootstrap_from must be main"
     from qctl.trains import ensure_wip_base_ref
-    boot_ok, boot_msg = ensure_wip_base_ref(ctx, repo, base_ref)
+    boot_ok, boot_msg = ensure_wip_base_ref(ctx, repo, base_ref, source_ref="main")
     if not boot_ok:
         return False, boot_msg
     rev_res = ctx.git_ro(repo, ["rev-parse", "--verify", f"{base_ref}^{{commit}}"])
