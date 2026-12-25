@@ -181,10 +181,17 @@ if [[ -n "$RESOLVED_MAX_TURNS" ]]; then
 fi
 
 # Headless -p is reserved for single-shot (handled above), an explicit output
-# format, or a genuinely non-TTY run. ATOOLS_DETACHED=1 inside a live tmux PTY
-# stays interactive so arouter attach and fleet approval overlays still work.
+# format, worktree/headless/bypass batch runners, or a genuinely non-TTY run.
+# ATOOLS_DETACHED=1 inside a live tmux PTY stays interactive so arouter attach
+# and fleet approval overlays still work, unless a batch-runner flag forces -p.
 HEADLESS=0
 if [[ -n "${ATOOLS_GROK_OUTPUT_FORMAT:-}" ]]; then
+    HEADLESS=1
+elif [[ "${ATOOLS_WORKTREE_MODE:-0}" == "1" ]]; then
+    HEADLESS=1
+elif [[ "${ATOOLS_HEADLESS:-0}" == "1" ]]; then
+    HEADLESS=1
+elif [[ "${ATOOLS_GROK_PERMISSION_MODE:-}" == "bypassPermissions" ]]; then
     HEADLESS=1
 elif [[ "${ATOOLS_DETACHED:-0}" == "1" ]]; then
     if [[ -n "${TMUX:-}" && -t 0 ]]; then
