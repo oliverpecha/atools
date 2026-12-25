@@ -29,7 +29,6 @@ _WORKER_ENV_STATIC = {
     "ATOOLS_CONFIG": "/var/lib/qctl-worker/.atools/arouter/config.json",
     "ATOOLS_SESSIONS_ROOT": "/var/lib/qctl-worker/sessions",
     "ATOOLS_LOG_DIR": "/var/lib/qctl-worker/sessions",
-    "ATOOLS_SESSION_DIR": "/var/lib/qctl-worker/sessions",
     "ATOOLS_TELEGRAM_AUDIT_LOG": "/var/lib/qctl-worker/sessions/telegram_wiretap.jsonl",
     "SHELL": "/bin/bash",
     "TMUX_TMPDIR": "/var/lib/qctl-worker/tmux",
@@ -154,6 +153,14 @@ def wrapper_script() -> str:
     return r"""#!/usr/bin/env bash
 set -u
 rc=0
+if [ "${QCTL_PRUNE_IDLE:-0}" = "1" ] && [ -d /var/lib/qctl-worker/sessions ] && [ ! -L /var/lib/qctl-worker/sessions ]; then
+  while IFS= read -r d || [ -n "${d:-}" ]; do
+    [ -n "${d:-}" ] || continue
+    if [ -f "$d/exit.code" ] || [ -f "${d}.exit" ]; then
+      rm -rf -- "$d"
+    fi
+  done < <(find /var/lib/qctl-worker/sessions -mindepth 1 -maxdepth 1 -type d ! -type l -mtime +1 2>/dev/null)
+fi
 bash "$KIT/campaign.sh" "$CAMP_DIR" || rc=$?
 if [ -f "$CAMP_DIR/manifest.tsv" ]; then
   while IFS=$'\t' read -r id slug _paths _prompt _verify _mode _extra || [ -n "${id:-}" ]; do
@@ -199,6 +206,10 @@ def worker_env(wave_id: str, wave_dir: Path, meta: Dict[str, Any], kit_dir: Path
     for key, val in (meta.get("env_overrides") or {}).items():
         if key in ("RUNNER_WAIT", "MAXRERUN"):
             env[key] = str(val)
+    env.pop("ATOOLS_SESSION_DIR", None)
+    prune_idle = meta.get("prune_idle")
+    if prune_idle is True or prune_idle == 1 or str(prune_idle or "").lower() in ("1", "true"):
+        env["QCTL_PRUNE_IDLE"] = "1"
     return {k: v for k, v in env.items() if not str(k).startswith("ATOOLS_ALLOW_")}
 
 
@@ -231,7 +242,8 @@ def build_systemd_run_argv(
         "-p", "OOMScoreAdjust=200",
         "-p", "MemoryHigh=2000M",
         "-p", "MemoryMax=2400M",
-        "-p", "TasksMax=256",
+        "-p", "TasksMax=1024",
+        "-p", "EnvironmentFile=-/etc/qctl/qrunner.env",
         "-p", f"RuntimeMaxSec={runtime_sec}",
         "-p", "NoNewPrivileges=yes",
         "-p", "CapabilityBoundingSet=",

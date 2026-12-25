@@ -24,7 +24,7 @@ TAG_RE = re.compile(r"^WI-[A-Z0-9_]+(-[A-Z0-9_]+)+$")
 SLUG_RE = re.compile(r"^[a-z0-9-]+$")
 WID_RE = re.compile(r"^[A-Za-z0-9_.-]{3,128}$")
 CTRL_RE = re.compile(r"[\x00-\x1f\x7f]")
-PINNED_KIT_SUMS_DEFAULT = "2edb70f76f189a5ea953b366a73e4ad64283a7e23b3dc893205fc9e6adb42b63"
+PINNED_KIT_SUMS_DEFAULT = "59c9fcfce6edbf8656733884fb182fd99dbc979cf051e2bee84e0c96a587fdde"
 LANES = ("express", "standard", "strict")
 DEFAULT_REQUIRE_OWNER_PATHS = [
     "hooks/",

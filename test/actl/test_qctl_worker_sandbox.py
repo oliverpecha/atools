@@ -173,7 +173,7 @@ def test_sandbox_exec_systemd_flags(tmp_path):
         f"--unit=qctl-wave-{WAVE_ID}", "--wait", "--pipe", "--collect",
         "Type=exec", f"User={WORKER}", f"Group={WORKER}",
         "KillMode=control-group", "MemoryAccounting=yes", "OOMScoreAdjust=200",
-        "MemoryHigh=2000M", "MemoryMax=2400M", "TasksMax=256", "RuntimeMaxSec=120",
+        "MemoryHigh=2000M", "MemoryMax=2400M", "TasksMax=1024", "RuntimeMaxSec=120",
         "NoNewPrivileges=yes", "CapabilityBoundingSet=", "AmbientCapabilities=",
         "ProtectSystem=strict", "PrivateTmp=yes", "PrivateDevices=yes",
         "ProtectKernelTunables=yes", "ProtectControlGroups=yes", "ProtectProc=invisible",
