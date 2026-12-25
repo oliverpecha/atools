@@ -159,8 +159,7 @@ pub fn normalize_grok_reasoning_effort(effort: Option<&str>) -> Option<String> {
 pub fn load_effective_grok_env(env_file: Option<&Path>) -> Vec<(String, String)> {
     let ef = env_file
         .map(Path::to_path_buf)
-        .or_else(|| env::var_os("ATOOLS_ENV_FILE").map(PathBuf::from))
-        .unwrap_or_else(|| PathBuf::from("/root/.env"));
+        .unwrap_or_else(atools_core::sessions_root::resolve_env_file);
     let mut merged = Vec::new();
     if ef.is_file() {
         if let Ok(text) = fs::read_to_string(&ef) {

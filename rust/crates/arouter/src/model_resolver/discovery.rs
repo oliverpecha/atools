@@ -90,9 +90,7 @@ pub fn get_catalog_path() -> PathBuf {
 }
 
 pub fn get_env_file_path() -> PathBuf {
-    env::var_os("ATOOLS_ENV_FILE")
-        .map(PathBuf::from)
-        .unwrap_or_else(|| PathBuf::from("/root/.env"))
+    atools_core::sessions_root::resolve_env_file()
 }
 
 fn home_join(rel: &str) -> PathBuf {

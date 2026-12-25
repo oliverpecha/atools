@@ -4,6 +4,7 @@ pub mod config;
 pub mod docs;
 pub mod duration;
 pub mod labels;
+pub mod sessions_root;
 pub mod terminal;
 
 pub use config::get_cursor_home;
