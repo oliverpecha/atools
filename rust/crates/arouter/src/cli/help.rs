@@ -53,12 +53,17 @@ PROCESS MANAGEMENT & PERSISTENCE:
   arouter fleet [start|stop|status|run|wiretap]
                           Manage the turn-watcher + Telegram control fleet
                           (default: status; run = foreground loop)
+  arouter sandbox-argv    Print the canonical systemd-run sandbox argv (one arg per line)
   arouter notify test [msg]
                           Probe Bark / Telegram / ntfy push channels
 
 EXECUTION OPTIONS:
   --detach                Launch detached (new run or resume)
   --worktree-mode         Git worktree cwd (export ATOOLS_WORKTREE_MODE=1; skip Goose pod_fs)
+  --sandbox-deny <PATH>   Hide PATH behind TemporaryFileSystem=<PATH>:ro (repeatable)
+  --sandbox-ro <PATH>     Bind-mount PATH read-only (repeatable)
+  --sandbox-rw <PATH>     Bind-mount PATH read-write (repeatable)
+  --profile-home <PATH>   Persistent role HOME bound read-write
   --label <tag>           arouter label (tmux/metadata; default: arun-<tier>-<ts>)
                           Alias: --name. Engine session title is NAME, not label.
   --timeout <dur>         Watchdog (e.g. 5s, 30m, 1h, 8h, off; new runs default 30m, resume 8h)
@@ -113,7 +118,7 @@ SHELL WRAPPERS & STDIN PIPING:
     git diff | asmart "Review staged changes for regressions"
 
 Short flags -d/-l/-m/-t/-e/-h/-s are unsupported. Use long flags
-(--detach, --worktree-mode, --label, --model, --timeout, --engine, --help, --show).
+(--detach, --worktree-mode, --sandbox-deny, --sandbox-ro, --sandbox-rw, --profile-home, --label, --model, --timeout, --engine, --help, --show).
 ======================================================================"#
     )
 }

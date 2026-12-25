@@ -85,6 +85,10 @@ Canonical `meta.json` keys (`schema_version=1`): `id`, `label`, `session`, `name
 | `--label`, `--name` | Label (arouter). Short flags `-l`/`-n` rejected |
 | `--detach` | Do not attach/stream (short flag `-d` rejected) |
 | `--worktree-mode` | Git worktree cwd (`ATOOLS_WORKTREE_MODE=1`; Goose skips `pod_fs`, preserves `.git`; subworkers exit `64`) |
+| `--sandbox-deny <PATH>` | Repeatable deny overlay (`TemporaryFileSystem=<PATH>:ro`) |
+| `--sandbox-ro <PATH>` | Repeatable read-only bind (`BindReadOnlyPaths`) |
+| `--sandbox-rw <PATH>` | Repeatable read-write bind (`BindPaths`) |
+| `--profile-home <PATH>` | Persistent role HOME bound read-write |
 | `--timeout` | Watchdog (`off` / `0` disables; bare int = minutes; Goose `RuntimeMaxSec` follows this) |
 | `--model` | Direct `<model>` or `<provider>:<model>` target |
 | `--thinking` | Thinking level (`none`, `minimal`, `low`, `medium`, `high`; clamped per model, L1 ≥ medium, L2 = low) |

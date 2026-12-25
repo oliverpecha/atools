@@ -64,7 +64,7 @@ show_help() {
         local rust_bin rust_help
         rust_bin="$(_rust_arouter_bin)"
         rust_help="$("$rust_bin" --help 2>/dev/null || true)"
-        if [[ "$rust_help" == *"--worktree-mode"* ]]; then
+        if [[ "$rust_help" == *"--worktree-mode"* && "$rust_help" == *"--sandbox-deny"* ]]; then
             printf '%s\n' "$rust_help"
             return 0
         fi
@@ -96,6 +96,10 @@ Process Management Commands:
 Execution Options:
   --detach              Launch run inside headless tmux session
   --worktree-mode       Git worktree cwd (export ATOOLS_WORKTREE_MODE=1; skip Goose pod_fs)
+  --sandbox-deny <PATH> Hide PATH behind TemporaryFileSystem=<PATH>:ro (repeatable)
+  --sandbox-ro <PATH>   Bind-mount PATH read-only (repeatable)
+  --sandbox-rw <PATH>   Bind-mount PATH read-write (repeatable)
+  --profile-home <PATH> Persistent role HOME bound read-write
   --label <tag>         arouter label (tmux/metadata; default: arun-<tier>-<timestamp>)
                         Alias: --name. Cursor title is NAME, not the label.
   --timeout <dur>       Watchdog timeout (e.g. 5s, 30m, 1h, 8h, off; new runs default 30m, resume default 8h)
@@ -121,7 +125,7 @@ Configuration Commands:
 Notifications & Fleet (optional):
   Configure notify.telegram in ~/.atools/arouter/config.json for Telegram forum
   topics and interactive controls (`arouter fleet status`). Short flags (-d/-l/-m/-t/-e)
-  are not supported; use long flags (--detach, --worktree-mode, --label, --model, --timeout, --engine).
+  are not supported; use long flags (--detach, --worktree-mode, --sandbox-deny, --sandbox-ro, --sandbox-rw, --profile-home, --label, --model, --timeout, --engine).
 ======================================================================
 EOF
 }
@@ -199,6 +203,15 @@ case "${1:-}" in
         shift
         if _use_rust_arouter; then exec "$(_rust_arouter_bin)" notify "$@"; fi
         exec python3 -m router.cli notify "$@"
+        ;;
+    sandbox-argv)
+        shift
+        _sbx_bin="$(_rust_arouter_bin)"
+        if [[ ! -x "$_sbx_bin" ]]; then
+            echo "🚨 [ERROR] Rust arouter sandbox-argv is required for --sandbox-* isolation." >&2
+            exit 2
+        fi
+        exec "$_sbx_bin" sandbox-argv "$@"
         ;;
     log)
         echo "🚨 [ERROR] Unknown command 'log'. Did you mean 'arouter logs ${2:-<session>}'?" >&2
@@ -295,6 +308,10 @@ parse_duration() {
 DETACH=0
 unset ATOOLS_DETACHED
 SESSION_LABEL=""
+SANDBOX_DENY=()
+SANDBOX_RO=()
+SANDBOX_RW=()
+PROFILE_HOME=""
 EXPLICIT_MODEL=""
 EXPLICIT_TIER=""
 SINGLE_SHOT="${ATOOLS_SINGLE_SHOT:-0}"
@@ -313,6 +330,42 @@ while [[ $# -gt 0 ]]; do
             ;;
         --worktree-mode)
             export ATOOLS_WORKTREE_MODE=1
+            shift
+            ;;
+        --sandbox-deny)
+            [[ $# -ge 2 ]] || { echo "🚨 [ERROR] Missing value for --sandbox-deny." >&2; exit 2; }
+            SANDBOX_DENY+=("$2")
+            shift 2
+            ;;
+        --sandbox-deny=*)
+            SANDBOX_DENY+=("${1#*=}")
+            shift
+            ;;
+        --sandbox-ro)
+            [[ $# -ge 2 ]] || { echo "🚨 [ERROR] Missing value for --sandbox-ro." >&2; exit 2; }
+            SANDBOX_RO+=("$2")
+            shift 2
+            ;;
+        --sandbox-ro=*)
+            SANDBOX_RO+=("${1#*=}")
+            shift
+            ;;
+        --sandbox-rw)
+            [[ $# -ge 2 ]] || { echo "🚨 [ERROR] Missing value for --sandbox-rw." >&2; exit 2; }
+            SANDBOX_RW+=("$2")
+            shift 2
+            ;;
+        --sandbox-rw=*)
+            SANDBOX_RW+=("${1#*=}")
+            shift
+            ;;
+        --profile-home)
+            [[ $# -ge 2 ]] || { echo "🚨 [ERROR] Missing value for --profile-home." >&2; exit 2; }
+            PROFILE_HOME="$2"
+            shift 2
+            ;;
+        --profile-home=*)
+            PROFILE_HOME="${1#*=}"
             shift
             ;;
         --label|--name)
@@ -465,6 +518,77 @@ while [[ $# -gt 0 ]]; do
             ;;
     esac
 done
+
+_sandbox_requested() {
+    [[ ${#SANDBOX_DENY[@]} -gt 0 || ${#SANDBOX_RO[@]} -gt 0 || ${#SANDBOX_RW[@]} -gt 0 || -n "${PROFILE_HOME:-}" ]]
+}
+
+_export_sandbox_env() {
+    local joined=""
+    if [[ ${#SANDBOX_DENY[@]} -gt 0 ]]; then
+        joined="$(printf '%s\n' "${SANDBOX_DENY[@]}")"
+        export ATOOLS_SANDBOX_DENY="$joined"
+    fi
+    if [[ ${#SANDBOX_RO[@]} -gt 0 ]]; then
+        joined="$(printf '%s\n' "${SANDBOX_RO[@]}")"
+        export ATOOLS_SANDBOX_RO="$joined"
+    fi
+    if [[ ${#SANDBOX_RW[@]} -gt 0 ]]; then
+        joined="$(printf '%s\n' "${SANDBOX_RW[@]}")"
+        export ATOOLS_SANDBOX_RW="$joined"
+    fi
+    if [[ -n "${PROFILE_HOME:-}" ]]; then
+        export ATOOLS_PROFILE_HOME="$PROFILE_HOME"
+    fi
+}
+
+_require_rust_sandbox_bin() {
+    local bin
+    bin="$(_rust_arouter_bin)"
+    if [[ ! -x "$bin" ]]; then
+        echo "🚨 [ERROR] Rust arouter sandbox-argv is required when --sandbox-* / --profile-home is set." >&2
+        exit 2
+    fi
+    printf '%s\n' "$bin"
+}
+
+_load_sandbox_argv() {
+    local bin session timeout
+    bin="$(_require_rust_sandbox_bin)"
+    session="${SESSION_LABEL:-arun-sandbox}"
+    timeout="${WATCHDOG_TIMEOUT:-30m}"
+    local -a args=(sandbox-argv --session "$session" --timeout "$timeout" --cwd "$PWD")
+    local p
+    for p in "${SANDBOX_DENY[@]+"${SANDBOX_DENY[@]}"}"; do
+        [[ -n "$p" ]] && args+=(--sandbox-deny "$p")
+    done
+    for p in "${SANDBOX_RO[@]+"${SANDBOX_RO[@]}"}"; do
+        [[ -n "$p" ]] && args+=(--sandbox-ro "$p")
+    done
+    for p in "${SANDBOX_RW[@]+"${SANDBOX_RW[@]}"}"; do
+        [[ -n "$p" ]] && args+=(--sandbox-rw "$p")
+    done
+    [[ -n "${PROFILE_HOME:-}" ]] && args+=(--profile-home "$PROFILE_HOME")
+    local line out rc
+    set +e
+    out="$("$bin" "${args[@]}")"
+    rc=$?
+    set -e
+    if [[ $rc -ne 0 ]]; then
+        echo "🚨 [ERROR] sandbox-argv failed closed (exit $rc)." >&2
+        exit 2
+    fi
+    SANDBOX_ARGV=()
+    while IFS= read -r line; do
+        [[ -n "$line" ]] && SANDBOX_ARGV+=("$line")
+    done <<< "$out"
+    if [[ ${#SANDBOX_ARGV[@]} -eq 0 || "${SANDBOX_ARGV[0]}" != "systemd-run" ]]; then
+        echo "🚨 [ERROR] sandbox-argv failed closed." >&2
+        exit 2
+    fi
+}
+
+_export_sandbox_env
 
 [[ -n "${TURNS:-}" ]] && export ATOOLS_MAX_TURNS="$TURNS"
 [[ -n "${ACTIONS:-}" ]] && export ATOOLS_MAX_ACTIONS="$ACTIONS"
@@ -855,9 +979,18 @@ run_supervised() {
     if [[ -n "$sup_label" && "${ATOOLS_NOTIFY_DISABLE:-0}" != "1" && ! "$sup_label" =~ -L([2-9]|[1-9][0-9]+)$ ]]; then
         if _use_rust_arouter && [[ -x /usr/local/libexec/atools/afleet ]]; then /usr/local/libexec/atools/afleet notify --announce-started "$sup_label" "${PROMPT_ARGS[*]:-}" >/dev/null 2>&1 || true; else python3 -c 'import sys; from fleet.notify import announce_session_started; announce_session_started(sys.argv[1], sys.argv[2] if len(sys.argv) > 2 else "")' "$sup_label" "${PROMPT_ARGS[*]:-}" >/dev/null 2>&1 || true; fi
     fi
+    SANDBOX_ARGV=()
+    if _sandbox_requested; then
+        _load_sandbox_argv
+        export ATOOLS_IN_SANDBOX_UNIT=1
+    fi
     if [[ "$WATCHDOG_TIMEOUT" != "0" && "$WATCHDOG_TIMEOUT" != "off" && -x /usr/bin/timeout ]]; then
         set +e
-        /usr/bin/timeout --foreground -k "$KILL_GRACE" "$WATCHDOG_TIMEOUT" "$script" "$@"
+        if _sandbox_requested; then
+            "${SANDBOX_ARGV[@]}" /usr/bin/timeout --foreground -k "$KILL_GRACE" "$WATCHDOG_TIMEOUT" "$script" "$@"
+        else
+            /usr/bin/timeout --foreground -k "$KILL_GRACE" "$WATCHDOG_TIMEOUT" "$script" "$@"
+        fi
         ec=$?
         set -e
         if [[ $ec -eq 124 || $ec -eq 137 ]]; then
@@ -874,7 +1007,11 @@ run_supervised() {
         exit $ec
     else
         set +e
-        "$script" "$@"
+        if _sandbox_requested; then
+            "${SANDBOX_ARGV[@]}" "$script" "$@"
+        else
+            "$script" "$@"
+        fi
         ec=$?
         set -e
         if [[ "${ATOOLS_TEST_MODE:-0}" != "1" && "$ENGINE" == "goose" && "${ATOOLS_COST_TABLE:-1}" != "0" ]]; then

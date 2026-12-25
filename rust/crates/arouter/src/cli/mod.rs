@@ -197,18 +197,67 @@ fn command_index(argv: &[String]) -> (usize, Option<&str>) {
     (1, None)
 }
 
+fn append_env_path(key: &str, value: &str) {
+    let mut cur = env::var(key).unwrap_or_default();
+    if !cur.is_empty() && !cur.ends_with('\n') {
+        cur.push('\n');
+    }
+    cur.push_str(value);
+    env::set_var(key, cur);
+}
+
+fn consume_sandbox_flag(argv: &[String], i: &mut usize, tok: &str) -> Option<i32> {
+    let (flag, inline) = match tok.split_once('=') {
+        Some((k, v)) if matches!(k, "--sandbox-deny" | "--sandbox-ro" | "--sandbox-rw" | "--profile-home") => (k, Some(v)),
+        _ => (tok, None),
+    };
+    let env_key = match flag {
+        "--sandbox-deny" => "ATOOLS_SANDBOX_DENY",
+        "--sandbox-ro" => "ATOOLS_SANDBOX_RO",
+        "--sandbox-rw" => "ATOOLS_SANDBOX_RW",
+        "--profile-home" => "ATOOLS_PROFILE_HOME",
+        _ => return None,
+    };
+    let value = if let Some(v) = inline {
+        *i += 1;
+        v.to_string()
+    } else {
+        let Some(v) = argv.get(*i + 1) else {
+            let _ = writeln_stderr(&format!("🚨 [ERROR] Missing value for {flag}."));
+            return Some(2);
+        };
+        *i += 2;
+        v.clone()
+    };
+    if flag == "--profile-home" {
+        env::set_var(env_key, value);
+    } else {
+        append_env_path(env_key, &value);
+    }
+    Some(0)
+}
+
 pub fn consume_launch_flags(argv: &[String]) -> Vec<String> {
     if argv.is_empty() {
         return Vec::new();
     }
     let mut out = vec![argv[0].clone()];
     let mut i = 1;
+    let keep_sandbox_flags = argv.iter().any(|a| a == "sandbox-argv");
     while i < argv.len() {
         let tok = argv[i].as_str();
         if tok == "--worktree-mode" {
             env::set_var("ATOOLS_WORKTREE_MODE", "1");
             i += 1;
             continue;
+        }
+        if !keep_sandbox_flags {
+            if let Some(code) = consume_sandbox_flag(argv, &mut i, tok) {
+                if code != 0 {
+                    return vec![argv[0].clone(), tok.to_string()];
+                }
+                continue;
+            }
         }
         if tok == "--one-shot" || tok == "--single-shot" {
             env::set_var("ATOOLS_SINGLE_SHOT", "1");
@@ -324,6 +373,9 @@ pub fn run_from(argv: &[String]) -> i32 {
         }
         if arg == "spawn-detached" {
             return spawn_cmd::cmd_spawn_detached(tail);
+        }
+        if arg == "sandbox-argv" {
+            return crate::process::sandbox::cmd_sandbox_argv(tail);
         }
         if arg == "write-session-meta" {
             return audit_cmd::cmd_write_session_meta(tail);

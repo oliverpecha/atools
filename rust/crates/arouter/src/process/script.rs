@@ -131,6 +131,17 @@ exec bash {runner}
         "ATOOLS_LOG_DIR",
         "ATOOLS_IN_SANDBOX_UNIT",
         "ATOOLS_WORKTREE_NO_SYSTEMD",
+        "GIT_AUTHOR_NAME",
+        "GIT_AUTHOR_EMAIL",
+        "GIT_AUTHOR_DATE",
+        "GIT_COMMITTER_NAME",
+        "GIT_COMMITTER_EMAIL",
+        "GIT_COMMITTER_DATE",
+        "ATOOLS_SANDBOX_DENY",
+        "ATOOLS_SANDBOX_RO",
+        "ATOOLS_SANDBOX_RW",
+        "ATOOLS_PROFILE_HOME",
+        "ATOOLS_ROOT",
     ] {
         if let Ok(val) = env::var(key) {
             if !val.trim().is_empty() {
@@ -153,6 +164,17 @@ exec bash {runner}
     }
     let watchdog_q = shell_quote(&watchdog_norm);
     let grace_q = shell_quote(&grace_norm);
+    let sandbox_prefix = if super::sandbox::sandbox_requested() {
+        let spec = super::sandbox::spec_from_env(session_name, &watchdog_norm, env::current_dir().ok().as_deref());
+        match super::sandbox::sandbox_shell_prefix(&spec) {
+            Ok(prefix) => format!("{prefix} "),
+            Err(err) => {
+                return Err(ProcessError::Contract(format!("sandbox: {err}")));
+            }
+        }
+    } else {
+        String::new()
+    };
     let bin = std::env::current_exe().map(|p| p.display().to_string()).unwrap_or_else(|_| "arouter".into());
     let bin_q = shell_quote(&bin);
     let session_q = shell_quote(session_name);
@@ -212,14 +234,14 @@ execute_work() {{
     fi
     local ec=0
     if [[ {watchdog_q} != "0" && {watchdog_q} != "off" && -x /usr/bin/timeout ]]; then
-        /usr/bin/timeout --foreground -k {grace_q} {watchdog_q} {cmd_str}
+        {sandbox_prefix}/usr/bin/timeout --foreground -k {grace_q} {watchdog_q} {cmd_str}
         ec=$?
         if [[ $ec -eq 124 || $ec -eq 137 ]]; then
             echo >&2 ""
             echo >&2 "🚨 [TIMEOUT] Execution exceeded watchdog limit of {watchdog_q} (kill grace: {grace_q}) and was terminated (exit $ec)."
         fi
     else
-        {cmd_str}
+        {sandbox_prefix}{cmd_str}
         ec=$?
     fi
     return $ec
