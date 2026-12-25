@@ -14,4 +14,3 @@ curator = 2
 
 [hard_cap.implementer]
 wall_clock = "45m"
-turns = 60

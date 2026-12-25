@@ -9,6 +9,7 @@ Revision note: 2026-10-19 error types, scope parse/validate split, validator err
 Revision note: 2026-10-25 Layout transition (L-1 to L-11); Layout(root, repo="target-repo"), Layout.profile, Layout.records, verification and qualification artifact kinds; approved by Owner (PB-4).
 
 Revision note: 2026-10-27 Stage 2 return-value docs (allocate_turn rule wording, promote_role returns 7 keys per D-43); no interface signature or manifest entry changed; approved by Owner (PB-4).
+Revision note: 2026-12-25 Stage 4 PB-4 refresh (`S4-E1b`): global CLI `--repo <NAME>` (`O-16`); Option C session ledger and `--sandbox-*` / `--profile-home`; `routing.py` / `escalation.py` / `cmd_gc.py`; `hard_cap.implementer` default is `wall_clock = "45m"` (`turns = 60` retired); `start_session` Python default remains `engine: str = "cursor"` while empty/`default` omits `--engine`; `verify_impl` Python default remains `strict_tripwire: bool = False`; approved by Owner (PB-4).
 Status: Normative interface contract for `S0-R15` (`PB-2`, `PB-4`). Changes after Owner acceptance require explicit Owner approval and a revision note in this file.
 
 ---
@@ -325,7 +326,7 @@ Constructs and validates all paths under `$ACTL_ROOT` (default `$HOME/actl-graph
 * **Errors raised:** None. **Side effects:** None. **Idempotence:** Pure.
 
 * **`main(argv: list[str] | None = None) -> int`** (`actl.cli`, `kind: function`)
-* **Preconditions:** `argv` is a list of CLI argument strings or `None` (`sys.argv[1:]`). Subparsers use `required=True`.
+* **Preconditions:** `argv` is a list of CLI argument strings or `None` (`sys.argv[1:]`). Subparsers use `required=True`. Global `--repo <NAME>` (`O-16`) is accepted on the root parser; when present, `main` constructs `Layout(repo=args.repo)` with no silent fallback to another repo. When omitted, `main` uses `ACTL_REPO_NAME` if set, otherwise `Layout()` (`repo="target-repo"`). `Layout(root, repo="target-repo")` is unchanged. `cmd_*.py` modules including `gc` are discovered dynamically.
 * **Return value:** Exit code in `{0, 1, 2, 3, 4}` (`S0-R10`).
 * **Errors raised:** None. Pre-scans `argv` for `--json` before `argparse` execution. Explicitly maps exception types: `UsageError -> 2`, `StateIntegrityError -> 3`, `EnvError -> 4` (all three defined in `actl.errors`). Catches `SystemExit(code)` (`0` preserved for `--help`/`--version`, which always emit plain text; `code in (1,2,3,4)` preserved from handlers; other non-zero `argparse` exits mapped to `2`). Command handlers MUST translate library failures (`ValueError`, `FileNotFoundError`, `OSError`) into `UsageError`, `StateIntegrityError` or `EnvError`; `main` maps only those three types. Any other unhandled exception maps to `3` (never `1`, which is reserved for red results) and its type name is placed in the `--json` `error` field. Preserves exit code `3` across CLI tables for corrupt state/integrity halts. When `--json` is present on any error exit, emits `{"ok": false, "exit_code": int, "error": str}` to stdout.
 * **Side effects:** Executes the selected subcommand. **Idempotence:** Depends on subcommand.
@@ -415,7 +416,7 @@ Constructs and validates all paths under `$ACTL_ROOT` (default `$HOME/actl-graph
 * **Preconditions:** `validate_session_name(session_name)` is `True`; `instruction` is ASCII-only, not `"help"`, and `len(json.dumps(instruction)) < 100000` (`S1-R9`); `mode` in `("detach", "foreground")`.
 * **Return value:** Process launch exit code (`0` on detached spawn or foreground pass).
 * **Errors raised:** `ValueError` on invalid session name or instruction; `RuntimeError` if `arouter`/`tmux` is missing.
-* **Side effects:** Invokes `bin/arouter` with `cwd=worktree` and `stdin=DEVNULL`.
+* **Side effects:** Invokes `bin/arouter` with `cwd=worktree` and `stdin=DEVNULL`. Omits `--engine` when `engine` is empty or `"default"`. Passes `--worktree-mode`. When `worktree` is a layout workspace `{role}-NNN`, also passes `--sandbox-deny <ACTL_ROOT>`, `--sandbox-ro <inbox>`, `--sandbox-rw <worktree>`, `--sandbox-rw <outbox>`, and `--profile-home <profiles/role>`. Sets Option C `ATOOLS_SESSION_DIR` to `$ACTL_ROOT/sprints/<repo>/<tag>/runs-sessions/<role>/` when unset.
 * **Idempotence:** Non-idempotent (spawns a session).
 
 
@@ -477,9 +478,18 @@ Constructs and validates all paths under `$ACTL_ROOT` (default `$HOME/actl-graph
 
 ---
 
-## 2. CLI Synopsis (Stages 0–2)
+### 1.12 Stage 4 routing, escalation, Option C ledger, and `actl gc`
 
-Every command supports `--json` (emits a single JSON object to stdout) and honors `NO_COLOR`.
+* **`route(trigger, stage, sprint, state) -> RouteDecision`** (`actl.routing`): side-effect-free; returns next state/counter deltas. `session_cap` legal actions are `grant_attempts` and `escalate_owner`. `attempts.live` is sprint-lifetime.
+* **`emit_escalation` / `apply_resolution`** (`actl.escalation`): write `escalation-{seq}.json` with `oracle_review` / `resolution`; `actl sprint amend` is rejected once `sprint.status == "frozen"` unless a new epoch mints a new contract (`DOC-22` #7).
+* **Option C ledger (`O-12`):** `<session>.json` + `<session>.exit` under `runs-sessions/<role>/`. Conservative `is_active_session(layout, tag, session_name)` is true for a live `arouter-sbx-<session>` unit, live tmux session, pending `.exit` younger than `wall_clock + 60s`, or malformed ledger.
+* **`actl gc [--older-than <DAYS>] [--sprint <TAG>] [--dry-run] [--json]`** (`cmd_gc.py`): default retention `30` days; acquires `state_lock`; skips active sessions.
+
+---
+
+## 2. CLI Synopsis (Stages 0–4)
+
+Every command supports `--json` (emits a single JSON object to stdout) and honors `NO_COLOR`. Global `actl [--repo <NAME>] <command> ...` selects `Layout.repo` (`O-16`).
 Exit codes (`S0-R10`): `0` = ok/green, `1` = red (check/replay failed), `2` = usage/schema/parse/envelope error, `3` = halt (integrity or guard self-test failure; no attempt consumed), `4` = environment error (missing required external tool).
 
 | Command & Synopsis | Stage | Exit Codes | `--json` Top-Level Keys |
@@ -496,6 +506,7 @@ Exit codes (`S0-R10`): `0` = ok/green, `1` = red (check/replay failed), `2` = us
 | `actl unpack <purpose> --sprint <TAG> [-f <FILE> \| --paste \| --drawer <PATH>] [--turn <TURN_ID>] [--amend] [--json]` | 2 (`S2-R4`) | `0`, `2`, `3`, `4` | Exact `unpack.json` keys (§3.6) |
 | `actl replay <TURN_ID> [--sprint <TAG>] [--json]` | 2 (`S2-R8`) | `0`, `1`, `2`, `3`, `4` | `turn_id`, `match`, `stored_ok`, `replayed_ok`, `diffs` |
 | `actl promote <role> --sprint <TAG> [--json]` | 2 (`S2-R9`) | `0`, `2`, `3`, `4` | `sprint_tag`, `role`, `promoted`, `staged_to`, `active_spec`, `active_solution_key`, `active_oracle_draft` |
+| `actl gc [--older-than <DAYS>] [--sprint <TAG>] [--dry-run] [--json]` | 4 (`S4-L3`) | `0`, `2`, `3`, `4` | `deleted`, `retained`, `dry_run`, `items` |
 
 ---
 
@@ -522,6 +533,7 @@ All JSON Schemas in `schemas/*.json` use Draft 2020-12 with `additionalPropertie
 * `hard_caps_tripped`: `int >= 0`
 * `grants`: `{"oracle": int >= 0, "implementer": int >= 0, "live": int >= 0, "curator": int >= 0}`
 * `tmux_sessions`: `list[str]`
+* Optional Stage 4 fields: `oracle_review` (`{"failing_checks": list[str]} | null`), `failing_checks` (`list[str]`), `resolution` (`{"action": str, "stage"?: str, "owner_countersign"?: bool, "attempts_granted"?: {"n": int, "stage"?: str} | int | null} | null`)
 
 ### 3.2 `sprint.toml` (`records/{repo}/{sprint_tag}/sprint.toml` — `schemas/sprint.json`) & `config/graph.toml`
 
@@ -539,7 +551,8 @@ All JSON Schemas in `schemas/*.json` use Draft 2020-12 with `additionalPropertie
 * `max_epochs`: `int >= 1` (default `3`)
 * `repo_test_cmd`: `str` (default `"python3 -m pytest test -q -rf"`)
 * `max_attempts`: `{"oracle": int >= 1, "implementer": int >= 1, "live": int >= 1, "curator": int >= 1}` (defaults: `3, 2, 2, 2`)
-* `hard_cap`: `{"implementer": {"wall_clock"?: str, "turns"?: int, "tool_calls"?: int, "tokens"?: int, "cost_usd"?: number}, ...}` (default `implementer = {"wall_clock": "45m", "turns": 60}`)
+* `hard_cap`: `{"implementer": {"wall_clock"?: str, "turns"?: int, "tool_calls"?: int, "tokens"?: int, "cost_usd"?: number}, ...}` (default `implementer = {"wall_clock": "45m"}`; `wall_clock` is the sole universal hard cap)
+* Optional Stage 4 sprint fields: `sandbox` (`deny`/`ro`/`rw` path lists) and `profile_home` (`str`). `owner_review_triggers` remains `list["grant_attempts" | "waive_mutant" | "update_scope" | "reopen_oracle" | "retry_live"]`.
 
 ### 3.3 `baseline.json` (`$ACTL_ROOT/baseline.json` — `S0-R1`)
 
@@ -787,4 +800,4 @@ Introspection contract for `P-S0-26`:
   5. `sprint-proposal` rejecting `repo` removed (memo does not support it).
   6. Mutants that need implementation code are a part B gate (D-29).
   7. The contract object's `qual` field keeps its name; only file names, kinds and schema names are renamed.
-* **Known limitation:** only `actl init` takes `--name`; other commands use the default repo until the Stage 4 revisit (L-11, O-16).
+* **O-16 (closed at `S4-E1b`):** global `actl --repo <NAME>` selects `Layout.repo`; `actl init --name` still overrides for clone placement.

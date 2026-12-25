@@ -78,6 +78,9 @@
         "wall_clock": {
           "type": "string"
         },
+        "profile_home": {
+          "type": "string"
+        },
         "turns": {
           "type": "integer",
           "minimum": 0

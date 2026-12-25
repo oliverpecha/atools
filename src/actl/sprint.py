@@ -191,7 +191,7 @@ def _format_sprint_toml(
         f"\n"
         f"[hard_cap.implementer]\n"
         f'wall_clock = "{hc.get("wall_clock", "45m")}"\n'
-        f"turns = {hc.get('turns', 60)}\n"
+        + (f"turns = {hc['turns']}\n" if "turns" in hc else "")
     )
 
 
