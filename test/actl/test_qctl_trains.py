@@ -196,9 +196,9 @@ def test_headless_multi_project_bootstrap_and_automerge(tmp_path, monkeypatch):
     )
     assert missing.returncode != 0
     side_head = _git(side, "rev-parse", "HEAD")
-    ok, msg = trains.ensure_wip_base_ref(ctx, str(side.resolve()), "wip/from-head")
+    ok, msg = trains.ensure_wip_base_ref(ctx, str(side.resolve()), "wip/train-from-head")
     assert ok, msg
-    assert _git(side, "rev-parse", "refs/heads/wip/from-head") == side_head
+    assert _git(side, "rev-parse", "refs/heads/wip/train-from-head") == side_head
     assert _git(side, "rev-parse", "--abbrev-ref", "HEAD") == "other"
     ok, msg = trains.ensure_wip_base_ref(ctx, str(side.resolve()), "release/1")
     assert ok and msg == ""
@@ -210,19 +210,19 @@ def test_headless_multi_project_bootstrap_and_automerge(tmp_path, monkeypatch):
     ok, info, _pool = _admit(
         ctx, camp, repo, "wl_alpha",
         [_task("WI-ALPHA-ONE", slug="one")],
-        base_ref="wip/proj-alpha",
+        base_ref="wip/train-proj-alpha",
         auto_merge_staging=True,
     )
     assert ok, info
     ok, info, _pool = _admit(
         ctx, camp, repo, "wl_beta",
         [_task("WI-BETA-ONE", slug="one")],
-        base_ref="wip/proj-beta",
+        base_ref="wip/train-proj-beta",
         auto_merge_staging=True,
     )
     assert ok, info
-    assert _git(repo, "rev-parse", "--verify", "refs/heads/wip/proj-alpha")
-    assert _git(repo, "rev-parse", "--verify", "refs/heads/wip/proj-beta")
+    assert _git(repo, "rev-parse", "--verify", "refs/heads/wip/train-proj-alpha")
+    assert _git(repo, "rev-parse", "--verify", "refs/heads/wip/train-proj-beta")
     _assert_primary_main(repo, main_sha)
 
     _approve(ctx)
@@ -230,8 +230,8 @@ def test_headless_multi_project_bootstrap_and_automerge(tmp_path, monkeypatch):
     assert scheduler.run_tick(ctx, sync_wave=True) == 0
     _assert_primary_main(repo, main_sha)
     assert _merged_ids(ctx) == ["WI-ALPHA-ONE", "WI-BETA-ONE"]
-    assert "WI-ALPHA-ONE" in _git(repo, "show", "wip/proj-alpha:a.py")
-    assert "WI-BETA-ONE" in _git(repo, "show", "wip/proj-beta:a.py")
+    assert "WI-ALPHA-ONE" in _git(repo, "show", "wip/train-proj-alpha:a.py")
+    assert "WI-BETA-ONE" in _git(repo, "show", "wip/train-proj-beta:a.py")
     assert "WI-ALPHA-ONE" not in (repo / "a.py").read_text(encoding="utf-8")
     assert "WI-BETA-ONE" not in (repo / "a.py").read_text(encoding="utf-8")
     assert "qctl-train-" not in _git(repo, "worktree", "list")
@@ -261,7 +261,7 @@ def test_exit10_survivor_merges_and_unblocks_dependent(tmp_path, monkeypatch):
             _task("WI-E10-BAD", slug="bad", allowed_paths="b.py"),
             _task("WI-E10-DEP", slug="dep", allowed_paths="a.py", depends_on=["WI-E10-ONE"]),
         ],
-        base_ref="wip/proj-alpha",
+        base_ref="wip/train-proj-alpha",
         auto_merge_staging=True,
     )
     assert ok, info
@@ -275,7 +275,7 @@ def test_exit10_survivor_merges_and_unblocks_dependent(tmp_path, monkeypatch):
     assert completed[0]["passed_tasks"] == ["WI-E10-ONE"]
     assert completed[0]["failed_tasks"] == ["WI-E10-BAD"]
     assert _merged_ids(ctx) == ["WI-E10-ONE"]
-    assert "WI-E10-ONE" in _git(repo, "show", "wip/proj-alpha:a.py")
+    assert "WI-E10-ONE" in _git(repo, "show", "wip/train-proj-alpha:a.py")
     assert not pathlib.Path(f"{repo.resolve()}-wt-qctl-WI-E10-ONE").exists()
     assert _git(repo, "branch", "--list", "wip/qctl-WI-E10-ONE-*") == ""
     bad_branch = _git(repo, "branch", "--list", "wip/qctl-WI-E10-BAD-*")
@@ -290,7 +290,7 @@ def test_exit10_survivor_merges_and_unblocks_dependent(tmp_path, monkeypatch):
     assert ctx.load_pool() == []
     assert _merged_ids(ctx) == ["WI-E10-ONE", "WI-E10-DEP"]
     assert "wip/qctl-WI-E10-BAD-" in _git(repo, "branch", "--list", "wip/qctl-WI-E10-BAD-*")
-    assert "WI-E10-DEP" in _git(repo, "show", "wip/proj-alpha:a.py")
+    assert "WI-E10-DEP" in _git(repo, "show", "wip/train-proj-alpha:a.py")
     for rec in ctx.load_history():
         if rec.get("event") != "WAVE_COMPLETED":
             continue
@@ -327,37 +327,37 @@ def test_stage_stack_exit10_and_cutover_readonly(tmp_path, monkeypatch, capsys):
         "wave_id": "wave-e10",
         "repo": str(repo.resolve()),
         "base_sha": main_sha,
-        "base_ref": "wip/proj-alpha",
+        "base_ref": "wip/train-proj-alpha",
         "exit_code": 10,
         "integ_fail": False,
         "passed_tasks": ["WI-STK10-ONE"],
         "failed_tasks": ["WI-STK10-BAD"],
     })
     args = autopilot.stage_stack_parser().parse_args([
-        "--from-wave", "wave-e10", "--into", "wip/stack-e10", "--repo", str(repo),
+        "--from-wave", "wave-e10", "--into", "wip/train-stack-e10", "--repo", str(repo),
     ])
     assert autopilot.cmd_stage_stack(ctx, args) == 0
     stacked = capsys.readouterr().out
     assert "STAGE_STACK OK:" in stacked
-    assert _git(repo, "merge-base", "--is-ancestor", one, "wip/stack-e10") == ""
+    assert _git(repo, "merge-base", "--is-ancestor", one, "wip/train-stack-e10") == ""
     _assert_primary_main(repo, main_sha)
 
     ctx.emit_event("WAVE_COMPLETED", {
         "wave_id": "wave-integ",
         "repo": str(repo.resolve()),
         "base_sha": main_sha,
-        "base_ref": "wip/proj-alpha",
+        "base_ref": "wip/train-proj-alpha",
         "exit_code": 10,
         "integ_fail": True,
         "passed_tasks": ["WI-STK10-ONE"],
         "failed_tasks": ["WI-STK10-BAD"],
     })
     refused = autopilot.stage_stack_parser().parse_args([
-        "--from-wave", "wave-integ", "--into", "wip/stack-integ", "--repo", str(repo),
+        "--from-wave", "wave-integ", "--into", "wip/train-stack-integ", "--repo", str(repo),
     ])
     assert autopilot.cmd_stage_stack(ctx, refused) != 0
     assert "integ_fail" in capsys.readouterr().err
-    assert _git(repo, "branch", "--list", "wip/stack-integ") == ""
+    assert _git(repo, "branch", "--list", "wip/train-stack-integ") == ""
 
     _git(repo, "checkout", "-b", "wip/cut-preview")
     sums = repo / "src" / "qctl" / "launchkit" / "SHA256SUMS"
