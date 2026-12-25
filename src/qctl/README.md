@@ -8,7 +8,7 @@ Control plane for the qctl three-plane scheduler. `scheduler.py` admits workload
 | :--- | :--- | :--- |
 | Code | `QCTL_CODE_ROOT` (default: this directory) | `scheduler.py`, `foreman_lint.py`, hash-pinned `launchkit/` |
 | Runtime | `QCTL_VAR_DIR` (default `/var/lib/qctl`) | `pool.jsonl`, `history.jsonl`, `limits.json`, `.state/`, `campaigns/` |
-| Bridge | `QCTL_SYNC_DIR` (default `/home/syncer/Sync/qctl`) | `inbox/*.workload.json`, `inbox/*.cancel.json`, `outbox/` bundles, merge plans, and `outbox/alerts/` |
+| Bridge | `QCTL_SYNC_DIR` (default `/home/syncer/Sync/qctl`) | `inbox/*.workload.json`, `inbox/*.cancel.json`, `outbox/status.json`, `<wave_id>_RESULT.json`, `<wave_id>_BUNDLE.md`, merge plans, and `outbox/alerts/` |
 
 `QCTL_ROOT` maps all three roots onto one sandbox directory for `qctl selftest`. `QCTL_OWNER_KEY` is the Owner HMAC key (default `/root/.config/qctl/qctl_owner.key`). `QCTL_ABASH_ROOT` is the only tree allowed for admission callbacks.
 
@@ -52,10 +52,10 @@ Rules enforced at admission:
 
 - `schema_version` is `3` and `action` is `submit`. `stage_merge: true` is rejected.
 - `workload_id` matches `[A-Za-z0-9_.-]{3,128}` and is not reused.
-- `repo` is a real directory on `limits.json` `allowed_repos`. `base_ref` resolves to a commit.
+- `repo` is a real directory on `limits.json` `allowed_repos`. `base_ref` resolves to a commit, OR if missing and matching `^wip/train-[a-z0-9]+(?:-[a-z0-9]+)*$` (max 16 active `wip/train-*` branches, optional `bootstrap_from: "main"` only), is atomically CAS-created from `main` via `git update-ref` and fast-forward mirrored to root-owned `/srv/git/atools.git`.
 - `source_dir` is a real directory under `<var>/campaigns/`. Prompt files contain `{{TAG}}` and stay inside `source_dir`.
 - `profile` is in `allowed_profiles` and has `launchkit/profiles/<profile>.sh`.
-- `env_overrides` may only set `RUNNER_WAIT` (60..14400) and `MAXRERUN` (0..3).
+- `env_overrides` may only set `RUNNER_WAIT` (60..14400), `MAXRERUN` (0..3), `RUNNER_MODEL` (must match `limits.json` `allowed_runner_models`, failing closed if unset/empty), and `RUNNER_THINKING` (`low|medium|high|xhigh`). `GATE_PROOFS`, `RUNNER_ENGINE`, `PROFILE`, and all `ATOOLS_*` keys remain forbidden.
 - `callback_path`, when set, stays under `QCTL_ABASH_ROOT`.
 - Task `id` matches `WI-...`. `slug` is `[a-z0-9-]{1,64}`. `slots` must be `1`. `est_sec` is 10..86400. `mode` is `default` or `refactor`.
 - `allowed_paths` entries reject leading `/`, `* ? [`, control characters, `.git`, empty segments (`//`), `.` segments (`./`, `/./`, trailing `/.`), and `..` segments. `python-actl` rejects directory entries; `rust-w7` allows a trailing slash.
@@ -110,9 +110,9 @@ The command does not create runtime directories, take the queue lock, write `poo
 
 ## qctl status
 
-`qctl status` prints the live status text and does not write `outbox/STATUS.md`. If a stale `STATUS.md` is present it is removed. The text includes each task's `lane` and, for a dirty allowed repo, the porcelain lines with `(size=<bytes>B, mtime=<UTC>)` when the path exists.
+`qctl status` prints the live status dashboard and never writes `outbox/STATUS.md` (any stale `STATUS.md` is unlinked). On every root tick and state mutation, `outbox_telemetry.py` publishes a symlink-proof (`dir_fd` + `O_NOFOLLOW` + `O_EXCL`, mode `0644`) `outbox/status.json` snapshot (debounced by state digest with 300s heartbeat). When run as non-root (`bot`), `qctl status` reads `outbox/status.json` locklessly without touching `QueueLock`.
 
-Wave bundles and `*_MERGE_PLAN.sh` still land in `outbox/`. Alerts still land in `outbox/alerts/`.
+On every wave exit (`0`, `2`, `10`, `12`, `13`, or signal death), `import_gate.py` exports scrubbed `<wave_id>_RESULT.json` and `<wave_id>_BUNDLE.md` (synthesized from `REPORT.txt`/failure logs when `campaign.sh` aborted before `bundle.sh`, capped at 256 KB; `EXIT 13` tamper waves emit only a root-authored notice with zero worker text) alongside `*_MERGE_PLAN.sh` and `outbox/alerts/`.
 
 Running waves are grouped by `wave_id`. Each wave header reads that wave's `output/<wave>/phase.json` and `REPORT.txt`:
 
@@ -140,7 +140,7 @@ When `state.json` `hold_expires_at` is set, the header `State: PAUSED (...)` lin
 qctl live [wave_id] [--once]
 ```
 
-`qctl live --once`, and any non-TTY stdout, prints `qctl status` plus the last 25 lines of each active wave's `REPORT.txt` and exits 0. On an interactive TTY without `--once`, it refreshes the status and the last 15 lines of `REPORT.txt` every 2 seconds until Ctrl+C. Ctrl+C exits 0 and does not abort the wave. Pass `wave_id` to limit the report tail to that wave.
+`qctl live --once`, and any non-TTY stdout, prints `qctl status` plus the last 25 lines of each active wave's `REPORT.txt` and exits 0. On an interactive TTY without `--once`, it refreshes the status and the last 15 lines of `REPORT.txt` every 2 seconds in the alt-screen buffer until Ctrl+C; on exit it restores the main buffer (`\033[?1049l`) and immediately prints the final rendered frame into terminal scrollback (`tui.py`). Ctrl+C exits 0 and does not abort the wave. Pass `wave_id` to limit the report tail to that wave.
 
 ## Stall alerts and stale pause
 
@@ -165,7 +165,7 @@ Telegram is skipped when `ATOOLS_NOTIFY_DISABLE=1` or when `QCTL_ROOT` selects a
 
 When `limits.json` sets `"worker_user": "qrunner"`, wave execution drops out of `root` before invoking `launchkit/campaign.sh`:
 
-- **Privilege & Namespace Boundary:** `sandbox_exec.py` launches each wave via `systemd-run` as unprivileged `qrunner` (`NoNewPrivileges=yes`, `CapabilityBoundingSet=`, `AmbientCapabilities=`, `ProtectSystem=strict`, `PrivateTmp=yes`, `ProtectProc=invisible`, `MemoryHigh=2000M`, `MemoryMax=2400M`, `TasksMax=256`, `OOMScoreAdjust=200`), with `/home`, `/root/atools/.git`, `/var/lib/qctl`, `/var/log/atools`, `/var/log/abash`, and `/srv/git` masked via `InaccessiblePaths` and `/root` replaced by `TemporaryFileSystem=/root:ro` (bind-mounting only `/root/atools` code read-only).
+- **Privilege & Namespace Boundary:** `sandbox_exec.py` launches each wave via `systemd-run` as unprivileged `qrunner` (`NoNewPrivileges=yes`, `CapabilityBoundingSet=`, `AmbientCapabilities=`, `ProtectSystem=strict`, `PrivateTmp=yes`, `ProtectProc=invisible`, `MemoryHigh=2000M`, `MemoryMax=2400M`, `TasksMax=1024`, `EnvironmentFile=-/etc/qctl/qrunner.env`, `OOMScoreAdjust=200`), with `/home`, `/root/atools/.git`, `/var/lib/qctl`, `/var/log/atools`, `/var/log/abash`, and `/srv/git` masked via `InaccessiblePaths` and `/root` replaced by `TemporaryFileSystem=/root:ro` (bind-mounting only `/root/atools` code read-only). `ATOOLS_SESSION_DIR` is never injected so runners register canonical `<cid>/meta.json` under `/var/lib/qctl-worker/sessions`; stale 24h terminal sessions are pruned inside `worker_run.sh` as `qrunner` only when `QCTL_PRUNE_IDLE=1`.
 - **Root-Owned Wave Envelope:** `/var/lib/qctl-worker/waves/<wave_id>/`, `camp/`, `prompts/`, `checks/`, and `worker_run.sh` remain root-owned and read-only to `qrunner`; `qrunner` operates only on a remote-scrubbed `--no-hardlinks` clone under `work/repo` (plus sibling task worktrees under `work/`) and exports per-task Git bundles to `export/<TASK_ID>.bundle`.
 - **Fail-Closed Root Import Gate & Bundle Ingress:** `bundle.py` validates `bot`-submitted `.bundle` directories (`MANIFEST.sha256` readiness sentinel, `O_NOFOLLOW` regular-file copy, size caps, strict scope checks, and automatic `lane="strict"` escalation on sensitive paths so Owner HMAC approval is required). `import_gate.py` copies logs via `O_NOFOLLOW` file descriptors, rejects NUL/non-UTF-8 artifacts, scrubs worker credentials, verifies each exported `.bundle` with `git bundle verify` and `fetch.fsckObjects=true`, and re-verifies single-parent `base_sha`, `100644`/`100755` file modes, `allowed_paths`, Owner HMAC markers on sensitive paths, and `hooks/commit-msg`.
 
@@ -180,10 +180,10 @@ When `limits.json` sets `"worker_user": "qrunner"`, wave execution drops out of 
 
 1. **Minimal `depends_on` DAGs:** Only declare `depends_on: ["A"]` when B touches or imports code written by A. Avoid chaining disjoint-path tasks on the same `wip/*` train solely for ordering (`auto_merge_staging` already serializes branch merges, whereas `depends_on` halts B if A escalates).
 
-2. **Check `awaiting_ok` before leaving unattended:** Run `qctl approve <id> || true` as needed—even `lane: "standard"` tasks can land in `awaiting_ok` when `max_backlog_sec` (3600s) or `daily_budget_tasks` fills up. Verify `QUEUED` (not `awaiting_ok`) in `qctl status --tui`.
+2. **Check `awaiting_ok` before leaving unattended:** Run `qctl approve <id> || true` as needed—even `lane: "standard"` tasks can land in `awaiting_ok` when `max_backlog_sec` (host `limits.json`: `10800s`; code default: `1800s`) or `daily_budget_tasks` fills up. Verify `QUEUED` (not `awaiting_ok`) in `qctl status`.
 
 3. **Copy-safe bash blocks:** Use `echo "--- step ---"` instead of `#` comment dividers inside root SSH blocks so web-UI newline stripping cannot comment-smash commands.
 
 ---
 
-> **Sync Copy Note:** Keep `/Sync/qctl/README.md` in sync whenever this file is updated (`cp /root/atools/src/qctl/README.md /Sync/qctl/README.md`).
+> **Sync Copy Note:** Deployed to `/home/syncer/Sync/qctl/README.md` via `docs/guide/deploy_coupling.json` (`abash drift --fix`).

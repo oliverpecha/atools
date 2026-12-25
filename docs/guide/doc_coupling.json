@@ -91,7 +91,10 @@
       "stigmergy_markers": {
         "src/bash/abash.sh": "# STIGMERGY [doc-coupling: abash-cli / abash-modules]:",
         "src/bash/lib/commands.sh": "# STIGMERGY [doc-coupling: abash-cli]:"
-      }
+      },
+      "forbidden_tokens": [
+        "amerge"
+      ]
     },
     {
       "id": "abash-modules",
@@ -176,6 +179,96 @@
         "hold",
         "resume",
         "selftest"
+      ],
+      "forbidden_tokens": [
+        "amerge",
+        "qctl status --once"
+      ]
+    },
+    {
+      "id": "qctl-runtime-contracts",
+      "tool": "qctl",
+      "sources": [
+        "src/qctl/scheduler/sandbox_exec.py",
+        "src/qctl/scheduler/admit.py",
+        "src/qctl/scheduler/outbox_telemetry.py",
+        "src/qctl/trains.py",
+        "src/qctl/tui.py",
+        "src/qctl/launchkit/profiles/python-actl.sh"
+      ],
+      "docs": [
+        "docs/QCTL.md",
+        "src/qctl/README.md",
+        "src/qctl/launchkit/README.md"
+      ],
+      "enforced_tokens": {
+        "docs/QCTL.md": [
+          "status.json",
+          "_RESULT.json",
+          "wip/train-",
+          "RUNNER_MODEL",
+          "RUNNER_THINKING",
+          "GATE_PROOFS=none",
+          "not slow_e2e"
+        ],
+        "src/qctl/README.md": [
+          "status.json",
+          "_RESULT.json",
+          "wip/train-",
+          "RUNNER_MODEL",
+          "RUNNER_THINKING",
+          "QCTL_PRUNE_IDLE",
+          "10800"
+        ],
+        "src/qctl/launchkit/README.md": [
+          "not slow_e2e",
+          "GATE_PROOFS=none",
+          "profiles/python-actl.sh"
+        ]
+      },
+      "source_regex_sync": [
+        {
+          "source": "src/qctl/scheduler/sandbox_exec.py",
+          "pattern": "(TasksMax=\\d+)",
+          "docs": [
+            "docs/QCTL.md",
+            "src/qctl/README.md"
+          ]
+        },
+        {
+          "source": "src/qctl/scheduler/sandbox_exec.py",
+          "pattern": "(EnvironmentFile=-[^\"\\x27\\s]+)",
+          "docs": [
+            "docs/QCTL.md",
+            "src/qctl/README.md"
+          ]
+        },
+        {
+          "source": "src/qctl/launchkit/profiles/python-actl.sh",
+          "pattern": "(-m \"not slow_e2e\")",
+          "docs": [
+            "docs/QCTL.md",
+            "src/qctl/launchkit/README.md"
+          ]
+        }
+      ],
+      "forbidden_tokens": [
+        "amerge",
+        "TasksMax=256",
+        "qctl status --once"
+      ]
+    },
+    {
+      "id": "stage-graph-hygiene",
+      "tool": "actl",
+      "sources": [
+        "docs/plan/Actl_dec22/Stage_graph.md"
+      ],
+      "docs": [
+        "docs/plan/Actl_dec22/Stage_graph.md"
+      ],
+      "forbidden_tokens": [
+        "amerge"
       ]
     }
   ]
