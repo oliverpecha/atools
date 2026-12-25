@@ -87,6 +87,71 @@ def _canonical_dir_for(session_name: str, create: bool = False) -> Optional[Path
         return _process_facade().resolve_canonical_dir(cid, create=True)
     return None
 
+def _stdout_text(res: Any) -> str:
+    raw = getattr(res, "stdout", None)
+    if raw is None:
+        return ""
+    if isinstance(raw, bytes):
+        return raw.decode("utf-8", "replace")
+    return str(raw)
+
+def _dir_if_session_json(session_name: str, directory: Path) -> Optional[Path]:
+    try:
+        if (directory / f"{session_name}.json").is_file():
+            return directory
+    except Exception:
+        return None
+    return None
+
+def _tmux_session_dir_for(session_name: str) -> Optional[Path]:
+    """Resolve actl session dir from a live tmux session when caller env is unset."""
+    clean = (session_name or "").strip()
+    if not clean:
+        return None
+    try:
+        env_res = _process_facade().subprocess.run(
+            ["tmux", "show-environment", "-t", clean, "ATOOLS_SESSION_DIR"],
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        env_out = _stdout_text(env_res).strip()
+        if env_out.startswith("ATOOLS_SESSION_DIR="):
+            raw_dir = env_out.split("=", 1)[1].strip().strip("'\"")
+            if raw_dir:
+                found = _dir_if_session_json(clean, Path(raw_dir))
+                if found is not None:
+                    return found
+    except Exception:
+        pass
+    try:
+        pane_res = _process_facade().subprocess.run(
+            ["tmux", "list-panes", "-t", clean, "-F", "#{pane_start_command}"],
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        pane_out = _stdout_text(pane_res)
+        markers = (f"{clean}.boot.sh", f"{clean}.run.sh")
+        if not any(marker in pane_out for marker in markers):
+            return None
+        for line in pane_out.splitlines() or [pane_out]:
+            if not any(marker in line for marker in markers):
+                continue
+            try:
+                tokens = _process_facade().shlex.split(line)
+            except Exception:
+                tokens = line.replace("'", " ").replace('"', " ").split()
+            for tok in tokens:
+                for marker in markers:
+                    if tok.endswith(marker):
+                        found = _dir_if_session_json(clean, Path(tok).parent)
+                        if found is not None:
+                            return found
+    except Exception:
+        pass
+    return None
+
 def ensure_environment() -> None:
     if _process_facade().is_legacy_flat_test_mode():
         _process_facade()._resolve_log_dir().mkdir(parents=True, exist_ok=True)
@@ -121,6 +186,9 @@ def get_log_path(session_name: str) -> Path:
     cdir = _process_facade()._canonical_dir_for(session_name, create=False)
     if cdir is not None:
         return cdir / "console.log"
+    tdir = _tmux_session_dir_for(session_name)
+    if tdir is not None:
+        return tdir / f"{session_name}.log"
     for cand in (
         _process_facade().get_sessions_root() / session_name / "console.log",
         Path.home() / ".atools" / "logs" / f"{session_name}.log",
@@ -136,6 +204,9 @@ def get_exit_path(session_name: str) -> Path:
     cdir = _process_facade()._canonical_dir_for(session_name, create=False)
     if cdir is not None:
         return cdir / "exit.code"
+    tdir = _tmux_session_dir_for(session_name)
+    if tdir is not None:
+        return tdir / f"{session_name}.exit"
     for cand in (
         _process_facade().get_sessions_root() / session_name / "exit.code",
         _process_facade().get_sessions_root() / f"{session_name}.exit",
@@ -422,6 +493,12 @@ def load_session_metadata(session_name: str) -> Optional[Dict[str, Any]]:
                 return _process_facade().json.loads(cand.read_text(encoding="utf-8"))
             except Exception:
                 pass
+    tdir = _tmux_session_dir_for(session_name)
+    if tdir is not None:
+        try:
+            return _process_facade().json.loads((tdir / f"{session_name}.json").read_text(encoding="utf-8"))
+        except Exception:
+            return None
     return None
 
 def cleanup_session_metadata(session_name: str) -> None:
