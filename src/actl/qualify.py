@@ -13,6 +13,7 @@ from actl.promote import _copy_tree_modes, _write_sprint_toml
 from actl.scope import match as scope_match, parse as scope_parse
 from actl.seq import read_state, reserve, update_state
 from actl.sprint import load_sprint_toml
+from actl.ast_mutants import q5_gate_rows, q5_mutant_rows
 from actl.verify.runners import run_o1, run_o2
 _NEEDED = ("active_spec", "active_solution_key", "active_oracle_draft")
 _COV_ROW = re.compile(r"^(R[0-9]+|(?:mutants/)?[A-Za-z0-9_.-]+\.patch)\s*(?:->|→|:)\s*(.+)\Z")
@@ -148,20 +149,7 @@ def _run_mapped(draft: Path, wt: Path, names: list[str], target_cmd: str | None 
         return run_o1(oracle, wt, target_cmd=target_cmd) if found else []
 def _mutant_rows(wt: Path, base: str, key: Path, draft: Path, run: bool, target_cmd: str | None = None) -> list[dict[str, Any]]:
     coverage = parse_coverage_map(draft / "coverage.md") if (draft / "coverage.md").is_file() else {}
-    mutant_dir = draft / "mutants"
-    patches = sorted(mutant_dir.glob("*.patch")) if mutant_dir.is_dir() else []
-    rows: list[dict[str, Any]] = []
-    for patch in patches:
-        row = {"name": patch.name, "killed": False, "apply_error": False}
-        if run:
-            _git(wt, "reset", "--hard", base); _git(wt, "clean", "-fd")
-            if not (_apply(wt, key) and _apply(wt, patch)):
-                row["apply_error"] = True
-            elif coverage.get(patch.name):
-                steps = _run_mapped(draft, wt, coverage[patch.name], target_cmd=target_cmd)
-                row["killed"] = any(int(getattr(step, "exit_code", 0)) == 1 for step in steps)
-        rows.append(row)
-    return rows
+    return q5_mutant_rows(wt, base, key, draft, run, coverage, _apply, _run_mapped, target_cmd=target_cmd)
 def _o1_passed(steps: list[Any]) -> bool:
     return bool(steps) and all(int(step.exit_code) == 0 for step in steps)
 def qualify_oracle(layout: Layout, tag: str) -> dict[str, Any]:
@@ -186,7 +174,7 @@ def qualify_oracle(layout: Layout, tag: str) -> dict[str, Any]:
         mutants = _mutant_rows(wt, base, key, draft, guards == "green" and solution_key_green == "3/3", target_cmd=sprint.get("target_cmd") or None)
     finally:
         _drop_worktree(repo, wt)
-    diagnostic = "solution_key_conflict" if guards != "green" or solution_key_green != "3/3" or repo_test != "green" else "pure_oracle_failure" if null_base != "red" or any(not row["killed"] for row in mutants) else "none"
+    diagnostic = "solution_key_conflict" if guards != "green" or solution_key_green != "3/3" or repo_test != "green" else "pure_oracle_failure" if null_base != "red" or any(not row["killed"] for row in q5_gate_rows(mutants)) else "none"
     seq = reserve(layout, tag, "qualification")
     doc = {
         "kind": "qualification", "seq": seq, "parent": None, "id": format_artifact_id("qualification", seq),
