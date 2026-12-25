@@ -51,6 +51,8 @@ def _run_grok_sh(fake_grok: Path, args: list[str], extra_env: dict[str, str] | N
         "ATOOLS_GROK_OUTPUT_FORMAT",
         "ATOOLS_GROK_ALWAYS_APPROVE",
         "ATOOLS_GROK_PERMISSION_MODE",
+        "ATOOLS_WORKTREE_MODE",
+        "ATOOLS_HEADLESS",
     ):
         env.pop(k, None)
     if extra_env:

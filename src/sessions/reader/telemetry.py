@@ -21,6 +21,7 @@ from sessions.reader.blocks import (
 )
 from sessions.reader.meta import _parse_record_start_time
 from sessions.reader.text import _looks_like_tool_payload, clean_text
+from sessions.storage import get_sessions_root
 
 def _reader_facade():
     mod = sys.modules.get("sessions.reader")
@@ -393,7 +394,7 @@ def get_session_turn_telemetry(session_name: str, engine: str = "") -> Dict[str,
             pass
     if not resolved_engine and full_id:
         try:
-            _mf = Path("/var/log/atools/sessions") / str(full_id) / "meta.json"
+            _mf = get_sessions_root() / str(full_id) / "meta.json"
             if _mf.is_file():
                 resolved_engine = str(json.loads(_mf.read_text(encoding="utf-8")).get("engine") or "").strip().lower()
         except Exception:

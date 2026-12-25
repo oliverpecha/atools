@@ -1,0 +1,184 @@
+#!/usr/bin/env bash
+# Idempotent root-only sync of Grok auth.json into agent user homes.
+# Does not relax permissions on /root, /var/log/atools, or /var/lib/qctl-worker.
+set -euo pipefail
+
+usage() {
+    cat <<'EOF'
+Usage: atools-sync-agent-auth [options]
+
+Copy /root/.grok/auth.json to agent user homes without relaxing /root,
+/var/log/atools, or /var/lib/qctl-worker permissions.
+
+Options:
+  --user <user>            Target user (repeatable). Default: qrunner
+  --include-bot            Also sync user bot
+  --source <path>          Source auth.json (default: /root/.grok/auth.json)
+  --target-home <user=dir> Override destination home (repeatable; hermetic tests)
+  --dry-run                Print actions without writing
+  --help                   Show this help
+EOF
+}
+
+SOURCE="/root/.grok/auth.json"
+SOURCE_SET=0
+TARGET_HOME_SET=0
+DRY_RUN=0
+INCLUDE_BOT=0
+USERS=()
+declare -A TARGET_HOMES=()
+
+while [[ $# -gt 0 ]]; do
+    case "$1" in
+        --help)
+            usage
+            exit 0
+            ;;
+        --user)
+            [[ $# -ge 2 ]] || { echo "🚨 [ERROR] --user requires a value." >&2; exit 2; }
+            USERS+=("$2")
+            shift 2
+            ;;
+        --user=*)
+            USERS+=("${1#*=}")
+            shift
+            ;;
+        --include-bot)
+            INCLUDE_BOT=1
+            shift
+            ;;
+        --source)
+            [[ $# -ge 2 ]] || { echo "🚨 [ERROR] --source requires a value." >&2; exit 2; }
+            SOURCE="$2"
+            SOURCE_SET=1
+            shift 2
+            ;;
+        --source=*)
+            SOURCE="${1#*=}"
+            SOURCE_SET=1
+            shift
+            ;;
+        --target-home)
+            [[ $# -ge 2 ]] || { echo "🚨 [ERROR] --target-home requires a value." >&2; exit 2; }
+            spec="$2"
+            [[ "$spec" == *=* ]] || { echo "🚨 [ERROR] --target-home must be user=dir." >&2; exit 2; }
+            TARGET_HOMES["${spec%%=*}"]="${spec#*=}"
+            TARGET_HOME_SET=1
+            shift 2
+            ;;
+        --target-home=*)
+            spec="${1#*=}"
+            [[ "$spec" == *=* ]] || { echo "🚨 [ERROR] --target-home must be user=dir." >&2; exit 2; }
+            TARGET_HOMES["${spec%%=*}"]="${spec#*=}"
+            TARGET_HOME_SET=1
+            shift
+            ;;
+        --dry-run)
+            DRY_RUN=1
+            shift
+            ;;
+        *)
+            echo "🚨 [ERROR] Unknown argument: $1" >&2
+            usage >&2
+            exit 2
+            ;;
+    esac
+done
+
+EUID_NOW="${EUID:-$(id -u)}"
+if [[ "$EUID_NOW" -ne 0 ]]; then
+    if [[ "${ATOOLS_SYNC_AUTH_ALLOW_NONROOT_TEST:-}" != "1" || "$SOURCE_SET" -ne 1 || "$TARGET_HOME_SET" -ne 1 ]]; then
+        echo "🚨 [ERROR] atools-sync-agent-auth must run as root." >&2
+        exit 1
+    fi
+fi
+
+if [[ ${#USERS[@]} -eq 0 ]]; then
+    USERS=("qrunner")
+fi
+if [[ "$INCLUDE_BOT" -eq 1 ]]; then
+    already=0
+    for u in "${USERS[@]}"; do
+        [[ "$u" == "bot" ]] && already=1
+    done
+    [[ "$already" -eq 1 ]] || USERS+=("bot")
+fi
+
+if [[ -L "$SOURCE" ]]; then
+    echo "🚨 [ERROR] Refusing symlink source: $SOURCE" >&2
+    exit 1
+fi
+if [[ ! -f "$SOURCE" || ! -r "$SOURCE" ]]; then
+    echo "🚨 [ERROR] Source auth.json missing or unreadable: $SOURCE" >&2
+    exit 1
+fi
+
+resolve_home() {
+    local user="$1"
+    if [[ -n "${TARGET_HOMES[$user]:-}" ]]; then
+        printf '%s\n' "${TARGET_HOMES[$user]}"
+        return 0
+    fi
+    local home
+    home="$(getent passwd "$user" | cut -d: -f6 || true)"
+    if [[ -z "$home" ]]; then
+        echo "🚨 [ERROR] Unknown user or home: $user" >&2
+        return 1
+    fi
+    printf '%s\n' "$home"
+}
+
+sync_one() {
+    local user="$1"
+    local home grok_dir dest tmp group
+    home="$(resolve_home "$user")"
+    grok_dir="${home%/}/.grok"
+    dest="$grok_dir/auth.json"
+
+    if [[ -L "$home" ]]; then
+        echo "🚨 [ERROR] Refusing symlink home: $home" >&2
+        return 1
+    fi
+    if [[ -L "$grok_dir" ]]; then
+        echo "🚨 [ERROR] Refusing symlink destination directory: $grok_dir" >&2
+        return 1
+    fi
+    if [[ -L "$dest" ]]; then
+        echo "🚨 [ERROR] Refusing symlink destination: $dest" >&2
+        return 1
+    fi
+
+    if [[ "$DRY_RUN" -eq 1 ]]; then
+        echo "dry-run: sync $SOURCE -> $dest (user=$user mode=0600)"
+        return 0
+    fi
+
+    if [[ ! -d "$grok_dir" ]]; then
+        mkdir -p "$grok_dir"
+        chmod 0700 "$grok_dir"
+    fi
+    if [[ -L "$grok_dir" ]]; then
+        echo "🚨 [ERROR] Refusing symlink destination directory: $grok_dir" >&2
+        return 1
+    fi
+
+    tmp="$(mktemp "$grok_dir/.auth.json.tmp.XXXXXX")"
+    cp "$SOURCE" "$tmp"
+    chmod 0600 "$tmp"
+    if [[ "$EUID_NOW" -eq 0 ]]; then
+        group="$(id -gn "$user")"
+        chown "$user:$group" "$tmp"
+        chown "$user:$group" "$grok_dir"
+    fi
+    mv -f "$tmp" "$dest"
+    chmod 0600 "$dest"
+    if [[ "$EUID_NOW" -eq 0 ]]; then
+        group="$(id -gn "$user")"
+        chown "$user:$group" "$dest"
+    fi
+}
+
+for user in "${USERS[@]}"; do
+    [[ -n "$user" ]] || { echo "🚨 [ERROR] Empty --user value." >&2; exit 2; }
+    sync_one "$user"
+done

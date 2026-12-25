@@ -100,14 +100,68 @@ def is_legacy_flat_test_mode() -> bool:
     """True when unit tests explicitly set ATOOLS_SESSION_DIR."""
     return bool(os.environ.get("ATOOLS_SESSION_DIR"))
 
+def _arouter_config_path() -> Path:
+    raw = os.environ.get("ATOOLS_CONFIG") or os.environ.get("ATOOLS_ROUTER_CONFIG")
+    if raw:
+        return Path(os.path.expanduser(str(raw).strip()))
+    home = (os.environ.get("HOME") or "").strip()
+    if home:
+        return Path(os.path.expanduser(home)) / ".atools" / "arouter" / "config.json"
+    return Path.home() / ".atools" / "arouter" / "config.json"
+
+
+def _config_sessions_root() -> Optional[str]:
+    """Read ``sessions_root`` from the active arouter config, ignoring missing/malformed JSON."""
+    path = _arouter_config_path()
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+    except Exception:
+        return None
+    if not isinstance(data, dict):
+        return None
+    raw = data.get("sessions_root")
+    if raw is None:
+        return None
+    val = os.path.expanduser(str(raw).strip())
+    return val or None
+
+
 def get_sessions_root() -> Path:
     raw = (os.environ.get("ATOOLS_SESSIONS_ROOT") or "").strip()
     if not raw:
-        raw = _storage_facade().DEFAULT_SESSIONS_ROOT
+        facade_default = _storage_facade().DEFAULT_SESSIONS_ROOT
+        if facade_default != DEFAULT_SESSIONS_ROOT:
+            raw = str(facade_default)
+        else:
+            cfg_root = _config_sessions_root()
+            if cfg_root:
+                raw = cfg_root
+            else:
+                home = (os.environ.get("HOME") or "").strip().rstrip("/")
+                if home and home != "/root":
+                    raw = str(Path(home) / ".atools" / "sessions")
+                elif os.geteuid() != 0:
+                    xdg = (os.environ.get("XDG_STATE_HOME") or "").strip()
+                    if xdg:
+                        raw = str(Path(xdg) / "atools" / "sessions")
+                    else:
+                        raw = f"/tmp/atools-sessions-{os.geteuid()}"
+                else:
+                    raw = DEFAULT_SESSIONS_ROOT
     p = Path(raw)
     if p.exists() and p.is_symlink():
         raise StorageContractError(f"Sessions root must not be a symlink: {p}")
     return p
+
+
+def get_telegram_audit_log_path() -> Path:
+    raw = (os.environ.get("ATOOLS_TELEGRAM_AUDIT_LOG") or "").strip()
+    if raw:
+        return Path(os.path.expanduser(raw))
+    root = _storage_facade().get_sessions_root()
+    if root == Path(DEFAULT_SESSIONS_ROOT):
+        return Path("/var/log/atools/telegram_wiretap.jsonl")
+    return root / "telegram_wiretap.jsonl"
 
 def ensure_sessions_root() -> Path:
     root = _storage_facade().get_sessions_root()

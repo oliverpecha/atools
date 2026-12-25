@@ -6,7 +6,7 @@ How autonomous agents launch, label, monitor, resume, and orchestrate multi-engi
 
 ## 1. Execution Model & Canonical Storage
 
-`arouter` spawns CLI agents (`goose` or `grok`) inside detached tmux sessions with a watchdog timer, a unique **label**, an **engine**, a **tier**, and canonical session artifacts under `/var/log/atools/sessions/<canonical_id>/` (`meta.json`, `transcript.jsonl`, `console.log`, `exit.code`; override root via `ATOOLS_SESSIONS_ROOT`).
+`arouter` spawns CLI agents (`goose` or `grok`) inside detached tmux sessions with a watchdog timer, a unique **label**, an **engine**, a **tier**, and canonical session artifacts under the active sessions root (`meta.json`, `transcript.jsonl`, `console.log`, `exit.code`). Non-root users (`HOME` other than `/root`) default to `~/.atools/sessions/<canonical_id>/`; root defaults to `/var/log/atools/sessions/<canonical_id>/`. Override with `ATOOLS_SESSIONS_ROOT` or `sessions_root` in `~/.atools/arouter/config.json`. Adapter env files resolve as `/etc/atools/uid-$EUID.env` → `$HOME/.env` → `/root/.env` (override with `ATOOLS_ENV_FILE`). Root can copy Grok credentials to agent users with `atools-sync-agent-auth` without relaxing `/root` permissions.
 
 ---
 

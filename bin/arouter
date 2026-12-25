@@ -38,7 +38,15 @@ fi
 ENGINE="${ATOOLS_ENGINE:-grok}"
 export ATOOLS_CONFIG="$CONFIG_FILE"
 export PYTHONPATH="$REPO_DIR/src:${PYTHONPATH:-}"
-export ATOOLS_TELEGRAM_AUDIT_LOG="${ATOOLS_TELEGRAM_AUDIT_LOG-/var/log/atools/telegram_wiretap.jsonl}"
+if [[ -z "${ATOOLS_TELEGRAM_AUDIT_LOG+x}" ]]; then
+    if [[ "${EUID:-$(id -u)}" -eq 0 && ( -z "${HOME:-}" || "${HOME%/}" == "/root" ) ]]; then
+        export ATOOLS_TELEGRAM_AUDIT_LOG="/var/log/atools/telegram_wiretap.jsonl"
+    else
+        export ATOOLS_TELEGRAM_AUDIT_LOG="${ATOOLS_SESSIONS_ROOT:-${HOME:-/tmp}/.atools/sessions}/telegram_wiretap.jsonl"
+    fi
+else
+    export ATOOLS_TELEGRAM_AUDIT_LOG
+fi
 export ATOOLS_DOCS_ROOT="${ATOOLS_DOCS_ROOT:-$REPO_DIR}"
 _rust_arouter_bin() {
     if [[ -n "${ATOOLS_AROUTER_BIN:-}" && -x "${ATOOLS_AROUTER_BIN}" ]]; then

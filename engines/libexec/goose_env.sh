@@ -3,7 +3,11 @@
 # Sourced by engines/goose.sh. A non-default ATOOLS_ENV_FILE is parsed, never sourced.
 # shellcheck shell=bash
 
-goose_env_file() { printf '%s' "${ATOOLS_ENV_FILE:-/root/.env}"; }
+goose_env_file() {
+  [[ -n "${ATOOLS_ENV_FILE:-}" ]] && { printf '%s' "$ATOOLS_ENV_FILE"; return; }
+  local f="${ATOOLS_ETC_ENV_DIR:-/etc/atools}/uid-${EUID}.env"; [[ -f "$f" && -r "$f" ]] && { printf '%s' "$f"; return; }
+  f="${HOME:-}/.env"; [[ -n "${HOME:-}" && -f "$f" && -r "$f" ]] && { printf '%s' "$f"; return; }
+  printf '%s' /root/.env; }
 
 goose_parse_env_keys() {
   [[ -f "$1" && -r "$1" ]] || return 0

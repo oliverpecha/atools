@@ -15,7 +15,9 @@ Internal layout and rules for `arouter` (`bin/arouter`, `src/router/`, `src/sess
 | Python Router CLI | `atools/src/router/cli.py` |
 | Spawn / resume / ps / logs | `atools/src/router/process.py` |
 | Tier & engine config | `~/.atools/arouter/config.json` (`src/router/config.py`) |
-| Canonical session storage | `/var/log/atools/sessions/<canonical_id>/` (`src/sessions/storage.py`, override `ATOOLS_SESSIONS_ROOT`) |
+| Canonical session storage | Non-root / `HOME != /root`: `~/.atools/sessions/<canonical_id>/`; root: `/var/log/atools/sessions/<canonical_id>/` (`src/sessions/storage.py`; override `ATOOLS_SESSIONS_ROOT` or `config.json` `sessions_root`) |
+| Adapter env-file fallback | `/etc/atools/uid-$EUID.env` → `$HOME/.env` → `/root/.env` (`ATOOLS_ENV_FILE` wins; `engines/grok.sh`, `engines/libexec/goose_env.sh`) |
+| Root auth sync helper | `atools/bin/atools-sync-agent-auth` (root-only copy of `/root/.grok/auth.json` into agent homes) |
 | Session reader & SQLite adapters | `atools/src/sessions/reader.py` |
 | `asessions` CLI & explorer | `atools/src/sessions/cli.py` |
 | Telegram notify & topic ledger | `atools/src/fleet/notify.py` (`/var/log/atools/telegram_topics_ledger.jsonl`) |
