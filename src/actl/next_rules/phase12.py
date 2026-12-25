@@ -228,7 +228,7 @@ def evaluate(
                 if decision == "lock_oracle":
                     return _action(
                         "qualify_lock",
-                        "",
+                        f"actl lock --sprint {tag}",
                         "Ready for Stage 3 oracle lock and contract minting",
                     )
                 if decision == "revise_oracle":
@@ -265,7 +265,7 @@ def evaluate(
             )
         return _action(
             "ready_for_qualification",
-            "",
+            f"actl qualify --sprint {tag}",
             "Oracle draft promoted; ready for Stage 3 qualification",
         )
 
