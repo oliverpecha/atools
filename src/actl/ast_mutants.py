@@ -21,6 +21,7 @@ from actl.verify.runners import run_o1
 
 MAX_MUTANTS = 64
 PROOF_TIMEOUT_S = 30
+MIN_AST_KILL_RATE = 0.80
 AST_PREFIX = "ast:"
 _GIT_ENV = {
     "PATH": os.environ.get("PATH", "/usr/bin:/bin"),
@@ -76,7 +77,10 @@ def _mutmut_env() -> Iterator[None]:
     tmp = Path(tempfile.mkdtemp(prefix="actl-mutmut-"))
     (tmp / "src").mkdir()
     (tmp / "setup.cfg").write_text("[mutmut]\nsource_paths=src\n", encoding="utf-8")
-    old = os.getcwd()
+    try:
+        old = os.getcwd()
+    except OSError:
+        old = None
     try:
         os.chdir(tmp)
         from mutmut.configuration import reset_config
@@ -84,7 +88,14 @@ def _mutmut_env() -> Iterator[None]:
         reset_config()
         yield
     finally:
-        os.chdir(old)
+        if old is not None:
+            try:
+                os.chdir(old)
+            except OSError:
+                try:
+                    os.chdir(tempfile.gettempdir())
+                except OSError:
+                    pass
         try:
             from mutmut.configuration import reset_config
 
@@ -101,6 +112,8 @@ def _mutant_name(path: str, line: int, index: int) -> str:
 
 def generate_mutants(wt: Path, base: str, limit: int = MAX_MUTANTS) -> list[dict[str, Any]]:
     """Deterministic AST mutant inventory for solution_key diff lines."""
+    if limit == 0:
+        return []
     inventory: list[dict[str, Any]] = []
     added = added_python_lines(wt, base)
     with _mutmut_env():
@@ -141,18 +154,8 @@ def generate_mutants(wt: Path, base: str, limit: int = MAX_MUTANTS) -> list[dict
                     }
                 )
     inventory.sort(key=lambda row: row["name"])
-    if limit >= 0 and len(inventory) > limit:
-        kept = inventory[:limit]
-        kept.append(
-            {
-                "name": f"{AST_PREFIX}truncated:{len(inventory)}>{limit}",
-                "path": "",
-                "line": 0,
-                "source": "",
-                "truncated": True,
-            }
-        )
-        return kept
+    if 0 < limit < len(inventory):
+        return [inventory[(i * len(inventory)) // limit] for i in range(limit)]
     return inventory
 
 
@@ -187,27 +190,33 @@ def _oracle_scripts(draft: Path) -> list[str]:
     return names
 
 
-def _run_all_proofs(
+def _run_one_proof(
+    draft: Path,
+    wt: Path,
+    name: str,
+    target_cmd: str | None,
+    timeout_s: int,
+) -> list[Any]:
+    with tempfile.TemporaryDirectory(prefix="actl-q5-ast-", dir="/tmp") as tmp:
+        oracle = Path(tmp)
+        (oracle / "proofs").mkdir()
+        src = draft / "probe.sh" if name == "probe.sh" else draft / "proofs" / name
+        dest = oracle / "probe.sh" if name == "probe.sh" else oracle / "proofs" / name
+        shutil.copy(src, dest)
+        return run_o1(oracle, wt, timeout_s=timeout_s, target_cmd=target_cmd)
+
+
+def _killed_by_proofs(
     draft: Path,
     wt: Path,
     target_cmd: str | None,
     timeout_s: int,
-) -> list[Any]:
-    names = _oracle_scripts(draft)
-    if not names:
-        return []
-    with tempfile.TemporaryDirectory(prefix="actl-q5-ast-", dir="/tmp") as tmp:
-        oracle = Path(tmp)
-        (oracle / "proofs").mkdir()
-        for name in names:
-            src = draft / "probe.sh" if name == "probe.sh" else draft / "proofs" / name
-            dest = oracle / "probe.sh" if name == "probe.sh" else oracle / "proofs" / name
-            shutil.copy(src, dest)
-        return run_o1(oracle, wt, timeout_s=timeout_s, target_cmd=target_cmd)
-
-
-def _killed(steps: list[Any]) -> bool:
-    return any(int(getattr(step, "exit_code", 0)) != 0 for step in steps)
+) -> bool:
+    for name in _oracle_scripts(draft):
+        steps = _run_one_proof(draft, wt, name, target_cmd, timeout_s)
+        if any(int(getattr(step, "exit_code", 0)) != 0 for step in steps):
+            return True
+    return False
 
 
 def challenger_mutant_rows(
@@ -249,33 +258,33 @@ def ast_mutant_rows(
     timeout_s: int = PROOF_TIMEOUT_S,
     limit: int = MAX_MUTANTS,
 ) -> list[dict[str, Any]]:
-    _git(wt, "reset", "--hard", base, check=False)
-    _git(wt, "clean", "-fd", check=False)
-    if not apply_patch(wt, key):
-        return []
-    inventory = generate_mutants(wt, base, limit=limit)
     rows: list[dict[str, Any]] = []
-    for item in inventory:
-        row = {"name": item["name"], "killed": False, "apply_error": False}
-        if item.get("truncated"):
-            rows.append(row)
-            continue
-        if run:
-            _git(wt, "reset", "--hard", base)
-            _git(wt, "clean", "-fd")
-            if not apply_patch(wt, key):
-                row["apply_error"] = True
-            else:
-                dest = wt / str(item["path"])
-                try:
-                    dest.write_text(str(item["source"]), encoding="utf-8")
-                except OSError:
+    try:
+        _git(wt, "reset", "--hard", base, check=False)
+        _git(wt, "clean", "-fd", check=False)
+        if not apply_patch(wt, key):
+            return []
+        inventory = generate_mutants(wt, base, limit=limit)
+        for item in inventory:
+            row = {"name": item["name"], "killed": False, "apply_error": False}
+            if run:
+                _git(wt, "reset", "--hard", base)
+                _git(wt, "clean", "-fd")
+                if not apply_patch(wt, key):
                     row["apply_error"] = True
                 else:
-                    steps = _run_all_proofs(draft, wt, target_cmd, timeout_s)
-                    row["killed"] = _killed(steps)
-        rows.append(row)
-    return rows
+                    dest = wt / str(item["path"])
+                    try:
+                        dest.write_text(str(item["source"]), encoding="utf-8")
+                    except OSError:
+                        row["apply_error"] = True
+                    else:
+                        row["killed"] = _killed_by_proofs(draft, wt, target_cmd, timeout_s)
+            rows.append(row)
+        return rows
+    finally:
+        _git(wt, "reset", "--hard", base, check=False)
+        _git(wt, "clean", "-fd", check=False)
 
 
 def q5_mutant_rows(
@@ -298,16 +307,18 @@ def q5_mutant_rows(
     return challenger + ast_rows
 
 
-def q5_gate_rows(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
-    """Lock/diagnostic gate.
-
-    Challenger ``*.patch`` rows remain the gate when present so archived golden
-    Q5 fixtures keep their lock semantics. AST rows still appear on the
-    qualification mutants list with kill/survive flags. When a draft has no
-    Challenger patches, AST mutants become the Q5 gate.
-    """
+def q5_passed(rows: list[dict[str, Any]], min_ast_kill_rate: float = MIN_AST_KILL_RATE) -> bool:
+    """Return True iff Challenger mutants are fully killed and AST kill rate meets the floor."""
     challenger = [row for row in rows if str(row.get("name", "")).endswith(".patch")]
-    if challenger:
-        return challenger
     ast_rows = [row for row in rows if str(row.get("name", "")).startswith(AST_PREFIX)]
-    return ast_rows if ast_rows else rows
+    if not challenger and not ast_rows:
+        return True
+    if any(row.get("killed") is not True or row.get("apply_error") for row in challenger):
+        return False
+    if any(row.get("apply_error") for row in ast_rows):
+        return False
+    if ast_rows:
+        killed = sum(1 for row in ast_rows if row.get("killed") is True)
+        if killed / len(ast_rows) < min_ast_kill_rate:
+            return False
+    return True

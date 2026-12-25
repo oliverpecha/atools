@@ -13,7 +13,7 @@ from actl.promote import _copy_tree_modes, _write_sprint_toml
 from actl.scope import match as scope_match, parse as scope_parse
 from actl.seq import read_state, reserve, update_state
 from actl.sprint import load_sprint_toml
-from actl.ast_mutants import q5_gate_rows, q5_mutant_rows
+from actl.ast_mutants import q5_mutant_rows, q5_passed
 from actl.verify.runners import run_o1, run_o2
 _NEEDED = ("active_spec", "active_solution_key", "active_oracle_draft")
 _COV_ROW = re.compile(r"^(R[0-9]+|(?:mutants/)?[A-Za-z0-9_.-]+\.patch)\s*(?:->|→|:)\s*(.+)\Z")
@@ -174,7 +174,7 @@ def qualify_oracle(layout: Layout, tag: str) -> dict[str, Any]:
         mutants = _mutant_rows(wt, base, key, draft, guards == "green" and solution_key_green == "3/3", target_cmd=sprint.get("target_cmd") or None)
     finally:
         _drop_worktree(repo, wt)
-    diagnostic = "solution_key_conflict" if guards != "green" or solution_key_green != "3/3" or repo_test != "green" else "pure_oracle_failure" if null_base != "red" or any(not row["killed"] for row in q5_gate_rows(mutants)) else "none"
+    diagnostic = "solution_key_conflict" if guards != "green" or solution_key_green != "3/3" or repo_test != "green" else "pure_oracle_failure" if null_base != "red" or not q5_passed(mutants) else "none"
     seq = reserve(layout, tag, "qualification")
     doc = {
         "kind": "qualification", "seq": seq, "parent": None, "id": format_artifact_id("qualification", seq),

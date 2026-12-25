@@ -121,8 +121,7 @@ def test_generate_mutants_is_deterministic_and_diff_scoped(tmp_path):
     assert all("@_mutmut_mutated" not in row["source"] for row in first)
     avatar = [row for row in first if row["path"] == "api/profile.py" and row["line"] == 13]
     assert avatar
-    untouched = generate_mutants(repo, base, limit=0)
-    assert untouched[-1]["name"].startswith("ast:truncated:")
+    assert generate_mutants(repo, base, limit=0) == []
 
 
 def test_q5_records_ast_kill_and_survive_on_golden(tmp_path):
@@ -178,9 +177,9 @@ def test_q5_skips_ast_execution_when_guards_fail(tmp_path, monkeypatch):
     assert doc["diagnostic_case"] == "solution_key_conflict"
 
 
-def test_ast_survivors_recorded_when_challenger_mutants_all_killed(tmp_path):
-    from actl.ast_mutants import AST_PREFIX, q5_gate_rows
-    from actl.qualify import qualify_oracle
+def test_golden_clean_lock_passes_when_ast_kill_rate_meets_floor(tmp_path):
+    from actl.ast_mutants import AST_PREFIX, MIN_AST_KILL_RATE, q5_passed
+    from actl.qualify import lock_oracle, qualify_oracle
 
     layout = _install(tmp_path)
     draft = layout.sprint_dir(TAG) / "oracle-draft-003"
@@ -188,45 +187,125 @@ def test_ast_survivors_recorded_when_challenger_mutants_all_killed(tmp_path):
     doc = qualify_oracle(layout, TAG)
     ast_rows = [row for row in doc["mutants"] if str(row["name"]).startswith(AST_PREFIX)]
     challenger = [row for row in doc["mutants"] if str(row["name"]).endswith(".patch")]
+    killed = sum(1 for row in ast_rows if row["killed"] is True)
     assert ast_rows
-    assert any(not row["killed"] for row in ast_rows)
-    assert challenger and all(row["killed"] for row in challenger)
-    assert q5_gate_rows(doc["mutants"]) == challenger
+    assert challenger and all(row["killed"] and not row["apply_error"] for row in challenger)
+    assert killed / len(ast_rows) >= MIN_AST_KILL_RATE
+    assert q5_passed(doc["mutants"]) is True
     assert doc["diagnostic_case"] == "none"
+    locked = lock_oracle(layout, TAG)
+    assert locked["locked"] is True
 
 
-def test_ast_gate_fails_without_challenger_patches(tmp_path):
-    from actl.ast_mutants import AST_PREFIX
-    from actl.qualify import qualify_oracle
+def test_weak_oracle_fails_q5_even_when_challenger_mutants_all_killed(tmp_path):
+    from actl.ast_mutants import AST_PREFIX, MIN_AST_KILL_RATE, q5_passed
+    from actl.qualify import lock_oracle, qualify_oracle
 
     layout = _install(tmp_path)
     draft = layout.sprint_dir(TAG) / "oracle-draft-003"
-    mutants = draft / "mutants"
-    for patch in mutants.glob("*.patch"):
-        patch.unlink()
-    cov = draft / "coverage.md"
-    kept = [
-        line
-        for line in cov.read_text(encoding="utf-8").splitlines()
-        if ".patch" not in line
-    ]
-    cov.write_text("\n".join(kept) + "\n", encoding="utf-8")
+    (draft / "mutants" / "avatar_drop.patch").unlink()
+    (draft / "proofs" / "01_public.sh").write_text("#!/usr/bin/env bash\nexit 0\n", encoding="utf-8")
     doc = qualify_oracle(layout, TAG)
     ast_rows = [row for row in doc["mutants"] if str(row["name"]).startswith(AST_PREFIX)]
+    challenger = [row for row in doc["mutants"] if str(row["name"]).endswith(".patch")]
+    killed = sum(1 for row in ast_rows if row["killed"] is True)
+    assert challenger and all(row["killed"] and not row["apply_error"] for row in challenger)
     assert ast_rows
-    assert any(not row["killed"] for row in ast_rows)
+    assert killed / len(ast_rows) < MIN_AST_KILL_RATE
+    assert q5_passed(doc["mutants"]) is False
     assert doc["diagnostic_case"] == "pure_oracle_failure"
+    routed = lock_oracle(layout, TAG)
+    assert routed["locked"] is False
+    assert routed["route"] == "architect_review"
 
 
-def test_q5_gate_rows_prefers_challenger_then_ast():
-    from actl.ast_mutants import q5_gate_rows
+def test_q5_passed_requires_challenger_and_ast_floor():
+    from actl.ast_mutants import q5_passed
 
-    rows = [{"name": "contact_leak.patch", "killed": True, "apply_error": False}]
-    assert q5_gate_rows(rows) == rows
-    mixed = rows + [{"name": "ast:api.profile.py:13:000", "killed": False, "apply_error": False}]
-    assert q5_gate_rows(mixed) == rows
-    ast_only = [mixed[1]]
-    assert q5_gate_rows(ast_only) == ast_only
+    assert q5_passed([]) is True
+    challenger = [{"name": "contact_leak.patch", "killed": True, "apply_error": False}]
+    assert q5_passed(challenger) is True
+    weak_ast = challenger + [
+        {"name": f"ast:api.profile.py:13:{i:03d}", "killed": i < 7, "apply_error": False} for i in range(10)
+    ]
+    assert q5_passed(weak_ast) is False
+    strong_ast = challenger + [
+        {"name": f"ast:api.profile.py:13:{i:03d}", "killed": i < 8, "apply_error": False} for i in range(10)
+    ]
+    assert q5_passed(strong_ast) is True
+    apply_err = challenger + [{"name": "ast:api.profile.py:13:000", "killed": True, "apply_error": True}]
+    assert q5_passed(apply_err) is False
+    unkilled_patch = [{"name": "avatar_drop.patch", "killed": False, "apply_error": False}]
+    assert q5_passed(unkilled_patch) is False
+
+
+def test_generate_mutants_stride_samples_without_truncated_sentinel(tmp_path):
+    from actl.ast_mutants import generate_mutants
+
+    repo, base = _golden_keyed_repo(tmp_path)
+    full = generate_mutants(repo, base)
+    sampled = generate_mutants(repo, base, limit=5)
+    assert len(full) > 5
+    assert len(sampled) == 5
+    assert all(row["name"].startswith("ast:") and "truncated" not in row["name"] for row in sampled)
+    assert len({row["name"] for row in sampled}) == 5
+    expected = [full[(i * len(full)) // 5]["name"] for i in range(5)]
+    assert [row["name"] for row in sampled] == expected
+    assert len({(row["path"], row["line"]) for row in sampled}) >= 3
+    assert sampled[0]["name"] != sampled[-1]["name"]
+    assert sampled[0]["name"] == full[0]["name"]
+    assert sampled[-1]["name"] == full[(4 * len(full)) // 5]["name"]
+
+
+def test_ast_proofs_short_circuit_on_first_nonzero_script(tmp_path, monkeypatch):
+    from actl import ast_mutants as am
+
+    repo, base = _golden_keyed_repo(tmp_path)
+    draft = tmp_path / "draft"
+    proofs = draft / "proofs"
+    proofs.mkdir(parents=True)
+    (proofs / "01_first.sh").write_text("#!/bin/bash\nexit 1\n", encoding="utf-8")
+    (proofs / "02_second.sh").write_text("#!/bin/bash\nexit 0\n", encoding="utf-8")
+    (draft / "probe.sh").write_text("#!/bin/bash\nexit 0\n", encoding="utf-8")
+    seen: list[str] = []
+
+    def _fake_run_o1(oracle, wt, timeout_s=60, target_cmd=None):
+        names = sorted(p.name for p in (Path(oracle) / "proofs").glob("*.sh"))
+        if (Path(oracle) / "probe.sh").is_file():
+            names.append("probe.sh")
+        seen.extend(names)
+
+        class _Step:
+            exit_code = 1 if names == ["01_first.sh"] else 0
+
+        return [_Step()]
+
+    monkeypatch.setattr(am, "run_o1", _fake_run_o1)
+    key = tmp_path / "solution_key.patch"
+    subprocess.run(
+        ["git", "-C", str(repo), "diff", base],
+        check=True,
+        capture_output=True,
+    )
+    # Re-apply via checkout of current dirty tree: write a dummy key that git apply can use.
+    diff = subprocess.check_output(["git", "-C", str(repo), "diff", base])
+    key.write_bytes(diff)
+    subprocess.run(["git", "-C", str(repo), "checkout", "--", "."], check=True, capture_output=True)
+
+    def _apply(wt: Path, patch: Path) -> bool:
+        proc = subprocess.run(
+            ["git", "-C", str(wt), "apply", str(patch)],
+            capture_output=True,
+        )
+        return proc.returncode == 0
+
+    rows = am.ast_mutant_rows(repo, base, key, draft, True, _apply, timeout_s=5, limit=3)
+    assert rows
+    assert all(row["killed"] is True for row in rows)
+    assert seen
+    assert set(seen) == {"01_first.sh"}
+    assert "02_second.sh" not in seen
+    assert "probe.sh" not in seen
 
 
 def test_bounds_and_timeout_constants():
@@ -234,5 +313,6 @@ def test_bounds_and_timeout_constants():
 
     assert am.MAX_MUTANTS <= 64
     assert am.PROOF_TIMEOUT_S <= 30
+    assert am.MIN_AST_KILL_RATE == 0.80
     assert am.MAX_MUTANTS >= 1
     assert am.PROOF_TIMEOUT_S >= 1
