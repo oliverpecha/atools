@@ -68,7 +68,23 @@ def _session_running(name: str, session_probe: Callable | None) -> bool:
         return False
 
 
-def _session_lost(name: str, session_probe: Callable | None) -> bool:
+def _ledger_exit_code(layout: Layout, tag: str, name: str) -> int | None:
+    path = layout.runs_dir(tag).parent / "runs-sessions" / "implementer" / f"{name}.exit"
+    try:
+        text = path.read_text(encoding="utf-8").strip()
+    except Exception:
+        return None
+    if re.fullmatch(r"[0-9]+\Z", text):
+        return int(text)
+    return None
+
+
+def _session_lost(
+    name: str,
+    session_probe: Callable | None,
+    layout: Layout | None = None,
+    tag: str | None = None,
+) -> bool:
     if session_probe is not None:
         info = session_probe(name)
         if isinstance(info, dict):
@@ -78,7 +94,11 @@ def _session_lost(name: str, session_probe: Callable | None) -> bool:
 
     if _session_running(name, None):
         return False
-    return read_exit_code(name) is None
+    if read_exit_code(name) is not None:
+        return False
+    if layout is not None and tag is not None and _ledger_exit_code(layout, tag, name) is not None:
+        return False
+    return True
 
 
 def _closure_stamped(layout: Layout, tag: str, last_ver: dict[str, Any] | None) -> bool:
@@ -130,6 +150,15 @@ def evaluate(
     last_ws_seq = _last_ws_seq(layout, tag)
     tmux_sessions = list(state.get("tmux_sessions") or [])
 
+    def _needs_closure_verify() -> bool:
+        if not outbox_closure.is_file():
+            return False
+        return (
+            last_ver is None
+            or int(last_ver.get("seq", 0)) < last_ws_seq
+            or not _closure_stamped(layout, tag, last_ver)
+        )
+
     # 1. Active session running
     if tmux_sessions:
         s = tmux_sessions[-1]
@@ -139,8 +168,19 @@ def evaluate(
                 "command": f"actl wait {s} --sprint {tag}",
                 "reason": "Implementer session in progress",
             }
+        # Prefer an unverified outbox closure over a stale lost session.
+        if _needs_closure_verify():
+            return {
+                "action": "verify",
+                "command": f"actl verify-impl --sprint {tag} --closure {outbox_closure}",
+                "reason": "Closure submitted for verification",
+            }
+        verified_covers = last_ver is not None and (
+            last_ver.get("exit_code") == 0
+            or (last_ws_seq > 0 and int(last_ver.get("seq", 0)) >= last_ws_seq)
+        )
         # 2. Session lost
-        if _session_lost(s, session_probe):
+        if not verified_covers and _session_lost(s, session_probe, layout, tag):
             return {
                 "action": "verify",
                 "command": f"actl verify-impl --sprint {tag}",
@@ -148,18 +188,12 @@ def evaluate(
             }
 
     # 3. Unverified closure in outbox
-    if outbox_closure.is_file():
-        needs = (
-            last_ver is None
-            or int(last_ver.get("seq", 0)) < last_ws_seq
-            or not _closure_stamped(layout, tag, last_ver)
-        )
-        if needs:
-            return {
-                "action": "verify",
-                "command": f"actl verify-impl --sprint {tag} --closure {outbox_closure}",
-                "reason": "Closure submitted for verification",
-            }
+    if _needs_closure_verify():
+        return {
+            "action": "verify",
+            "command": f"actl verify-impl --sprint {tag} --closure {outbox_closure}",
+            "reason": "Closure submitted for verification",
+        }
 
     # 4. Finished workspace without closure
     if last_ws_seq > 0 and (last_ver is None or int(last_ver.get("seq", 0)) < last_ws_seq) and not outbox_closure.is_file():
