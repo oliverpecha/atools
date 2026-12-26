@@ -38,11 +38,7 @@ PY_ENV_WRITE_RE = re.compile(
 )
 SH_IMPORT_RE = re.compile(r"^\s*(?:from|import)\s+(router|fleet|sessions|bench)(?:\.|\s|$)")
 ALLOWED_ACTL: set[tuple[str, tuple[str, ...]]] = set()
-ALLOWED_QCTL = {
-    ("src/qctl/scheduler/status.py", "from fleet.notify import send_telegram"),
-    ("src/qctl/scheduler/import_gate.py", "from fleet.notify import send_telegram"),
-    ("src/qctl/launchkit/common.sh", "from fleet.notify import send_telegram"),
-}
+ALLOWED_QCTL: set[tuple[str, str]] = set()
 SESSION_FLAGS = (
     "--label",
     "--role",
@@ -165,6 +161,7 @@ def test_q6_1_shrinking_internal_import_allowlist() -> None:
     assert found_actl == ALLOWED_ACTL
     assert len(ALLOWED_ACTL) == 0
     assert found_qctl == ALLOWED_QCTL
+    assert len(ALLOWED_QCTL) == 0
 
 
 def test_q6_2_hard_ban_engines_adapter_paths() -> None:

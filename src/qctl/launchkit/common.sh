@@ -265,7 +265,49 @@ for tag, st, gr, why in rows[:10]:
     mark = "🟢" if (st == "APPROVE" and gr == "PASS") else "🔴"
     tail = f" — {why[:60]}" if why and mark == "🔴" else ""
     lines.append(f"{mark} {tag}: {st} / gate:{gr}{tail}")
-from fleet.notify import send_telegram
+def send_telegram(session, sha, text, extra=None, **kwargs):
+    import json as _json
+    import os as _os
+    import subprocess as _sp
+    import urllib.request as _url
+    if _os.environ.get("ATOOLS_NOTIFY_DISABLE") == "1":
+        return False
+    payload = dict(extra or {})
+    payload.update(kwargs)
+    afleet = "/root/atools/bin/afleet"
+    if _os.path.isfile(afleet) and _os.access(afleet, _os.X_OK):
+        try:
+            proc = _sp.run(
+                [afleet, "notify", "send", str(session), str(sha), str(text)],
+                capture_output=True,
+                text=True,
+                timeout=15,
+            )
+            if proc.returncode == 0:
+                return True
+        except Exception:
+            pass
+    token = _os.environ.get("ATOOLS_TG_BOT_TOKEN") or ""
+    chat = _os.environ.get("ATOOLS_TG_CHAT_ID") or ""
+    if not token or not chat:
+        return False
+    body = _json.dumps({
+        "chat_id": chat,
+        "text": str(text),
+        "disable_notification": bool(payload.get("disable_notification")),
+    }).encode("utf-8")
+    req = _url.Request(
+        f"https://api.telegram.org/bot{token}/sendMessage",
+        data=body,
+        headers={"Content-Type": "application/json"},
+        method="POST",
+    )
+    try:
+        with _url.urlopen(req, timeout=8) as resp:
+            return 200 <= getattr(resp, "status", 200) < 300
+    except Exception:
+        return False
+
 send_telegram(
     "arouter-fleet",
     base_sha[:8],

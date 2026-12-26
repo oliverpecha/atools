@@ -962,7 +962,7 @@ def test_queue_stalled_alert_dedup_and_clear(tmp_path, monkeypatch):
 
     monkeypatch.delenv("ATOOLS_NOTIFY_DISABLE", raising=False)
     monkeypatch.delenv("QCTL_ROOT", raising=False)
-    monkeypatch.setattr("fleet.notify.send_telegram", _fake_send)
+    monkeypatch.setattr("qctl.scheduler.status.send_telegram", _fake_send)
     clock = {"t": 1_700_000_000.0}
     monkeypatch.setattr(scheduler.time, "time", lambda: clock["t"])
     pool = ctx.load_pool()

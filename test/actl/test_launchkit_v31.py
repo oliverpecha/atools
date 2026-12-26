@@ -1199,3 +1199,33 @@ def test_wait_session_flat_exit_fallback(tmp_path):
     )
     proc = subprocess.run(["bash", "-c", script], capture_output=True, text=True)
     assert proc.returncode == 0, f"unexpected rc={proc.returncode} out={proc.stdout!r} err={proc.stderr!r}"
+    assert proc.stdout.strip() == "OK:0"
+
+
+def test_wait_session_flat_exit_nonzero_is_failure(tmp_path):
+    """Negative: a non-zero flat $SESS_ROOT/<lbl>.exit must not look like OK:0."""
+    fanout_sh = Path(__file__).resolve().parents[2] / "src/qctl/launchkit/fanout.sh"
+    lines = fanout_sh.read_text(encoding="utf-8").splitlines()
+    start = next(i for i, l in enumerate(lines) if l.lstrip().startswith("wait_session()"))
+    indent = lines[start][: len(lines[start]) - len(lines[start].lstrip())]
+    end = next(i for i in range(start + 1, len(lines)) if lines[i] == f"{indent}}}")
+    fn_src = "\n".join(lines[start : end + 1])
+
+    sess_root = tmp_path / "sess"
+    sess_root.mkdir()
+    (sess_root / "runner.exit").write_text("7\n", encoding="utf-8")
+    script = (
+        f'set -euo pipefail\nRUN="{tmp_path}"\nSESS_ROOT="{sess_root}"\n'
+        "REG_WAIT=5\nPOLL=1\nfind_session_dir() { return 1; }\n"
+        f"{fn_src}\nwait_session runner 5\n"
+    )
+    proc = subprocess.run(["bash", "-c", script], capture_output=True, text=True)
+    assert proc.returncode == 0, f"unexpected rc={proc.returncode} out={proc.stdout!r} err={proc.stderr!r}"
+    assert proc.stdout.strip() == "OK:7"
+    assert proc.stdout.strip() != "OK:0"
+    fanout_text = fanout_sh.read_text(encoding="utf-8")
+    assert "--role worker" in fanout_text
+    assert "--role verifier" in fanout_text
+    assert "resolved_engine" in fanout_text
+    assert "resolved_model" in fanout_text
+    assert "resolved_family" in fanout_text
