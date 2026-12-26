@@ -110,7 +110,7 @@ if [[ -n "$SESSION_LABEL" ]]; then
   [[ "$SESSION_LABEL" =~ ^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$ && "$SESSION_LABEL" != *".."* ]] || { echo "invalid ATOOLS_SESSION_NAME" >&2; exit 64; }
 fi
 IS_SUBWORKER=false
-[[ "$SESSION_LABEL" =~ -[Ll]([2-9]|[1-9][0-9]+)$ ]] && IS_SUBWORKER=true || true
+[[ "$SESSION_LABEL" =~ -L([2-9]|[1-9][0-9]+)$ || "${ATOOLS_ROLE:-}" == "subworker" ]] && IS_SUBWORKER=true || true
 if [[ "${ATOOLS_WORKTREE_MODE:-0}" == "1" ]]; then
   if [[ "$IS_SUBWORKER" == true || "${ATOOLS_SUBWORKER_ACTIVE:-0}" == "1" ]]; then
     echo "ATOOLS_WORKTREE_MODE rejected for subworker (64)" >&2
@@ -124,7 +124,7 @@ fi
 EXECUTION_CLASS="L1"
 if [[ "$IS_SUBWORKER" == true || "${ATOOLS_SUBWORKER_ACTIVE:-0}" == "1" ]]; then
   EXECUTION_CLASS="L2"
-elif [[ "$SESSION_LABEL" =~ -[Ll]0$ ]]; then
+elif [[ "$SESSION_LABEL" =~ -L0$ ]]; then
   EXECUTION_CLASS="L0"
 fi
 export ATOOLS_EXECUTION_CLASS="$EXECUTION_CLASS"
@@ -638,13 +638,17 @@ if [[ "$IS_SUBWORKER" != true ]]; then
         : "$submitted"
       ) >/dev/null 2>&1 &
     else
-      echo "WARNING: no tmux pane target available; interactive prompt was not injected." >&2
+      if [[ -t 0 || -t 1 || -n "${TMUX:-}" ]]; then
+        echo "WARNING: no tmux pane target available; interactive prompt was not injected." >&2
+      fi
     fi
   fi
   set +e
   if [[ -n "$INSTR_FILE" ]]; then
     [[ -f "$INSTR_FILE" && -r "$INSTR_FILE" ]] || { echo "instructions file not found or unreadable: $INSTR_FILE" >&2; exit 64; }
     env -u ATOOLS_USE_PY -u ATOOLS_RUST_ALL -u ATOOLS_RUST_ASESSIONS -u ATOOLS_RUST_ABENCH -u ATOOLS_RUST_AROUTER -u ATOOLS_RUST_AFLEET -u ATOOLS_RUST_TMUX "$GOOSE_BIN" run "${L1_NAME_FLAGS[@]}" "${RESUME_FLAGS[@]}" "${SYS_FLAGS[@]}" --provider "$GOOSE_WIRE_PROVIDER" --model "$MODEL" "${MAX_TURNS_FLAGS[@]}" --max-tool-repetitions 3 --instructions "$INSTR_FILE"
+  elif [[ -n "$PROMPT" && ! -t 0 && ! -t 1 && -z "${TMUX:-}" ]]; then
+    env -u ATOOLS_USE_PY -u ATOOLS_RUST_ALL -u ATOOLS_RUST_ASESSIONS -u ATOOLS_RUST_ABENCH -u ATOOLS_RUST_AROUTER -u ATOOLS_RUST_AFLEET -u ATOOLS_RUST_TMUX "$GOOSE_BIN" run "${L1_NAME_FLAGS[@]}" "${RESUME_FLAGS[@]}" "${SYS_FLAGS[@]}" --provider "$GOOSE_WIRE_PROVIDER" --model "$MODEL" "${MAX_TURNS_FLAGS[@]}" --max-tool-repetitions 3 --text "$PROMPT"
   else
     env -u ATOOLS_USE_PY -u ATOOLS_RUST_ALL -u ATOOLS_RUST_ASESSIONS -u ATOOLS_RUST_ABENCH -u ATOOLS_RUST_AROUTER -u ATOOLS_RUST_AFLEET -u ATOOLS_RUST_TMUX "$GOOSE_BIN" session "${L1_NAME_FLAGS[@]}" "${RESUME_FLAGS[@]}" "${SYS_FLAGS[@]}" --provider "$GOOSE_WIRE_PROVIDER" --model "$MODEL" "${MAX_TURNS_FLAGS[@]}" --max-tool-repetitions 3
   fi

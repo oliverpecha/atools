@@ -218,19 +218,19 @@
   "format_duration_cell": [
     {
       "raw": "",
-      "out": "  —    "
+      "out": "  \u2014    "
     },
     {
       "raw": "-",
-      "out": "  —    "
+      "out": "  \u2014    "
     },
     {
-      "raw": "—",
-      "out": "  —    "
+      "raw": "\u2014",
+      "out": "  \u2014    "
     },
     {
       "raw": "N/A",
-      "out": "  —    "
+      "out": "  \u2014    "
     },
     {
       "raw": "now",
@@ -338,6 +338,10 @@
     },
     {
       "name": "demo-l2",
+      "out": null
+    },
+    {
+      "name": "demo-L2",
       "out": 2
     },
     {
@@ -371,27 +375,27 @@
       "width": 3
     },
     {
-      "text": "á",
+      "text": "a\u0301",
       "width": 1
     },
     {
-      "text": "🚀",
+      "text": "\ud83d\ude80",
       "width": 2
     },
     {
-      "text": "🧪️",
+      "text": "\ud83e\uddea\ufe0f",
       "width": 2
     },
     {
-      "text": "中文",
+      "text": "\u4e2d\u6587",
       "width": 4
     },
     {
-      "text": "a​b",
+      "text": "a\u200bb",
       "width": 2
     },
     {
-      "text": "🔥\u001b[1mhi\u001b[0m",
+      "text": "\ud83d\udd25\u001b[1mhi\u001b[0m",
       "width": 4
     }
   ],
@@ -415,22 +419,22 @@
       "out": "\u001b[31mhello"
     },
     {
-      "text": "🚀abc",
+      "text": "\ud83d\ude80abc",
       "max_width": 3,
       "reset": false,
-      "out": "🚀a"
+      "out": "\ud83d\ude80a"
     },
     {
-      "text": "🚀abc",
+      "text": "\ud83d\ude80abc",
       "max_width": 1,
       "reset": false,
       "out": ""
     },
     {
-      "text": "中文test",
+      "text": "\u4e2d\u6587test",
       "max_width": 4,
       "reset": false,
-      "out": "中文"
+      "out": "\u4e2d\u6587"
     }
   ],
   "pad_visible": [
@@ -450,9 +454,9 @@
       "out": "hello"
     },
     {
-      "text": "🚀",
+      "text": "\ud83d\ude80",
       "width": 4,
-      "out": "🚀  "
+      "out": "\ud83d\ude80  "
     }
   ],
   "physical_rows": [
@@ -560,7 +564,7 @@
       "out": true
     },
     {
-      "line": "───────",
+      "line": "\u2500\u2500\u2500\u2500\u2500\u2500\u2500",
       "out": true
     },
     {

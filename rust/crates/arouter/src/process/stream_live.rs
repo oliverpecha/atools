@@ -459,16 +459,25 @@ pub fn stream_session(session_name: &str, watchdog_timeout: &str, _kill_grace: &
     }
 }
 
+fn tmux_cmd(session_name: &str) -> Command {
+    let mut cmd = Command::new("tmux");
+    let owner = load_session_metadata(session_name).and_then(|m| m.get("owner_uid").and_then(|v| v.as_u64()).map(|n| n as u32));
+    if let Some(sock) = atools_tmux::tmux_socket_for_session(session_name, owner) {
+        cmd.args(["-S", &sock.display().to_string()]);
+    }
+    cmd
+}
+
 fn attach_via_tmux(session_name: &str) -> i32 {
     prepare_live_tmux(session_name);
     if env::var_os("TMUX").is_some() {
         let _ = write_stdout(&format!(
             "ℹ️  [arouter] Already in tmux — switching to '{session_name}'.\n   Leave pane: Ctrl-B then d  (or: tmux switch-client -l)\n"
         ));
-        let status = Command::new("tmux").args(["switch-client", "-t", session_name]).status();
+        let status = tmux_cmd(session_name).args(["switch-client", "-t", session_name]).status();
         return status.map(|s| s.code().unwrap_or(0)).unwrap_or(1);
     }
-    let status = Command::new("tmux").args(["attach-session", "-t", session_name]).status();
+    let status = tmux_cmd(session_name).args(["attach-session", "-t", session_name]).status();
     let code = status.map(|s| s.code().unwrap_or(0)).unwrap_or(1);
     if !session_active(session_name) {
         handle_post_session_flow(session_name);
@@ -497,6 +506,9 @@ pub fn attach_session(session_name: &str, force_tmux: Option<bool>, start_at_end
             }
         }
         if !appeared {
+            if super::stream_fg::is_foreground_session(&name) {
+                return super::stream_fg::stream_foreground_live_log(&name);
+            }
             let _ = writeln_stderr(&format!("🚨 [ERROR] No active tmux session found named '{name}'."));
             return 1;
         }

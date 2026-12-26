@@ -66,6 +66,7 @@ EXECUTION OPTIONS:
   --profile-home <PATH>   Persistent role HOME bound read-write
   --label <tag>           arouter label (tmux/metadata; default: arun-<tier>-<ts>)
                           Alias: --name. Engine session title is NAME, not label.
+  --role <name>           Semantic role metadata (architect, challenger, implementer, curator, worker, subworker)
   --timeout <dur>         Watchdog (e.g. 5s, 30m, 1h, 8h, off; new runs default 30m, resume 8h)
   --engine <adapter>      Engine adapter (goose, grok, codex, claude, agy, aider, vibe)
   --model <spec>          Target a specific model or <provider>:<model> directly
@@ -118,7 +119,7 @@ SHELL WRAPPERS & STDIN PIPING:
     git diff | asmart "Review staged changes for regressions"
 
 Short flags -d/-l/-m/-t/-e/-h/-s are unsupported. Use long flags
-(--detach, --worktree-mode, --sandbox-deny, --sandbox-ro, --sandbox-rw, --profile-home, --label, --model, --timeout, --engine, --help, --show).
+(--detach, --worktree-mode, --sandbox-deny, --sandbox-ro, --sandbox-rw, --profile-home, --label, --role, --model, --timeout, --engine, --help, --show).
 ======================================================================"#
     )
 }

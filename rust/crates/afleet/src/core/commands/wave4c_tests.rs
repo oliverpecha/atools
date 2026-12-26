@@ -10,7 +10,7 @@ use crate::notify::notify_session_finished;
 
 use super::callbacks::handle_callback;
 use super::slash::{format_topics_listing, handle_slash};
-use super::wizard::store_removed_batch;
+use super::wizard::{format_live_screen_body, store_removed_batch};
 
 fn restore_var(name: &str, prev: Option<String>) {
     match prev {
@@ -204,4 +204,22 @@ fn topics_age_uses_closed_at_when_active_missing() {
     bad.insert("bad".into(), bogus);
     let text = format_topics_listing(&bad, now);
     assert!(text.contains("• bad [ready] · 0m"));
+}
+
+#[test]
+fn live_screen_falls_back_to_foreground_log_and_strips_chrome() {
+    let _guard = wave4c_lock();
+    let dir = tempfile::tempdir().expect("temp");
+    let prev = std::env::var("ATOOLS_SESSION_DIR").ok();
+    std::env::set_var("ATOOLS_SESSION_DIR", dir.path());
+    std::fs::write(
+        dir.path().join("fg-live.log"),
+        "foreground compiler line\nsecond live line\n╭──╮\n│ Type a message │\n╰──╯\nCtrl+C interrupt\n",
+    )
+    .unwrap();
+    let body = format_live_screen_body("fg-live");
+    restore_var("ATOOLS_SESSION_DIR", prev);
+    assert!(body.contains("foreground compiler line"));
+    assert!(!body.to_lowercase().contains("type a message"));
+    assert!(!body.contains("(session pane no longer active)"));
 }

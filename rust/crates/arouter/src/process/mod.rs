@@ -9,7 +9,9 @@ pub mod sandbox;
 pub mod script;
 pub mod spawn;
 pub mod store;
+pub mod store_log;
 pub mod stream;
+pub mod stream_fg;
 mod stream_live_format;
 pub mod stream_live;
 

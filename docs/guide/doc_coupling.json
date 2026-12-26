@@ -21,6 +21,7 @@
         "--profile-home",
         "--label",
         "--name",
+        "--role",
         "--timeout",
         "--engine",
         "--tier",

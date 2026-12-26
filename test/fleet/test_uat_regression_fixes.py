@@ -389,8 +389,8 @@ def test_sessions_ui_includes_l2_in_inactive_and_edits_in_place(tmp_path: Path, 
     from fleet.transports.telegram import ephemeral
 
     hist = [
-        {"uuid": "aaaa1111bbbb2222", "label": "uatL1-1726-l2", "tier": "cheap", "query": "subtask 1"},
-        {"uuid": "cccc3333dddd4444", "label": "uatL1-1726-l2", "tier": "cheap", "query": "subtask 2"},
+        {"uuid": "aaaa1111bbbb2222", "label": "uatL1-1726-L2", "tier": "cheap", "query": "subtask 1"},
+        {"uuid": "cccc3333dddd4444", "label": "uatL1-1726-L2", "tier": "cheap", "query": "subtask 2"},
         {"uuid": "eeee5555ffff6666", "label": "uatA-1726", "tier": "cheap", "query": "main task"},
     ]
     monkeypatch.setattr("sessions.cli.get_all_history_records", lambda limit=None, strict=False: hist)
@@ -399,8 +399,8 @@ def test_sessions_ui_includes_l2_in_inactive_and_edits_in_place(tmp_path: Path, 
 
     cat = commands._sessions_catalog()
     labels = [(x["session"], x["full_id"], x["is_sub"]) for x in cat["history"]]
-    assert ("uatL1-1726-l2", "aaaa1111bbbb2222", True) in labels
-    assert ("uatL1-1726-l2", "cccc3333dddd4444", True) in labels
+    assert ("uatL1-1726-L2", "aaaa1111bbbb2222", True) in labels
+    assert ("uatL1-1726-L2", "cccc3333dddd4444", True) in labels
     assert ("uatA-1726", "eeee5555ffff6666", False) in labels
 
     monkeypatch.setattr("fleet.state.session_meta_dir", lambda: tmp_path)

@@ -15,6 +15,7 @@ use crate::jsonutil::now_epoch;
 use crate::notify::{self, display_session_label};
 use crate::state::session_meta_dir;
 use crate::timeouts::{load_fleet_timeouts, DEFAULT_TIMEOUTS};
+use atools_tmux::live_preview::live_preview_text;
 use atools_tmux::tmux_io::capture_pane;
 
 use super::followups::send_telegram_cmd;
@@ -208,20 +209,40 @@ fn sanitize_label(raw: &str) -> String {
 }
 
 pub fn format_live_screen_body(session: &str) -> String {
-    let pane = capture_pane(session);
-    let mut lines: Vec<&str> = pane.lines().map(|ln| ln.trim_end()).collect();
-    while lines.last().is_some_and(|ln| ln.is_empty()) {
-        lines.pop();
-    }
-    let tail = lines.iter().rev().take(35).collect::<Vec<_>>().into_iter().rev().cloned().collect::<Vec<_>>().join("\n");
-    let ans: String = if tail.trim().is_empty() {
-        "(session pane no longer active)".into()
+    let meta = arouter_log_hint(session);
+    let preview = live_preview_text(session, meta.as_deref(), None, 30, 2400);
+    let ans: String = if preview.trim().is_empty() {
+        let pane = capture_pane(session);
+        if pane.trim().is_empty() {
+            "(session pane no longer active)".into()
+        } else {
+            pane
+        }
     } else {
-        tail.chars().rev().take(2400).collect::<String>().chars().rev().collect()
+        preview
     };
     let label = if session.is_empty() { "fleet".into() } else { display_session_label(session) };
     let stamp = utc_hms();
     format!("\u{1f4fa} **Live Screen · {label}** · `{stamp} UTC`\n──────\n{ans}")
+}
+
+fn arouter_log_hint(session: &str) -> Option<std::path::PathBuf> {
+    if session.is_empty() {
+        return None;
+    }
+    if let Ok(dir) = std::env::var("ATOOLS_SESSION_DIR") {
+        let cand = std::path::PathBuf::from(dir).join(format!("{session}.log"));
+        if cand.is_file() {
+            return Some(cand);
+        }
+    }
+    if let Ok(home) = std::env::var("HOME") {
+        let cand = std::path::PathBuf::from(home).join(".atools/arouter/sessions").join(format!("{session}.log"));
+        if cand.is_file() {
+            return Some(cand);
+        }
+    }
+    None
 }
 
 fn utc_hms() -> String {

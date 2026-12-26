@@ -6,4 +6,5 @@ pub mod multi_uid;
 mod out;
 pub mod reader;
 pub mod renderers;
+pub mod live_window;
 pub mod storage;

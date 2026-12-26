@@ -324,15 +324,27 @@ def get_running_sessions() -> List[Dict[str, Any]]:
             "until": until,
         })
 
-    seen = {(r.get("chat_id") or "").lower() for r in results if r.get("chat_id")}
-    seen |= {r["session"][:8].lower() for r in results}
+    def _is_hex_uuidish(val: str) -> bool:
+        clean = (val or "").replace("-", "")
+        return len(clean) >= 16 and all(c in "0123456789abcdefABCDEF" for c in clean)
+
+    seen_sessions = {str(r.get("session") or "").strip().lower() for r in results if r.get("session")}
+    seen_cids = set()
+    for r in results:
+        for cand in (r.get("chat_id") or "", r.get("session") or ""):
+            low = str(cand).strip().lower()
+            if low and _is_hex_uuidish(low):
+                seen_cids.add(low)
+                seen_cids.add(low[:8])
+            elif low and cand == r.get("chat_id"):
+                seen_cids.add(low)
     try:
         from sessions.multi_uid import list_live_foreground_sessions, pid_alive, should_show_owner
         for fg in list_live_foreground_sessions():
-            name = str(fg.get("_session_name") or fg.get("session") or fg.get("label") or "")
-            if not name or name[:8].lower() in seen:
+            name = str(fg.get("_session_name") or fg.get("session") or fg.get("label") or "").strip()
+            if not name or name.lower() in seen_sessions:
                 continue
-            seen.add(name[:8].lower())
+            seen_sessions.add(name.lower())
             start_ts = _process_facade()._float_ts(fg.get("started_at") or fg.get("start_time") or fg.get("created_at"), now)
             owner = str(fg.get("owner_user") or "")
             results.append({
@@ -344,8 +356,8 @@ def get_running_sessions() -> List[Dict[str, Any]]:
                 "model": str(fg.get("model") or fg.get("resolved_model") or "-"),
                 "engine": str(fg.get("engine") or fg.get("resolved_engine") or "-"),
                 "elapsed": _process_facade().format_duration(now - start_ts),
-                "log_file": str(fg.get("_meta_path") or ""),
-                "prompt": str(fg.get("prompt") or ""),
+                "log_file": str(fg.get("log_file") or _process_facade().get_log_path(name)),
+                "prompt": str(fg.get("prompt") or fg.get("query") or ""),
                 "source": "foreground",
                 "pid": fg.get("pid"),
                 "started": start_ts,
@@ -353,16 +365,25 @@ def get_running_sessions() -> List[Dict[str, Any]]:
                 "until": "",
                 "owner_user": owner,
                 "mode": "foreground",
+                "role": str(fg.get("role") or ""),
+                "execution_class": str(fg.get("execution_class") or ""),
             })
     except Exception:
         pass
     for live in _process_facade().list_live_agent_sessions(exclude_tmux=True, now=now):
-        cid = (live.get("chat_id") or "").lower()
-        key = live["session"][:8].lower()
-        if cid in seen or key in seen:
+        cid = str(live.get("chat_id") or "").strip().lower()
+        key = str(live.get("session") or "").strip().lower()
+        is_short_hex = len(key) == 8 and all(c in "0123456789abcdef" for c in key)
+        if (cid and (cid in seen_cids or (_is_hex_uuidish(cid) and cid[:8] in seen_cids))) or (
+            key and (key in seen_sessions or (is_short_hex and key in seen_cids))
+        ):
             continue
-        seen.add(cid)
-        seen.add(key)
+        if cid:
+            seen_cids.add(cid)
+            if _is_hex_uuidish(cid):
+                seen_cids.add(cid[:8])
+        if key:
+            seen_sessions.add(key)
         results.append(live)
     return results
 
