@@ -316,6 +316,10 @@ Do NOT execute these items during Stages 3-5:
 2. **Post-Freeze `qctl` Black-Box `arouter` Alignment (`src/qctl/launchkit/fanout.sh:438,448`):**
    - Allow `qctl` launchkit profiles to omit `--engine` / `--model` when unset so workers inherit `/var/lib/qctl-worker/.atools/arouter/config.json` defaults dynamically, matching `actl`'s `D-61` black-box `arouter` contract.
 
+3. **Post-Freeze Full `--role <persona>` Control-Plane Cutover (`ROLE-CUTOVER` / `TSUITE-P2`, `>= 2026-12-29`, Option B):**
+   - `bin/arouter --role <name>` (`ATOOLS_ROLE` + `<session>.json["role"]` + strict uppercase `-L<N>`) landed in `WI-ASESSIONS-LIVE-WINDOW` (`bad9a0f`, Option A).
+   - In `ROLE-CUTOVER` (Step 4 post-freeze), complete Option B across control planes and UIs: (a) pass `--role <role>` from `src/actl/session.py` (`architect`, `challenger`, `implementer`, `curator`) and add `"--role"` to `SESSION_FLAGS` in `test/actl/test_arouter_blackbox_contract.py`; (b) pass `--role worker` / `--role verifier` on `arouter` CLI in `src/qctl/launchkit/fanout.sh`; (c) surface `ROLE` column / role-based filtering in `asessions` explorer & `afleet` `/sessions`.
+
 ---
 
 ## 7. Minimum Wave Receipt Schema & Tracker Status Legend (Closes `Review-1 §6`)

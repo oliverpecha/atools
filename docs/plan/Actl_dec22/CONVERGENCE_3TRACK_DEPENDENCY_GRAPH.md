@@ -186,6 +186,17 @@
                      |  curator.py, cmd_     |                      |  | - re-pin SHA256    |
                      |  curate, E1.4-E1.6    |                      |  | - atest/Makefile   |
                      +-----------------------+                      |  +---------+----------+
+                        (STAGES 0-5 CLOSED!)                        |            |
+                                                                    |            v
+                                                                    |  +--------------------+
+                                                                    |  |   [ROLE-CUTOVER]   |
+                                                                    |  | (Option B --role:  |
+                                                                    |  | - actl/session.py  |
+                                                                    |  | - qctl/fanout.sh   |
+                                                                    |  | - SESSION_FLAGS    |
+                                                                    |  | - asessions/afleet |
+                                                                    |  |   ROLE col/filter) |
+                                                                    |  +---------+----------+
                                                                     |            |
                                                                     +-----+------+
                                                                           |
@@ -210,6 +221,7 @@
 | :--- | :--- | :--- |
 | `ACTL_v2-S3-HOST` -> `RUST-B` -> `TSUITE-P1` -> `Step 1A/1B` | Pre-cutover bundle backup + default-Rust flip on `main` + `limits.json` `B2` fix + non-root `test/actl` `B3` fix | Eliminates 382 lines of `bin/arouter` + `engines/goose.sh` branch drift and ensures `qctl` `python-actl` waves pass on first run. |
 | `ACTL_v2-S3-PRE [WI-1, WI-2]` + `[WI-3]` -> `[WI-4]` | Serial `amerge` of `wip/train-actl`, then `amerge` of `wip/s3-pre-d52` + root `G0.5` install of `arouter` | Prevents `WI-2`/`WI-4` collision on `src/actl/cmd_dispatch_impl.py` (`B5`) and guarantees `WI-4` tests live Rust + Python `D-61` `<session>.json`. |
+| `WI-ASESSIONS-LIVE-WINDOW` (`bad9a0f`) + `TSUITE-P2` -> `ROLE-CUTOVER` (`>= 2026-12-29`) | `bin/arouter --role <name>` live on `main` (`bad9a0f`) + `src/qctl/` freeze expires | Wires explicit `--role <persona>` across `actl/session.py`, `qctl/fanout.sh`, `SESSION_FLAGS`, and `asessions`/`afleet` role UI, retiring fragile label-suffix role hacks. |
 | `ACTL_v2-S3-PRE [WI-3]` -> `TSUITE-P2` (`>= 2026-12-29`) | `<session>.json` `resolved_engine` / `resolved_model` / `resolved_family` live on `main` + `src/qctl/` freeze expires | Lets `fanout.sh` drop hardcoded `--engine`/`--model` and grok env injections while preserving `GIT_AUTHOR_NAME` verification. |
 | `ACTL_v2-S4-E1a` + `TSUITE-P2` -> `RUST-C` | `src/actl/` ratchet allowlist `6 -> 0` (Option C file ledger) AND `src/qctl/` ratchet allowlist `3 -> 0` (`send_telegram` decoupled) + `llm_proxy.py` retained (`13c65ff`) + Owner `ATOOLS_USE_PY=1` sunset | Prevents `RUST-C` Python deletion from breaking `actl`, `qctl`, or `atools-llm-proxy.service`. `ACTL_v2-S5` runs independently after `ACTL_v2-S4-E2` + Owner Go. |
 
@@ -225,5 +237,5 @@
 | **Step 1C** | `ACTL_v2-S3-PRE` (`WI-4`) | `ACTL_v2` | Serial `amerge` + root `G0.5` `arouter` install -> `WI-4` | `--engine=""` default, 10-point black-box ratchet, `SKILL.md` 2-line rule, full `PB-5`, live `/var/tmp/actl-smoke` receipt |
 | **Step 2** | `ACTL_v2-S3-C` | `ACTL_v2` | Interactive (`PAUSE` trap, `ATOOLS_USE_PY` unset) | 50-150 LoC cross-family sprint on Rust `arouter` + `mutmut` (`\|M_elig\| > 0`) -> `Path 4 -> 2 -> 3 -> 1` scorecard |
 | **Step 3A** | `ACTL_v2-S3-D` (+ `S3-E`) -> `Wave 4A/4B` -> `S4-E1a` -> `S4-E1b` -> `S4-E2` | `ACTL_v2` + `D-52` | `qctl` `MAXPAR=2` (`S4-L1/L3`), `abash` solo (`S4-L2` Rust `sandbox.rs` + `sandbox-argv`) | `S4-E1a` `actl` ratchet `6 -> 0`; `S4-E1b` single `PB-4` pin refresh; `S4-E2` in-unit kernel security receipt |
-| **Step 3B** | `ACTL_v2-S5-L1`, `S5-L2` -> `S5-E1` | `ACTL_v2` | Owner Go -> `qctl` `MAXPAR=2` (`Wave 5A`) -> `S5-E1` | Full S0-S5 green + `DOC-22` `ImportError` negative control |
-| **Step 4** | `TSUITE-P2` -> `RUST-C` | `TSUITE` + `RUST` | Post-freeze (`>= 2026-12-29`) -> Owner `RUST-C` tag | `python-actl.sh -m "not slow_e2e"`, `fanout.sh` D-61, `qctl` ratchet `3 -> 0`, `llm_proxy.py` kept, `v0.1.8-py-archive` + Python deletion |
+| **Step 3B** *(DONE)* | `ACTL_v2-S5-L1` (`ad56256`), `S5-L2` (`3e80131`) -> `S5-E1` (`ef4250b`) | `ACTL_v2` | Wave 5A (`88269ca`) -> `S5-E1` (`ef4250b`) | Full S0-S5 green (2036 passed) + `DOC-22` `ImportError` negative control (`CLOSED`) |
+| **Step 4** | `TSUITE-P2` -> `ROLE-CUTOVER` *(Option B)* -> `RUST-C` | `TSUITE` + `AROUTER` + `RUST` | Post-freeze (`>= 2026-12-29`) -> Owner `RUST-C` tag | `python-actl.sh -m "not slow_e2e"`, `fanout.sh` D-61, `ROLE-CUTOVER` (`actl`+`qctl` `--role` + `asessions`/`afleet` role UI), `qctl` ratchet `3 -> 0`, `llm_proxy.py` kept, `v0.1.8-py-archive` + Python deletion |
