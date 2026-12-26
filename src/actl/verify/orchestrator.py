@@ -482,4 +482,14 @@ def verify_impl(
     except Exception:
         pass
 
+    if verification.get("exit_code") == 0 and verification.get("halt") is None:
+        required = "live" if sprint.get("live_run") == "required" else "offline"
+        if verification.get("stage") == required:
+            try:
+                from actl.curator import maybe_pin_after_verify
+
+                maybe_pin_after_verify(layout, tag, verification, sprint, worktree=worktree_p)
+            except Exception:
+                pass
+
     return verification
