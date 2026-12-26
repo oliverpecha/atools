@@ -164,6 +164,62 @@
       "items": {
         "type": "string"
       }
+    },
+    "oracle_review": {
+      "type": [
+        "object",
+        "null"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "failing_checks": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        }
+      }
+    },
+    "failing_checks": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      }
+    },
+    "resolution": {
+      "type": [
+        "object",
+        "null"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "action": {
+          "type": "string"
+        },
+        "stage": {
+          "type": "string"
+        },
+        "owner_countersign": {
+          "type": "boolean"
+        },
+        "attempts_granted": {
+          "type": [
+            "object",
+            "integer",
+            "null"
+          ],
+          "additionalProperties": false,
+          "properties": {
+            "n": {
+              "type": "integer",
+              "minimum": 0
+            },
+            "stage": {
+              "type": "string"
+            }
+          }
+        }
+      }
     }
   }
 }

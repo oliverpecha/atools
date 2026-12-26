@@ -90,11 +90,11 @@ def _session_lost(
         if isinstance(info, dict):
             return bool(info.get("lost"))
         return False
-    from router.process import read_exit_code
+    from actl.session import session_exit_code
 
     if _session_running(name, None):
         return False
-    if read_exit_code(name) is not None:
+    if session_exit_code(name) is not None:
         return False
     if layout is not None and tag is not None and _ledger_exit_code(layout, tag, name) is not None:
         return False
@@ -120,6 +120,29 @@ def evaluate(
         return None
 
     if state.get("status") == "hold":
+        runs = layout.runs_dir(tag)
+        latest = None
+        if runs.is_dir():
+            files = sorted(runs.glob("escalation-*.json"))
+            if files:
+                try:
+                    latest = json.loads(files[-1].read_text(encoding="utf-8"))
+                except Exception:
+                    latest = None
+        if isinstance(latest, dict) and latest.get("resolution") is None:
+            trigger = str(latest.get("trigger") or "")
+            if trigger == "session_cap":
+                return {
+                    "action": "hold_owner",
+                    "command": "",
+                    "reason": "session_cap hold; legal_actions grant_attempts or escalate_owner",
+                }
+            if trigger in ("blocked", "attempts_exhausted", "live_failed", "halt"):
+                return {
+                    "action": "hold_owner",
+                    "command": "",
+                    "reason": f"Sprint is on hold for {trigger} resolution",
+                }
         return {
             "action": "hold_owner",
             "command": "",

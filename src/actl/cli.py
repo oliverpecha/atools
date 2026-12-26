@@ -4,6 +4,7 @@ from __future__ import annotations
 import argparse
 import importlib
 import json
+import os
 import sys
 from pathlib import Path
 
@@ -38,6 +39,12 @@ def main(argv: list[str] | None = None) -> int:
         argv = sys.argv[1:]
     want_json = "--json" in argv
     parser = argparse.ArgumentParser(prog="actl")
+    parser.add_argument(
+        "--repo",
+        default=None,
+        metavar="NAME",
+        help="Target repository name under repos/ (O-16)",
+    )
     subparsers = parser.add_subparsers(dest="command", required=True)
     discover_commands(subparsers)
     try:
@@ -49,7 +56,8 @@ def main(argv: list[str] | None = None) -> int:
             print(json.dumps({"ok": False, "exit_code": 2, "error": "usage error"}))
         return 2
 
-    layout = Layout()
+    repo = args.repo or os.environ.get("ACTL_REPO_NAME") or None
+    layout = Layout(repo=repo) if repo else Layout()
     try:
         rc = args.func(args, layout)
         return 0 if rc is None else int(rc)

@@ -8,6 +8,7 @@ from pathlib import Path
 
 from actl.errors import UsageError
 from actl.layout import Layout
+from actl.session import session_exit_code, session_is_active
 from actl.verify import verify_impl
 
 _EXIT_CODE_RE = re.compile(r"[0-9]+\Z")
@@ -22,13 +23,6 @@ def register(subparsers: argparse._SubParsersAction) -> None:
     p.add_argument("--strict-tripwire", action="store_true")
     p.add_argument("--json", action="store_true")
     p.set_defaults(func=handler)
-
-
-def _router_session_api():
-    # Single lazy import site: black-box allowlist permits only this tuple.
-    from router.process import list_active_tmux_sessions, read_exit_code
-
-    return list_active_tmux_sessions, read_exit_code
 
 
 def _ledger_exit_code(layout: Layout, tag: str, session_name: str) -> int | None:
@@ -46,17 +40,14 @@ def _session_info_from_state(layout: Layout, tag: str) -> dict | None:
     try:
         from actl.seq import read_state
 
-        list_active_tmux_sessions, read_exit_code = _router_session_api()
-
         st = read_state(layout, tag)
         sessions = list(st.get("tmux_sessions") or [])
         if not sessions:
             return None
         s = sessions[-1]
-        active = list_active_tmux_sessions()
-        if s in active:
+        if session_is_active(s):
             return None
-        ec = read_exit_code(s)
+        ec = session_exit_code(s)
         if ec is None:
             ec = _ledger_exit_code(layout, tag, s)
         if ec is None:
@@ -83,11 +74,9 @@ def _session_info_from_state(layout: Layout, tag: str) -> dict | None:
 def _pop_inactive_tmux_sessions(layout: Layout, tag: str) -> None:
     from actl.seq import read_state, update_state
 
-    list_active_tmux_sessions, _read_exit_code = _router_session_api()
-    active = list_active_tmux_sessions()
     state = read_state(layout, tag)
     sessions = list(state.get("tmux_sessions") or [])
-    kept = [s for s in sessions if s in active]
+    kept = [s for s in sessions if session_is_active(s)]
     if kept != sessions:
         update_state(layout, tag, {"tmux_sessions": kept})
 

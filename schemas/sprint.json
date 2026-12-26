@@ -126,6 +126,33 @@
         }
       }
     },
+    "sandbox": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "deny": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "ro": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "rw": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        }
+      }
+    },
+    "profile_home": {
+      "type": "string"
+    },
     "hard_cap": {
       "type": "object",
       "additionalProperties": false,

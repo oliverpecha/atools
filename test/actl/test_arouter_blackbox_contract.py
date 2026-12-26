@@ -37,20 +37,22 @@ PY_ENV_WRITE_RE = re.compile(
     r"""|(?:os\.environ|env)\.update\(\s*\{[^}]*['"](?:ATOOLS_GROK_[A-Z0-9_]*|GOOSE_[A-Z0-9_]*|CURSOR_[A-Z0-9_]*|ATOOLS_THINKING)['"]"""
 )
 SH_IMPORT_RE = re.compile(r"^\s*(?:from|import)\s+(router|fleet|sessions|bench)(?:\.|\s|$)")
-ALLOWED_ACTL = {
-    ("src/actl/cmd_dispatch_impl.py", ("list_active_tmux_sessions",)),
-    ("src/actl/session.py", ("get_log_path", "kill_session", "list_active_tmux_sessions", "read_exit_code")),
-    ("src/actl/session.py", ("get_exit_path", "get_log_path")),
-    ("src/actl/cmd_verify_impl.py", ("list_active_tmux_sessions", "read_exit_code")),
-    ("src/actl/verify/orchestrator.py", ("get_exit_path", "get_log_path")),
-    ("src/actl/next_rules/phase3.py", ("read_exit_code",)),
-}
+ALLOWED_ACTL: set[tuple[str, tuple[str, ...]]] = set()
 ALLOWED_QCTL = {
     ("src/qctl/scheduler/status.py", "from fleet.notify import send_telegram"),
     ("src/qctl/scheduler/import_gate.py", "from fleet.notify import send_telegram"),
     ("src/qctl/launchkit/common.sh", "from fleet.notify import send_telegram"),
 }
-SESSION_FLAGS = ("--label", "--timeout", "--detach", "--worktree-mode")
+SESSION_FLAGS = (
+    "--label",
+    "--timeout",
+    "--detach",
+    "--worktree-mode",
+    "--sandbox-deny",
+    "--sandbox-ro",
+    "--sandbox-rw",
+    "--profile-home",
+)
 SANDBOX_CONFIG_LINE = '"ATOOLS_CONFIG": "/var/lib/qctl-worker/.atools/arouter/config.json",'
 FANOUT_FROZEN = (
     '    if [ "$RUNNER_ENGINE" = "grok" ]; then\n'
@@ -160,7 +162,7 @@ def test_q6_1_shrinking_internal_import_allowlist() -> None:
                     extras.append(f"{rel}: {line}")
     assert not extras, extras
     assert found_actl == ALLOWED_ACTL
-    assert len(ALLOWED_ACTL) == 6
+    assert len(ALLOWED_ACTL) == 0
     assert found_qctl == ALLOWED_QCTL
 
 

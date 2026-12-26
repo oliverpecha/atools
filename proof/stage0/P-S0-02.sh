@@ -51,6 +51,7 @@ fi
 # D-28-R2 pin refresh applied
 # D-28-R3 pin refresh applied
 # D-52 pin refresh applied (proof/run_suite_exit_code.sh keeps the session json after exit)
+# S4-E1b PB-4 pin refresh applied (INTERFACES.md, test_p09_defaults.py, hooks/pre-commit)
 is_authorized_pb2_modification() {
   local f="$1"
   [[ -f "$REPO/$f" ]] || return 1
@@ -143,7 +144,7 @@ is_authorized_pb2_modification() {
     "proof/stage0/p05_seq_concurrency.sh:916103c0e34654c82ff06bc8c411f0589d3f1b27") return 0 ;;
     "proof/stage0/run_pytest.sh:db8877940312da69b5e30301795eb21cf6b0ddc7") return 0 ;;
     "proof/stage0/selfcheck_mutations.sh:6336d408db15d01920a34585479290ddee977d82") return 0 ;;
-    "src/actl/INTERFACES.md:eb55df1809ff7f1af612fb35f92a84f1816ac347") return 0 ;;
+    "src/actl/INTERFACES.md:9d19275fdeee34aa3adc1eec80289ff95bff9718") return 0 ;;
     "test/actl/conftest.py:206c0802a9550bb3a6ffa0ac5c9f76009ce271ef") return 0 ;;
     "test/actl/helpers.py:4e9432f30e104e7068429393802336f99f5fef73") return 0 ;;
     "test/actl/test_p01_doctor.py:2cbf4bcebbfa17b8dadd8378125c6d2b375b49d9") return 0 ;;
@@ -153,7 +154,7 @@ is_authorized_pb2_modification() {
     "test/actl/test_p06_reconstruct.py:53ad009900826e12a23251a5b15c20444d655784") return 0 ;;
     "test/actl/test_p07_hashing.py:9eae9c6bfa9a344dcd6b7ba5837e042e4fd6c65d") return 0 ;;
     "test/actl/test_p08_schemas.py:5742caf9b383ede5dba684a03aef0c5f0d397eaf") return 0 ;;
-    "test/actl/test_p09_defaults.py:964c43016d04c0a6a36f2c2f39db598234aec496") return 0 ;;
+    "test/actl/test_p09_defaults.py:c2baef1ef51d87ce295405a1af5e845895792356") return 0 ;;
     "test/actl/test_p11_cli.py:2f4df77eaa2779fb08ddec7bcb6ed91ca4155392") return 0 ;;
     "test/actl/test_p12_scope.py:c68869b8c468ddc2f964d0665f10c0ea57d5225a") return 0 ;;
     "test/actl/test_p13_next_rules.py:7d0922afcee311bb046eaa29e7364dce8dce11bb") return 0 ;;
@@ -200,7 +201,7 @@ is_authorized_pb2_modification() {
     "proof/run_suite_session_persistence.sh:e0e4b3fd54be50a97c4ffbee8aa8736672fc0a14") return 0 ;;
     "audit/atools-compliance_audit.sh:09d43db6ec8a18f172c1a50279ff7a436c006a63") return 0 ;;
     "rules/git-safety.md:6748eb7870e628f53a58a40c2912910c7bcacfd2") return 0 ;;
-    "hooks/pre-commit:ee51888419e5f770e76efb87df137db3c46493ca") return 0 ;;
+    "hooks/pre-commit:51a614c5d0d5092e15146b3c3173cfb378e1ed0b") return 0 ;;
 
   esac
   return 1
@@ -239,7 +240,7 @@ is_allowed_modification() {
   local f="$1"
   if [[ "$f" == "src/actl/INTERFACES.md" ]]; then
     # PB-2/PB-4: Allowed only if matching the Owner-approved PB-4 contract (81465b0)
-    if git hash-object "$REPO/src/actl/INTERFACES.md" 2>/dev/null | grep -q 'eb55df1' &&        grep -q 'approved by Owner (PB-4)' "$REPO/src/actl/INTERFACES.md" 2>/dev/null; then
+    if git hash-object "$REPO/src/actl/INTERFACES.md" 2>/dev/null | grep -q '9d19275' &&        grep -q 'approved by Owner (PB-4)' "$REPO/src/actl/INTERFACES.md" 2>/dev/null; then
       return 0
     fi
     return 1

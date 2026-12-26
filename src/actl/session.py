@@ -78,6 +78,175 @@ def _sprint_session_dir(worktree: Path) -> Path | None:
     return ws.parent.parent / "runs-sessions" / role
 
 
+def _layout_from_worktree(worktree: Path) -> tuple[Path, Path, str] | None:
+    """Return (actl_root, sprint_root, role) when worktree is a layout workspace."""
+    ws = Path(worktree)
+    if not _WORKSPACE_NAME_RE.fullmatch(ws.name):
+        return None
+    if ws.parent.name != "workspaces":
+        return None
+    role = ws.name.rsplit("-", 1)[0]
+    sprint_root = ws.parent.parent
+    actl_root = sprint_root.parent.parent.parent
+    return actl_root, sprint_root, role
+
+
+def _loaded_process_mod() -> Any:
+    """Return router.process only if a caller already imported it (unit-test doubles)."""
+    import sys
+
+    return sys.modules.get("router.process")
+
+
+def _cli_session_active(session_name: str) -> bool:
+    try:
+        unit = subprocess.run(
+            ["systemctl", "is-active", "--quiet", f"arouter-sbx-{session_name}.service"],
+            stdin=subprocess.DEVNULL,
+            capture_output=True,
+            timeout=10,
+        )
+        if unit.returncode == 0:
+            return True
+    except (OSError, subprocess.SubprocessError):
+        pass
+    try:
+        tmux = subprocess.run(
+            ["tmux", "has-session", "-t", f"={session_name}"],
+            stdin=subprocess.DEVNULL,
+            capture_output=True,
+            timeout=10,
+        )
+        return tmux.returncode == 0
+    except (OSError, subprocess.SubprocessError):
+        return False
+
+
+def session_is_active(session_name: str) -> bool:
+    mod = _loaded_process_mod()
+    if mod is not None and hasattr(mod, "list_active_tmux_sessions"):
+        try:
+            active = mod.list_active_tmux_sessions()
+            if isinstance(active, dict):
+                return session_name in active
+            return session_name in set(active or [])
+        except Exception:
+            pass
+    return _cli_session_active(session_name)
+
+
+def _ledger_dirs() -> list[Path]:
+    dirs: list[Path] = []
+    seen: set[str] = set()
+    for key in ("ATOOLS_SESSION_DIR", "ATOOLS_LOG_DIR"):
+        raw = str(os.environ.get(key) or "").strip()
+        if not raw or raw in seen:
+            continue
+        seen.add(raw)
+        dirs.append(Path(raw))
+    return dirs
+
+
+def _read_exit_file(path: Path) -> int | None:
+    try:
+        text = path.read_text(encoding="utf-8").strip()
+    except OSError:
+        return None
+    if re.fullmatch(r"[0-9]+\Z", text):
+        return int(text)
+    return None
+
+
+def session_exit_code(session_name: str) -> int | None:
+    for directory in _ledger_dirs():
+        code = _read_exit_file(directory / f"{session_name}.exit")
+        if code is not None:
+            return code
+    mod = _loaded_process_mod()
+    if mod is not None and hasattr(mod, "read_exit_code"):
+        try:
+            return mod.read_exit_code(session_name)
+        except Exception:
+            return None
+    return None
+
+
+def session_log_path(session_name: str) -> Path | None:
+    for directory in _ledger_dirs():
+        cand = directory / f"{session_name}.log"
+        if cand.is_file():
+            return cand
+    mod = _loaded_process_mod()
+    if mod is not None and hasattr(mod, "get_log_path"):
+        try:
+            path = Path(mod.get_log_path(session_name))
+            return path
+        except Exception:
+            return None
+    return None
+
+
+def session_exit_path(session_name: str) -> Path | None:
+    for directory in _ledger_dirs():
+        cand = directory / f"{session_name}.exit"
+        if cand.is_file():
+            return cand
+    mod = _loaded_process_mod()
+    if mod is not None and hasattr(mod, "get_exit_path"):
+        try:
+            return Path(mod.get_exit_path(session_name))
+        except Exception:
+            return None
+    return None
+
+
+def session_meta(session_name: str) -> dict[str, Any]:
+    for directory in _ledger_dirs():
+        path = directory / f"{session_name}.json"
+        if not path.is_file():
+            continue
+        try:
+            doc = json.loads(path.read_text(encoding="utf-8"))
+        except (OSError, json.JSONDecodeError):
+            return {}
+        return doc if isinstance(doc, dict) else {}
+    return {}
+
+
+def kill_session_cli(session_name: str) -> None:
+    mod = _loaded_process_mod()
+    if mod is not None and hasattr(mod, "kill_session"):
+        try:
+            mod.kill_session(session_name)
+            return
+        except Exception:
+            pass
+    subprocess.run(
+        [str(REPO_ROOT / "bin" / "arouter"), "kill", session_name],
+        stdin=subprocess.DEVNULL,
+        capture_output=True,
+    )
+
+
+def _sandbox_argv(worktree: Path) -> list[str]:
+    inferred = _layout_from_worktree(worktree)
+    if inferred is None:
+        return []
+    actl_root, sprint_root, role = inferred
+    inbox = sprint_root / "mailboxes" / role / "inbox"
+    outbox = sprint_root / "mailboxes" / role / "outbox"
+    profile = actl_root / "profiles" / role
+    needed = (actl_root, inbox, outbox, Path(worktree), profile)
+    if not all(p.exists() for p in needed):
+        return []
+    cmd = ["--sandbox-deny", str(actl_root)]
+    cmd.extend(["--sandbox-ro", str(inbox)])
+    cmd.extend(["--sandbox-rw", str(worktree)])
+    cmd.extend(["--sandbox-rw", str(outbox)])
+    cmd.extend(["--profile-home", str(profile)])
+    return cmd
+
+
 def start_session(
     session_name: str,
     worktree: Path,
@@ -113,6 +282,7 @@ def start_session(
     if engine and engine != "default":
         cmd.extend(["--engine", engine])
     cmd.extend(["--timeout", wall_clock, "--worktree-mode"])
+    cmd.extend(_sandbox_argv(worktree))
     if mode == "detach":
         cmd.append("--detach")
     cmd.extend([tier, instruction])
@@ -147,37 +317,22 @@ def wait_session(
     if shutil.which("tmux") is None:
         raise RuntimeError("tmux not found")
 
-    from router.process import (
-        get_log_path,
-        kill_session,
-        list_active_tmux_sessions,
-        read_exit_code,
-    )
-
     if timeout_s is None:
         timeout_s = 2700
     deadline = time.monotonic() + float(timeout_s)
     while time.monotonic() < deadline:
-        active = list_active_tmux_sessions()
-        if session_name not in active:
+        if not session_is_active(session_name):
             break
         time.sleep(poll_interval_s)
     else:
         # still active -> hard cap overrun
-        try:
-            kill_session(session_name)
-        except Exception:
-            subprocess.run(
-                [str(REPO_ROOT / "bin" / "arouter"), "kill", session_name],
-                stdin=subprocess.DEVNULL,
-                capture_output=True,
-            )
-        exit_code = read_exit_code(session_name)
+        kill_session_cli(session_name)
+        exit_code = session_exit_code(session_name)
         if exit_code in (143, 124) or exit_code is None:
             exit_code = 124
         log_sha = None
-        log_path = get_log_path(session_name)
-        if log_path.is_file():
+        log_path = session_log_path(session_name)
+        if log_path is not None and log_path.is_file():
             log_sha = file_sha256(log_path)
         return {
             "name": session_name,
@@ -190,14 +345,14 @@ def wait_session(
     # Disappearance grace
     grace_s = min(5.0, max(0.2, float(timeout_s)))
     grace_deadline = time.monotonic() + grace_s
-    exit_code = read_exit_code(session_name)
+    exit_code = session_exit_code(session_name)
     while exit_code is None and time.monotonic() < grace_deadline:
         time.sleep(poll_interval_s)
-        exit_code = read_exit_code(session_name)
+        exit_code = session_exit_code(session_name)
 
     log_sha = None
-    log_path = get_log_path(session_name)
-    if log_path.is_file():
+    log_path = session_log_path(session_name)
+    if log_path is not None and log_path.is_file():
         log_sha = file_sha256(log_path)
 
     if exit_code is None:
@@ -225,12 +380,19 @@ def archive_session_log(
     seq: int,
     session_name: str,
 ) -> str | None:
-    from router.process import get_exit_path, get_log_path
-
     logs_dir = layout.logs_dir(tag)
     logs_dir.mkdir(parents=True, exist_ok=True)
-    src_log = get_log_path(session_name)
-    src_exit = get_exit_path(session_name)
+    src_log = session_log_path(session_name) or (logs_dir / f"{session_name}.log")
+    src_exit = session_exit_path(session_name) or (logs_dir / f"{session_name}.exit")
+    ledger = layout.runs_dir(tag).parent / "runs-sessions" / "implementer"
+    if not src_log.is_file():
+        cand = ledger / f"{session_name}.log"
+        if cand.is_file():
+            src_log = cand
+    if not src_exit.is_file():
+        cand = ledger / f"{session_name}.exit"
+        if cand.is_file():
+            src_exit = cand
     dst_log = logs_dir / f"impl-{seq:03d}.log"
     dst_exit = logs_dir / f"impl-{seq:03d}.exit"
 
