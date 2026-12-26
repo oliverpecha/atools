@@ -134,6 +134,22 @@ Stage 4 lands routing, escalation, Option C session files, conservative `actl gc
 * **Sandbox on `dispatch-impl`:** For a layout workspace `{role}-NNN`, `start_session` passes `--worktree-mode`, `--sandbox-deny <ACTL_ROOT>`, `--sandbox-ro <inbox>`, `--sandbox-rw <worktree>`, `--sandbox-rw <outbox>`, and `--profile-home <profiles/role>`. Rust `arouter sandbox-argv` builds `systemd-run --unit=arouter-sbx-<session>` as `User=atools_worker` (`uid=999`) with `ProtectHome=tmpfs`, `NoNewPrivileges=yes`, `RestrictNamespaces=yes`, and `SystemCallFilter=~@mount`. Live `uid=999` kernel isolation requires root; unprivileged operators still get the Option C ledger and `D-61` audit fields.
 * **Hard cap:** implementer default is `wall_clock = "45m"` (`turns = 60` retired).
 
+## 2e. actl Stage 5: Curator, `{contract-tag}`, Edge 1, and closeout **[new]**
+
+Phase 4 starts after Phase 3 is green on the required stage (`offline`, or `live` when `live_run = required`). `actl` pins `{contract-tag}` (`refs/tags/actl/{sprint_tag}/{contract_sha256}`) in `repos/<repo>` and stages curator inputs.
+
+* **`actl curate --sprint <TAG> --stage [--json]`:** Verifies Phase 3 eligibility (active contract, green verification, zero `open` checklist rows when `checklist.md` exists), pins `{contract-tag}`, and writes `spec`, `approved.diff`, `proofs/*.sh`, non-applying `mutants/*.patch`, and `context.json` into `mailboxes/curator/inbox/` and `sprints/<repo>/<tag>/curator-inputs/`. Also clones `workspaces/curator-worktree/` at `{contract-tag}` and sets `active_stage = curator`.
+* **`context.json`:** Deterministic keys `sprint_tag`, `base_sha`, `head_sha`, `contract_id`, `contract_sha256`, `contract_tag`, `spec_id`, `oracle_id`, `oracle_proofs`, `notes`, `backlog`, `waived_mutants`, `modified_legacy_tests`, `modified_legacy_tests_diff`, `same_family_pairs`, `non_applying_mutants`.
+* **`actl curate --sprint <TAG> --verify [--curation-plan DIR] [--json]`:** Runs Edge 1 checks `E1.1–E1.6` against `curation-plan/` (default `mailboxes/curator/outbox/curation-plan`):
+  * `E1.1` artifacts, trailers, disclosures; `E1.2` feature tree-equality vs `{contract-tag}`; `E1.3` Commit N adds only new `test/**` files.
+  * `E1.4` each graduated test on clean `base_sha` plus only `NN-graduate-tests.patch`; at least one test must be red. A test that is green at base must later kill a mutant mapped to its originating proof.
+  * `E1.5` non-vacuous mutant-kill transfer on Commit N. Collection/`ImportError`/`SyntaxError` (pytest exit 2/3/4/5) fails `E1.5` (`vacuous_collection_error`) instead of counting as killed (`DOC-22`). Rebased mutants must stay outside `test/**`.
+  * `E1.6` full target Test suite green on unmutated Commit N (`repo_test_cmd`, default `python3 -m pytest test -q -rf`).
+* **Edge 1 pass:** writes `runs/curation-verification-NNN.json` and sets `status = hold` for Owner review (Edge 2). **Edge 1 fail:** increments `attempts.curator`; remaining budget keeps `status = running` and writes `curator-inputs/prior_curation_rejection.json`; exhaustion emits `attempts_exhausted` / `stage=curator` and holds for the Owner.
+* **`actl curate --sprint <TAG> --apply`:** After Edge 1 pass and Owner approval, applies `plan/NN-{slug}.patch` and commits with `plan/NN-{slug}.msg` onto `repos/<repo>` from `base_sha`.
+* **`actl curate --sprint <TAG> --closeout`:** Invokes archive-then-delete closeout (`closeout.md`, `closeouts.tsv`, then removes transient `sprints/<repo>/<tag>/`).
+* **`actl next --sprint <TAG>`:** When `active_stage` is `curator` or `closeout`, Phase 4 rules emit the matching `actl curate` command. Incomplete Phase 1–3 states stay on earlier rules.
+
 ## 3. Installation & Setup **[updated]**
 
 ### A. Cursor Agent CLI
