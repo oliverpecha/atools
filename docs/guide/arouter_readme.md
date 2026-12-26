@@ -1,6 +1,6 @@
 # AROUTER Developer Readme & Agent Extension Contract
 
-Internal layout and rules for `arouter` (`bin/arouter`, `src/router/`, `src/sessions/`, `engines/`).
+Internal layout and rules for `arouter` (`bin/arouter`, `rust/crates/arouter/`, `rust/crates/asessions/`, `engines/`).
 
 > **MANDATORY DIRECTIVE FOR ALL AI AGENTS:**
 > If you modify arouter launch, resume, labels, canonical storage, or explorer ACTIVE rows, you **MUST** keep `docs/guide/arouter_guide.md` and `docs/guide/arouter_readme.md` synchronized, and keep `asessions` help/guide in agreement (`docs/guide/asessions_*.md`).
@@ -12,16 +12,16 @@ Internal layout and rules for `arouter` (`bin/arouter`, `src/router/`, `src/sess
 | Component | Path |
 |---|---|
 | Entrypoint CLI | `atools/bin/arouter` |
-| Python Router CLI | `atools/src/router/cli.py` |
-| Spawn / resume / ps / logs | `atools/src/router/process.py` |
-| Tier & engine config | `~/.atools/arouter/config.json` (`src/router/config.py`) |
-| Canonical session storage | Non-root / `HOME != /root`: `~/.atools/sessions/<canonical_id>/`; root: `/var/log/atools/sessions/<canonical_id>/` (`src/sessions/storage.py`; override `ATOOLS_SESSIONS_ROOT` or `config.json` `sessions_root`) |
+| Rust Router CLI | `atools/rust/crates/arouter/` |
+| Spawn / resume / ps / logs | `atools/rust/crates/arouter/src/process/` |
+| Tier & engine config | `~/.atools/arouter/config.json` (`rust/crates/arouter/src/config.rs`) |
+| Canonical session storage | Non-root / `HOME != /root`: `~/.atools/sessions/<canonical_id>/`; root: `/var/log/atools/sessions/<canonical_id>/` (`rust/crates/asessions/src/storage/`; override `ATOOLS_SESSIONS_ROOT` or `config.json` `sessions_root`) |
 | Adapter env-file fallback | `/etc/atools/uid-$EUID.env` → `$HOME/.env` → `/root/.env` (`ATOOLS_ENV_FILE` wins; `engines/grok.sh`, `engines/libexec/goose_env.sh`) |
 | Root auth sync helper | `atools/bin/atools-sync-agent-auth` (root-only copy of `/root/.grok/auth.json` into agent homes) |
-| Session reader & SQLite adapters | `atools/src/sessions/reader.py` |
-| `asessions` CLI & explorer | `atools/src/sessions/cli.py` |
-| Telegram notify & topic ledger | `atools/src/fleet/notify.py` (`/var/log/atools/telegram_topics_ledger.jsonl`) |
-| Telegram daemon, commands & TUI parser | `atools/src/fleet/` (`core/commands.py`, `core/watcher.py`, `transports/telegram/`) |
+| Session reader & SQLite adapters | `atools/rust/crates/asessions/src/reader/` |
+| `asessions` CLI & explorer | `atools/rust/crates/asessions/` |
+| Telegram notify & topic ledger | `atools/rust/crates/afleet/` (`/var/log/atools/telegram_topics_ledger.jsonl`) |
+| Telegram daemon, commands & TUI parser | `atools/rust/crates/afleet/` |
 | Engine adapters & recipes | `atools/engines/*.sh`, `atools/engines/recipes/*.yaml` |
 | Pod FS & digest helpers | `atools/engines/libexec/pod_fs.py`, `digest_tool.py`, `credential_exec.sh` |
 | Grok CLI sessions | `~/.grok/sessions/` and `~/.grok/agent-host/sessions/` (primary) |
@@ -73,7 +73,7 @@ Canonical `meta.json` keys (`schema_version=1`): `id`, `label`, `session`, `name
   - User turns reset `last_msg = None` so `_busy_tick` (`💭 Pre-tool`) never leaks a prior turn answer.
   - SQLite `type="error"` blocks and live pane API errors set `is_error=True` without incrementing `agent_turns`, rendering `❌ Error · turn blocked` and `⚠️` topic status.
 - **`asessions` UID Governance**: `list_sessions()` and interactive explorer `history()` call `get_all_history_records(..., strict=False)` so pre-existing duplicate legacy labels do not crash table rendering, while direct API/label resolution remains strictly fail-closed (`AmbiguousSessionError`).
-- **Pytest Isolation**: `ATOOLS_NOTIFY_DISABLE=1` and pytest detection in `src/router/notify.py` block live `api.telegram.org` calls and ledger writes during test runs.
+- **Pytest Isolation**: `ATOOLS_NOTIFY_DISABLE=1` and pytest detection in the Rust `afleet` notify path block live `api.telegram.org` calls and ledger writes during test runs.
 
 ---
 
@@ -110,8 +110,8 @@ Canonical `meta.json` keys (`schema_version=1`): `id`, `label`, `session`, `name
 ## 7. Help / Guide / Readme Purity & Depth Sweep
 
 - `--help`, `--guide`, and `--readme` must never spawn tmux, create metadata, or mutate config.
-- When help text changes, update `bin/arouter` `show_help`, `router.cli.print_help`, and both guide files.
-- Depth suffix `-L{n}` with `n > 1` suppresses Forum Topic creation (`telegram_transmit_allowed` / `purge_deep_level_topics` in `src/router/notify.py`) and groups under **ACTIVE SUB** in `asessions`.
+- When help text changes, update `bin/arouter` `show_help`, `rust/crates/arouter/src/cli/help.rs`, and both guide files.
+- Depth suffix `-L{n}` with `n > 1` suppresses Forum Topic creation (`telegram_transmit_allowed` / `purge_deep_level_topics` in the Rust `afleet` notify path) and groups under **ACTIVE SUB** in `asessions`.
 
 ---
 
@@ -125,7 +125,7 @@ Canonical `meta.json` keys (`schema_version=1`): `id`, `label`, `session`, `name
 
 ## 9. Doc Coupling & `Docs:` Commit Trailers
 
-`docs/guide/doc_coupling.json` is the machine-readable map from source files and symbols to the guides and parity test that must move together. Couplings `arouter-cli-options` and `arouter-runtime-defaults` cover `bin/arouter`, `src/router/cli.py`, `src/router/config.py` (`resolve_runtime_defaults`), `docs/guide/arouter_guide.md`, and this readme. `test/router/test_doc_parity.py` fails when an enforced flag or runtime default drifts.
+`docs/guide/doc_coupling.json` is the machine-readable map from source files and symbols to the guides and parity test that must move together. Couplings `arouter-cli-options` and `arouter-runtime-defaults` cover `bin/arouter`, `rust/crates/arouter/src/cli/help.rs`, `rust/crates/arouter/src/config.rs` (`resolve_runtime_defaults`), `docs/guide/arouter_guide.md`, and this readme. `test/router/test_doc_parity.py` fails when an enforced flag or runtime default drifts.
 
 Commit bodies that touch those surfaces carry a trailer inside or after `Result:`:
 

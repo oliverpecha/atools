@@ -128,11 +128,7 @@ PY
 
 write_foreground_d61_audit() {
     [[ -n "${SESSION_LABEL:-}" && -n "${ATOOLS_SESSION_DIR:-}" ]] || return 0
-    if _use_rust_arouter; then
-        "$(_rust_arouter_bin)" write-session-meta --session-name "$SESSION_LABEL" --tier "$TARGET" --model "$MODEL" --engine "$ENGINE"
-        return $?
-    fi
-    python3 -m router.cli write-session-meta --session-name "$SESSION_LABEL" --tier "$TARGET" --model "$MODEL" --engine "$ENGINE"
+    "$(_require_rust_arouter)" write-session-meta --session-name "$SESSION_LABEL" --tier "$TARGET" --model "$MODEL" --engine "$ENGINE"
 }
 
 write_flat_session_exit() {

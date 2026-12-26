@@ -1,6 +1,6 @@
 # `abench` — Multi-Engine Model Benchmarking Operator Guide
 
-`abench` is a deterministic, zero-orchestrator-token benchmarking harness integrated into `/root/atools` (`/root/.local/bin/abench`, `/usr/local/bin/abench`). It runs versioned YAML/JSON benchmark suites across multiple engines with SHA-256 tamper protection, auto-resume, 30s streaming heartbeats, structured failure classification, and Telegram alerts via `fleet.notify`.
+`abench` is a deterministic, zero-orchestrator-token benchmarking harness integrated into `/root/atools` (`/root/.local/bin/abench`, `/usr/local/bin/abench`). It runs versioned YAML/JSON benchmark suites across multiple engines with SHA-256 tamper protection, auto-resume, 30s streaming heartbeats, structured failure classification, and Telegram alerts via the Rust `afleet` notify path.
 
 ## 0. Downstream Task Routing Map (READ FIRST)
 
@@ -10,7 +10,7 @@ If the user asks to **launch** or **audit** a Rust migration benchmark (even wit
 | :--- | :--- | :--- |
 | **Launch a wave benchmark** (`wave1a`, `wave1b`, `wave2`, `wave3a`) | `/home/syncer/Sync/atools-bench/README.md` | `bash /home/syncer/Sync/atools-bench/tools/run_wave_bench.sh --guide` (2-turn launch; wraps `abench` + 5 `hide_paths` + `pod-cargo` + `finalize_wave_run.py`) |
 | **Audit finished run(s)** (e.g., Sonnet 5.5, Neon, Hydrogen, Kimi) | `/home/syncer/Sync/atools-bench/AUDIT_PLAYBOOK.md` | `/home/syncer/Sync/atools-bench/REGISTRY.md` (run ledger) & `/home/syncer/Sync/atools-bench/runs/<wave>/<UTC>_<slug>/` (patches, `turn_telemetry.json`, `cost_rollup.md`); write reports to `/home/syncer/Sync/atools-bench/memos/` |
-| **Reconcile billing / live rates** | `/home/syncer/Sync/atools-bench/README.md` | `PYTHONPATH=/root/atools/src python3 -m router.session_cost_report header --model "<prov>:<mod>"` & `/home/syncer/Sync/atools-bench/tools/cost_ledger.py` |
+| **Reconcile billing / live rates** | `/home/syncer/Sync/atools-bench/README.md` | `arouter session-cost header --model "<prov>:<mod>"` & `/home/syncer/Sync/atools-bench/tools/cost_ledger.py` |
 
 ## 1. CLI Reference
 

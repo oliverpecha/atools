@@ -33,7 +33,7 @@ else
     CONFIG_FILE="$HOME/.atools/arouter-config.json"
 fi
 # STIGMERGY [doc-coupling: arouter-cli-options / arouter-runtime-defaults]:
-# Any change to CLI flags or fallback defaults MUST update src/router/cli.py,
+# Any change to CLI flags or fallback defaults MUST update
 # docs/guide/arouter_guide.md, and pass pytest test/router/test_doc_parity.py.
 ENGINE="${ATOOLS_ENGINE:-grok}"
 export ATOOLS_CONFIG="$CONFIG_FILE"
@@ -55,19 +55,22 @@ _rust_arouter_bin() {
         printf '%s\n' /usr/local/libexec/atools/arouter
     fi
 }
-_use_rust_arouter() {
-    [[ "${ATOOLS_USE_PY:-0}" != "1" ]] && [[ -x "$(_rust_arouter_bin)" ]]
+_require_rust_arouter() {
+    local bin
+    bin="$(_rust_arouter_bin)"
+    if [[ ! -x "$bin" ]]; then
+        echo "🚨 [ERROR] Rust arouter binary is required: $bin" >&2
+        exit 1
+    fi
+    printf '%s\n' "$bin"
 }
-
 show_help() {
-    if _use_rust_arouter; then
-        local rust_bin rust_help
-        rust_bin="$(_rust_arouter_bin)"
-        rust_help="$("$rust_bin" --help 2>/dev/null || true)"
-        if [[ "$rust_help" == *"--worktree-mode"* && "$rust_help" == *"--sandbox-deny"* ]]; then
-            printf '%s\n' "$rust_help"
-            return 0
-        fi
+    local rust_bin rust_help
+    rust_bin="$(_require_rust_arouter)"
+    rust_help="$("$rust_bin" --help 2>/dev/null || true)"
+    if [[ "$rust_help" == *"--worktree-mode"* && "$rust_help" == *"--sandbox-deny"* ]]; then
+        printf '%s\n' "$rust_help"
+        return 0
     fi
     cat <<'EOF'
 AGENT ROUTER (arouter) - Help & Reference
@@ -138,12 +141,10 @@ for arg in "$@"; do
         exit 0
     fi
     if [[ "$arg" == "--guide" || "$arg" == "guide" ]]; then
-        if _use_rust_arouter; then exec "$(_rust_arouter_bin)" --guide; fi
-        exec python3 -m router.cli --guide
+        exec "$(_require_rust_arouter)" --guide
     fi
     if [[ "$arg" == "--readme" || "$arg" == "readme" ]]; then
-        if _use_rust_arouter; then exec "$(_rust_arouter_bin)" --readme; fi
-        exec python3 -m router.cli --readme
+        exec "$(_require_rust_arouter)" --readme
     fi
 done
 
@@ -152,9 +153,9 @@ if [[ $# -eq 0 ]]; then
     exit 0
 fi
 
-if _use_rust_arouter && [[ "${1:-}" == "--engine" && -n "${2:-}" ]]; then
+if [[ "${1:-}" == "--engine" && -n "${2:-}" ]]; then
     case "${3:-}" in
-        show|--show|--set|--get) exec "$(_rust_arouter_bin)" "$@" ;;
+        show|--show|--set|--get) exec "$(_require_rust_arouter)" "$@" ;;
     esac
 fi
 case "${1:-}" in
@@ -172,38 +173,31 @@ case "${1:-}" in
         ;;
     ps|list)
         shift
-        if _use_rust_arouter; then exec "$(_rust_arouter_bin)" ps "$@"; fi
-        exec python3 -m router.cli ps "$@"
+        exec "$(_require_rust_arouter)" ps "$@"
         ;;
     attach)
         shift
-        if _use_rust_arouter; then exec "$(_rust_arouter_bin)" attach "$@"; fi
-        exec python3 -m router.cli attach "$@"
+        exec "$(_require_rust_arouter)" attach "$@"
         ;;
     logs)
         shift
-        if _use_rust_arouter; then exec "$(_rust_arouter_bin)" logs "$@"; fi
-        exec python3 -m router.cli logs "$@"
+        exec "$(_require_rust_arouter)" logs "$@"
         ;;
     kill)
         shift
-        if _use_rust_arouter; then exec "$(_rust_arouter_bin)" kill "$@"; fi
-        exec python3 -m router.cli kill "$@"
+        exec "$(_require_rust_arouter)" kill "$@"
         ;;
     resume)
         shift
-        if _use_rust_arouter; then exec "$(_rust_arouter_bin)" resume "$@"; fi
-        exec python3 -m router.cli resume "$@"
+        exec "$(_require_rust_arouter)" resume "$@"
         ;;
     fleet)
         shift
-        if _use_rust_arouter; then exec "$(_rust_arouter_bin)" fleet "$@"; fi
-        exec python3 -m router.cli fleet "$@"
+        exec "$(_require_rust_arouter)" fleet "$@"
         ;;
     notify)
         shift
-        if _use_rust_arouter; then exec "$(_rust_arouter_bin)" notify "$@"; fi
-        exec python3 -m router.cli notify "$@"
+        exec "$(_require_rust_arouter)" notify "$@"
         ;;
     sandbox-argv)
         shift
@@ -220,63 +214,41 @@ case "${1:-}" in
         ;;
     config|--config)
         shift
-        if _use_rust_arouter; then exec "$(_rust_arouter_bin)" config "$@"; fi
-        exec python3 -m router.cli config "$@"
+        exec "$(_require_rust_arouter)" config "$@"
         ;;
     show|--show)
         shift
-        if _use_rust_arouter; then exec "$(_rust_arouter_bin)" --show "$@"; fi
-        exec python3 -m router.cli --show "$@"
+        exec "$(_require_rust_arouter)" --show "$@"
         ;;
     --set-default)
         shift
-        if _use_rust_arouter; then exec "$(_rust_arouter_bin)" --set-default "$@"; fi
-        exec python3 -m router.cli --set-default "$@"
+        exec "$(_require_rust_arouter)" --set-default "$@"
         ;;
     --set-default=*)
-        if _use_rust_arouter; then exec "$(_rust_arouter_bin)" "$1"; fi
-        exec python3 -m router.cli --set-default "${1#--set-default=}"
+        exec "$(_require_rust_arouter)" "$1"
         ;;
     --get)
-        if _use_rust_arouter; then exec "$(_rust_arouter_bin)" "$@"; fi
-        TIER="${2:-auto}"
-        python3 -c "import json, os
-path = os.path.expanduser('$CONFIG_FILE')
-try:
-    with open(path) as f: cfg = json.load(f)
-    print(cfg.get('$TIER', '$TIER'))
-except Exception:
-    print('$TIER')"
-        exit 0
+        exec "$(_require_rust_arouter)" "$@"
         ;;
     --set)
-        if _use_rust_arouter; then exec "$(_rust_arouter_bin)" "$@"; fi
-        shift
-        exec python3 -m router.cli --set "$@"
+        exec "$(_require_rust_arouter)" "$@"
         ;;
     --engine)
         if [[ "${3:-}" == "--show" || "${3:-}" == "show" || "${3:-}" == "--set" || "${3:-}" == "--get" ]]; then
-            if _use_rust_arouter; then exec "$(_rust_arouter_bin)" "$@"; fi
-            ENG_ARG="${2:-}"
-            SUB_CMD="${3:-}"
-            shift 3
-            exec python3 -m router.cli "$SUB_CMD" --engine "$ENG_ARG" "$@"
+            exec "$(_require_rust_arouter)" "$@"
         fi
         ;;
     model-resolver)
         shift
-        if _use_rust_arouter; then exec "$(_rust_arouter_bin)" model-resolver "$@"; fi
-        exec python3 -m router.model_resolver "$@"
+        exec "$(_require_rust_arouter)" model-resolver "$@"
         ;;
     empty-turn-guard)
         shift
-        if _use_rust_arouter; then exec "$(_rust_arouter_bin)" empty-turn-guard "$@"; fi
-        exec python3 -m router.empty_turn_guard "$@"
+        exec "$(_require_rust_arouter)" empty-turn-guard "$@"
         ;;
     session-cost)
         shift
-        if _use_rust_arouter; then exec "$(_rust_arouter_bin)" session-cost "$@"; fi
-        exec python3 -m router.session_cost_report "$@"
+        exec "$(_require_rust_arouter)" session-cost "$@"
         ;;
 esac
 
@@ -320,7 +292,7 @@ INSTRUCTIONS_FILE="${ATOOLS_INSTRUCTIONS_FILE:-}"
 FILTERED_ARGS=()
 
 # STIGMERGY [doc-coupling: arouter-cli-options / arouter-runtime-defaults]:
-# Any change to CLI flags or fallback defaults MUST update src/router/cli.py,
+# Any change to CLI flags or fallback defaults MUST update
 # docs/guide/arouter_guide.md, and pass pytest test/router/test_doc_parity.py.
 while [[ $# -gt 0 ]]; do
     case "$1" in
@@ -472,12 +444,10 @@ while [[ $# -gt 0 ]]; do
             ;;
         --set-default)
             shift
-            if _use_rust_arouter; then exec "$(_rust_arouter_bin)" --set-default "$@"; fi
-            exec python3 -m router.cli --set-default "$@"
+            exec "$(_require_rust_arouter)" --set-default "$@"
             ;;
         --set-default=*)
-            if _use_rust_arouter; then exec "$(_rust_arouter_bin)" "$1"; fi
-            exec python3 -m router.cli --set-default "${1#--set-default=}"
+            exec "$(_require_rust_arouter)" "$1"
             ;;
         -d)
             echo "🚨 [ERROR] Short flag '-d' is not supported. Use --detach instead of -d." >&2
@@ -615,17 +585,12 @@ if [[ -n "${INSTRUCTIONS_FILE:-}" ]]; then
         echo "🚨 [ERROR] Instructions file not found or unreadable: $INSTRUCTIONS_FILE" >&2
         exit 2
     fi
-    if _use_rust_arouter; then
-        INSTRUCTIONS_FILE="$(realpath -m "$INSTRUCTIONS_FILE")"
-    else
-        INSTRUCTIONS_FILE="$(python3 -c 'import os, sys; print(os.path.abspath(sys.argv[1]))' "$INSTRUCTIONS_FILE")"
-    fi
+    INSTRUCTIONS_FILE="$(realpath -m "$INSTRUCTIONS_FILE")"
     export ATOOLS_INSTRUCTIONS_FILE="$INSTRUCTIONS_FILE"
 fi
 
 if [[ ${#FILTERED_ARGS[@]} -gt 0 && "${FILTERED_ARGS[0]}" == "config" ]]; then
-    if _use_rust_arouter; then exec "$(_rust_arouter_bin)" config "${EXPLICIT_ENGINE:-${FILTERED_ARGS[1]:-}}"; fi
-    exec python3 -m router.config config "${EXPLICIT_ENGINE:-${FILTERED_ARGS[1]:-}}"
+    exec "$(_require_rust_arouter)" config "${EXPLICIT_ENGINE:-${FILTERED_ARGS[1]:-}}"
 fi
 
 if [[ ${#FILTERED_ARGS[@]} -gt 0 && "${FILTERED_ARGS[0]}" == "resume" ]]; then
@@ -637,15 +602,10 @@ if [[ ${#FILTERED_ARGS[@]} -gt 0 && "${FILTERED_ARGS[0]}" == "resume" ]]; then
         RESUME_CMD_ARGS+=(--label "$SESSION_LABEL")
     fi
     RESUME_CMD_ARGS+=("${FILTERED_ARGS[@]:1}")
-    if _use_rust_arouter; then exec "$(_rust_arouter_bin)" resume "${RESUME_CMD_ARGS[@]}"; fi
-    exec python3 -m router.cli resume "${RESUME_CMD_ARGS[@]}"
+    exec "$(_require_rust_arouter)" resume "${RESUME_CMD_ARGS[@]}"
 fi
 
-if _use_rust_arouter; then
-    IFS='|' read -r CFG_DEF_ENGINE CFG_DEF_TIER CFG_DEF_TURNS CFG_DEF_TIMEOUT < <("$(_rust_arouter_bin)" config defaults 2>/dev/null || true)
-else
-    IFS='|' read -r CFG_DEF_ENGINE CFG_DEF_TIER CFG_DEF_TURNS CFG_DEF_TIMEOUT < <(python3 -m router.config defaults 2>/dev/null || true)
-fi
+IFS='|' read -r CFG_DEF_ENGINE CFG_DEF_TIER CFG_DEF_TURNS CFG_DEF_TIMEOUT < <("$(_require_rust_arouter)" config defaults 2>/dev/null || true)
 if [[ -z "${EXPLICIT_ENGINE:-}" && -z "${ATOOLS_ENGINE:-}" && -n "${CFG_DEF_ENGINE:-}" ]]; then
     ENGINE="$CFG_DEF_ENGINE"
 fi
@@ -702,32 +662,18 @@ if [[ -n "${EXPLICIT_TIER:-}" ]]; then
     esac
 fi
 
-# Resolve model: explicit --model via router.model_resolver, else tier via router.config
+# Resolve model: explicit --model via rust model-resolver, else tier via rust config resolve
 if [[ -n "${EXPLICIT_MODEL:-}" ]]; then
-    if _use_rust_arouter; then
-        if ! RESOLVED_LINE=$("$(_rust_arouter_bin)" model-resolver resolve "$EXPLICIT_MODEL" "${EXPLICIT_ENGINE:-}" 2>&1); then
-            echo "🚨 [ERROR] $RESOLVED_LINE" >&2
-            exit 2
-        fi
-    else
-        if ! RESOLVED_LINE=$(python3 -m router.model_resolver resolve "$EXPLICIT_MODEL" "${EXPLICIT_ENGINE:-}" 2>&1); then
-            echo "🚨 [ERROR] $RESOLVED_LINE" >&2
-            exit 2
-        fi
+    if ! RESOLVED_LINE=$("$(_require_rust_arouter)" model-resolver resolve "$EXPLICIT_MODEL" "${EXPLICIT_ENGINE:-}" 2>&1); then
+        echo "🚨 [ERROR] $RESOLVED_LINE" >&2
+        exit 2
     fi
     IFS='|' read -r ENGINE MODEL RESOLVED_ROUTE <<< "$RESOLVED_LINE"
     TARGET="direct"
 else
-    if _use_rust_arouter; then
-        if ! MODEL=$("$(_rust_arouter_bin)" config resolve "$TARGET" "$ENGINE" 2>&1); then
-            echo "🚨 [ERROR] $MODEL" >&2
-            exit 2
-        fi
-    else
-        if ! MODEL=$(python3 -m router.config resolve "$TARGET" "$ENGINE" 2>&1); then
-            echo "🚨 [ERROR] $MODEL" >&2
-            exit 2
-        fi
+    if ! MODEL=$("$(_require_rust_arouter)" config resolve "$TARGET" "$ENGINE" 2>&1); then
+        echo "🚨 [ERROR] $MODEL" >&2
+        exit 2
     fi
 fi
 export ATOOLS_TIER="$TARGET"
@@ -763,34 +709,8 @@ if [[ "$EXEC_CLASS" == "L2" ]]; then
 elif [[ "$EXEC_CLASS" == "L1" && "${SESSION_LABEL:-}" =~ -L1$ ]]; then
     THINKING_ROLE="L1"
 fi
-if _use_rust_arouter; then
-    if THINKING_SH=$("$(_rust_arouter_bin)" model-resolver thinking "$MODEL" "$TARGET" "${EXPLICIT_THINKING:-}" "$THINKING_ROLE" "$ENGINE" --shell 2>/dev/null); then
-        eval "$THINKING_SH"
-    elif [[ -n "${EXPLICIT_THINKING:-}" ]]; then
-        echo "🚨 [ERROR] Failed to resolve --thinking '${EXPLICIT_THINKING}' for ${ENGINE}/${MODEL}." >&2
-        exit 2
-    fi
-elif THINKING_JSON=$(python3 -m router.model_resolver thinking "$MODEL" "$TARGET" "${EXPLICIT_THINKING:-}" "$THINKING_ROLE" "$ENGINE" 2>/dev/null); then
-    eval "$(python3 -c '
-import json, shlex, sys
-data = json.loads(sys.argv[1])
-if data.get("fail_fast"):
-    msg = str(data.get("error") or "requested --thinking cannot be propagated by this engine/provider")
-    print(f"echo {shlex.quote("🚨 [ERROR] " + msg)} >&2")
-    print("exit 2")
-else:
-    for k, v in (data.get("env") or {}).items():
-        print(f"export {k}={shlex.quote(str(v))}")
-    if data.get("dispatch_model"):
-        dm = shlex.quote(str(data["dispatch_model"]))
-        print(f"MODEL={dm}")
-    if data.get("override_tier"):
-        ot = shlex.quote(str(data["override_tier"]))
-        print(f"TARGET={ot}")
-        print(f"export ATOOLS_TIER={ot}")
-    if data.get("clamped") and data.get("reason"):
-        print(f"echo {shlex.quote("ℹ️ [arouter] " + str(data["reason"]))} >&2")
-' "$THINKING_JSON")"
+if THINKING_SH=$("$(_require_rust_arouter)" model-resolver thinking "$MODEL" "$TARGET" "${EXPLICIT_THINKING:-}" "$THINKING_ROLE" "$ENGINE" --shell 2>/dev/null); then
+    eval "$THINKING_SH"
 elif [[ -n "${EXPLICIT_THINKING:-}" ]]; then
     echo "🚨 [ERROR] Failed to resolve --thinking '${EXPLICIT_THINKING}' for ${ENGINE}/${MODEL}." >&2
     exit 2
@@ -892,50 +812,9 @@ if [[ "$DETACH" -eq 1 || ( -t 1 && "${ATOOLS_SINGLE_SHOT:-0}" != "1" ) ]]; then
         echo "🚀 [arouter] Starting attached tmux session '$SESSION_LABEL'..."
         echo -e "💡 [arouter] Running in tmux. Detach to background anytime: Ctrl+B then d\n"
     fi
-    if _use_rust_arouter; then
-        SPAWN_FLAGS=(--session-name "$SESSION_LABEL" --tier "$TARGET" --model "$MODEL" --engine "$ENGINE" --engine-script "$ENGINE_SCRIPT" --watchdog "$WATCHDOG_TIMEOUT" --kill-grace "$KILL_GRACE")
-        [[ "$AUTO_STREAM" -eq 1 ]] && SPAWN_FLAGS+=(--auto-stream)
-        "$(_rust_arouter_bin)" spawn-detached "${SPAWN_FLAGS[@]}" -- "${DISPATCH_ARGS[@]}"
-        exit $?
-    fi
-    SERIALIZED_ARGS=$(python3 -c "import json, sys; print(json.dumps(sys.argv[1:]))" "${DISPATCH_ARGS[@]}")
-    python3 -c "
-import os, sys, json
-if os.environ.get('ATOOLS_NOTIFY_DISABLE') != '1':
-    try:
-        from fleet.daemon import register_fleet_hooks
-        register_fleet_hooks()
-    except ModuleNotFoundError as exc:
-        if exc.name == 'fleet':
-            pass
-        else:
-            print(f'warning: register_fleet_hooks failed: {exc}', file=sys.stderr)
-    except Exception as exc:
-        print(f'warning: register_fleet_hooks failed: {exc}', file=sys.stderr)
-from router.process import spawn_detached_session
-
-session_name = sys.argv[1]
-tier = sys.argv[2]
-model = sys.argv[3]
-engine = sys.argv[4]
-engine_script = sys.argv[5]
-watchdog_timeout = sys.argv[6]
-kill_grace = sys.argv[7]
-dispatch_args = json.loads(sys.argv[8])
-auto_stream = (sys.argv[9] == '1')
-
-sys.exit(spawn_detached_session(
-    session_name=session_name,
-    tier=tier,
-    model=model,
-    engine=engine,
-    engine_script=engine_script,
-    dispatch_args=dispatch_args,
-    watchdog_timeout=watchdog_timeout,
-    kill_grace=kill_grace,
-    auto_stream=auto_stream,
-))
-" "$SESSION_LABEL" "$TARGET" "$MODEL" "$ENGINE" "$ENGINE_SCRIPT" "$WATCHDOG_TIMEOUT" "$KILL_GRACE" "$SERIALIZED_ARGS" "$AUTO_STREAM"
+    SPAWN_FLAGS=(--session-name "$SESSION_LABEL" --tier "$TARGET" --model "$MODEL" --engine "$ENGINE" --engine-script "$ENGINE_SCRIPT" --watchdog "$WATCHDOG_TIMEOUT" --kill-grace "$KILL_GRACE")
+    [[ "$AUTO_STREAM" -eq 1 ]] && SPAWN_FLAGS+=(--auto-stream)
+    "$(_require_rust_arouter)" spawn-detached "${SPAWN_FLAGS[@]}" -- "${DISPATCH_ARGS[@]}"
     exit $?
 fi
 
@@ -963,11 +842,7 @@ run_supervised() {
     _run_start_epoch="$(date +%s)"
     local _price_tag=""
     if [[ "${ATOOLS_TEST_MODE:-0}" != "1" && "$ENGINE" == "goose" ]]; then
-        if _use_rust_arouter; then
-            _price_tag="$("$(_rust_arouter_bin)" session-cost header --model "$MODEL" 2>/dev/null || true)"
-        else
-            _price_tag="$(PYTHONPATH="${REPO_DIR}/src${PYTHONPATH:+:$PYTHONPATH}" python3 -m router.session_cost_report header --model "$MODEL" 2>/dev/null || true)"
-        fi
+        _price_tag="$("$(_require_rust_arouter)" session-cost header --model "$MODEL" 2>/dev/null || true)"
         [[ -n "$_price_tag" ]] && _price_tag=" | Pricing: $_price_tag"
     fi
     local _thinking_tag=""
@@ -982,10 +857,10 @@ run_supervised() {
 
     local sup_label="${SESSION_LABEL:-}"
     if [[ "${ATOOLS_TEST_MODE:-0}" != "1" && "$ENGINE" == "goose" && "${ATOOLS_COST_TABLE:-1}" != "0" ]]; then
-        if _use_rust_arouter; then "$(_rust_arouter_bin)" session-cost report --since-epoch "${_run_start_epoch:-0}" --cwd "$PWD" --model "$MODEL" >&2 2>/dev/null || true; else PYTHONPATH="${REPO_DIR}/src${PYTHONPATH:+:$PYTHONPATH}" python3 -m router.session_cost_report report --since-epoch "${_run_start_epoch:-0}" --cwd "$PWD" --model "$MODEL" >&2 2>/dev/null || true; fi
+        "$(_require_rust_arouter)" session-cost report --since-epoch "${_run_start_epoch:-0}" --cwd "$PWD" --model "$MODEL" >&2 2>/dev/null || true
     fi
     if [[ -n "$sup_label" && "${ATOOLS_NOTIFY_DISABLE:-0}" != "1" && ! "$sup_label" =~ -L([2-9]|[1-9][0-9]+)$ ]]; then
-        if _use_rust_arouter && [[ -x /usr/local/libexec/atools/afleet ]]; then /usr/local/libexec/atools/afleet notify --announce-started "$sup_label" "${PROMPT_ARGS[*]:-}" >/dev/null 2>&1 || true; else python3 -c 'import sys; from fleet.notify import announce_session_started; announce_session_started(sys.argv[1], sys.argv[2] if len(sys.argv) > 2 else "")' "$sup_label" "${PROMPT_ARGS[*]:-}" >/dev/null 2>&1 || true; fi
+        "$REPO_DIR/bin/afleet" notify --announce-started "$sup_label" "${PROMPT_ARGS[*]:-}" >/dev/null 2>&1 || true
     fi
     SANDBOX_ARGV=()
     if _sandbox_requested; then
@@ -1000,10 +875,10 @@ run_supervised() {
             echo >&2 "🚨 [TIMEOUT] Execution exceeded watchdog limit of $WATCHDOG_TIMEOUT (kill grace: $KILL_GRACE) and was terminated (exit $ec)."
         fi
         if [[ "${ATOOLS_TEST_MODE:-0}" != "1" && "$ENGINE" == "goose" && "${ATOOLS_COST_TABLE:-1}" != "0" ]]; then
-            if _use_rust_arouter; then "$(_rust_arouter_bin)" session-cost report --since-epoch "${_run_start_epoch:-0}" --cwd "$PWD" --model "$MODEL" >&2 2>/dev/null || true; else PYTHONPATH="${REPO_DIR}/src${PYTHONPATH:+:$PYTHONPATH}" python3 -m router.session_cost_report report --since-epoch "${_run_start_epoch:-0}" --cwd "$PWD" --model "$MODEL" >&2 2>/dev/null || true; fi
+            "$(_require_rust_arouter)" session-cost report --since-epoch "${_run_start_epoch:-0}" --cwd "$PWD" --model "$MODEL" >&2 2>/dev/null || true
         fi
         if [[ -n "$sup_label" && "${ATOOLS_NOTIFY_DISABLE:-0}" != "1" && ! "$sup_label" =~ -L([2-9]|[1-9][0-9]+)$ ]]; then
-            if _use_rust_arouter && [[ -x /usr/local/libexec/atools/afleet ]]; then /usr/local/libexec/atools/afleet notify "$sup_label" "$ec" >/dev/null 2>&1 || true; else python3 -m fleet.notify "$sup_label" "$ec" >/dev/null 2>&1 || true; fi
+            "$REPO_DIR/bin/afleet" notify "$sup_label" "$ec" >/dev/null 2>&1 || true
         fi
         write_flat_session_exit "$ec"
         exit $ec
@@ -1011,10 +886,10 @@ run_supervised() {
         _run_foreground_engine "$script" "$@"
         ec=$?
         if [[ "${ATOOLS_TEST_MODE:-0}" != "1" && "$ENGINE" == "goose" && "${ATOOLS_COST_TABLE:-1}" != "0" ]]; then
-            if _use_rust_arouter; then "$(_rust_arouter_bin)" session-cost report --since-epoch "${_run_start_epoch:-0}" --cwd "$PWD" --model "$MODEL" >&2 2>/dev/null || true; else PYTHONPATH="${REPO_DIR}/src${PYTHONPATH:+:$PYTHONPATH}" python3 -m router.session_cost_report report --since-epoch "${_run_start_epoch:-0}" --cwd "$PWD" --model "$MODEL" >&2 2>/dev/null || true; fi
+            "$(_require_rust_arouter)" session-cost report --since-epoch "${_run_start_epoch:-0}" --cwd "$PWD" --model "$MODEL" >&2 2>/dev/null || true
         fi
         if [[ -n "$sup_label" && "${ATOOLS_NOTIFY_DISABLE:-0}" != "1" && ! "$sup_label" =~ -L([2-9]|[1-9][0-9]+)$ ]]; then
-            if _use_rust_arouter && [[ -x /usr/local/libexec/atools/afleet ]]; then /usr/local/libexec/atools/afleet notify "$sup_label" "$ec" >/dev/null 2>&1 || true; else python3 -m fleet.notify "$sup_label" "$ec" >/dev/null 2>&1 || true; fi
+            "$REPO_DIR/bin/afleet" notify "$sup_label" "$ec" >/dev/null 2>&1 || true
         fi
         write_flat_session_exit "$ec"
         exit $ec

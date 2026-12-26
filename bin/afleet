@@ -12,9 +12,17 @@ done
 REPO_DIR="$(cd -P "$(dirname "$SOURCE")/.." >/dev/null 2>&1 && pwd)"
 export ATOOLS_DOCS_ROOT="${ATOOLS_DOCS_ROOT:-$REPO_DIR}"
 
-if [[ "${ATOOLS_USE_PY:-0}" != "1" ]] && [[ -x /usr/local/libexec/atools/afleet ]]; then
-    exec /usr/local/libexec/atools/afleet "$@"
-fi
+_rust_afleet_bin() {
+    if [[ -n "${ATOOLS_AFLEET_BIN:-}" && -x "${ATOOLS_AFLEET_BIN}" ]]; then
+        printf '%s\n' "${ATOOLS_AFLEET_BIN}"
+    else
+        printf '%s\n' /usr/local/libexec/atools/afleet
+    fi
+}
 
-export PYTHONPATH="${REPO_DIR}/src${PYTHONPATH:+:${PYTHONPATH}}"
-exec python3 -m fleet "$@"
+_bin="$(_rust_afleet_bin)"
+if [[ ! -x "$_bin" ]]; then
+    echo "🚨 [ERROR] Rust afleet binary is required: $_bin" >&2
+    exit 1
+fi
+exec "$_bin" "$@"

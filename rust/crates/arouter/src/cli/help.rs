@@ -1,4 +1,6 @@
 //! Operator help text for `arouter --help`.
+// STIGMERGY [doc-coupling: arouter-cli-options]:
+// CLI flags here are coupled to bin/arouter and docs/guide/arouter_guide.md.
 
 use crate::config::resolve_runtime_defaults;
 
