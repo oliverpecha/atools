@@ -96,7 +96,7 @@ Interactive Cursor runs are tmux-backed too, and `asessions` does show running s
 | Command | Purpose |
 |---|---|
 | `actl doctor [--refresh] [--json]` | Environment baseline. Runs the engines, persistence and exit-code suites and the audit (minutes), writes `$ACTL_ROOT/baseline.json` on the first run only, exits `4` if `tmux` or the audit script is missing |
-| `actl init --target <path-or-url> [--name <repo>] [--json]` | Create the tree under `$ACTL_ROOT` (default `~/actl-graph`) and clone the target repository into `repos/<name>` (for a local path the base is the source repo's checked-out branch). Writes `profiles/README.md`. Only `init` takes `--name`; the other commands use the default repo `target-repo` until the Stage 4 revisit (O-16). |
+| `actl init --target <path-or-url> [--name <repo>] [--json]` | Create the tree under `$ACTL_ROOT` (default `~/actl-graph`) and clone the target repository into `repos/<name>` (for a local path the base is the source repo's checked-out branch). Writes `profiles/README.md`. Only `init` takes `--name`. Other commands use global `actl --repo <NAME>` (`O-16`); omitted `--repo` keeps the default `target-repo`. |
 | `actl sprint new <slug> [--spec FILE] [--json]` | Mint `YYYY-MM-DD_<slug>` (`$ACTL_TODAY` overrides the date), pin `base_sha`, create `sprints/<repo>/<tag>/runs/{state.json,sessions.tsv}` and a draft `records/<repo>/<tag>/sprint.toml` |
 | `actl next --sprint <TAG> [--json]` | Print the next action (a pure function of the sprint files) |
 
@@ -121,8 +121,18 @@ Stage 3 replaces manual "Red on base" checks with mechanical qualification (`Q1-
 * **`actl next --sprint <TAG>`:** Emits executable `actl qualify --sprint <TAG>` (`ready_for_qualification`) and `actl lock --sprint <TAG>` (`qualify_lock`) commands (`S3-R3`).
 * **`actl sprint close <TAG> [--force] [--prune-workspaces] [--json]`:** Marks a completed sprint closed and optionally prunes implementer workspaces.
 * **Black-box `arouter` (`D-61`, supersedes `D-56`):** `actl dispatch-impl` omits `--engine` unless explicitly passed by a human caller; `bin/arouter` resolves the configured default engine/model and writes `resolved_engine`, `resolved_model`, `resolved_family`, and `execution_class` to `<ATOOLS_SESSION_DIR>/<session>.json` for `sessions.tsv` and Invariant `F`.
-* **Locked Stage 4 contracts (`O-12`, `O-16`):** Multi-account sessions use Option C file ledgers under `$ACTL_ROOT/sprints/<repo>/<tag>/runs-sessions/<role>/` (`<session>.json` + `<session>.exit` + conservative `is_active_session()`); `Layout(root, repo="target-repo")` stays unchanged while `cli.py` auto-discovers `cmd_*.py` dynamically and adds global `--repo <NAME>` in `S4-E1b` (`PB-4`).
+* **Locked Stage 4 contracts (`O-12`, `O-16`):** Multi-account sessions use Option C file ledgers under `$ACTL_ROOT/sprints/<repo>/<tag>/runs-sessions/<role>/` (`<session>.json` + `<session>.exit` + conservative `is_active_session()`); `Layout(root, repo="target-repo")` stays unchanged while `cli.py` auto-discovers `cmd_*.py` dynamically and accepts global `--repo <NAME>` (`S4-E1b` `PB-4`).
 * **Self-hosting gate (`ACTL_v2-S3-C`):** `2026-12-24_s3c-hook-guard` passed end-to-end (`verification-012`) and ruled `Path 3` (`Delta_K = 30.21pp > 20.0pp` on held-out `mutmut 3.10.0`), inserting `ACTL_v2-S3-E` (automated `mutmut` AST Q5) before Stage 4 opens.
+
+## 2d. actl Stage 4: `--repo`, Option C ledger, `gc`, and sandbox **[new]**
+
+Stage 4 lands routing, escalation, Option C session files, conservative `actl gc`, and kernel isolation on `dispatch-impl`. Operator commands:
+
+* **Global `--repo <NAME>` (`O-16`):** `actl --repo <NAME> <command> ...` selects `Layout.repo` (clone under `$ACTL_ROOT/repos/<NAME>`). Example: `actl --repo target-repo next --sprint <TAG>`. Omit `--repo` to keep `target-repo`.
+* **Option C ledger (`O-12`):** `dispatch-impl` sets `ATOOLS_SESSION_DIR` to `$ACTL_ROOT/sprints/<repo>/<tag>/runs-sessions/<role>/`. `arouter` writes `<session>.json` (including `D-61` `resolved_engine`, `resolved_model`, `resolved_family`, `execution_class`) and later `<session>.exit`. `is_active_session()` is true for a live `arouter-sbx-<session>` unit, live tmux session, pending `.exit` younger than `wall_clock + 60s`, or a malformed ledger.
+* **`actl gc [--older-than <DAYS>] [--sprint <TAG>] [--dry-run] [--json]`:** Default retention `30` days. Acquires `state_lock`, skips active Option C sessions, and prints `deleted` / `retained` / `dry_run` / `items` under `--json`. Use `--dry-run` before deleting logs or ledgers.
+* **Sandbox on `dispatch-impl`:** For a layout workspace `{role}-NNN`, `start_session` passes `--worktree-mode`, `--sandbox-deny <ACTL_ROOT>`, `--sandbox-ro <inbox>`, `--sandbox-rw <worktree>`, `--sandbox-rw <outbox>`, and `--profile-home <profiles/role>`. Rust `arouter sandbox-argv` builds `systemd-run --unit=arouter-sbx-<session>` as `User=atools_worker` (`uid=999`) with `ProtectHome=tmpfs`, `NoNewPrivileges=yes`, `RestrictNamespaces=yes`, and `SystemCallFilter=~@mount`. Live `uid=999` kernel isolation requires root; unprivileged operators still get the Option C ledger and `D-61` audit fields.
+* **Hard cap:** implementer default is `wall_clock = "45m"` (`turns = 60` retired).
 
 ## 3. Installation & Setup **[updated]**
 
@@ -259,7 +269,7 @@ cat "${ATOOLS_SESSION_DIR:-$HOME/.cursor/sessions}/$S.exit"   # missing file = s
 
 - The runner script and the boot script remove themselves; the metadata JSON is kept for historical `asessions` lookup.
 - `asessions rm` removes transcripts (`~/.cursor/projects/*/agent-transcripts/*`) and chat/SQLite records (`~/.cursor/chats/*/*`) only. It cannot map a UUID to a session name, so it does **not** remove `<LOGS>/<session>.log` (or `.exit`).
-- Prune console logs yourself, for example `find ~/.cursor/logs -name '*.log' -mtime +14 -delete`; `actl` will own this for sessions it dispatches.
+- Prune console logs yourself, for example `find ~/.cursor/logs -name '*.log' -mtime +14 -delete`; `actl gc` owns retention for sessions `actl` dispatches (Option C `runs-sessions/<role>/`).
 
 ### H. Parallel runs
 
@@ -366,10 +376,11 @@ All must pass (and the diff be empty) after every change to `bin/`, `src/router/
 | Installed vs repo hook | Resolved: synced by `install.sh` (§5C) |
 | Exit status of detached runs | Resolved (§4F, Stage 0B) |
 | Log retention owner | **Decided:** mechanisms stay in the suite components; policy for `actl`-dispatched sessions belongs to `actl` |
-| Sessions across several OS accounts | **Open:** options and a recommendation are in the addendum §8.3; decided at the start of Stage 4 |
+| Sessions across several OS accounts | **Decided (`O-12` Option C):** `$ACTL_ROOT/sprints/<repo>/<tag>/runs-sessions/<role>/` holds `<session>.json` + `<session>.exit`; `actl gc` skips active sessions |
 | `.git/hooks/pre-commit.local` inside worktrees | Unverified; do not rely on it |
 
-* **Stage 3 (`S3-D`, `spec-S3.md`):** `D-61` recorded (black-box `arouter` selection + `<session>.json` audit); `O-12` closed (Option C file-based session ledger); `O-16` closed (`Layout(root, repo="target-repo")` kept, global `--repo` scheduled for `S4-E1b` `PB-4`, `cli.py` dynamic `cmd_*.py` discovery verified).
+* **Stage 3 (`S3-D`, `spec-S3.md`):** `D-61` recorded (black-box `arouter` selection + `<session>.json` audit); `O-12` closed (Option C file-based session ledger); `O-16` closed (`Layout(root, repo="target-repo")` kept, global `--repo` landed in `S4-E1b` `PB-4`, `cli.py` dynamic `cmd_*.py` discovery verified).
+* **Stage 4 (`S4-E1b` / `S4-E2`):** `docs/plan/signoffs/stage4-pb4-approval.md` and `docs/plan/signoffs/stage4-exit.md`. Operator notes in §2d.
 
 ## 10. Keeping this guide current
 
