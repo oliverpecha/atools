@@ -188,14 +188,16 @@ def get_metadata_path(session_name: str) -> Path:
     return _process_facade().get_sessions_root() / session_name / "meta.json"
 
 def get_log_path(session_name: str) -> Path:
+    from router.process.log_paths import resolve_session_log_path
     if _process_facade().is_legacy_flat_test_mode():
-        return _process_facade()._resolve_log_dir() / f"{session_name}.log"
+        fallback = _process_facade()._resolve_log_dir() / f"{session_name}.log"
+        return resolve_session_log_path(session_name, fallback)
     cdir = _process_facade()._canonical_dir_for(session_name, create=False)
     if cdir is not None:
-        return cdir / "console.log"
+        return resolve_session_log_path(session_name, cdir / "console.log")
     tdir = _tmux_session_dir_for(session_name)
     if tdir is not None:
-        return tdir / f"{session_name}.log"
+        return resolve_session_log_path(session_name, tdir / f"{session_name}.log")
     for cand in (
         _process_facade().get_sessions_root() / session_name / "console.log",
         Path.home() / ".atools" / "logs" / f"{session_name}.log",
@@ -203,7 +205,7 @@ def get_log_path(session_name: str) -> Path:
     ):
         if cand.is_file():
             return cand
-    return _process_facade().get_sessions_root() / session_name / "console.log"
+    return resolve_session_log_path(session_name, _process_facade().get_sessions_root() / session_name / "console.log")
 
 def get_exit_path(session_name: str) -> Path:
     if _process_facade().is_legacy_flat_test_mode():
@@ -483,7 +485,8 @@ def load_session_metadata(session_name: str) -> Optional[Dict[str, Any]]:
                 return _process_facade().json.loads(meta_path.read_text(encoding="utf-8"))
             except Exception:
                 return None
-        return None
+        from router.process.log_paths import load_foreground_metadata
+        return load_foreground_metadata(session_name)
 
     cdir = _process_facade()._canonical_dir_for(session_name, create=False)
     if cdir is not None and (cdir / "meta.json").is_file():
@@ -506,7 +509,8 @@ def load_session_metadata(session_name: str) -> Optional[Dict[str, Any]]:
             return _process_facade().json.loads((tdir / f"{session_name}.json").read_text(encoding="utf-8"))
         except Exception:
             return None
-    return None
+    from router.process.log_paths import load_foreground_metadata
+    return load_foreground_metadata(session_name)
 
 def cleanup_session_metadata(session_name: str) -> None:
     if _process_facade().is_legacy_flat_test_mode():

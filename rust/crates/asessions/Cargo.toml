@@ -9,6 +9,7 @@ workspace = true
 
 [dependencies]
 atools-core = { path = "../atools-core" }
+atools-tmux = { path = "../atools-tmux" }
 clap.workspace = true
 regex.workspace = true
 rusqlite.workspace = true

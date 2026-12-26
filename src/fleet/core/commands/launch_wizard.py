@@ -425,12 +425,22 @@ def handle_pending_general_prompt(text: str, message_id: Optional[int] = None) -
     return _commands_facade()._spawn_pending_general_session(label_override=label_raw, message_id=message_id)
 
 def format_live_screen_body(session: str) -> str:
-    pane = _commands_facade()._tg_hook("capture_pane", _commands_facade().capture_pane)(session) or ""
-    cleaned_lines = [ln.rstrip() for ln in pane.splitlines()]
-    while cleaned_lines and not cleaned_lines[-1]:
-        cleaned_lines.pop()
-    tail = "\n".join(cleaned_lines[-35:]).strip()
-    ans = tail[-2400:] if tail else "(session pane no longer active)"
+    rec = None
+    try:
+        from router.process import load_session_metadata
+        rec = load_session_metadata(session) if session else None
+    except Exception:
+        rec = None
+    try:
+        from sessions.live_window import format_live_screen_preview
+        ans = format_live_screen_preview(session, rec, max_lines=30, max_chars=2400)
+    except Exception:
+        pane = _commands_facade()._tg_hook("capture_pane", _commands_facade().capture_pane)(session) or ""
+        cleaned_lines = [ln.rstrip() for ln in pane.splitlines()]
+        while cleaned_lines and not cleaned_lines[-1]:
+            cleaned_lines.pop()
+        tail = "\n".join(cleaned_lines[-35:]).strip()
+        ans = tail[-2400:] if tail else "(session pane no longer active)"
     label = _commands_facade()._display_session(session) if session else "fleet"
     stamp = _commands_facade().time.strftime("%H:%M:%S", _commands_facade().time.gmtime())
     return f"📺 **Live Screen · {label}** · `{stamp} UTC`\n──────\n{ans}"

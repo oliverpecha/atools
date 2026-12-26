@@ -664,8 +664,8 @@ def attach_session(
     from core.terminal import is_simple_tty
 
     active = _process_facade().list_active_tmux_sessions()
+    cmeta = _process_facade().load_session_metadata(session_name)
     if session_name not in active:
-        cmeta = _process_facade().load_session_metadata(session_name)
         if cmeta and cmeta.get("label") in active:
             session_name = str(cmeta["label"])
         else:
@@ -675,10 +675,18 @@ def attach_session(
                 if session_name in active:
                     break
             else:
+                mode = str((cmeta or {}).get("mode") or "")
+                log_path = _process_facade().get_log_path(session_name)
+                if mode == "foreground" or (log_path and log_path.exists()):
+                    from sessions.live_window import stream_foreground_live_log
+                    return stream_foreground_live_log(session_name, cmeta)
                 _process_facade().sys.stderr.write(f"🚨 [ERROR] No active tmux session found named '{session_name}'.\n")
                 return 1
     if force_tmux is None:
         force_tmux = not is_simple_tty()
+    from sessions.live_window import tmux_socket_args
+    sock = tmux_socket_args(session_name, (cmeta or {}).get("owner_uid"))
+    tmux_base = ["tmux", *sock]
     if force_tmux:
         _process_facade().prepare_live_tmux(session_name)
         if _process_facade().os.environ.get("TMUX"):
@@ -687,9 +695,9 @@ def attach_session(
                 f"   Leave pane: Ctrl-B then d  (or: tmux switch-client -l)\n"
             )
             _process_facade().sys.stdout.flush()
-            res = _process_facade().subprocess.run(["tmux", "switch-client", "-t", session_name])
+            res = _process_facade().subprocess.run([*tmux_base, "switch-client", "-t", session_name])
             return int(res.returncode or 0)
-        res = _process_facade().subprocess.run(["tmux", "attach-session", "-t", session_name])
+        res = _process_facade().subprocess.run([*tmux_base, "attach-session", "-t", session_name])
         if session_name not in _process_facade().list_active_tmux_sessions():
             _process_facade().handle_post_session_flow(session_name)
         return res.returncode

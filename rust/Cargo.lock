@@ -144,6 +144,7 @@ name = "asessions"
 version = "0.1.0"
 dependencies = [
  "atools-core",
+ "atools-tmux",
  "clap",
  "regex",
  "rusqlite",

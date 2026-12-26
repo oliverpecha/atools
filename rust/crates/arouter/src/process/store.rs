@@ -267,10 +267,10 @@ pub fn get_metadata_path(session_name: &str) -> PathBuf {
 
 pub fn get_log_path(session_name: &str) -> PathBuf {
     if is_legacy_flat_test_mode() {
-        return resolve_log_dir().join(format!("{session_name}.log"));
+        return super::store_log::resolve_session_log_path(session_name, resolve_log_dir().join(format!("{session_name}.log")));
     }
     if let Some(dir) = canonical_dir_for(session_name, false) {
-        return dir.join("console.log");
+        return super::store_log::resolve_session_log_path(session_name, dir.join("console.log"));
     }
     let home = env::var_os("HOME").map(PathBuf::from).unwrap_or_else(|| PathBuf::from("."));
     for cand in [
@@ -282,7 +282,7 @@ pub fn get_log_path(session_name: &str) -> PathBuf {
             return cand;
         }
     }
-    get_sessions_root().join(session_name).join("console.log")
+    super::store_log::resolve_session_log_path(session_name, get_sessions_root().join(session_name).join("console.log"))
 }
 
 pub fn get_exit_path(session_name: &str) -> PathBuf {
@@ -461,7 +461,7 @@ pub fn load_session_metadata(session_name: &str) -> Option<Value> {
     if flat.is_file() {
         return fs::read_to_string(flat).ok().and_then(|t| serde_json::from_str(&t).ok());
     }
-    None
+    super::store_log::load_foreground_metadata(session_name)
 }
 
 pub fn cleanup_session_metadata(session_name: &str) {
