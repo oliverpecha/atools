@@ -1,0 +1,186 @@
+#!/usr/bin/env bash
+# Unified atools test runner: fast | domain | gates | e2e
+set -euo pipefail
+
+ROOT="$(cd "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")/.." && pwd)"
+cd "$ROOT"
+
+DRY_RUN=0
+LOCK_PATH="/tmp/atools-heavy.lock"
+PYTEST=(python3 -m pytest -q -p no:cacheprovider)
+DOMAINS=(actl router fleet sessions bench bash rust)
+
+usage() {
+  cat <<'EOF'
+Usage: atest [--dry-run] [--help] <command> [args...]
+
+Commands:
+  fast [pytest_args...]     Run pytest -m 'not slow_e2e' (default path: test/)
+  domain <name> [args...]   Fast domain tests: actl|router|fleet|sessions|bench|bash|rust
+  gates                     Doc/deploy coupling, black-box contract, and PB proof suites
+  e2e [pytest_args...]      Run pytest -m 'slow_e2e'
+
+Options:
+  --dry-run                 Print resolved command(s) without executing
+  --help, -h                Show this help
+
+Env:
+  ATEST_NO_LOCK=1           Skip /tmp/atools-heavy.lock for 'fast'
+EOF
+}
+
+die() {
+  echo "atest: $*" >&2
+  exit 2
+}
+
+print_cmd() {
+  local out="" arg
+  for arg in "$@"; do
+    if [[ -n "$out" ]]; then
+      out+=" "
+    fi
+    if [[ "$arg" == *[[:space:]]* ]]; then
+      out+="'$arg'"
+    else
+      out+="$arg"
+    fi
+  done
+  printf '%s\n' "$out"
+}
+
+run_cmd() {
+  if [[ "$DRY_RUN" -eq 1 ]]; then
+    print_cmd "$@"
+    return 0
+  fi
+  "$@"
+}
+
+has_path_arg() {
+  local arg
+  for arg in "$@"; do
+    [[ "$arg" != -* ]] && return 0
+  done
+  return 1
+}
+
+run_fast() {
+  local -a cmd=("${PYTEST[@]}" -m "not slow_e2e")
+  if ! has_path_arg "$@"; then
+    cmd+=(test/)
+  fi
+  cmd+=("$@")
+  if [[ "$DRY_RUN" -eq 1 ]]; then
+    if [[ "${ATEST_NO_LOCK:-0}" == "1" ]]; then
+      print_cmd "${cmd[@]}"
+    else
+      print_cmd flock -w 900 "$LOCK_PATH" "${cmd[@]}"
+    fi
+    return 0
+  fi
+  if [[ "${ATEST_NO_LOCK:-0}" == "1" ]]; then
+    "${cmd[@]}"
+  else
+    flock -w 900 "$LOCK_PATH" "${cmd[@]}"
+  fi
+}
+
+run_domain() {
+  local name="${1:-}"
+  [[ -n "$name" ]] || die "domain requires one of: ${DOMAINS[*]}"
+  shift || true
+  case "$name" in
+    actl|router|fleet|sessions|bench)
+      run_cmd "${PYTEST[@]}" -m "not slow_e2e" "test/${name}" "$@"
+      ;;
+    bash)
+      run_cmd bash tests/bash/run_suite_abash.sh "$@"
+      ;;
+    rust)
+      run_rust "$@"
+      ;;
+    *)
+      die "unknown domain '$name' (expected: ${DOMAINS[*]})"
+      ;;
+  esac
+}
+
+run_rust() {
+  local tmp="" rc=0
+  if [[ "$DRY_RUN" -eq 1 ]]; then
+    print_cmd env TMPDIR=/tmp/atools-cargo-atest rust/bin/pod-cargo test --offline --locked "$@"
+    return 0
+  fi
+  tmp="$(mktemp -d /tmp/atools-cargo-atest.XXXXXX)"
+  TMPDIR="$tmp" rust/bin/pod-cargo test --offline --locked "$@" || rc=$?
+  rm -rf "$tmp"
+  return "$rc"
+}
+
+run_gates() {
+  local rc=0
+  run_cmd "${PYTEST[@]}" test/test_doc_coupling.py || rc=$?
+  if [[ "$rc" -eq 0 ]]; then
+    run_cmd "${PYTEST[@]}" test/test_deploy_coupling.py || rc=$?
+  fi
+  if [[ "$rc" -eq 0 ]]; then
+    run_cmd "${PYTEST[@]}" test/actl/test_arouter_blackbox_contract.py || rc=$?
+  fi
+  if [[ "$rc" -eq 0 ]]; then
+    if [[ "$DRY_RUN" -eq 1 ]]; then
+      printf '%s\n' "ACTL_P02_SELFTEST=1 bash proof/stage0/P-S0-02.sh"
+    else
+      ACTL_P02_SELFTEST=1 bash proof/stage0/P-S0-02.sh || rc=$?
+    fi
+  fi
+  if [[ "$rc" -eq 0 ]]; then
+    run_cmd bash proof/run_suite_engines.sh || rc=$?
+  fi
+  if [[ "$rc" -eq 0 ]]; then
+    run_cmd bash proof/run_suite_session_persistence.sh || rc=$?
+  fi
+  if [[ "$rc" -eq 0 ]]; then
+    run_cmd bash proof/run_suite_exit_code.sh || rc=$?
+  fi
+  if [[ "$DRY_RUN" -eq 1 ]]; then
+    print_cmd rm -rf proof/out
+    return 0
+  fi
+  rm -rf proof/out
+  return "$rc"
+}
+
+run_e2e() {
+  local -a cmd=("${PYTEST[@]}" -m "slow_e2e")
+  if ! has_path_arg "$@"; then
+    cmd+=(test/)
+  fi
+  cmd+=("$@")
+  run_cmd "${cmd[@]}"
+}
+
+# Parse global flags anywhere before the subcommand; allow --dry-run after it too.
+ARGS=()
+while [[ $# -gt 0 ]]; do
+  case "$1" in
+    --dry-run) DRY_RUN=1; shift ;;
+    --help|-h) usage; exit 0 ;;
+    --) shift; ARGS+=("$@"); break ;;
+    *) ARGS+=("$1"); shift ;;
+  esac
+done
+set -- "${ARGS[@]+"${ARGS[@]}"}"
+
+[[ $# -gt 0 ]] || { usage >&2; exit 2; }
+
+cmd="$1"
+shift
+case "$cmd" in
+  fast) run_fast "$@" ;;
+  domain) run_domain "$@" ;;
+  gates) run_gates "$@" ;;
+  e2e) run_e2e "$@" ;;
+  help) usage ;;
+  *) die "unknown command '$cmd' (expected: fast|domain|gates|e2e)" ;;
+esac
