@@ -82,7 +82,8 @@ Canonical `meta.json` keys (`schema_version=1`): `id`, `label`, `session`, `name
 | Flag | Meaning |
 |---|---|
 | `--engine` | Target engine (`goose`, `grok`, `codex`, `claude`, `agy`, `aider`, `vibe`; `cursor` is a retired alias that routes to `grok`) |
-| `--label`, `--name` | Label (arouter). Short flags `-l`/`-n` rejected |
+| `--label`, `--name` | Label (arouter). Short flags `-l`/`-n` rejected (depth suffixes `-L0`/`-L1`/`-L2`+ are strict uppercase only) |
+| `--role <name>` | Semantic role metadata (`ATOOLS_ROLE`, persisted as `role` in foreground & detached session JSON; full `actl`/`qctl`/`asessions`/`afleet` `--role` cutover scheduled in `TSUITE-P2 >= 2026-12-29`) |
 | `--detach` | Do not attach/stream (short flag `-d` rejected) |
 | `--worktree-mode` | Git worktree cwd (`ATOOLS_WORKTREE_MODE=1`; Goose skips `pod_fs`, preserves `.git`; subworkers exit `64`) |
 | `--sandbox-deny <PATH>` | Repeatable deny overlay (`TemporaryFileSystem=<PATH>:ro`) |

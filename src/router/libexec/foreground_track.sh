@@ -106,6 +106,12 @@ payload.update({
     "log_file": log_file,
     "started_at": datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
 })
+env_role = (os.environ.get("ATOOLS_ROLE") or "").strip()
+if env_role:
+    payload["role"] = env_role
+env_cls = (os.environ.get("ATOOLS_EXECUTION_CLASS") or "").strip()
+if env_cls:
+    payload.setdefault("execution_class", env_cls)
 fd, tmp = tempfile.mkstemp(prefix=sid + ".", suffix=".tmp", dir=dest_dir)
 try:
     with os.fdopen(fd, "w", encoding="utf-8") as fh:

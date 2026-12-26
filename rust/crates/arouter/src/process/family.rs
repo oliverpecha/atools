@@ -140,7 +140,10 @@ pub fn execution_class_for_session(session_name: &str, explicit_class: Option<&s
     if matches!(raw.as_str(), "L0" | "L1" | "L2") {
         return raw;
     }
-    let sub = subworker_active.unwrap_or_else(|| std::env::var("ATOOLS_SUBWORKER_ACTIVE").ok().as_deref() == Some("1"));
+    let sub = subworker_active.unwrap_or_else(|| {
+        std::env::var("ATOOLS_SUBWORKER_ACTIVE").ok().as_deref() == Some("1")
+            || std::env::var("ATOOLS_ROLE").ok().as_deref().is_some_and(|r| r.trim().eq_ignore_ascii_case("subworker"))
+    });
     let level = label_depth_level(session_name);
     if sub || level.is_some_and(|n| n >= 2) {
         return "L2".into();

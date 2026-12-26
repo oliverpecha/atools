@@ -192,14 +192,19 @@ CFG
 
 # Headless ATOOLS_WORKTREE_MODE=1: goose run in caller git cwd (no TUI, no pod_fs).
 run_worktree_headless() {
-  local CUR_CWD WT_HOME WT_TMP TEMP_INSTR="" SESSION_UUID WT_EC=0 WT_CRED_FILE=""
+  local CUR_CWD WT_HOME WT_TMP WT_DATA_HOME WT_SPAWN_EPOCH TEMP_INSTR="" SESSION_UUID WT_EC=0 WT_CRED_FILE=""
   local -a WT_NAME_FLAGS=() WT_RUN=() WT_ENV=() WT_PROPS=() WT_RW=() WT_BIND_RO=()
   CUR_CWD="$(pwd -P)"
+  WT_SPAWN_EPOCH="$(date -u +%s)"
   [[ -n "$GOOSE_BIN" && -x "$GOOSE_BIN" ]] || { echo "goose not found" >&2; exit 127; }
 
   WT_HOME="$(mktemp -d "${TMPDIR:-/tmp}/atools-wt-home-XXXXXX")"
   WT_TMP="${WT_HOME}/tmp"
   mkdir -p "$WT_HOME/.config/goose" "$WT_HOME/.local/share" "$WT_TMP"
+  WT_DATA_HOME="$WT_HOME/.local/share"
+  if [[ -n "${HOME:-}" && "${HOME}" != "/nonexistent" ]] && mkdir -p "${XDG_DATA_HOME:-${HOME}/.local/share}/goose/sessions" 2>/dev/null && [[ -w "${XDG_DATA_HOME:-${HOME}/.local/share}/goose/sessions" ]]; then
+    WT_DATA_HOME="${XDG_DATA_HOME:-${HOME}/.local/share}"
+  fi
   if [[ -d /root/.config/goose/custom_providers && -r /root/.config/goose/custom_providers ]]; then
     cp -a /root/.config/goose/custom_providers "$WT_HOME/.config/goose/" 2>/dev/null || true
   fi
@@ -252,7 +257,7 @@ run_worktree_headless() {
 
   WT_ENV=(env -u ATOOLS_USE_PY -u ATOOLS_RUST_ALL -u ATOOLS_RUST_ASESSIONS -u ATOOLS_RUST_ABENCH \
     -u ATOOLS_RUST_AROUTER -u ATOOLS_RUST_AFLEET -u ATOOLS_RUST_TMUX \
-    "HOME=$WT_HOME" "XDG_CONFIG_HOME=$WT_HOME/.config" "XDG_DATA_HOME=$WT_HOME/.local/share" \
+    "HOME=$WT_HOME" "XDG_CONFIG_HOME=$WT_HOME/.config" "XDG_DATA_HOME=$WT_DATA_HOME" \
     "TMPDIR=$WT_TMP")
   [[ -n "${GOOGLE_HOST:-}" ]] && WT_ENV+=("GOOGLE_HOST=${GOOGLE_HOST}")
   [[ -n "${ATOOLS_THINKING:-}" ]] && WT_ENV+=("ATOOLS_THINKING=${ATOOLS_THINKING}")
@@ -286,6 +291,7 @@ run_worktree_headless() {
     runtime_max="$(watchdog_to_runtime_max_sec)"
     unit="atools-wt-${SESSION_LABEL:-$$}-$$"
     WT_RW=("$CUR_CWD" "$WT_HOME")
+    [[ "$WT_DATA_HOME" != "$WT_HOME/.local/share" && -d "$WT_DATA_HOME" ]] && WT_RW+=("$WT_DATA_HOME")
     if [[ -n "${ATOOLS_EXTRA_RW_PATHS:-}" ]]; then
       # shellcheck disable=SC2206
       extra=(${ATOOLS_EXTRA_RW_PATHS})
@@ -332,7 +338,7 @@ run_worktree_headless() {
         -u GOOGLE_API_KEY -u GEMINI_API_KEY -u NVIDIA_API_KEY -u "${CRED_ENV_KEY}" \
         systemd-run --unit="$unit" --wait --pipe --collect "${WT_PROPS[@]}" \
         --setenv="HOME=${WT_HOME}" --setenv="XDG_CONFIG_HOME=${WT_HOME}/.config" \
-        --setenv="XDG_DATA_HOME=${WT_HOME}/.local/share" --setenv="TMPDIR=${WT_TMP}" \
+        --setenv="XDG_DATA_HOME=${WT_DATA_HOME}" --setenv="TMPDIR=${WT_TMP}" \
         --setenv="PATH=/usr/local/bin:/usr/bin:/bin" \
         --setenv="GOOSE_PROVIDER=${GOOSE_WIRE_PROVIDER}" --setenv="GOOSE_MODEL=${MODEL}" \
         --setenv="ATOOLS_CRED_ENV_KEY=${CRED_ENV_KEY}" --setenv="GOOSE_DISABLE_KEYRING=1" \
@@ -345,7 +351,7 @@ run_worktree_headless() {
         -u ATOOLS_RUST_AROUTER -u ATOOLS_RUST_AFLEET -u ATOOLS_RUST_TMUX \
         systemd-run --unit="$unit" --wait --pipe --collect "${WT_PROPS[@]}" \
         --setenv="HOME=${WT_HOME}" --setenv="XDG_CONFIG_HOME=${WT_HOME}/.config" \
-        --setenv="XDG_DATA_HOME=${WT_HOME}/.local/share" --setenv="TMPDIR=${WT_TMP}" \
+        --setenv="XDG_DATA_HOME=${WT_DATA_HOME}" --setenv="TMPDIR=${WT_TMP}" \
         --setenv="PATH=/usr/local/bin:/usr/bin:/bin" \
         --setenv="GOOSE_PROVIDER=${GOOSE_WIRE_PROVIDER}" --setenv="GOOSE_MODEL=${MODEL}" \
         --setenv="GOOSE_DISABLE_KEYRING=1" --setenv="ATOOLS_WORKTREE_MODE=1" \
@@ -357,6 +363,10 @@ run_worktree_headless() {
   fi
   set -e
   if [[ -n "${SESSION_UUID:-}" ]]; then
+    local wt_db="${GOOSE_SESSIONS_DB:-${WT_DATA_HOME}/goose/sessions/sessions.db}"
+    if [[ -f "$wt_db" && -r "$wt_db" ]]; then
+      _atools_storage poll-l1-native-id --canonical-id "$SESSION_UUID" --db-path "$wt_db" --cwd "$CUR_CWD" --spawn-epoch "$WT_SPAWN_EPOCH" --explicit-sid "" >/dev/null 2>&1 || true
+    fi
     _atools_storage record-exit --canonical-id "$SESSION_UUID" --exit-code "$WT_EC" >/dev/null 2>&1 || true
   fi
   exit "$WT_EC"

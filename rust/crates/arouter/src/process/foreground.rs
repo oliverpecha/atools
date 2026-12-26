@@ -104,6 +104,8 @@ pub fn list_live_foreground_sessions(now: f64) -> Vec<Value> {
                 "log_file": get_log_path(&name).display().to_string(),
                 "prompt": data.get("prompt").or_else(|| data.get("query")).and_then(|v| v.as_str()).unwrap_or(""),
                 "query": data.get("query").or_else(|| data.get("prompt")).and_then(|v| v.as_str()).unwrap_or(""),
+                "role": data.get("role").and_then(|v| v.as_str()).unwrap_or(""),
+                "execution_class": data.get("execution_class").and_then(|v| v.as_str()).unwrap_or(""),
                 "source": "foreground",
                 "pid": pid,
                 "started": start,

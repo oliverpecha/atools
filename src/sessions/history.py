@@ -393,16 +393,21 @@ def explorer_depth_level(rec: Dict[str, Any]) -> Optional[int]:
     return label_depth_level(_cli.explorer_record_label(rec))
 
 
-def explorer_is_main_depth(rec: Dict[str, Any]) -> bool:
-    """Untagged, -L0, or -L1 (same gate as fleet Telegram transmit)."""
-    level = _cli.explorer_depth_level(rec)
-    return level is None or level <= 1
-
-
 def explorer_is_sub_depth(rec: Dict[str, Any]) -> bool:
-    """-L2 and deeper worker labels."""
+    """Explicit role=subworker, execution_class=L2, or strict uppercase -L2+ labels."""
+    role = str((rec or {}).get("role") or "").strip().lower()
+    if role == "subworker":
+        return True
+    ecls = str((rec or {}).get("execution_class") or "").strip().upper()
+    if ecls == "L2":
+        return True
     level = _cli.explorer_depth_level(rec)
     return level is not None and level >= 2
+
+
+def explorer_is_main_depth(rec: Dict[str, Any]) -> bool:
+    """Untagged, main roles, -L0, or -L1 (same gate as fleet Telegram transmit)."""
+    return not _cli.explorer_is_sub_depth(rec)
 
 
 def filter_explorer_records(records: List[Dict[str, Any]], mode: str) -> List[Dict[str, Any]]:

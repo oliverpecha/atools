@@ -14,11 +14,13 @@ def test_fix1_send_telegram_returns_int_mid_for_sessions_ttl():
 
 
 def test_fix2_lowercase_l2_and_parent_id_suppressed():
-    assert label_depth_level("r13-cursor-l2") == 2
+    assert label_depth_level("w5a-s5-l2") is None
+    assert label_depth_level("r13-cursor-L2") == 2
     assert label_depth_level("r13-cursor-L3") == 3
-    assert execution_class_for_label("r13-cursor-l2") == "L2"
+    assert execution_class_for_label("w5a-s5-l2") == "L1"
+    assert execution_class_for_label("r13-cursor-L2") == "L2"
     assert execution_class_for_label("worker", parent_id="parent-123") == "L1"
-    assert notify.telegram_transmit_allowed("r13-cursor-l2") is False
+    assert notify.telegram_transmit_allowed("r13-cursor-L2") is False
 
     with mock.patch("router.process.load_session_metadata", return_value={"parent_id": "p1"}):
         assert notify.telegram_transmit_allowed("r13-child") is False
@@ -180,10 +182,10 @@ def test_manual_attach_bypasses_l2_suppression(monkeypatch):
     from fleet import notify as notify_mod
 
     monkeypatch.setattr(notify_mod, "get_topic_record", lambda s: {"manual_attach": False})
-    assert notify_mod.telegram_transmit_allowed("worker-l2") is False
+    assert notify_mod.telegram_transmit_allowed("worker-L2") is False
 
     monkeypatch.setattr(notify_mod, "get_topic_record", lambda s: {"manual_attach": True})
-    assert notify_mod.telegram_transmit_allowed("worker-l2") is True
+    assert notify_mod.telegram_transmit_allowed("worker-L2") is True
 def test_removal_card_headers_buttons_and_balanced_truncation():
     from fleet import cards
     from fleet.transports.telegram import keyboards

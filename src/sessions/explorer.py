@@ -190,10 +190,16 @@ def interactive_explorer() -> int:
                 active_sub = [a for a in active if _cli.explorer_is_sub_depth(a)]
                 active_keys = set()
                 for a in active:
-                    active_keys.add(str(a.get("session") or "")[:8].lower())
-                    cid = str(a.get("chat_id") or "")
+                    sess_raw = str(a.get("session") or "").strip().lower()
+                    if sess_raw:
+                        active_keys.add(sess_raw)
+                        if len(sess_raw.replace("-", "")) >= 16 and all(c in "0123456789abcdef-" for c in sess_raw):
+                            active_keys.add(sess_raw[:8])
+                    cid = str(a.get("chat_id") or "").strip().lower()
                     if cid:
-                        active_keys.add(cid[:8].lower())
+                        active_keys.add(cid)
+                        if len(cid.replace("-", "")) >= 16 and all(c in "0123456789abcdef-" for c in cid):
+                            active_keys.add(cid[:8])
                 recent = _cli.take_recent_main_history(history(limit=64), active_keys, limit=5)
 
                 for a in active_main:

@@ -446,15 +446,12 @@ pub fn explorer_depth_level(rec: &HistoryRecord) -> Option<u32> {
     label_depth_level(&explorer_record_label(rec))
 }
 
-pub fn explorer_is_main_depth(rec: &HistoryRecord) -> bool {
-    match explorer_depth_level(rec) {
-        None => true,
-        Some(level) => level <= 1,
-    }
-}
-
 pub fn explorer_is_sub_depth(rec: &HistoryRecord) -> bool {
     matches!(explorer_depth_level(rec), Some(level) if level >= 2)
+}
+
+pub fn explorer_is_main_depth(rec: &HistoryRecord) -> bool {
+    !explorer_is_sub_depth(rec)
 }
 
 pub fn filter_explorer_records(records: &[HistoryRecord], mode: &str) -> Vec<HistoryRecord> {

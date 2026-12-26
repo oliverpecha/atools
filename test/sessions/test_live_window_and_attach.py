@@ -241,3 +241,112 @@ def test_foreground_nonzero_exit_is_preserved(tmp_path):
     )
     assert proc.returncode == 7, proc.stderr + proc.stdout
     assert (sess / "fg-exit7.exit").read_text(encoding="utf-8").strip() == "7"
+def test_role_flag_and_lowercase_l2_not_hijacked_and_8char_dedup(tmp_path):
+    """--role persists into foreground metadata, lowercase w5a-s5-l2 stays L1 main, and w5a-s5-l1/w5a-s5-l2 do not collide on 8-char prefix."""
+    from core.labels import label_depth_level
+    from sessions.history import explorer_is_sub_depth, explorer_is_main_depth
+
+    assert label_depth_level("w5a-s5-l1") is None
+    assert label_depth_level("w5a-s5-l2") is None
+    assert label_depth_level("pod-L2") == 2
+    assert explorer_is_main_depth({"session": "w5a-s5-l2", "label": "w5a-s5-l2", "role": "worker", "execution_class": "L1"})
+    assert explorer_is_sub_depth({"session": "child-task", "label": "child-task", "role": "subworker"})
+    assert explorer_is_sub_depth({"session": "pod-L2", "label": "pod-L2"})
+
+    fake = _fake_engine(tmp_path, text="SIBLING_OK", sleep_s=1.5)
+    sess = tmp_path / "sess_dedup"
+    sess.mkdir()
+    env = _fg_env(tmp_path, fake, sess)
+
+    p1 = subprocess.Popen(
+        ["bash", str(AROUTER), "--engine", "grok", "--tier", "cheap", "--role", "implementer", "--label", "w5a-s5-l1", "--timeout", "off", "leaf one"],
+        cwd=str(REPO),
+        env=env,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        text=True,
+    )
+    p2 = subprocess.Popen(
+        ["bash", str(AROUTER), "--engine", "grok", "--tier", "cheap", "--role", "curator", "--label", "w5a-s5-l2", "--timeout", "off", "leaf two"],
+        cwd=str(REPO),
+        env=env,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        text=True,
+    )
+    try:
+        deadline = time.time() + 8
+        while time.time() < deadline:
+            if (sess / "w5a-s5-l1.json").is_file() and (sess / "w5a-s5-l2.json").is_file():
+                break
+            time.sleep(0.05)
+        m1 = json.loads((sess / "w5a-s5-l1.json").read_text(encoding="utf-8"))
+        m2 = json.loads((sess / "w5a-s5-l2.json").read_text(encoding="utf-8"))
+        assert m1.get("role") == "implementer"
+        assert m2.get("role") == "curator"
+        assert m2.get("execution_class") == "L1", m2
+
+        probe = subprocess.run(
+            [
+                sys.executable,
+                "-c",
+                "import json; from router.process import get_running_sessions; "
+                "names = sorted(r['session'] for r in get_running_sessions()); print(json.dumps(names))",
+            ],
+            cwd=str(REPO),
+            env=env,
+            capture_output=True,
+            text=True,
+            timeout=8,
+        )
+        assert probe.returncode == 0, probe.stderr
+        live_names = json.loads(probe.stdout.strip())
+        assert "w5a-s5-l1" in live_names and "w5a-s5-l2" in live_names, live_names
+    finally:
+        p1.communicate(timeout=15)
+        p2.communicate(timeout=15)
+    assert p1.returncode == 0 and p2.returncode == 0
+
+
+def test_goose_mode2_foreground_worktree_writes_log_query_and_exit(tmp_path):
+    """Mode 2 Goose (--engine goose --worktree-mode foreground) writes <session>.json, tees live log, and writes .exit without hanging."""
+    fake_goose = tmp_path / "fake_goose"
+    fake_goose.write_text(
+        "\n".join(["#!/usr/bin/env bash", "echo GOOSE_MODE2_ARGS:$*", "exit 0", ""]),
+        encoding="utf-8",
+    )
+    fake_goose.chmod(0o755)
+    sess = tmp_path / "goose_sess"
+    sess.mkdir()
+    home = tmp_path / "goose_home"
+    home.mkdir()
+    env = dict(os.environ)
+    env.update({
+        "ATOOLS_SESSION_DIR": str(sess),
+        "ATOOLS_LOG_DIR": str(sess),
+        "ATOOLS_SESSIONS_ROOT": str(tmp_path / "canonical"),
+        "ATOOLS_TRACK_FOREGROUND": "1",
+        "ATOOLS_NOTIFY_DISABLE": "1",
+        "ATOOLS_TEST_MODE": "1",
+        "ATOOLS_TEST_GOOSE_BIN": str(fake_goose),
+        "ATOOLS_IN_SANDBOX_UNIT": "1",
+        "ATOOLS_WORKTREE_NO_SYSTEMD": "1",
+        "PYTHONPATH": str(SRC),
+        "HOME": str(home),
+    })
+    env.pop("ATOOLS_USE_PY", None)
+    proc = subprocess.run(
+        ["bash", str(AROUTER), "--engine", "goose", "--tier", "cheap", "--role", "implementer", "--label", "goose-s5-l2", "--worktree-mode", "--timeout", "15s", "implement stage 5"],
+        cwd=str(tmp_path),
+        env=env,
+        capture_output=True,
+        text=True,
+        timeout=15,
+    )
+    assert proc.returncode == 0, proc.stderr + proc.stdout
+    assert "GOOSE_MODE2_ARGS:run" in proc.stdout
+    assert (sess / "goose-s5-l2.exit").read_text(encoding="utf-8").strip() == "0"
+    meta = json.loads((sess / "goose-s5-l2.json").read_text(encoding="utf-8"))
+    assert meta.get("resolved_engine") == "goose"
+    assert meta.get("execution_class") == "L1"
+    assert meta.get("role") == "implementer"

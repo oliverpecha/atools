@@ -349,7 +349,10 @@ def execution_class_for_session(
     if raw_cls in ("L0", "L1", "L2"):
         return raw_cls
     if subworker_active is None:
-        subworker_active = _process_facade().os.environ.get("ATOOLS_SUBWORKER_ACTIVE") == "1"
+        subworker_active = (
+            _process_facade().os.environ.get("ATOOLS_SUBWORKER_ACTIVE") == "1"
+            or str(_process_facade().os.environ.get("ATOOLS_ROLE") or "").strip().lower() == "subworker"
+        )
     from core.labels import label_depth_level
 
     level = label_depth_level(session_name)

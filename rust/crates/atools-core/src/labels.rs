@@ -6,7 +6,7 @@ use regex::Regex;
 
 fn label_depth_re() -> &'static Regex {
     static RE: OnceLock<Regex> = OnceLock::new();
-    RE.get_or_init(|| Regex::new(r"(?i)-L([0-9]+)$").expect("valid label depth regex"))
+    RE.get_or_init(|| Regex::new(r"-L([0-9]+)$").expect("valid label depth regex"))
 }
 
 /// Return `n` when the arouter label ends with `-Ln`; otherwise `None`.

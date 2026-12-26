@@ -191,36 +191,55 @@ pub fn running_sessions() -> Vec<Value> {
         }
         results.push(super::agents::session_row_from_meta(name, meta.as_ref(), *created, now));
     }
-    let mut seen: HashSet<String> = HashSet::new();
+    let is_hex_uuidish = |s: &str| -> bool {
+        let clean: String = s.chars().filter(|c| *c != '-').collect();
+        clean.len() >= 16 && clean.chars().all(|c| c.is_ascii_hexdigit())
+    };
+    let mut seen_sessions: HashSet<String> = HashSet::new();
+    let mut seen_cids: HashSet<String> = HashSet::new();
     for row in &results {
         if let Some(cid) = row.get("chat_id").and_then(|v| v.as_str()).filter(|s| !s.is_empty()) {
-            seen.insert(cid.to_ascii_lowercase());
+            let low = cid.to_ascii_lowercase();
+            seen_cids.insert(low.clone());
+            if is_hex_uuidish(&low) {
+                seen_cids.insert(low.chars().take(8).collect());
+            }
         }
-        if let Some(sess) = row.get("session").and_then(|v| v.as_str()) {
-            seen.insert(sess.chars().take(8).collect::<String>().to_ascii_lowercase());
+        if let Some(sess) = row.get("session").and_then(|v| v.as_str()).filter(|s| !s.is_empty()) {
+            let low = sess.to_ascii_lowercase();
+            seen_sessions.insert(low.clone());
+            if is_hex_uuidish(&low) {
+                seen_cids.insert(low.chars().take(8).collect());
+            }
         }
     }
     for live in super::foreground::list_live_foreground_sessions(now) {
-        let key = live.get("session").and_then(|v| v.as_str()).unwrap_or("").chars().take(8).collect::<String>().to_ascii_lowercase();
-        if !key.is_empty() && seen.contains(&key) {
+        let key = live.get("session").and_then(|v| v.as_str()).unwrap_or("").trim().to_ascii_lowercase();
+        if !key.is_empty() && seen_sessions.contains(&key) {
             continue;
         }
         if !key.is_empty() {
-            seen.insert(key);
+            seen_sessions.insert(key);
         }
         results.push(live);
     }
     for live in super::agents::list_live_agent_sessions(true, Some(now)) {
-        let cid = live.get("chat_id").and_then(|v| v.as_str()).unwrap_or("").to_ascii_lowercase();
-        let key = live.get("session").and_then(|v| v.as_str()).unwrap_or("").chars().take(8).collect::<String>().to_ascii_lowercase();
-        if (!cid.is_empty() && seen.contains(&cid)) || (!key.is_empty() && seen.contains(&key)) {
+        let cid = live.get("chat_id").and_then(|v| v.as_str()).unwrap_or("").trim().to_ascii_lowercase();
+        let cid8: String = cid.chars().take(8).collect();
+        let key = live.get("session").and_then(|v| v.as_str()).unwrap_or("").trim().to_ascii_lowercase();
+        if (!cid.is_empty() && (seen_cids.contains(&cid) || (is_hex_uuidish(&cid) && seen_cids.contains(&cid8))))
+            || (!key.is_empty() && (seen_sessions.contains(&key) || (key.len() == 8 && key.chars().all(|c| c.is_ascii_hexdigit()) && seen_cids.contains(&key))))
+        {
             continue;
         }
         if !cid.is_empty() {
-            seen.insert(cid);
+            seen_cids.insert(cid.clone());
+            if is_hex_uuidish(&cid) {
+                seen_cids.insert(cid8);
+            }
         }
         if !key.is_empty() {
-            seen.insert(key);
+            seen_sessions.insert(key);
         }
         results.push(live);
     }

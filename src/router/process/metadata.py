@@ -380,7 +380,10 @@ def execution_class_for_audit(session_name: str) -> str:
     raw = str(_process_facade().os.environ.get("ATOOLS_EXECUTION_CLASS") or "").strip().upper()
     if raw in ("L0", "L1", "L2"):
         return raw
-    sub = _process_facade().os.environ.get("ATOOLS_SUBWORKER_ACTIVE") == "1"
+    sub = (
+        _process_facade().os.environ.get("ATOOLS_SUBWORKER_ACTIVE") == "1"
+        or str(_process_facade().os.environ.get("ATOOLS_ROLE") or "").strip().lower() == "subworker"
+    )
     from core.labels import label_depth_level
 
     level = label_depth_level(session_name)
