@@ -462,7 +462,11 @@ def resolve_session_path(
             if exec_class == "L2":
                 pod_root = os.environ.get("ATOOLS_PODS_ROOT", "/var/lib/atools/pods")
                 pod_db = (c_match.get("artifacts") or {}).get("pod_db") or f"{pod_root}/{c_match.get('label')}/home/.local/share/goose/sessions/sessions.db"
-                if Path(pod_db).is_file():
+                try:
+                    _pod_ok = Path(pod_db).is_file()
+                except OSError:
+                    _pod_ok = False
+                if _pod_ok:
                     _storage_facade().export_goose_sqlite_to_transcript_jsonl(
                         Path(pod_db), native_id, sdir / "transcript.jsonl", canonical_id=cid, provenance_source=str(pod_db)
                     )

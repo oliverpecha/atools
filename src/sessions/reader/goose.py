@@ -10,6 +10,7 @@ from typing import Any, Dict, List, Optional
 
 from sessions.reader.meta import _parse_record_start_time
 from sessions.reader.text import format_pretty_utc
+from sessions.multi_uid import safe_is_file
 
 def _reader_facade():
     mod = sys.modules.get("sessions.reader")
@@ -221,7 +222,7 @@ def _fetch_single_goose_session_from_db(
     Returns (handled, session_dict_or_none). When handled is False, caller falls back
     to the full get_goose_sessions() path.
     """
-    if not dbp or not dbp.is_file():
+    if not dbp or not safe_is_file(dbp):
         return (False, None)
     cl = clean.lower()
     id_keys = [cl]
@@ -395,7 +396,7 @@ def get_goose_sessions(light: bool = False) -> List[Dict[str, Any]]:
     return list(out)
 
 def get_goose_sessions_from_db(dbp: Path, light: bool = False) -> List[Dict[str, Any]]:
-    if not dbp.is_file():
+    if not safe_is_file(dbp):
         return []
     old_env = os.environ.get("GOOSE_SESSIONS_DB")
     try:
@@ -498,7 +499,7 @@ def match_goose_session_for_arouter(session_name: str, strict: bool = True, db_p
             f"{os.environ.get('ATOOLS_PODS_ROOT', '/var/lib/atools/pods')}/{lbl}/home/.local/share/goose/sessions/sessions.db"
             if re.search(r"-L([2-9]|[1-9][0-9]+)$", lbl) else ""
         )
-        if pod_db and Path(pod_db).is_file():
+        if pod_db and safe_is_file(pod_db):
             target_db = Path(pod_db)
 
     # Fast single-session SQLite path for unmocked active-turn telemetry lookups
@@ -509,7 +510,7 @@ def match_goose_session_for_arouter(session_name: str, strict: bool = True, db_p
         and _reader_facade().get_goose_sessions_from_db is _DEFAULT_GET_GOOSE_SESSIONS_FROM_DB
     ):
         eff_db = target_db if target_db is not None else _reader_facade()._goose_db_path()
-        if eff_db and eff_db.is_file():
+        if eff_db and safe_is_file(eff_db):
             handled, single_g = _fetch_single_goose_session_from_db(eff_db, clean, rec, strict=strict)
             if handled:
                 if single_g is not None and target_db:

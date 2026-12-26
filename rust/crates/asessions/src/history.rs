@@ -64,6 +64,7 @@ pub struct HistoryRecord {
     pub query: String,
     pub engine: String,
     pub status: String,
+    pub owner_user: String,
 }
 
 fn goose_full_re() -> &'static Regex {
@@ -139,6 +140,7 @@ fn blank_record() -> HistoryRecord {
         query: String::new(),
         engine: String::new(),
         status: String::new(),
+        owner_user: String::new(),
     }
 }
 
@@ -328,6 +330,31 @@ pub fn get_all_history_records(limit: Option<usize>, strict: bool) -> Result<Vec
         combined.push((ended, rec));
     }
 
+    if crate::multi_uid::multi_uid_enabled() {
+        for (dir, owner) in crate::multi_uid::session_meta_dirs() {
+            for raw in crate::multi_uid::load_json_records(&dir, &owner) {
+                let cid = raw.get("id").or_else(|| raw.get("session")).or_else(|| raw.get("label")).and_then(|v| v.as_str()).unwrap_or("").to_string();
+                if cid.is_empty() || seen_canonical.contains(&cid) || seen_native.contains(&cid) {
+                    continue;
+                }
+                seen_canonical.insert(cid.clone());
+                let mut rec = blank_record();
+                rec.uuid = chars_take(&cid, 8);
+                rec.full_id = cid.clone();
+                rec.name = raw.get("name").and_then(|v| v.as_str()).unwrap_or(&cid).to_string();
+                rec.label = raw.get("label").or_else(|| raw.get("session")).and_then(|v| v.as_str()).unwrap_or("—").to_string();
+                rec.session = raw.get("session").and_then(|v| v.as_str()).unwrap_or(&cid).to_string();
+                rec.model = display_model(raw.get("model").and_then(|v| v.as_str()).unwrap_or("-"));
+                rec.tier = raw.get("tier").and_then(|v| v.as_str()).unwrap_or("—").to_string();
+                rec.engine = raw.get("engine").and_then(|v| v.as_str()).unwrap_or("grok").to_string();
+                rec.query = raw.get("prompt").and_then(|v| v.as_str()).unwrap_or("N/A").to_string();
+                rec.status = raw.get("status").and_then(|v| v.as_str()).unwrap_or("recorded").to_string();
+                rec.owner_user = raw.get("owner_user").and_then(|v| v.as_str()).unwrap_or(&owner).to_string();
+                combined.push((0, rec));
+            }
+        }
+    }
+
     combined.sort_by_key(|a| std::cmp::Reverse(a.0));
     if let Some(limit) = limit {
         combined.truncate(limit);
@@ -382,8 +409,9 @@ pub fn list_sessions() {
         let tier = if r.tier.is_empty() { "—".into() } else { r.tier.clone() };
         let model = if r.model.is_empty() { "-".into() } else { r.model.clone() };
         let eng = if r.engine.is_empty() { "grok".into() } else { r.engine.clone() };
+        let owner_bit = if crate::multi_uid::should_show_owner(&r.owner_user) { format!(" @{}", r.owner_user) } else { String::new() };
         out_println(&format!(
-            " {} {} {} {} {} {} {} {} {} {}",
+            " {} {} {} {} {} {} {} {} {} {}{}",
             fit(&r.idx.to_string(), 4),
             fit(&id_cell, 10),
             fit(&name, 16),
@@ -393,7 +421,8 @@ pub fn list_sessions() {
             fit(&eng, 7),
             fit(&chars_take(&tier, 10), 8),
             fit(&model, 14),
-            q
+            q,
+            owner_bit
         ));
     }
     out_println(&"=".repeat(130));

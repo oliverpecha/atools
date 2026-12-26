@@ -85,9 +85,15 @@ def list_sessions() -> None:
         eng = (r.get("engine") or "grok")[:7]
         disp_uid = re.sub(r"^\d{4}(\d{4}_\d+)$", r"\1", uid) if re.match(r"^20\d{6}_\d+$", uid) else uid[:8]
         id_cell = f"[{disp_uid:<8}]"
+        owner = str(r.get("owner_user") or "")
+        try:
+            from sessions.multi_uid import should_show_owner
+            owner_bit = f" @{owner}" if should_show_owner(owner) else ""
+        except Exception:
+            owner_bit = ""
         print(
             f" {idx:<4} {id_cell:<10} {name_disp:<16} {label_disp:<14} {dur:<8} "
-            f"{finished:<12} {eng:<7} {tier_disp:<8} {model_disp:<14} {query}"
+            f"{finished:<12} {eng:<7} {tier_disp:<8} {model_disp:<14} {query}{owner_bit}"
         )
     print("=" * 130)
     print("💡 Run 'asessions <id|label|#>' to view full execution transcript.")
@@ -282,12 +288,71 @@ def get_all_history_records(limit: Optional[int] = None, *, strict: bool = True)
             },
         ))
 
+    try:
+        from sessions.multi_uid import (
+            goose_db_paths,
+            list_live_foreground_sessions,
+            load_json_records,
+            multi_uid_enabled,
+            session_meta_dirs,
+            tag_owner,
+        )
+        from sessions.reader.goose import get_goose_sessions_from_db
+    except Exception:
+        goose_db_paths = None
+
+    if goose_db_paths is not None:
+        seen_ids = {str(rec.get("full_id") or rec.get("uuid") or "") for _ts, rec in combined}
+        if multi_uid_enabled():
+            for directory, owner in session_meta_dirs():
+                for raw in load_json_records(directory, owner):
+                    cid = str(raw.get("id") or raw.get("session") or raw.get("label") or "")
+                    if not cid or cid in seen_ids:
+                        continue
+                    seen_ids.add(cid)
+                    tag_owner(raw, raw.get("_meta_path"))
+                    combined.append((0, {
+                        "uuid": cid[:8], "full_id": cid, "name": str(raw.get("name") or cid),
+                        "label": str(raw.get("label") or raw.get("session") or "—"),
+                        "session": str(raw.get("session") or cid), "clock": "N/A", "date": "N/A",
+                        "model": str(raw.get("model") or "-"), "tier": str(raw.get("tier") or "—"),
+                        "duration": "-", "elapsed": "-", "until": "", "finished": "—",
+                        "query": str(raw.get("prompt") or "N/A"), "engine": str(raw.get("engine") or "grok"),
+                        "owner_user": raw.get("owner_user") or owner, "status": str(raw.get("status") or "recorded"),
+                    }))
+            for dbp, owner in goose_db_paths():
+                try:
+                    extra = get_goose_sessions_from_db(dbp, light=True)
+                except Exception:
+                    extra = []
+                for g in extra:
+                    gid = g["id"]
+                    if gid in seen_ids:
+                        continue
+                    seen_ids.add(gid)
+                    combined.append((g.get("updated_ms") or 0, {
+                        "uuid": gid, "full_id": gid, "name": g.get("name") or gid, "label": "—",
+                        "clock": "N/A", "date": "N/A", "model": g.get("model") or "-", "tier": "cheap",
+                        "duration": g.get("duration") or "-", "elapsed": g.get("duration") or "-",
+                        "until": "", "finished": "—", "query": g.get("first_query") or "N/A",
+                        "engine": "goose", "owner_user": owner,
+                    }))
+        for raw in list_live_foreground_sessions():
+            cid = str(raw.get("_session_name") or raw.get("session") or "")
+            if cid and cid not in seen_ids:
+                seen_ids.add(cid)
+
     combined.sort(key=lambda item: item[0], reverse=True)
     if limit is not None:
         combined = combined[: max(0, int(limit))]
     records = []
     for idx, (_ts, rec) in enumerate(combined, 1):
         rec["idx"] = idx
+        try:
+            from sessions.multi_uid import tag_owner
+            tag_owner(rec)
+        except Exception:
+            pass
         records.append(rec)
     return records
 

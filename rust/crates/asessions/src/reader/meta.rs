@@ -258,6 +258,11 @@ fn meta_dirs() -> Vec<PathBuf> {
         dirs.push(home.join(".atools/sessions"));
         dirs.push(home.join(".cursor/sessions"));
     }
+    if crate::multi_uid::multi_uid_enabled() {
+        for (extra, _) in crate::multi_uid::session_meta_dirs() {
+            dirs.push(extra);
+        }
+    }
     let mut uniq = Vec::new();
     for d in dirs {
         if !uniq.contains(&d) {

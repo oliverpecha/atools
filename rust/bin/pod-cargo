@@ -1,9 +1,48 @@
 #!/usr/bin/env bash
 set -euo pipefail
-[[ -n "${TMPDIR:-}" && "${TMPDIR}" != "${PWD}"* ]] || { echo "pod-cargo: TMPDIR must be set outside workspace" >&2; exit 2; }
-export RUSTUP_HOME="/usr/local/rustup"
-export RUSTUP_TOOLCHAIN="stable-x86_64-unknown-linux-gnu"
-export PATH="/usr/local/rustup/toolchains/stable-x86_64-unknown-linux-gnu/bin:${PATH}"
+
+AUTO_TMP=0
+if [[ "${1:-}" == "--auto-tmp" ]]; then
+  AUTO_TMP=1
+  shift
+fi
+
+if [[ -z "${TMPDIR:-}" || "${TMPDIR}" == "${PWD}"* ]]; then
+  if [[ "$AUTO_TMP" == "1" || "${POD_CARGO_AUTO_TMP:-0}" == "1" ]]; then
+    TMPDIR="$(mktemp -d /tmp/pod-cargo.XXXXXX)"
+    export TMPDIR
+  else
+    echo "pod-cargo: TMPDIR must be set outside workspace" >&2
+    exit 2
+  fi
+fi
+
+resolve_rustup_home() {
+  if [[ -n "${RUSTUP_HOME:-}" && -d "${RUSTUP_HOME}" ]]; then
+    printf '%s\n' "$RUSTUP_HOME"
+    return 0
+  fi
+  if [[ -d /usr/local/rustup ]]; then
+    printf '%s\n' /usr/local/rustup
+    return 0
+  fi
+  if [[ -d "${HOME:-}/.rustup" ]]; then
+    printf '%s\n' "${HOME}/.rustup"
+    return 0
+  fi
+  printf '%s\n' /usr/local/rustup
+}
+
+export RUSTUP_HOME
+RUSTUP_HOME="$(resolve_rustup_home)"
+export RUSTUP_TOOLCHAIN="${RUSTUP_TOOLCHAIN:-stable-x86_64-unknown-linux-gnu}"
+TOOLCHAIN_BIN="${RUSTUP_HOME}/toolchains/${RUSTUP_TOOLCHAIN}/bin"
+if [[ -d "$TOOLCHAIN_BIN" ]]; then
+  export PATH="${TOOLCHAIN_BIN}:${PATH}"
+fi
+if [[ -d /usr/local/cargo/bin ]]; then
+  export PATH="/usr/local/cargo/bin:${PATH}"
+fi
 export CARGO_HOME="${TMPDIR}/cargo-home"
 export CARGO_TARGET_DIR="${TMPDIR}/target"
 export CARGO_NET_OFFLINE=true
@@ -14,7 +53,41 @@ RUST_DIR="$(cd "$(dirname "$0")/.." && pwd)"
 cd "${RUST_DIR}"
 cmd="${1:?missing cargo subcommand}"
 shift
-if [[ "${cmd}" == -* ]]; then
-  exec "/usr/local/rustup/toolchains/stable-x86_64-unknown-linux-gnu/bin/cargo" "${cmd}" "$@"
+
+CARGO_BIN="${TOOLCHAIN_BIN}/cargo"
+if [[ ! -x "$CARGO_BIN" ]]; then
+  CARGO_BIN="$(command -v cargo || true)"
 fi
-exec "/usr/local/rustup/toolchains/stable-x86_64-unknown-linux-gnu/bin/cargo" "${cmd}" --frozen "$@"
+if [[ -z "$CARGO_BIN" || ! -x "$CARGO_BIN" ]]; then
+  echo "pod-cargo: cargo toolchain not found (checked ${TOOLCHAIN_BIN}/cargo and PATH)" >&2
+  exit 127
+fi
+
+CARGO_ARGS=()
+if [[ "${cmd}" == -* ]]; then
+  CARGO_ARGS=("${cmd}" "$@")
+else
+  CARGO_ARGS=("${cmd}" --frozen "$@")
+fi
+
+run_cargo() {
+  if [[ "${POD_CARGO_LOCK:-1}" != "0" ]] && command -v flock >/dev/null 2>&1; then
+    exec flock -w 900 /tmp/atools-cargo.lock "$CARGO_BIN" "${CARGO_ARGS[@]}"
+  fi
+  exec "$CARGO_BIN" "${CARGO_ARGS[@]}"
+}
+
+EUID_NOW="${EUID:-$(id -u)}"
+USER_BUS="/run/user/${EUID_NOW}/bus"
+if [[ "${POD_CARGO_SYSTEMD:-0}" == "1" && -S "$USER_BUS" ]] && command -v systemd-run >/dev/null 2>&1; then
+  if systemd-run --user --scope -p MemoryHigh=900M -p MemoryMax=1200M --quiet -- true >/dev/null 2>&1; then
+    if [[ "${POD_CARGO_LOCK:-1}" != "0" ]] && command -v flock >/dev/null 2>&1; then
+      exec systemd-run --user --scope -p MemoryHigh=900M -p MemoryMax=1200M --quiet -- \
+        flock -w 900 /tmp/atools-cargo.lock "$CARGO_BIN" "${CARGO_ARGS[@]}"
+    fi
+    exec systemd-run --user --scope -p MemoryHigh=900M -p MemoryMax=1200M --quiet -- \
+      "$CARGO_BIN" "${CARGO_ARGS[@]}"
+  fi
+fi
+
+run_cargo

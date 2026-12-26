@@ -480,16 +480,8 @@ pub fn cleanup_session_metadata(session_name: &str) {
     }
 }
 
-pub fn list_active_tmux_sessions() -> HashMap<String, f64> {
-    let Ok(out) = Command::new("tmux").args(["list-sessions", "-F", "#{session_name}|#{session_created}"]).output() else {
-        return HashMap::new();
-    };
-    if !out.status.success() {
-        return HashMap::new();
-    }
-    let mut sessions = HashMap::new();
-    let now = crate::io_util::now_epoch();
-    for line in String::from_utf8_lossy(&out.stdout).lines() {
+fn ingest_tmux_list(sessions: &mut HashMap<String, f64>, stdout: &[u8], now: f64) {
+    for line in String::from_utf8_lossy(stdout).lines() {
         let line = line.trim();
         if line.is_empty() {
             continue;
@@ -497,6 +489,23 @@ pub fn list_active_tmux_sessions() -> HashMap<String, f64> {
         let (name, created) = line.split_once('|').unwrap_or((line, ""));
         let ts = created.parse::<f64>().unwrap_or(now);
         sessions.insert(name.to_string(), ts);
+    }
+}
+
+pub fn list_active_tmux_sessions() -> HashMap<String, f64> {
+    let mut sessions = HashMap::new();
+    let now = crate::io_util::now_epoch();
+    if let Ok(out) = Command::new("tmux").args(["list-sessions", "-F", "#{session_name}|#{session_created}"]).output() {
+        if out.status.success() {
+            ingest_tmux_list(&mut sessions, &out.stdout, now);
+        }
+    }
+    for sock in super::foreground::extra_tmux_sockets() {
+        if let Ok(out) = Command::new("tmux").args(["-S", &sock.display().to_string(), "list-sessions", "-F", "#{session_name}|#{session_created}"]).output() {
+            if out.status.success() {
+                ingest_tmux_list(&mut sessions, &out.stdout, now);
+            }
+        }
     }
     sessions
 }

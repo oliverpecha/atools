@@ -540,32 +540,35 @@ def cleanup_session_metadata(session_name: str) -> None:
                 pass
 
 def list_active_tmux_sessions() -> Dict[str, float]:
-    if not _process_facade().shutil.which("tmux"):
-        return {}
-    try:
-        res = _process_facade().subprocess.run(
-            ["tmux", "list-sessions", "-F", "#{session_name}|#{session_created}"],
-            capture_output=True,
-            text=True,
-            check=False,
-        )
+    sessions: Dict[str, float] = {}
+    cmds = []
+    if _process_facade().shutil.which("tmux"):
+        cmds.append(["tmux", "list-sessions", "-F", "#{session_name}|#{session_created}"])
+        try:
+            from sessions.multi_uid import multi_uid_enabled, safe_iterdir
+            if multi_uid_enabled():
+                for sock_dir in safe_iterdir("/tmp"):
+                    if str(sock_dir.name).startswith("tmux-"):
+                        cmds.append(["tmux", "-S", str(sock_dir / "default"), "list-sessions", "-F", "#{session_name}|#{session_created}"])
+        except Exception:
+            pass
+    for cmd in cmds:
+        try:
+            res = _process_facade().subprocess.run(cmd, capture_output=True, text=True, check=False)
+        except Exception:
+            continue
         if res.returncode != 0:
-            return {}
-        sessions: Dict[str, float] = {}
+            continue
         for line in res.stdout.strip().splitlines():
-            line = line.strip()
-            if not line:
+            parts = line.strip().split("|", 1)
+            if not parts or not parts[0]:
                 continue
-            parts = line.split("|", 1)
-            name = parts[0]
             try:
                 created = float(parts[1]) if len(parts) > 1 else _process_facade().time.time()
             except (TypeError, ValueError):
                 created = _process_facade().time.time()
-            sessions[name] = created
-        return sessions
-    except Exception:
-        return {}
+            sessions[parts[0]] = created
+    return sessions
 
 def format_duration(seconds: float) -> str:
     from core.duration import format_two_col_duration

@@ -171,7 +171,13 @@ pub fn render_session_table(sessions: &[Value]) -> String {
     let header = format!("{:<28} {:<10} {:<20} {:<12} {}", "LABEL", "TIER", "MODEL", "ELAPSED", "LOG");
     let mut lines = vec![header.clone(), "-".repeat(header.len())];
     for s in sessions {
-        let label = s.get("label").and_then(|v| v.as_str()).filter(|s| !s.is_empty()).or_else(|| s.get("session").and_then(|v| v.as_str())).unwrap_or("");
+        let mut label = s.get("label").and_then(|v| v.as_str()).filter(|s| !s.is_empty()).or_else(|| s.get("session").and_then(|v| v.as_str())).unwrap_or("").to_string();
+        if let Some(owner) = s.get("owner_user").and_then(|v| v.as_str()).filter(|s| !s.is_empty()) {
+            let euid = std::fs::read_to_string("/proc/self/status").ok().and_then(|t| t.lines().find(|l| l.starts_with("Uid:")).and_then(|l| l.split_whitespace().nth(2)?.parse::<u32>().ok())).unwrap_or(1);
+            if euid == 0 {
+                label = format!("{label}@{owner}");
+            }
+        }
         lines.push(format!(
             "{:<28} {:<10} {:<20} {:<12} {}",
             label,

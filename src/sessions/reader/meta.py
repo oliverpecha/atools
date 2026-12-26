@@ -9,6 +9,13 @@ from typing import Any, Dict, List, Optional
 
 from sessions.reader.text import format_pretty_utc, parse_embedded_timestamp
 from sessions.storage import get_sessions_root
+from sessions.multi_uid import (
+    load_json_records,
+    multi_uid_enabled,
+    safe_is_dir,
+    session_meta_dirs,
+    tag_owner,
+)
 
 
 _CHAT_DIR_LIST: Optional[List[str]] = None
@@ -175,6 +182,9 @@ def load_all_session_names() -> List[Dict[str, Any]]:
         dirs = [env_dir]
     else:
         dirs = [sess_root] + legacy_dirs
+    if multi_uid_enabled():
+        for extra, _owner in session_meta_dirs():
+            dirs.append(str(extra))
     deduped: List[str] = []
     seen_dirs = set()
     for d in dirs:
@@ -191,9 +201,12 @@ def load_all_session_names() -> List[Dict[str, Any]]:
     topics_backfill: List[Dict[str, Any]] = []
 
     for d in dirs:
-        if d and os.path.isdir(d):
-            found_files = sorted(glob.glob(os.path.join(d, "*.json")))
-            found_files.extend(sorted(glob.glob(os.path.join(d, "*", "meta.json"))))
+        if d and safe_is_dir(d):
+            try:
+                found_files = sorted(glob.glob(os.path.join(d, "*.json")))
+                found_files.extend(sorted(glob.glob(os.path.join(d, "*", "meta.json"))))
+            except OSError:
+                found_files = []
             for f in found_files:
                 bname = os.path.basename(f)
                 if bname in ("topics.json", "arouter-fleet.topics.json", "tg_ephemeral.json"):
@@ -220,7 +233,10 @@ def load_all_session_names() -> List[Dict[str, Any]]:
                         except Exception:
                             pass
                     continue
-                real_f = os.path.realpath(f)
+                try:
+                    real_f = os.path.realpath(f)
+                except OSError:
+                    real_f = f
                 if f in seen_files or real_f in seen_files:
                     continue
                 seen_files.add(f)
@@ -231,9 +247,16 @@ def load_all_session_names() -> List[Dict[str, Any]]:
                         if isinstance(data, dict) and (data.get("session") or data.get("label") or data.get("id")):
                             if not data.get("session") and data.get("label"):
                                 data["session"] = data["label"]
+                            tag_owner(data, f)
                             results.append(data)
                 except Exception:
                     pass
+        elif d and multi_uid_enabled():
+            for data in load_json_records(Path(d), ""):
+                key = str(data.get("_meta_path") or "")
+                if key and key not in seen_files:
+                    seen_files.add(key)
+                    results.append(data)
 
     by_label = {str(r.get("label") or r.get("session") or ""): r for r in results}
     for tb in topics_backfill:
