@@ -45,6 +45,7 @@ ALLOWED_QCTL = {
 }
 SESSION_FLAGS = (
     "--label",
+    "--role",
     "--timeout",
     "--detach",
     "--worktree-mode",
@@ -396,6 +397,36 @@ def test_q6_8_dual_mode_help_flag_parity() -> None:
     for flag in SESSION_FLAGS:
         assert flag in rust_help, flag
         assert flag in py_help, flag
+
+
+def test_start_session_passes_role_flag(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    seen: list[list[str]] = []
+
+    def fake_run(cmd, **_kwargs):
+        seen.append(list(cmd))
+        return subprocess.CompletedProcess(cmd, 0, stdout="", stderr="")
+
+    monkeypatch.setattr("shutil.which", lambda name: f"/fake/bin/{name}")
+    monkeypatch.setattr("actl.session.subprocess.run", fake_run)
+
+    impl = tmp_path / "implementer-001"
+    impl.mkdir()
+    start_session("impl-role-001", impl, "implement the feature", engine="")
+    assert seen[0][seen[0].index("--label") + 1] == "impl-role-001"
+    assert seen[0][seen[0].index("--label") + 2] == "--role"
+    assert seen[0][seen[0].index("--role") + 1] == "implementer"
+
+    cur = tmp_path / "curator-001"
+    cur.mkdir()
+    start_session("cur-role-001", cur, "curate the feature", engine="")
+    assert seen[1][seen[1].index("--role") + 1] == "curator"
+
+    start_session("impl-bb-unknown", tmp_path, "implement the feature", engine="")
+    assert "--role" not in seen[2]
+
+    help_proc = _REAL_RUN(["bash", str(BIN_AROUTER), "--help"], capture_output=True, text=True)
+    assert help_proc.returncode == 0, help_proc.stderr
+    assert "--role" in help_proc.stdout
 
 
 def _clean_env(tmp_path: Path, **extra: str) -> dict[str, str]:
