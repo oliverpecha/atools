@@ -71,6 +71,45 @@ _abash_merge_push_origin() {
   esac
 }
 
+_abash_merge_only_untracked_rust_target() {
+  local repo="$1" line saw=0
+  while IFS= read -r line; do
+    [ -n "$line" ] || continue
+    case "$line" in
+      '?? rust/target'|'?? rust/target/'|'?? rust/target/'*) saw=1 ;;
+      *) return 1 ;;
+    esac
+  done <<< "$(git -C "$repo" status --porcelain)"
+  [ "$saw" -eq 1 ]
+}
+
+_abash_merge_clean_stray_rust_target() {
+  local repo="$1"
+  [ -d "$repo/rust/target" ] || return 0
+  git -C "$repo" ls-files --error-unmatch rust/target >/dev/null 2>&1 && return 0
+  if _abash_merge_only_untracked_rust_target "$repo"; then
+    rm -rf "$repo/rust/target"
+    echo "[abash merge] Cleaned stray untracked rust/target/"
+  fi
+}
+
+_abash_merge_auto_drift_fix() {
+  local repo="$1" pre_merge_sha="$2"
+  local rust_changed=""
+  rust_changed="$(git -C "$repo" diff --name-only "$pre_merge_sha..HEAD" -- rust/ || true)"
+  [ -n "$rust_changed" ] || return 0
+  local auto="${ABASH_MERGE_AUTO_DRIFT_FIX:-}"
+  if [ -z "$auto" ]; then
+    if [ "$(id -u)" -eq 0 ]; then auto=1; else auto=0; fi
+  fi
+  [ "$auto" = "1" ] || return 0
+  if declare -F _abash_fix_deploy_drift >/dev/null 2>&1; then
+    _abash_fix_deploy_drift "$repo"
+  elif declare -F cmd_drift >/dev/null 2>&1; then
+    cmd_drift --fix
+  fi
+}
+
 cmd_merge() {
   local repo="${AMERGE_REPO:-/root/atools}"
   local local_remote="${AMERGE_LOCAL_REMOTE:-/srv/git/atools.git}"
@@ -83,6 +122,8 @@ cmd_merge() {
   fi
 
   cd "$repo" || return 1
+
+  _abash_merge_clean_stray_rust_target "$repo"
 
   if [ -n "$(git status --porcelain)" ]; then
     echo "ABORT: $repo working tree is not clean." >&2
@@ -105,8 +146,18 @@ cmd_merge() {
 
   _abash_merge_confirm "$repo" "$local_remote" "$origin_remote" "$branch" || return 0
 
+  local pre_merge_sha
+  pre_merge_sha="$(git rev-parse HEAD)"
   ATOOLS_ALLOW_MAIN=1 git merge --no-ff FETCH_HEAD -m "Merge branch '$branch' into main"
   ATOOLS_ALLOW_PUSH=1 git push "$local_remote" main
+
+  if declare -F _abash_preserve_bare_wip_refs >/dev/null 2>&1; then
+    _abash_preserve_bare_wip_refs "$local_remote"
+  elif [ -d "${local_remote}/refs/heads" ]; then
+    install -d -m 2775 -o root -g bot "${local_remote}/refs/heads/wip" 2>/dev/null \
+      || mkdir -p "${local_remote}/refs/heads/wip"
+  fi
+  _abash_merge_auto_drift_fix "$repo" "$pre_merge_sha" || return 1
 
   echo ""
   echo "Merged $branch into main and pushed to $local_remote."
