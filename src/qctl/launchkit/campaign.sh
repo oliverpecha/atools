@@ -126,6 +126,9 @@ chk "base checkout: clean working tree" bash -c '[ -z "$(git -C "$1" status --po
 chk "fanout exists + bash -n" bash -c '[ -f "$1" ] && bash -n "$1"' _ "$FANOUT"
 chk "fanout has v5+ guards" bash -c 'grep -q "RED_ON_BASE" "$1" && grep -q "TAMPER_SELFTEST" "$1" && grep -q "test_excerpt" "$1"' _ "$FANOUT"
 chk "fanout declares silent/rollup batch notify policy" bash -c '[ "$(grep -c "ATOOLS_NOTIFY_POLICY=rollup" "$1")" -ge 2 ] && [ "$(grep -c "ATOOLS_NOTIFY_DISABLE=1" "$1")" -ge 2 ]' _ "$FANOUT"
+if [ "$PROFILE" = "python-actl" ]; then
+  chk "python-actl pytest excludes slow_e2e" bash -c 'grep -q -- "-m \"not slow_e2e\"" "$1/profiles/python-actl.sh"' _ "$KIT"
+fi
 chk "no obsolete A""UTHOR_ names in kit scripts" bash -c '! grep -qE "(^|[^A-Z_])A""UTHOR_[A-Z]+" "$1"/*.sh "$1"/profiles/*.sh "$2" 2>/dev/null' _ "$KIT" "$FANOUT"
 chk "kit files match SHA256SUMS" verify_kit_pins "$KIT"
 chk "no campaign running" bash -c 'exec 8>"$1"; flock -n 8' _ "$CAMPLOCK"

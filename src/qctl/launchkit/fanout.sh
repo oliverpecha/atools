@@ -227,13 +227,43 @@ mkdir -p "$(dirname "$OUT")"
     return 0
   }
 
+  d61_spec_from_json(){
+    local f=$1 spec=""
+    [ -f "$f" ] || return 1
+    command -v jq >/dev/null 2>&1 || return 1
+    spec=$(jq -r '
+      if (.resolved_engine and .resolved_model) then
+        "\(.resolved_engine):\(.resolved_model)"
+      elif (.engine and .model) then
+        "\(.engine):\(.model)"
+      else empty end
+    ' "$f" 2>/dev/null || true)
+    [ -n "$spec" ] || return 1
+    local family=""
+    family=$(jq -r '.resolved_family // empty' "$f" 2>/dev/null || true)
+    : "${family:-}"
+    printf '%s\n' "$spec"
+  }
+
   resolve_meta_spec(){
-    local lbl=$1 def=$2 sdir
+    local lbl=$1 def=$2 sdir spec="" sid=""
+    spec=$(d61_spec_from_json "$SESS_ROOT/${lbl}.json" 2>/dev/null || true)
+    [ -n "$spec" ] && { echo "$spec"; return 0; }
     sdir=$(find_session_dir "$lbl" 2>/dev/null || true)
-    if [ -n "$sdir" ] && [ -f "$sdir/meta.json" ] && command -v jq >/dev/null 2>&1; then
-      local spec
-      spec=$(jq -r 'if (.engine and .model) then "\(.engine):\(.model)" else empty end' "$sdir/meta.json" 2>/dev/null || true)
+    if [ -n "$sdir" ]; then
+      spec=$(d61_spec_from_json "$sdir/${lbl}.json" 2>/dev/null || true)
       [ -n "$spec" ] && { echo "$spec"; return 0; }
+      if [ -f "$sdir/meta.json" ] && command -v jq >/dev/null 2>&1; then
+        sid=$(jq -r '.id // empty' "$sdir/meta.json" 2>/dev/null || true)
+        if [ -n "$sid" ] && [ "$sid" != "null" ]; then
+          spec=$(d61_spec_from_json "$SESS_ROOT/${sid}.json" 2>/dev/null || true)
+          [ -n "$spec" ] && { echo "$spec"; return 0; }
+          spec=$(d61_spec_from_json "$sdir/${sid}.json" 2>/dev/null || true)
+          [ -n "$spec" ] && { echo "$spec"; return 0; }
+        fi
+        spec=$(d61_spec_from_json "$sdir/meta.json" 2>/dev/null || true)
+        [ -n "$spec" ] && { echo "$spec"; return 0; }
+      fi
     fi
     echo "$def"
   }
@@ -443,7 +473,7 @@ mkdir -p "$(dirname "$OUT")"
       )
     fi
     log "$id" "spawn runner label=$lbl engine=$RUNNER_ENGINE model=$RUNNER_MODEL perm=$GROK_PERM_MODE cwd=$wt"
-    ( exec 9>&- 8>&- 3>&-; oom_adjust_child; cd "$wt" && env -u ATOOLS_ALLOW_PUSH -u ATOOLS_ALLOW_MAIN "${env_vars[@]}" arouter --detach --label "$lbl" --engine "$RUNNER_ENGINE" --model "$RUNNER_MODEL" \
+    ( exec 9>&- 8>&- 3>&-; oom_adjust_child; cd "$wt" && env -u ATOOLS_ALLOW_PUSH -u ATOOLS_ALLOW_MAIN "${env_vars[@]}" arouter --detach --label "$lbl" --role worker --engine "$RUNNER_ENGINE" --model "$RUNNER_MODEL" \
       ${RUNNER_THINKING:+--thinking "$RUNNER_THINKING"} --turns "$RUNNER_TURNS" --timeout "${RUNNER_WAIT}s" \
       --instructions "$brief" </dev/null >> "$RUN/$id.log" 2>&1 )
   }
@@ -453,7 +483,7 @@ mkdir -p "$(dirname "$OUT")"
     log "$id" "spawn verifier label=$lbl engine=$VERIFIER_ENGINE model=$VERIFIER_MODEL timeout=${VERIFY_WAIT}s cwd=$vcwd"
     ( exec 9>&- 8>&- 3>&-; oom_adjust_child; cd "$vcwd" && env -u ATOOLS_ALLOW_PUSH -u ATOOLS_ALLOW_MAIN ATOOLS_NOTIFY_DISABLE=1 ATOOLS_NOTIFY_POLICY=rollup ATOOLS_GROUP_ID="s3-${RUN_TAG}" ATOOLS_ROLE=verifier \
       GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=remote.origin.pushurl GIT_CONFIG_VALUE_0=blocked://s3-no-push \
-      arouter --detach --label "$lbl" --engine "$VERIFIER_ENGINE" --model "$VERIFIER_MODEL" \
+      arouter --detach --label "$lbl" --role verifier --engine "$VERIFIER_ENGINE" --model "$VERIFIER_MODEL" \
       ${VERIFIER_THINKING:+--thinking "$VERIFIER_THINKING"} --single-shot --timeout "${VERIFY_WAIT}s" \
       --instructions "$brief" </dev/null >> "$RUN/$id.log" 2>&1 )
   }

@@ -202,13 +202,63 @@ def _write_merge_plan(out_dir: Path, repo: str, base_ref: str, base_sha: str, pa
     os.chmod(out_dir / "MERGE_PLAN.sh", 0o755)
 
 
+def send_telegram(
+    session: str,
+    sha: str,
+    text: str,
+    extra: Optional[Dict[str, Any]] = None,
+    **kwargs: Any,
+) -> bool:
+    """Thin stdlib/CLI Telegram send. Monkeypatchable; no-op when notify is disabled."""
+    if os.environ.get("ATOOLS_NOTIFY_DISABLE") == "1":
+        return False
+    payload = dict(extra or {})
+    payload.update(kwargs)
+    afleet = "/root/atools/bin/afleet"
+    if os.path.isfile(afleet) and os.access(afleet, os.X_OK):
+        try:
+            proc = subprocess.run(
+                [afleet, "notify", "send", str(session), str(sha), str(text)],
+                capture_output=True,
+                text=True,
+                timeout=15,
+            )
+            if proc.returncode == 0:
+                return True
+        except Exception:
+            pass
+    token = os.environ.get("ATOOLS_TG_BOT_TOKEN") or ""
+    chat = os.environ.get("ATOOLS_TG_CHAT_ID") or ""
+    if not token or not chat:
+        return False
+    try:
+        import urllib.request
+
+        body = json.dumps(
+            {
+                "chat_id": chat,
+                "text": str(text),
+                "disable_notification": bool(payload.get("disable_notification")),
+            }
+        ).encode("utf-8")
+        req = urllib.request.Request(
+            f"https://api.telegram.org/bot{token}/sendMessage",
+            data=body,
+            headers={"Content-Type": "application/json"},
+            method="POST",
+        )
+        with urllib.request.urlopen(req, timeout=8) as resp:
+            return 200 <= getattr(resp, "status", 200) < 300
+    except Exception:
+        return False
+
+
 def _emit_summary(wave_id: str, profile: str, exit_code: int, integ: str, rows: Dict[str, Dict[str, str]], base_sha: str, limits: Dict[str, Any]) -> None:
     if str(limits.get("default_campaign_notify", "summary")) != "summary":
         return
     if os.environ.get("ATOOLS_NOTIFY_DISABLE") == "1" or os.environ.get("QCTL_ROOT"):
         return
     try:
-        from fleet.notify import send_telegram
         ok_n = sum(1 for row in rows.values() if row.get("fanout") == "APPROVE" and row.get("gate") == "PASS")
         send_telegram("arouter-fleet", base_sha[:8], f"[qctl] {wave_id} exit {exit_code} ({ok_n}/{len(rows)} gated · {profile})\ninteg: {integ} · base: {base_sha[:8]}", extra={"mode": "system", "general_group": "bench_alert"})
     except Exception:

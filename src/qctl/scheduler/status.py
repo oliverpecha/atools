@@ -127,15 +127,62 @@ def _stall_remediation(label: str) -> str:
     return "Clear the interlock and let the next tick dispatch."
 
 
+def send_telegram(
+    session: str,
+    sha: str,
+    text: str,
+    extra: Optional[Dict[str, Any]] = None,
+    **kwargs: Any,
+) -> bool:
+    """Thin stdlib/CLI Telegram send. Monkeypatchable; no-op when notify is disabled."""
+    if os.environ.get("ATOOLS_NOTIFY_DISABLE") == "1":
+        return False
+    payload = dict(extra or {})
+    payload.update(kwargs)
+    afleet = "/root/atools/bin/afleet"
+    if os.path.isfile(afleet) and os.access(afleet, os.X_OK):
+        try:
+            proc = subprocess.run(
+                [afleet, "notify", "send", str(session), str(sha), str(text)],
+                capture_output=True,
+                text=True,
+                timeout=15,
+            )
+            if proc.returncode == 0:
+                return True
+        except Exception:
+            pass
+    token = os.environ.get("ATOOLS_TG_BOT_TOKEN") or ""
+    chat = os.environ.get("ATOOLS_TG_CHAT_ID") or ""
+    if not token or not chat:
+        return False
+    try:
+        import urllib.request
+
+        body = json.dumps(
+            {
+                "chat_id": chat,
+                "text": str(text),
+                "disable_notification": bool(payload.get("disable_notification")),
+            }
+        ).encode("utf-8")
+        req = urllib.request.Request(
+            f"https://api.telegram.org/bot{token}/sendMessage",
+            data=body,
+            headers={"Content-Type": "application/json"},
+            method="POST",
+        )
+        with urllib.request.urlopen(req, timeout=8) as resp:
+            return 200 <= getattr(resp, "status", 200) < 300
+    except Exception:
+        return False
+
+
 def _send_bench_alert(text: str) -> None:
     """Best-effort #General alert. Sandbox (QCTL_ROOT) and ATOOLS_NOTIFY_DISABLE stay silent."""
     if os.environ.get("ATOOLS_NOTIFY_DISABLE") == "1":
         return
     if os.environ.get("QCTL_ROOT"):
-        return
-    try:
-        from fleet.notify import send_telegram
-    except Exception:
         return
     try:
         send_telegram(
@@ -145,20 +192,6 @@ def _send_bench_alert(text: str) -> None:
             general_group="bench_alert",
             disable_notification=False,
         )
-    except TypeError:
-        try:
-            send_telegram(
-                "qctl",
-                "bench_alert",
-                text,
-                extra={
-                    "general_group": "bench_alert",
-                    "disable_notification": False,
-                    "mode": "system",
-                },
-            )
-        except Exception:
-            return
     except Exception:
         return
 
@@ -547,4 +580,4 @@ def render_status_md(ctx: QueueContext, pool: List[Dict[str, Any]], history: Lis
         pass
     return text
 
-__all__ = ['_call_stdout_tty', 'task_interlock_blocker', '_hard_interlock_label', '_stall_remediation', '_send_bench_alert', '_fixed_exp_token', '_clear_stall_artifacts', '_clear_stale_pause_artifacts', '_check_stale_pause_alert', 'check_and_emit_stall_alert', '_report_tail', '_stdout_tty', '_emit_live', '_live_snapshot', 'cmd_live', 'render_status_md']
+__all__ = ['_call_stdout_tty', 'task_interlock_blocker', '_hard_interlock_label', '_stall_remediation', 'send_telegram', '_send_bench_alert', '_fixed_exp_token', '_clear_stall_artifacts', '_clear_stale_pause_artifacts', '_check_stale_pause_alert', 'check_and_emit_stall_alert', '_report_tail', '_stdout_tty', '_emit_live', '_live_snapshot', 'cmd_live', 'render_status_md']

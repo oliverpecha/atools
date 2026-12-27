@@ -709,3 +709,13 @@ Staging, Merge & Registry:
   close <sym|session>  Close an active agent symbol/session in session registry
 HELP
 }
+
+# Bot compliance-profile drift helper (keeps this file from growing past the monolith).
+_abash_bot_lib_dir="${ABASH_LIB_DIR:-}"
+if [ -z "$_abash_bot_lib_dir" ]; then
+  _abash_bot_lib_dir="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+fi
+# shellcheck disable=SC1091
+source "${_abash_bot_lib_dir}/drift_bot.sh"
+unset _abash_bot_lib_dir
+_abash_install_cmd_drift_bot_wrap

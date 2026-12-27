@@ -91,6 +91,27 @@ def _layout_from_worktree(worktree: Path) -> tuple[Path, Path, str] | None:
     return actl_root, sprint_root, role
 
 
+def _role_from_token(text: str) -> str | None:
+    m = _WORKSPACE_NAME_RE.fullmatch(str(text or "").strip())
+    if m:
+        return m.group(1)
+    return None
+
+
+def _infer_role(workspace: Path, label: str) -> str:
+    """Return architect|challenger|implementer|curator, else unknown."""
+    inferred = _layout_from_worktree(Path(workspace))
+    if inferred is not None:
+        return inferred[2]
+    role = _role_from_token(Path(workspace).name) or _role_from_token(label)
+    if role:
+        return role
+    bare = str(label or "").strip()
+    if bare in ("architect", "challenger", "implementer", "curator"):
+        return bare
+    return "unknown"
+
+
 def _loaded_process_mod() -> Any:
     """Return router.process only if a caller already imported it (unit-test doubles)."""
     import sys
@@ -278,7 +299,11 @@ def start_session(
     if shutil.which("tmux") is None:
         raise RuntimeError("tmux not found")
 
+    workspace_p = Path(worktree)
+    resolved_role = _infer_role(workspace_p, session_name)
     cmd = [arouter, "--label", session_name]
+    if resolved_role and resolved_role != "unknown":
+        cmd.extend(["--role", resolved_role])
     if engine and engine != "default":
         cmd.extend(["--engine", engine])
     cmd.extend(["--timeout", wall_clock, "--worktree-mode"])
