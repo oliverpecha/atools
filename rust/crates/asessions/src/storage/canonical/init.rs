@@ -360,7 +360,24 @@ pub fn build_canonical_metadata(params: BuildMetadataParams<'_>) -> Result<Map<S
         meta.insert("session_id".to_string(), esid);
     }
 
+    persist_canonical_role(&mut meta);
+
     Ok(meta)
+}
+
+fn persist_canonical_role(meta: &mut Map<String, Value>) {
+    let stored = non_empty_trimmed_str(meta.get("role"));
+    if let Some(role) = stored {
+        meta.insert("role".to_string(), json!(role));
+        return;
+    }
+    meta.remove("role");
+    if let Ok(role) = env::var("ATOOLS_ROLE") {
+        let role = role.trim();
+        if !role.is_empty() {
+            meta.insert("role".to_string(), json!(role));
+        }
+    }
 }
 
 pub fn validate_metadata_dict(

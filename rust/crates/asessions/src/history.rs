@@ -15,6 +15,9 @@ use crate::reader::{
     match_goose_session_for_arouter, pick_display_name, resolve_session_path, GooseSession,
     LooseSession, ReaderError,
 };
+use crate::history_role::{
+    class_from_records, filter_records_by_role, first_non_empty, role_badge, role_from_records,
+};
 use crate::storage::primitives::parse_utc_to_epoch;
 use crate::storage::transcripts::get_unique_session_files;
 
@@ -65,6 +68,8 @@ pub struct HistoryRecord {
     pub engine: String,
     pub status: String,
     pub owner_user: String,
+    pub role: String,
+    pub execution_class: String,
 }
 
 fn goose_full_re() -> &'static Regex {
@@ -141,6 +146,8 @@ fn blank_record() -> HistoryRecord {
         engine: String::new(),
         status: String::new(),
         owner_user: String::new(),
+        role: String::new(),
+        execution_class: String::new(),
     }
 }
 
@@ -212,6 +219,14 @@ fn from_canonical(
     rec.query = query;
     rec.engine = cmeta.engine.to_lowercase();
     rec.status = cmeta.status.clone();
+    rec.role = first_non_empty(
+        &cmeta.role,
+        role_from_records(records, &[&cmeta.id, &cmeta.label, &cmeta.native_id]),
+    );
+    rec.execution_class = first_non_empty(
+        &cmeta.execution_class,
+        class_from_records(records, &[&cmeta.id, &cmeta.label, &cmeta.native_id]),
+    );
     (ended_ms, rec)
 }
 
@@ -265,6 +280,8 @@ pub fn get_all_history_records(limit: Option<usize>, strict: bool) -> Result<Vec
         let mut rec = blank_record();
         rec.uuid = uid;
         rec.name = pick_display_name(&session_name, &meta, &full_id);
+        rec.role = role_from_records(&records, &[&full_id, &session_name, &label_disp]);
+        rec.execution_class = class_from_records(&records, &[&full_id, &session_name, &label_disp]);
         rec.label = label_disp;
         rec.full_id = full_id;
         rec.clock = clock.clone();
@@ -316,6 +333,8 @@ pub fn get_all_history_records(limit: Option<usize>, strict: bool) -> Result<Vec
         let mut rec = blank_record();
         rec.uuid = g.id.clone();
         rec.name = pick_display_name(&session_name, &stub, &g.id);
+        rec.role = role_from_records(&records, &[&g.id, &session_name, &label_disp]);
+        rec.execution_class = class_from_records(&records, &[&g.id, &session_name, &label_disp]);
         rec.label = label_disp;
         rec.full_id = g.id.clone();
         rec.clock = clock.clone();
@@ -350,6 +369,8 @@ pub fn get_all_history_records(limit: Option<usize>, strict: bool) -> Result<Vec
                 rec.query = raw.get("prompt").and_then(|v| v.as_str()).unwrap_or("N/A").to_string();
                 rec.status = raw.get("status").and_then(|v| v.as_str()).unwrap_or("recorded").to_string();
                 rec.owner_user = raw.get("owner_user").and_then(|v| v.as_str()).unwrap_or(&owner).to_string();
+                rec.role = raw.get("role").and_then(|v| v.as_str()).unwrap_or("").trim().to_string();
+                rec.execution_class = raw.get("execution_class").and_then(|v| v.as_str()).unwrap_or("").trim().to_string();
                 combined.push((0, rec));
             }
         }
@@ -371,8 +392,14 @@ pub fn get_recent_history(limit: usize) -> Result<Vec<HistoryRecord>, HistoryErr
     get_all_history_records(Some(limit), true)
 }
 
-pub fn list_sessions() {
-    let records = get_all_history_records(None, false).unwrap_or_default();
+pub fn list_sessions_filtered(role_filter: Option<&str>) {
+    let mut records = filter_records_by_role(
+        get_all_history_records(None, false).unwrap_or_default(),
+        role_filter,
+    );
+    for (idx, rec) in records.iter_mut().enumerate() {
+        rec.idx = idx + 1;
+    }
     if records.is_empty() {
         out_println("No agent sessions found.");
         return;
@@ -399,11 +426,12 @@ pub fn list_sessions() {
             chars_take(&uid, 8)
         };
         let id_cell = format!("[{}]", fit(&disp, 8));
-        let q = if r.query.chars().count() > 38 {
+        let mut q = if r.query.chars().count() > 38 {
             format!("{}..", chars_take(&r.query, 38))
         } else {
             r.query.clone()
         };
+        q.push_str(&role_badge(&r.role));
         let name = if r.name.is_empty() { "-".into() } else { r.name.clone() };
         let label = if r.label.is_empty() { "—".into() } else { r.label.clone() };
         let tier = if r.tier.is_empty() { "—".into() } else { r.tier.clone() };
@@ -447,6 +475,12 @@ pub fn explorer_depth_level(rec: &HistoryRecord) -> Option<u32> {
 }
 
 pub fn explorer_is_sub_depth(rec: &HistoryRecord) -> bool {
+    if rec.role.trim().eq_ignore_ascii_case("subworker") {
+        return true;
+    }
+    if rec.execution_class.trim().eq_ignore_ascii_case("L2") {
+        return true;
+    }
     matches!(explorer_depth_level(rec), Some(level) if level >= 2)
 }
 

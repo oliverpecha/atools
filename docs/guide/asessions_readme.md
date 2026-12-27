@@ -19,7 +19,7 @@ Internal rules for `asessions` (`bin/asessions`, `rust/crates/asessions/`).
 
 Identity resolution order for display: engine session title (Grok or Goose) → non-generated arouter **label** → uuid prefix. Legacy Cursor `title` under `~/.cursor` is read-only. Generated prefixes (`resume-`, `agent-resumed-`, `none-`) are not friendly names.
 
-Depth (`-Ln` on the arouter label, same parser as the Rust label-depth helper): unlabeled / `-L0` / `-L1` are **main**; `-L2`+ are **sub**. Explorer ACTIVE, Last Main 5, and `[h]` default to main. Full-table `→` is sub only; `←` is unfiltered.
+Depth (`-Ln` on the arouter label, same parser as the Rust label-depth helper): unlabeled / `-L0` / `-L1` are **main**; `-L2`+ are **sub**. `role=subworker` or `execution_class=L2` also classify as **sub**. Explorer ACTIVE, Last Main 5, and `[h]` default to main. Full-table `→` is sub only; `←` is unfiltered. Canonical init persists trimmed `ATOOLS_ROLE` as `meta.json` `role`.
 
 ---
 
@@ -28,6 +28,7 @@ Depth (`-Ln` on the arouter label, same parser as the Rust label-depth helper): 
 | Flag | Meaning |
 |---|---|
 | `--list`, `-l`, `list` | Static table (`-l` is list, **not** label) |
+| `--role <name>` / `--role=<name>` | Case-insensitive filter on persisted session `role` for `--list` and the explorer |
 | `--label`, `--name`, `-n` | Resolve by arouter label (`-n` is **not** dry-run except under `rm`) |
 | `--resume` | Tracked resume (audit + last 3 user turns, then the live Agent follow-up box; stream path, not log replay) |
 | `-L` / `--last N` | How many user turns to open (`all` = every turn). Resume default is 3. View default is all. |

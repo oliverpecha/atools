@@ -4,7 +4,7 @@ use std::ffi::{OsStr, OsString};
 use std::path::{Path, PathBuf};
 
 use crate::audit::{show_session, ShowRequest};
-use crate::history::list_sessions;
+use crate::history::list_sessions_filtered;
 use crate::out::{err_println, out_println};
 
 const HELP: &str = "\
@@ -20,6 +20,7 @@ Usage: asessions [options]
 Commands & Modes:
   asessions                     Launch interactive workspace explorer
   asessions --list, -l          Display static session history table
+  asessions --list --role <name> Filter list/explorer rows by persisted role
   asessions <id | label | #>    View full formatted dialogue & tool calls
   asessions <id> --markdown     Phone-readable markdown transcript (Telegram log attach)
   asessions --label <label>     View transcript by arouter label (not Engine session title)
@@ -54,6 +55,7 @@ Resume options:
 
 Options:
   --label <tag>                 Resolve by arouter label (skip UUID match)
+  --role <name>                 Case-insensitive role filter for --list / explorer
   -L, --last N                  Limit printed user turns (view default: all)
   --depth                       Turn totals only
   --markdown, --md              Print markdown instead of the TTY dump
@@ -113,11 +115,16 @@ fn dispatch_with_docs(args: &[String], docs_root: &Path) -> i32 {
     if let Some(kind) = tool_doc_kind(args) {
         return atools_core::docs::print_tool_doc(docs_root, "asessions", kind);
     }
+    let (role_filter, args) = match take_role_filter(args) {
+        Ok(parsed) => parsed,
+        Err(code) => return code,
+    };
+    let args = args.as_slice();
     if args.iter().any(|a| {
         let l = a.to_lowercase();
         l == "--list" || l == "-l" || l == "list"
     }) {
-        list_sessions();
+        list_sessions_filtered(role_filter.as_deref());
         return 0;
     }
     if is_resume_invocation(args) {
@@ -127,7 +134,7 @@ fn dispatch_with_docs(args: &[String], docs_root: &Path) -> i32 {
         return run_rm(args);
     }
     if args.is_empty() {
-        list_sessions();
+        list_sessions_filtered(role_filter.as_deref());
         return 0;
     }
 
@@ -212,7 +219,7 @@ fn dispatch_with_docs(args: &[String], docs_root: &Path) -> i32 {
             err_println("Usage: asessions <session_id | label> --depth");
             return 1;
         }
-        list_sessions();
+        list_sessions_filtered(role_filter.as_deref());
         return 0;
     };
     show_session(ShowRequest {
@@ -225,6 +232,36 @@ fn dispatch_with_docs(args: &[String], docs_root: &Path) -> i32 {
         missing_ok: false,
         markdown,
     })
+}
+
+fn take_role_filter(args: &[String]) -> Result<(Option<String>, Vec<String>), i32> {
+    let mut filter = None;
+    let mut kept = Vec::new();
+    let mut i = 0;
+    while i < args.len() {
+        let a = &args[i];
+        if a == "--role" {
+            if i + 1 >= args.len() || args[i + 1].starts_with('-') {
+                out_println("Usage: asessions --role <name>");
+                return Err(1);
+            }
+            filter = Some(args[i + 1].clone());
+            i += 2;
+            continue;
+        }
+        if let Some(rest) = a.strip_prefix("--role=") {
+            if rest.is_empty() {
+                out_println("Usage: asessions --role=<name>");
+                return Err(1);
+            }
+            filter = Some(rest.to_string());
+            i += 1;
+            continue;
+        }
+        kept.push(a.clone());
+        i += 1;
+    }
+    Ok((filter, kept))
 }
 
 fn is_resume_invocation(args: &[String]) -> bool {

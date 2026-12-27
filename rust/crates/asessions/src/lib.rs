@@ -2,6 +2,7 @@
 pub mod audit;
 pub mod dispatch;
 pub mod history;
+pub mod history_role;
 pub mod multi_uid;
 mod out;
 pub mod reader;

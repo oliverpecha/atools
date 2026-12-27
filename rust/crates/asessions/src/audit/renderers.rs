@@ -54,6 +54,10 @@ pub fn print_audit_header(audit: &SessionAudit) {
     out_println(&format!("{}{}{}", c.bold, "═".repeat(80), c.reset));
     out_println(&format!("  {}Metadata{}", c.bold, c.reset));
     out_println(&format!("    Session Title:     {}", meta.title));
+    let role = crate::history_role::lookup_role_for_session(&audit.full_id);
+    if !role.is_empty() {
+        out_println(&format!("    Role:               [role:{role}]"));
+    }
     out_println(&format!("    Dispatched Model:  {}{}{}", c.cyan, meta.model, c.reset));
     out_println(&format!("    Start Time (UTC):  {}", meta.created_utc));
     out_println(&format!("    End Time (UTC):    {}", meta.updated_utc));
