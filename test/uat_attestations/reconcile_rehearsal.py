@@ -57,7 +57,11 @@ def _render_topics_status_md(registry_path: Path = DEFAULT_TOPICS_REGISTRY) -> s
     import time as _time
 
     lines = ["## Topics Registry & Status", ""]
-    if not registry_path.is_file():
+    try:
+        registry_present = registry_path.is_file()
+    except OSError:
+        registry_present = False
+    if not registry_present:
         lines.append(f"_Registry not found at `{registry_path}`._")
         lines.append("")
         return "\n".join(lines)

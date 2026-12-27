@@ -103,7 +103,9 @@ pub fn format_sessions_card(catalog: Option<&Map<String, Value>>, needle: Option
         let label = clip(&display_session_label(item.get("session").and_then(|v| v.as_str()).unwrap_or("")), LABEL_W);
         let tier = item.get("tier").and_then(|v| v.as_str()).unwrap_or("");
         let when = item.get("when").and_then(|v| v.as_str()).unwrap_or("");
-        let extra = [tier, when].into_iter().filter(|s| !s.is_empty() && *s != "-" && *s != "—").collect::<Vec<_>>().join(" · ");
+        let role = item.get("role").and_then(|v| v.as_str()).unwrap_or("").trim();
+        let role_bit = if role.is_empty() { String::new() } else { format!("role:{role}") };
+        let extra = [tier, when, role_bit.as_str()].into_iter().filter(|s| !s.is_empty() && *s != "-" && *s != "—").collect::<Vec<_>>().join(" · ");
         let mut bit = format!("{n} **{label}**");
         if !extra.is_empty() {
             bit = format!("{bit} · {extra}");

@@ -1,6 +1,5 @@
 import os
 import subprocess
-import sys
 from pathlib import Path
 import pytest
 
@@ -52,15 +51,14 @@ def test_bin_arouter_rejects_short_flags(args, expected_hint):
     ],
 )
 def test_router_cli_rejects_short_flags(cli_args, expected_hint):
-    env = {**os.environ, "PYTHONPATH": str(REPO_ROOT / "src")}
     res = subprocess.run(
-        [sys.executable, "-m", "router.cli", *cli_args],
+        ["bash", str(BIN_AROUTER), *cli_args],
         capture_output=True,
         text=True,
-        env=env,
     )
     assert res.returncode == 2
-    assert expected_hint in res.stderr
+    combined = (res.stderr or "") + (res.stdout or "")
+    assert expected_hint in combined
 
 
 def test_bin_arouter_rejects_unknown_long_flag():
@@ -81,8 +79,6 @@ def test_bin_arouter_tier_flag_not_leaked_into_prompt_dry_run():
             str(BIN_AROUTER),
             "--engine",
             "goose",
-            "--model",
-            "google:gemini-3.8-flash",
             "--tier",
             "cheap",
             "--label",

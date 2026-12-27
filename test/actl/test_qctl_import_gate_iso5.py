@@ -247,10 +247,13 @@ def test_systemd_run_failure_fails_closed_without_root_fallback(tmp_path, waves_
     calls = []
     monkeypatch.setattr(sandbox_exec, "prepare_wave_envelope", lambda wid, wu, m: wave_dir)
 
+    real_run = subprocess.run
+
     def _fake_run(argv, **kwargs):
-        calls.append(argv)
-        assert argv[0] == "systemd-run"
-        return subprocess.CompletedProcess(argv, 203)
+        if argv and argv[0] == "systemd-run":
+            calls.append(argv)
+            return subprocess.CompletedProcess(argv, 203)
+        return real_run(argv, **kwargs)
 
     monkeypatch.setattr(sandbox_exec.subprocess, "run", _fake_run)
     for f in (wave_dir / "camp" / "output" / WAVE_ID).iterdir():

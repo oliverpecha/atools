@@ -5,7 +5,6 @@ from __future__ import annotations
 import json
 import os
 import subprocess
-import sys
 from pathlib import Path
 
 import pytest
@@ -31,7 +30,6 @@ def _clean_env(**extra: str) -> dict[str, str]:
         "ATOOLS_SINGLE_SHOT",
         "ATOOLS_CANONICAL_ID",
         "ATOOLS_AROUTER_BIN",
-        "ATOOLS_USE_PY",
         "ATOOLS_DRY_RUN_FLAGS",
         "ATOOLS_IN_SANDBOX_UNIT",
         "ATOOLS_WORKTREE_NO_SYSTEMD",
@@ -101,7 +99,7 @@ def _require_rust_arouter() -> Path:
 
 
 def test_bin_parses_worktree_mode_dry_run():
-    env = _clean_env(ATOOLS_DRY_RUN_FLAGS="1", ATOOLS_USE_PY="1")
+    env = _clean_env(ATOOLS_DRY_RUN_FLAGS="1")
     res = subprocess.run(
         [
             "bash",
@@ -122,17 +120,6 @@ def test_bin_parses_worktree_mode_dry_run():
     )
     assert res.returncode == 0, res.stderr
     assert "WORKTREE_MODE=1" in res.stdout
-
-
-def test_python_cli_consume_worktree_mode(monkeypatch):
-    monkeypatch.delenv("ATOOLS_WORKTREE_MODE", raising=False)
-    from router.cli import consume_launch_flags
-
-    monkeypatch.setenv("ATOOLS_WORKTREE_MODE", "0")
-    out = consume_launch_flags(["arouter", "--worktree-mode", "--help"])
-    assert os.environ.get("ATOOLS_WORKTREE_MODE") == "1"
-    assert out == ["arouter", "--help"]
-    monkeypatch.delenv("ATOOLS_WORKTREE_MODE", raising=False)
 
 
 def test_worktree_mode_rejects_subworker_exit_64():
@@ -208,17 +195,6 @@ printf '%s\\n' "${{SERVICE_PROPS[@]}}"
     assert "RuntimeMaxSec=2700" in res2.stdout
 
 
-def test_q1_resolved_family_mapper():
-    from router.process.metadata import resolved_family
-
-    for model, engine, family in FAMILY_CASES:
-        assert resolved_family(model, engine) == family, (model, engine)
-    assert resolved_family("nvidia:mistralai/codestral-latest", "goose") == "mistral"
-    assert resolved_family("auto", "claude-code") == "anthropic"
-    assert resolved_family("nvidia:nvidia/llama-3.1-nemotron-70b", "goose") == "meta"
-    assert resolved_family("weird-vendor-foo1", "goose") == "unknown"
-
-
 def _assert_d61(meta: dict, *, engine: str, model: str, family: str, exec_class: str) -> None:
     for key in D61_KEYS:
         assert key in meta, key
@@ -226,95 +202,6 @@ def _assert_d61(meta: dict, *, engine: str, model: str, family: str, exec_class:
     assert meta["resolved_model"] == model
     assert meta["resolved_family"] == family
     assert meta["execution_class"] == exec_class
-
-
-def test_d61_python_foreground(tmp_path, monkeypatch):
-    monkeypatch.setenv("ATOOLS_SESSION_DIR", str(tmp_path))
-    monkeypatch.setenv("ATOOLS_LOG_DIR", str(tmp_path))
-    monkeypatch.delenv("ATOOLS_EXECUTION_CLASS", raising=False)
-    from router.process.metadata import write_foreground_session_audit
-
-    for model, engine, family in FAMILY_CASES:
-        path = write_foreground_session_audit("fg-job", "cheap", model, engine)
-        meta = json.loads(path.read_text(encoding="utf-8"))
-        _assert_d61(meta, engine=engine, model=model, family=family, exec_class="L1")
-
-
-def test_d61_python_detach(tmp_path, monkeypatch):
-    monkeypatch.setenv("ATOOLS_SESSION_DIR", str(tmp_path))
-    monkeypatch.setenv("ATOOLS_LOG_DIR", str(tmp_path))
-    monkeypatch.setenv("ATOOLS_NOTIFY_DISABLE", "1")
-    monkeypatch.delenv("ATOOLS_EXECUTION_CLASS", raising=False)
-    import router.process as proc
-    from router.process.spawn import spawn_detached_session
-
-    boot = tmp_path / "boot.sh"
-    boot.write_text("#!/bin/bash\nexit 0\n", encoding="utf-8")
-    monkeypatch.setattr(proc, "list_active_tmux_sessions", lambda: {})
-    monkeypatch.setattr(proc, "create_runner_script", lambda **_k: boot)
-    monkeypatch.setattr(proc, "prepare_live_tmux", lambda *_a, **_k: None)
-    monkeypatch.setattr(proc, "_verify_and_attach_pipe_pane", lambda *_a, **_k: True)
-
-    class _R:
-        returncode = 0
-        stdout = ""
-        stderr = ""
-
-    monkeypatch.setattr(proc.subprocess, "run", lambda *_a, **_k: _R())
-    rc = spawn_detached_session(
-        session_name="py-detach-L1",
-        tier="cheap",
-        model="openrouter:anthropic/claude-3-haiku",
-        engine="goose",
-        engine_script=str(GOOSE_SH),
-        dispatch_args=["openrouter:anthropic/claude-3-haiku", "hi"],
-        watchdog_timeout="30m",
-        kill_grace="3s",
-    )
-    assert rc == 0
-    meta = json.loads((tmp_path / "py-detach-L1.json").read_text(encoding="utf-8"))
-    _assert_d61(
-        meta,
-        engine="goose",
-        model="openrouter:anthropic/claude-3-haiku",
-        family="anthropic",
-        exec_class="L1",
-    )
-
-
-def test_d61_python_cli_write_session_meta_subprocess(tmp_path):
-    env = {
-        **os.environ,
-        "ATOOLS_SESSION_DIR": str(tmp_path),
-        "ATOOLS_LOG_DIR": str(tmp_path),
-        "PYTHONPATH": str(REPO_ROOT / "src"),
-        "ATOOLS_NOTIFY_DISABLE": "1",
-        "ATOOLS_USE_PY": "1",
-    }
-    env.pop("ATOOLS_EXECUTION_CLASS", None)
-    res = subprocess.run(
-        [
-            sys.executable,
-            "-m",
-            "router.cli",
-            "write-session-meta",
-            "--session-name",
-            "py-cli-fg",
-            "--tier",
-            "cheap",
-            "--model",
-            "default",
-            "--engine",
-            "grok",
-        ],
-        cwd=REPO_ROOT,
-        env=env,
-        capture_output=True,
-        text=True,
-    )
-    assert res.returncode == 0, res.stderr
-    meta = json.loads((tmp_path / "py-cli-fg.json").read_text(encoding="utf-8"))
-    _assert_d61(meta, engine="grok", model="default", family="xai", exec_class="L1")
 
 
 @pytest.mark.parametrize("model,engine,family", FAMILY_CASES)
@@ -404,42 +291,6 @@ def test_d61_rust_detach_writes_before_tmux(tmp_path):
     )
 
 
-def test_bin_arouter_foreground_py_writes_session_json(tmp_path):
-    env = _clean_env(
-        ATOOLS_SESSION_DIR=str(tmp_path),
-        ATOOLS_LOG_DIR=str(tmp_path),
-        ATOOLS_USE_PY="1",
-        ATOOLS_DRY_RUN_FLAGS="1",
-    )
-    res = subprocess.run(
-        [
-            "bash",
-            str(BIN_AROUTER),
-            "--engine",
-            "goose",
-            "--tier",
-            "cheap",
-            "--label",
-            "bin-fg-L1",
-            "noop",
-        ],
-        cwd=REPO_ROOT,
-        env=env,
-        capture_output=True,
-        text=True,
-    )
-    assert res.returncode == 0, res.stderr
-    meta_path = tmp_path / "bin-fg-L1.json"
-    assert meta_path.is_file(), res.stdout + res.stderr
-    meta = json.loads(meta_path.read_text(encoding="utf-8"))
-    for key in D61_KEYS:
-        assert key in meta, key
-    assert meta["resolved_engine"] == "goose"
-    assert meta["execution_class"] == "L1"
-    assert str(meta["resolved_family"])
-    assert str(meta["resolved_model"])
-
-
 def test_bin_arouter_foreground_rust_writes_session_json(tmp_path):
     rust_bin = _require_rust_arouter()
     env = _clean_env(
@@ -448,7 +299,6 @@ def test_bin_arouter_foreground_rust_writes_session_json(tmp_path):
         ATOOLS_AROUTER_BIN=str(rust_bin),
         ATOOLS_DRY_RUN_FLAGS="1",
     )
-    env.pop("ATOOLS_USE_PY", None)
     res = subprocess.run(
         [
             "bash",

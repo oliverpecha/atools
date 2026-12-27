@@ -32,6 +32,7 @@ pub struct LooseSession {
     pub transcript_state: String,
     pub execution_class: String,
     pub pod_db: String,
+    pub role: String,
 }
 
 fn pick_str(obj: &Map<String, Value>, keys: &[&str]) -> String {
@@ -135,6 +136,7 @@ pub fn loose_canonical_sessions() -> Vec<LooseSession> {
             transcript_state,
             execution_class: pick_str(&obj, &["execution_class"]),
             pod_db: artifacts.and_then(|a| a.get("pod_db")).and_then(|v| v.as_str()).unwrap_or("").trim().to_string(),
+            role: pick_str(&obj, &["role"]),
         });
     }
     out

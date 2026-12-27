@@ -39,21 +39,27 @@ unset _goose_lib
 AUTH_LOG_DIR="${ATOOLS_AUTH_LOG_DIR:-/var/log/atools/authoritative}"
 
 _atools_storage() {
-  if [[ "${ATOOLS_USE_PY:-0}" != "1" ]] && [[ "${ATOOLS_RUST_ALL:-0}" == "1" || "${ATOOLS_RUST_ASESSIONS:-0}" == "1" ]] && [[ -x "${ATOOLS_BIN_LIBEXEC}/asessions" ]]; then
-    "${ATOOLS_BIN_LIBEXEC}/asessions" internal-storage "$@"
-  else
-    python3 -m sessions.storage "$@"
+  local bin=""
+  if [[ -n "${ATOOLS_ASESSIONS_BIN:-}" && -x "${ATOOLS_ASESSIONS_BIN}" ]]; then
+    bin="${ATOOLS_ASESSIONS_BIN}"
+  elif [[ -x "${ATOOLS_BIN_LIBEXEC}/asessions" ]]; then
+    bin="${ATOOLS_BIN_LIBEXEC}/asessions"
   fi
+  if [[ -z "$bin" ]]; then
+    echo "FATAL: Rust asessions binary is required for canonical storage" >&2
+    return 1
+  fi
+  "$bin" internal-storage "$@"
 }
 
 _atools_tmux_check() {
   local subcmd="$1"
-  if [[ "${ATOOLS_USE_PY:-0}" != "1" ]] && [[ -x "${ATOOLS_BIN_LIBEXEC}/atools-tmux" ]]; then
-    "${ATOOLS_BIN_LIBEXEC}/atools-tmux" "$subcmd"
-  else
-    local fn="${subcmd//-/_}"
-    python3 -c "import sys; from router.engines.pane import ${fn}; sys.exit(0 if ${fn}(sys.stdin.read()) else 1)"
+  local bin="${ATOOLS_BIN_LIBEXEC}/atools-tmux"
+  if [[ ! -x "$bin" ]]; then
+    echo "FATAL: Rust atools-tmux binary is required: $bin" >&2
+    return 1
   fi
+  "$bin" "$subcmd"
 }
 
 export PYTHONPATH="${REPO_DIR}/src:${PYTHONPATH:-}"

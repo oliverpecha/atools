@@ -19,6 +19,8 @@ How to browse, resume, and delete Goose and Grok agent sessions with `asessions`
 ```
 asessions                     Interactive explorer (TTY)
 asessions --list              Static history table
+asessions --list --role implementer
+                              Filter the list/explorer by persisted role
 asessions <uuid|label|#>      Full transcript
 asessions --label hotfix      Transcript by arouter label
 asessions <id> --summary      Duration / token economics
@@ -34,7 +36,7 @@ asessions --guide
 asessions --readme
 ```
 
-`--list` short flag is `-l`. Label is `--label` (aliases `-n` / `--name`). Under `rm`, `-n` is dry-run.
+`--list` short flag is `-l`. Label is `--label` (aliases `-n` / `--name`). Under `rm`, `-n` is dry-run. `--role <name>` (also `--role=<name>`) keeps only sessions whose canonical `meta.json` or runtime `<session>.json` `role` matches case-insensitively. When `role` is set, `--list` and `--summary` show `[role:<role>]`; untagged sessions keep the previous output.
 
 ---
 
@@ -50,7 +52,7 @@ asessions --readme
 | → / ← | Full table only: **sub-sessions** (`-L2`+) / **all** sessions together |
 | q | Quit |
 
-Main explorer lists **ACTIVE MAIN SESSIONS** (untagged, `-L0`, `-L1`), **ACTIVE SUB-SESSIONS** (`-L2` and deeper), then **RELEVANT HISTORY (Last Main 5)**. Depth is read from the arouter **label** (same `-Ln` suffix fleet uses), never from the engine session title. Legacy Cursor NAME under `~/.cursor` is read-only.
+Main explorer lists **ACTIVE MAIN SESSIONS** (untagged, `-L0`, `-L1`), **ACTIVE SUB-SESSIONS** (`-L2` and deeper), then **RELEVANT HISTORY (Last Main 5)**. Depth is read from the arouter **label** (same `-Ln` suffix fleet uses), never from the engine session title. A session is also a sub-session when `role` is `subworker` or `execution_class` is `L2`. `--role <name>` filters explorer/list rows the same way. Legacy Cursor NAME under `~/.cursor` is read-only.
 
 ---
 

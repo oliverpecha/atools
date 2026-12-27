@@ -12,9 +12,17 @@ done
 REPO_DIR="$(cd -P "$(dirname "$SOURCE")/.." >/dev/null 2>&1 && pwd)"
 export ATOOLS_DOCS_ROOT="${ATOOLS_DOCS_ROOT:-$REPO_DIR}"
 
-if [[ "${ATOOLS_USE_PY:-0}" != "1" ]] && [[ -x /usr/local/libexec/atools/abench ]]; then
-    exec /usr/local/libexec/atools/abench "$@"
-fi
+_rust_abench_bin() {
+    if [[ -n "${ATOOLS_ABENCH_BIN:-}" && -x "${ATOOLS_ABENCH_BIN}" ]]; then
+        printf '%s\n' "${ATOOLS_ABENCH_BIN}"
+    else
+        printf '%s\n' /usr/local/libexec/atools/abench
+    fi
+}
 
-export PYTHONPATH="${REPO_DIR}/src${PYTHONPATH:+:${PYTHONPATH}}"
-exec python3 -m bench.cli "$@"
+_bin="$(_rust_abench_bin)"
+if [[ ! -x "$_bin" ]]; then
+    echo "🚨 [ERROR] Rust abench binary is required: $_bin" >&2
+    exit 1
+fi
+exec "$_bin" "$@"

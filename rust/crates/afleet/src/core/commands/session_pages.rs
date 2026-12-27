@@ -102,6 +102,7 @@ fn live_row(entry: &Map<String, Value>, section: &str) -> Value {
         "sha": meta.get("sha").cloned().unwrap_or(Value::String("-".into())),
         "query": clip(&strip_wrapping_quotes(&query), QUERY_W),
         "tier": entry.get("tier").map(py_str).unwrap_or_else(|| "-".into()),
+        "role": entry.get("role").map(py_str).unwrap_or_default(),
         "when": entry.get("elapsed").map(py_str).unwrap_or_default(),
         "thread_id": meta.get("thread_id").cloned().unwrap_or(Value::from(0)),
         "open": meta.get("open").cloned().unwrap_or(Value::Bool(false)),
@@ -119,6 +120,7 @@ fn history_row(rec: &HistoryRecord) -> Value {
         "sha": meta.get("sha").cloned().unwrap_or(Value::String(if rec.uuid.is_empty() { "-".into() } else { rec.uuid.clone() })),
         "query": clip(&strip_wrapping_quotes(&rec.query), QUERY_W),
         "tier": if rec.tier.is_empty() { "—".to_string() } else { rec.tier.clone() },
+        "role": rec.role.clone(),
         "when": if rec.elapsed.is_empty() { rec.finished.clone() } else { rec.elapsed.clone() },
         "thread_id": meta.get("thread_id").cloned().unwrap_or(Value::from(0)),
         "open": meta.get("open").cloned().unwrap_or(Value::Bool(false)),
@@ -131,6 +133,21 @@ fn history_row(rec: &HistoryRecord) -> Value {
 
 fn is_sub_label(name: &str) -> bool {
     label_depth_level(name).is_some_and(|level| level >= 2)
+}
+
+fn is_sub_session(name: &str, role: &str, execution_class: &str) -> bool {
+    is_sub_label(name)
+        || role.trim().eq_ignore_ascii_case("subworker")
+        || execution_class.trim().eq_ignore_ascii_case("L2")
+}
+
+fn role_suffix(item: &Value) -> String {
+    let role = item.get("role").and_then(|v| v.as_str()).unwrap_or("").trim();
+    if role.is_empty() {
+        String::new()
+    } else {
+        format!(" · role:{role}")
+    }
 }
 
 pub fn build_sessions_catalog(refresh: bool) -> Map<String, Value> {
@@ -156,7 +173,9 @@ pub fn build_sessions_catalog(refresh: bool) -> Map<String, Value> {
         if !sha.is_empty() && sha != "-" {
             active_keys.insert(sha.chars().take(8).collect::<String>().to_ascii_lowercase());
         }
-        if is_sub_label(&name) {
+        let role = entry.get("role").map(py_str).unwrap_or_default();
+        let exec = entry.get("execution_class").map(py_str).unwrap_or_default();
+        if is_sub_session(&name, &role, &exec) {
             sub.push(live_row(entry, "sub"));
         } else {
             main.push(live_row(entry, "main"));
@@ -253,7 +272,7 @@ pub fn format_live_sessions_card(needle: Option<&str>) -> (String, Vec<Vec<Map<S
         }
         for (idx, item) in rows.iter().enumerate() {
             let label = clip(&display_session_label(item.get("session").and_then(|v| v.as_str()).unwrap_or("")), LABEL_W);
-            lines.push(format!("{} **{label}**", idx + 1));
+            lines.push(format!("{} **{label}**{}", idx + 1, role_suffix(item)));
         }
         let mut keyboard = number_rows(rows.len());
         let mut nav = Vec::new();
@@ -289,7 +308,7 @@ pub fn format_live_sessions_card(needle: Option<&str>) -> (String, Vec<Vec<Map<S
     }
     for (idx, item) in slice.iter().enumerate() {
         let label = clip(&display_session_label(item.get("session").and_then(|v| v.as_str()).unwrap_or("")), LABEL_W);
-        lines.push(format!("{} **{label}**", idx + 1));
+        lines.push(format!("{} **{label}**{}", idx + 1, role_suffix(item)));
     }
     let mut keyboard = number_rows(slice.len());
     let mut nav = vec![button("🟢 Active", "sessions:active")];

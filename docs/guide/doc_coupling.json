@@ -6,7 +6,7 @@
       "id": "arouter-cli-options",
       "sources": [
         "bin/arouter",
-        "src/router/cli.py"
+        "rust/crates/arouter/src/cli/help.rs"
       ],
       "docs": [
         "docs/guide/arouter_guide.md",
@@ -50,13 +50,13 @@
     {
       "id": "arouter-runtime-defaults",
       "sources": [
-        "src/router/config.py",
+        "rust/crates/arouter/src/config.rs",
         "bin/arouter"
       ],
       "docs": [
         "docs/guide/arouter_guide.md"
       ],
-      "symbol": "router.config:resolve_runtime_defaults",
+      "symbol": "arouter.config:resolve_runtime_defaults",
       "enforced_keys": [
         "default_engine",
         "default_tier",
