@@ -1,13 +1,28 @@
 [package]
-name = "w1-probe"
+name = "astore"
 edition.workspace = true
 version.workspace = true
 license.workspace = true
+
+[lib]
+name = "astore"
+path = "src/lib.rs"
+
+[[bin]]
+name = "astore"
+path = "src/main.rs"
+
+[[bin]]
+name = "asessions"
+path = "src/main.rs"
 
 [lints]
 workspace = true
 
 [dependencies]
+acp-exec = { path = "../acp-exec" }
+atools-core = { path = "../atools-core" }
+atools-tmux = { path = "../atools-tmux" }
 clap.workspace = true
 regex.workspace = true
 rusqlite.workspace = true

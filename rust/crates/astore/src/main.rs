@@ -3,7 +3,7 @@ use std::env;
 use std::ffi::OsString;
 use std::process;
 
-use asessions::storage::cli::{dispatch, InternalStorageCmd};
+use astore::storage::cli::{dispatch, InternalStorageCmd};
 
 #[derive(Parser, Debug)]
 #[command(name = "asessions", about = "atools session management CLI")]
@@ -36,5 +36,5 @@ fn main() {
         };
         process::exit(code);
     }
-    process::exit(asessions::dispatch::run(&args));
+    process::exit(astore::dispatch::run(&args));
 }

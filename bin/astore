@@ -1,0 +1,26 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+pwd -P >/dev/null 2>&1 || cd /
+
+SOURCE="${BASH_SOURCE[0]}"
+while [ -L "$SOURCE" ]; do
+    DIR="$(cd -P "$(dirname "$SOURCE")" >/dev/null 2>&1 && pwd)"
+    SOURCE="$(readlink "$SOURCE")"
+    [[ "$SOURCE" != /* ]] && SOURCE="$DIR/$SOURCE"
+done
+REPO_DIR="$(cd -P "$(dirname "$SOURCE")/.." >/dev/null 2>&1 && pwd)"
+export ATOOLS_DOCS_ROOT="${ATOOLS_DOCS_ROOT:-$REPO_DIR}"
+
+if [[ "${ATOOLS_USE_PY:-0}" != "1" ]]; then
+    for _cand in /usr/local/libexec/atools/astore /usr/local/libexec/atools/asessions; do
+        if [[ -x "$_cand" ]]; then
+            if [[ $# -gt 0 || ! -t 0 || ! -t 1 ]]; then
+                exec "$_cand" "$@"
+            fi
+        fi
+    done
+fi
+
+export PYTHONPATH="$REPO_DIR/src:${PYTHONPATH:-}"
+exec python3 "$REPO_DIR/src/sessions/cli.py" "$@"

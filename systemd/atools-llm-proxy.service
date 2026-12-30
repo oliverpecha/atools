@@ -5,7 +5,7 @@ Wants=network-online.target
 
 [Service]
 Type=simple
-ExecStart=/usr/bin/python3 -u /root/atools/src/router/llm_proxy.py
+ExecStart=/usr/local/libexec/atools/arouter llm-proxy
 Restart=always
 RestartSec=2
 Environment=LLM_PROXY_HOST=127.0.0.1

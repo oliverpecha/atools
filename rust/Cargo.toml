@@ -1,10 +1,10 @@
 [workspace]
 resolver = "2"
 members = [
+    "crates/acp-exec",
     "crates/atools-core",
-    "crates/asessions",
+    "crates/astore",
     "crates/abench",
-    "crates/w1-probe",
     "crates/atools-tmux",
     "crates/arouter",
     "crates/afleet",

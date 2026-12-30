@@ -3,7 +3,7 @@ use std::path::Path;
 use std::process::{Command, Output};
 use std::sync::Mutex;
 
-use asessions::history::{explorer_is_sub_depth, get_all_history_records};
+use astore::history::{explorer_is_sub_depth, get_all_history_records};
 use serde_json::Value;
 use tempfile::TempDir;
 

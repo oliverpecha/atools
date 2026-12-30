@@ -12,17 +12,15 @@ done
 REPO_DIR="$(cd -P "$(dirname "$SOURCE")/.." >/dev/null 2>&1 && pwd)"
 export ATOOLS_DOCS_ROOT="${ATOOLS_DOCS_ROOT:-$REPO_DIR}"
 
-_rust_asessions_bin() {
-    if [[ -n "${ATOOLS_ASESSIONS_BIN:-}" && -x "${ATOOLS_ASESSIONS_BIN}" ]]; then
-        printf '%s\n' "${ATOOLS_ASESSIONS_BIN}"
-    else
-        printf '%s\n' /usr/local/libexec/atools/asessions
-    fi
-}
-
-_bin="$(_rust_asessions_bin)"
-if [[ ! -x "$_bin" ]]; then
-    echo "🚨 [ERROR] Rust asessions binary is required: $_bin" >&2
-    exit 1
+if [[ "${ATOOLS_USE_PY:-0}" != "1" ]]; then
+    for _cand in /usr/local/libexec/atools/astore /usr/local/libexec/atools/asessions; do
+        if [[ -x "$_cand" ]]; then
+            if [[ $# -gt 0 || ! -t 0 || ! -t 1 ]]; then
+                exec "$_cand" "$@"
+            fi
+        fi
+    done
 fi
-exec "$_bin" "$@"
+
+export PYTHONPATH="$REPO_DIR/src:${PYTHONPATH:-}"
+exec python3 "$REPO_DIR/src/sessions/cli.py" "$@"

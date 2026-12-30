@@ -109,7 +109,7 @@ fn telemetry_value(session: &str) -> Option<Value> {
     if !is_valid_session_key(session) {
         return None;
     }
-    let tel = asessions::reader::get_session_turn_telemetry(session, "").ok()?;
+    let tel = astore::reader::get_session_turn_telemetry(session, "").ok()?;
     let dialogue: Vec<Value> = tel
         .dialogue
         .into_iter()
@@ -144,14 +144,14 @@ fn session_meta_value(id: &str) -> Option<Value> {
     if !is_valid_session_key(id) {
         return None;
     }
-    Some(Value::Object(asessions::reader::get_session_meta(id)))
+    Some(Value::Object(astore::reader::get_session_meta(id)))
 }
 
 fn goose_value(session: &str) -> Option<Value> {
     if !is_valid_session_key(session) {
         return None;
     }
-    let matched = asessions::reader::match_goose_session_for_arouter(session, true, None, None, None, false).ok()??;
+    let matched = astore::reader::match_goose_session_for_arouter(session, true, None, None, None, false).ok()??;
     Some(json!({
         "id": matched.id,
         "name": matched.name,
@@ -172,11 +172,11 @@ fn audit_value(key: &str) -> Option<Value> {
     if !is_valid_session_key(key) {
         return None;
     }
-    let (fpath, full_id) = asessions::reader::resolve_session_transcript(key).ok().flatten()?;
+    let (fpath, full_id) = astore::reader::resolve_session_transcript(key).ok().flatten()?;
     if fpath.is_empty() {
         return None;
     }
-    let audit = asessions::audit::load_session_audit(&fpath, &full_id);
+    let audit = astore::audit::load_session_audit(&fpath, &full_id);
     let dialogue: Vec<Value> = audit
         .dialogue
         .iter()

@@ -4,7 +4,7 @@ use std::collections::HashSet;
 use std::sync::{Mutex, OnceLock};
 use std::time::Instant;
 
-use asessions::history::{get_all_history_records, HistoryRecord};
+use astore::history::{get_all_history_records, HistoryRecord};
 use atools_core::labels::label_depth_level;
 use serde_json::{json, Map, Value};
 

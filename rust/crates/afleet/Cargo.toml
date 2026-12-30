@@ -8,7 +8,8 @@ license.workspace = true
 workspace = true
 
 [dependencies]
-asessions = { path = "../asessions" }
+acp-exec = { path = "../acp-exec" }
+astore = { path = "../astore" }
 atools-core = { path = "../atools-core" }
 atools-tmux = { path = "../atools-tmux" }
 clap = { workspace = true }

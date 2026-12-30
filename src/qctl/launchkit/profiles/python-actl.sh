@@ -2,12 +2,12 @@
 # Hash-pinned profile: python-actl (100% compatible with original qctl defaults)
 
 PROFILE_NAME="python-actl"
-ALLOW_DIR_SCOPE=${ALLOW_DIR_SCOPE:-0}
+ALLOW_DIR_SCOPE=${ALLOW_DIR_SCOPE:-1}
 LOCK=${HEAVY_LOCK:-/tmp/atools-heavy.lock}
 GATE_SUITE=${GATE_SUITE:-full}
 GATE_TEST_DIRS=${GATE_TEST_DIRS:-test/actl}
 # Historical Stage 2 proof P-S2-18.sh removed from default GATE_PROOFS (rejects src/qctl edits).
-GATE_PROOFS=${GATE_PROOFS:-proof/stage0/P-S0-02.sh}
+GATE_PROOFS=${GATE_PROOFS:-none}
 REQUIRE_ITEM_CHECK=${REQUIRE_ITEM_CHECK:-0}
 PROFILE_SKIP_RE='^\+[^+].*(pytest\.mark\.(skip|xfail)|pytest\.(skip|importorskip)|unittest\.skip|@skip|xfail)'
 

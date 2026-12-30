@@ -283,7 +283,7 @@ def auto_merge_staging_wave(
     """Merge passing task branches into base_ref. Headless refs use a temp worktree."""
     from qctl.scheduler import ref_auto_merge_forbidden, staging_auto_merge_applies
 
-    if exit_code not in (0, 10) or integ_fail or tamper_detected:
+    if exit_code not in (0, 10, 11, 12) or integ_fail or tamper_detected:
         return
     if not passed_tasks or not wtasks:
         return

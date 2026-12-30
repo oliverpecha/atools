@@ -5,7 +5,7 @@
 
 ABASH_RUST_LIBEXEC_DIR="${ABASH_RUST_LIBEXEC_DIR:-/usr/local/libexec/atools}"
 ABASH_RUST_STAMP_FILE="${ABASH_RUST_STAMP_FILE:-${ABASH_RUST_LIBEXEC_DIR}/.rust-tree-sha}"
-ABASH_RUST_BINS=(abench afleet arouter asessions atools-tmux)
+ABASH_RUST_BINS=(abench acp-exec afleet arouter astore asessions atools-tmux)
 
 _abash_deploy_drift_lines() {
   local repo="${1:-${REPO_ROOT:-/root/atools}}"
@@ -116,7 +116,7 @@ _abash_rust_cargo_build() {
     return $?
   fi
   cargo build --release --manifest-path "$repo/rust/Cargo.toml" \
-    -p abench -p afleet -p arouter -p asessions -p atools-tmux \
+    -p abench -p acp-exec -p afleet -p arouter -p astore -p atools-tmux \
     --offline --locked
 }
 
@@ -133,7 +133,7 @@ _abash_rust_locked_build() {
       --setenv=CARGO_INCREMENTAL=0 \
       flock -w 900 /tmp/atools-cargo.lock \
       cargo build --release --manifest-path "$repo/rust/Cargo.toml" \
-      -p abench -p afleet -p arouter -p asessions -p atools-tmux \
+      -p abench -p acp-exec -p afleet -p arouter -p astore -p atools-tmux \
       --offline --locked
     return $?
   fi
