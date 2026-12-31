@@ -118,6 +118,10 @@ pub fn session_meta_dirs() -> Vec<(PathBuf, String)> {
             add(PathBuf::from(env_dir), caller_user());
         }
     }
+    add(
+        atools_core::sessions_root::state_sessions_dir(),
+        caller_user(),
+    );
     if multi_uid_enabled() || std::env::var_os("ATOOLS_SESSION_DIR").is_none() {
         for (user, home, _) in discover_homes() {
             add(home.join(".atools/arouter/sessions"), user.clone());
@@ -223,7 +227,10 @@ pub fn goose_db_paths() -> Vec<(PathBuf, String)> {
     for (user, home, _) in discover_homes() {
         out.push((home.join(".local/share/goose/sessions/sessions.db"), user));
     }
-    let pods = PathBuf::from(std::env::var("ATOOLS_PODS_ROOT").unwrap_or_else(|_| "/var/lib/atools/pods".into()));
+    let pods = match std::env::var("ATOOLS_PODS_ROOT") {
+        Ok(raw) if !raw.trim().is_empty() => PathBuf::from(raw),
+        _ => atools_core::sessions_root::state_pods_dir(),
+    };
     if let Ok(rd) = fs::read_dir(pods) {
         for ent in rd.flatten() {
             out.push((ent.path().join("home/.local/share/goose/sessions/sessions.db"), owner_user_for_path(&ent.path())));
