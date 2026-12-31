@@ -143,13 +143,15 @@ def gc_var_tmp_orphans(ctx: QueueContext, max_age_sec: int = 2700, root_dir: str
     return removed
 
 
-def _infra_failure(exit_code: int, reason: str, report_txt: str) -> bool:
-    if exit_code == 13 or exit_code == 130:
+def _infra_failure(exit_code: int, reason: str, report_txt: str = "", has_row: bool = True) -> bool:
+    if exit_code in (13, 130):
         return False
     if exit_code == 137:
         return True
-    blob = f"{reason or ''}\n{report_txt or ''}"
-    return any(marker in blob for marker in _INFRA_MARKERS)
+    blob = (reason or "") if has_row else f"{reason or ''}\n{report_txt or ''}"
+    if "/var/lib/qctl-worker/" in blob and "Permission denied" in blob:
+        return True
+    return any(marker in blob for marker in _INFRA_MARKERS if marker != "/var/lib/qctl-worker/")
 
 
 def unblock_recovered_deps(
@@ -328,7 +330,7 @@ def reconcile_running_waves_locked(
                     passed_tasks.append(t["id"])
                     ctx.remove_marker(t["id"])
                     ctx.emit_event("FINISHED", {"task_id": t["id"], "workload_id": t["workload_id"], "wave_id": wid, "state": "done", "branch": row.get("branch", "-"), "commit_sha": row.get("sha", "-"), "bundle_path": bundle_path, "merge_plan": merge_plan, "bundle_missing": (not bool(bundle_path))}, callback_path=t.get("callback_path"))
-                elif _infra_failure(exit_code, str(row.get("reason") or ""), report_txt) and int(t.get("infra_retries", 0)) < max_infra:
+                elif _infra_failure(exit_code, str(row.get("reason") or ""), report_txt, has_row=bool(row)) and int(t.get("infra_retries", 0)) < max_infra:
                     t["infra_retries"] = int(t.get("infra_retries", 0)) + 1
                     try:
                         cleanup_scratch_task_artifacts(str(t.get("repo") or ""), t["id"])
@@ -396,6 +398,10 @@ def reconcile_running_waves_locked(
             "gate_sec": min(elapsed_sec, 900),
         }
         ctx.emit_event("WAVE_COMPLETED", wave_event)
+        waves = [r for r in ctx.load_history() if r.get("event") == "WAVE_COMPLETED"][-3:]
+        if len(waves) == 3 and all(len(w.get("passed_tasks") or []) == 0 and len(w.get("requeued_tasks") or []) > 0 for w in waves):
+            atomic_write(ctx.pause_path, f"INFRA_CIRCUIT_BREAKER at {utc_iso()} (last wave {wid})\n", 0o644)
+            ctx.emit_event("INFRA_PAUSED", {"wave_id": wid, "consecutive_waves": 3})
         try:
             from qctl import lessons
             lessons.harvest_wave(ctx, wave_event)

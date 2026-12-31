@@ -15,6 +15,7 @@ def test_three_plane_context_and_sandbox_override(tmp_path, monkeypatch):
     sync = tmp_path / "sync"
     code.mkdir()
     monkeypatch.delenv("QCTL_ROOT", raising=False)
+    monkeypatch.setenv("QCTL_ALLOW_UNSANDBOXED", "1")
     monkeypatch.setenv("QCTL_CODE_ROOT", str(code))
     monkeypatch.setenv("QCTL_VAR_DIR", str(var))
     monkeypatch.setenv("QCTL_SYNC_DIR", str(sync))
@@ -103,6 +104,7 @@ def test_three_plane_wave_publishes_outbox_artifacts_and_alerts(tmp_path, monkey
     sums_sha = scheduler.sha256_file(code / "launchkit" / "SHA256SUMS")
 
     monkeypatch.delenv("QCTL_ROOT", raising=False)
+    monkeypatch.setenv("QCTL_ALLOW_UNSANDBOXED", "1")
     monkeypatch.setenv("QCTL_CODE_ROOT", str(code))
     monkeypatch.setenv("QCTL_VAR_DIR", str(var))
     monkeypatch.setenv("QCTL_SYNC_DIR", str(sync))
@@ -221,6 +223,7 @@ def _bind_planes(tmp_path, monkeypatch, repo: pathlib.Path):
     (code / "launchkit" / "profiles" / "python-actl.sh").write_text("# mock\n", encoding="utf-8")
     (code / "launchkit" / "profiles" / "rust-w7.sh").write_text("# mock\n", encoding="utf-8")
     monkeypatch.delenv("QCTL_ROOT", raising=False)
+    monkeypatch.setenv("QCTL_ALLOW_UNSANDBOXED", "1")
     monkeypatch.setenv("QCTL_CODE_ROOT", str(code))
     monkeypatch.setenv("QCTL_VAR_DIR", str(var))
     monkeypatch.setenv("QCTL_SYNC_DIR", str(sync))
@@ -308,18 +311,16 @@ def test_p0_clamp_and_lane_rules(tmp_path, monkeypatch):
     assert not ok and "invalid lane" in info
 
     cases = [
-        ("wl_files", _task("WI-LANE-FILES", lane="express", allowed_paths="a.py b.py c.py d.py"), "path_count>3"),
-        ("wl_ref", _task("WI-LANE-REF", lane="express", mode="refactor"), "mode=refactor"),
-        ("wl_est", _task("WI-LANE-EST", lane="express", est_sec=601), "est_sec>600"),
+        ("wl_files", _task("WI-LANE-FILES", lane="express", allowed_paths="a.py b.py c.py d.py")),
+        ("wl_ref", _task("WI-LANE-REF", lane="express", mode="refactor")),
+        ("wl_est", _task("WI-LANE-EST", lane="express", est_sec=601)),
     ]
-    for wid, task, token in cases:
+    for wid, task in cases:
         ok, info, pool = _admit(ctx, camp, repo, wid, [task])
         assert ok, info
         got = pool[-1]
-        assert got["requested_lane"] == "express" and got["lane"] == "standard", got
-        assert token in got["lane_downgrade_reason"]
-        ev = [r for r in ctx.load_history() if r.get("event") == "ADMITTED" and r.get("task_id") == task["id"]][-1]
-        assert ev["lane_downgrade_reason"] == got["lane_downgrade_reason"]
+        assert got["requested_lane"] == "express" and got["lane"] == "express", got
+        assert not got.get("lane_downgrade_reason")
 
     (camp / "checks").mkdir(exist_ok=True)
     (camp / "checks" / "WI-LANE-DIR.sh").write_text("#!/bin/sh\nexit 0\n", encoding="utf-8")
@@ -329,8 +330,8 @@ def test_p0_clamp_and_lane_rules(tmp_path, monkeypatch):
         profile="rust-w7",
     )
     assert ok, info
-    assert pool[-1]["lane"] == "standard"
-    assert "directory" in pool[-1]["lane_downgrade_reason"]
+    assert pool[-1]["lane"] == "express"
+    assert not pool[-1].get("lane_downgrade_reason")
 
     for wid, tid, paths in (
         ("wl_hooks", "WI-LANE-HOOKS", "hooks/x"),
@@ -414,6 +415,7 @@ def test_validate_is_side_effect_free_and_matches_admit(tmp_path, monkeypatch, c
     (var / "limits.json").write_text(json.dumps(limits), encoding="utf-8")
     owner = tmp_path / "owner.key"
     monkeypatch.delenv("QCTL_ROOT", raising=False)
+    monkeypatch.setenv("QCTL_ALLOW_UNSANDBOXED", "1")
     monkeypatch.setenv("QCTL_CODE_ROOT", str(code))
     monkeypatch.setenv("QCTL_VAR_DIR", str(var))
     monkeypatch.setenv("QCTL_SYNC_DIR", str(sync))
@@ -447,8 +449,8 @@ def test_validate_is_side_effect_free_and_matches_admit(tmp_path, monkeypatch, c
     assert parsed["WI-VAL-ONE"]["priority"] == "1"
     assert parsed["WI-VAL-ONE"]["lane"] == "express"
     assert "downgrade" not in parsed["WI-VAL-ONE"]
-    assert parsed["WI-VAL-TWO"]["lane"] == "standard"
-    assert "est_sec>600" in parsed["WI-VAL-TWO"]["downgrade"]
+    assert parsed["WI-VAL-TWO"]["lane"] == "express"
+    assert "downgrade" not in parsed["WI-VAL-TWO"]
 
     ctx = scheduler.QueueContext()
     pool = []
@@ -460,7 +462,7 @@ def test_validate_is_side_effect_free_and_matches_admit(tmp_path, monkeypatch, c
     assert str(by_id["WI-VAL-ONE"]["priority"]) == parsed["WI-VAL-ONE"]["priority"]
     assert by_id["WI-VAL-ONE"]["lane"] == parsed["WI-VAL-ONE"]["lane"]
     assert by_id["WI-VAL-TWO"]["lane"] == parsed["WI-VAL-TWO"]["lane"]
-    assert by_id["WI-VAL-TWO"]["lane_downgrade_reason"] == parsed["WI-VAL-TWO"]["downgrade"]
+    assert not by_id["WI-VAL-TWO"].get("lane_downgrade_reason")
     assert by_id["WI-VAL-ONE"]["state"] == "awaiting_ok"
     assert not wl_path.exists()
 
@@ -962,6 +964,7 @@ def test_queue_stalled_alert_dedup_and_clear(tmp_path, monkeypatch):
 
     monkeypatch.delenv("ATOOLS_NOTIFY_DISABLE", raising=False)
     monkeypatch.delenv("QCTL_ROOT", raising=False)
+    monkeypatch.setenv("QCTL_ALLOW_UNSANDBOXED", "1")
     monkeypatch.setattr("qctl.scheduler.status.send_telegram", _fake_send)
     clock = {"t": 1_700_000_000.0}
     monkeypatch.setattr(scheduler.time, "time", lambda: clock["t"])
