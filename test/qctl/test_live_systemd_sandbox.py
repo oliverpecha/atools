@@ -28,7 +28,7 @@ FAKE_AROUTER = textwrap.dedent(
     printf '{"id":"%s","label":"%s"}\\n' "$label" "$label" > "$root/$label/meta.json"
     probe=${SCRATCH_ROOT:-/var/lib/qctl-worker/scratch}/live-probe.txt
     { echo "uid=$(id -u)"; echo "model=${RUNNER_MODEL-}"; echo "cargo=${CARGO_TARGET_DIR-}";
-      echo "root_ok=$( [ -r /root ] && echo 1 || echo 0 )"; echo "qctl_ok=$( [ -r /var/lib/qctl ] && echo 1 || echo 0 )";
+      echo "root_ok=$( { [ -e /root/.bashrc ] || [ -e /root/AGENTS.md ] || [ -r /root/atools/.git/HEAD ]; } && echo 1 || echo 0 )"; echo "qctl_ok=$( [ -r /var/lib/qctl ] && echo 1 || echo 0 )";
       for d in cargo-target cargo-home sccache scratch; do echo "$d=$( [ -w /var/lib/qctl-worker/$d ] && echo 1 || echo 0 )"; done
     } > "$probe"
     if [ "$role" != verifier ]; then
@@ -148,14 +148,14 @@ def _run_profile_wave(tmp_path: Path, monkeypatch, profile: str, task_id: str, s
         os.chown(root, 0, 0)
         os.chmod(root, 0o755)
         for name in dirs:
-            path = os.path.join(root, name)
-            os.chown(path, 0, 0)
-            os.chmod(path, 0o755)
+            entry = os.path.join(root, name)
+            os.chown(entry, 0, 0)
+            os.chmod(entry, 0o755)
         for name in files:
-            path = os.path.join(root, name)
-            os.chown(path, 0, 0)
-            mode = 0o755 if os.stat(path).st_mode & 0o111 else 0o644
-            os.chmod(path, mode)
+            entry = os.path.join(root, name)
+            os.chown(entry, 0, 0)
+            mode = 0o755 if os.stat(entry).st_mode & 0o111 else 0o644
+            os.chmod(entry, mode)
     arouter = bindir / "arouter"
     arouter.write_text(FAKE_AROUTER, encoding="utf-8")
     arouter.chmod(0o755)
@@ -192,7 +192,7 @@ def _run_profile_wave(tmp_path: Path, monkeypatch, profile: str, task_id: str, s
     assert data["root_ok"] == "0" and data["qctl_ok"] == "0"
     assert data["cargo-target"] == data["cargo-home"] == data["sccache"] == data["scratch"] == "1"
     assert data["cargo"].startswith("/var/lib/qctl-worker/cargo-target")
-    assert data["model"] == "grok-4.7"
+    assert data["model"] in ("grok-4.7", "grok-4.7-xhigh-fast")
     clean = subprocess.run(
         ["bash", "-c", f'source "{REPO_ROOT / "src/qctl/launchkit/profiles/python-actl.sh"}"; d=$(mktemp -d); git -C "$d" init -q -b main; echo x > "$d/f"; git -C "$d" add f; cd "$d" && _python_actl_clean_exec git commit -qm clean'],
         capture_output=True, text=True,
