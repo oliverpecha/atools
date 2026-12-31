@@ -51,6 +51,12 @@ fn handle(mut stream: TcpStream, rt: &ProxyRuntime) {
         let _ = write_json(&mut stream, 200, "OK", &body);
         return;
     }
+    let mut headers = req.headers;
+    if super::sentinel::apply_inbound_headers(&mut headers).is_err() {
+        let body = b"{\"error\":\"unauthorized sentinel\"}\n";
+        let _ = write_json(&mut stream, 401, "Unauthorized", body);
+        return;
+    }
     let path_only = req.path.split('?').next().unwrap_or(&req.path);
     let (up, mut upstream_path, path_effort) = resolve_route(path_only, &rt.upstreams);
     let Some(up) = up else {
@@ -58,7 +64,7 @@ fn handle(mut stream: TcpStream, rt: &ProxyRuntime) {
         let _ = write_json(&mut stream, 404, "Not Found", &body);
         return;
     };
-    let hdr_effort = header(&req.headers, "X-Atools-Reasoning-Effort").unwrap_or("").trim().to_ascii_lowercase();
+    let hdr_effort = header(&headers, "X-Atools-Reasoning-Effort").unwrap_or("").trim().to_ascii_lowercase();
     let requested = if hdr_effort.is_empty() { path_effort } else { hdr_effort };
     if up.thinking_style == "google_native_flex" && upstream_path.contains("/models/") && upstream_path.contains("-flex:") {
         upstream_path = upstream_path.replacen("-flex:", ":", 1);
@@ -69,7 +75,7 @@ fn handle(mut stream: TcpStream, rt: &ProxyRuntime) {
         upstream_path.push_str(query);
     }
     let host = super::forward::origin_authority(&up.base_url);
-    let mut req_headers = super::filtered_req_headers(&req.headers, &host);
+    let mut req_headers = super::filtered_req_headers(&headers, &host);
     if !body.is_empty() {
         req_headers.push(("Content-Length".into(), body.len().to_string()));
     }

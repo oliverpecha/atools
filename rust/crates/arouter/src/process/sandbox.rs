@@ -7,6 +7,14 @@ use std::path::{Component, Path, PathBuf};
 use crate::io_util::{shell_quote, writeln_stderr, writeln_stdout};
 
 const SANDBOX_USER: &str = "atools_worker";
+const RAW_LLM_KEYS: &[&str] = &["OPENAI_API_KEY", "GOOGLE_API_KEY", "XAI_API_KEY", "ANTHROPIC_API_KEY"];
+const HARDENING: &[&str] = &[
+    "NoNewPrivileges=yes", "RestrictNamespaces=yes", "SystemCallFilter=~@mount", "CapabilityBoundingSet=",
+    "AmbientCapabilities=", "RestrictSUIDSGID=yes", "ProtectKernelTunables=yes", "ProtectControlGroups=yes",
+    "ProtectProc=invisible", "PrivateTmp=yes", "PrivateDevices=yes", "SystemCallArchitectures=native",
+    "KillMode=control-group", "TimeoutStopSec=5s", "SendSIGKILL=yes", "MemoryHigh=1800M", "MemoryMax=2200M",
+    "TasksMax=192", "OOMScoreAdjust=200",
+];
 
 #[derive(Debug, Clone, Default)]
 pub struct SandboxSpec {
@@ -44,21 +52,11 @@ pub fn sandbox_requested() -> bool {
 }
 
 fn env_paths(key: &str) -> impl Iterator<Item = PathBuf> {
-    env::var(key)
-        .unwrap_or_default()
-        .lines()
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .map(PathBuf::from)
-        .collect::<Vec<_>>()
-        .into_iter()
+    env::var(key).unwrap_or_default().lines().map(str::trim).filter(|s| !s.is_empty()).map(PathBuf::from).collect::<Vec<_>>().into_iter()
 }
 
 pub fn spec_from_env(session: &str, timeout: &str, cwd: Option<&Path>) -> SandboxSpec {
-    let cwd = cwd
-        .map(Path::to_path_buf)
-        .or_else(|| env::current_dir().ok())
-        .unwrap_or_else(|| PathBuf::from("."));
+    let cwd = cwd.map(Path::to_path_buf).or_else(|| env::current_dir().ok()).unwrap_or_else(|| PathBuf::from("."));
     SandboxSpec {
         session: session.to_string(),
         timeout: timeout.to_string(),
@@ -87,17 +85,11 @@ pub fn inspect_and_canonicalize(raw: &Path) -> Result<PathBuf, SandboxError> {
     for comp in raw.components() {
         match comp {
             Component::Prefix(_) | Component::RootDir => {}
-            Component::CurDir => {
-                return Err(fail(format!("sandbox path contains '.': {}", raw.display())));
-            }
-            Component::ParentDir => {
-                return Err(fail(format!("sandbox path contains '..': {}", raw.display())));
-            }
+            Component::CurDir => return Err(fail(format!("sandbox path contains '.': {}", raw.display()))),
+            Component::ParentDir => return Err(fail(format!("sandbox path contains '..': {}", raw.display()))),
             Component::Normal(name) => {
                 cursor.push(name);
-                let meta = fs::symlink_metadata(&cursor).map_err(|_| {
-                    fail(format!("sandbox path does not exist: {}", cursor.display()))
-                })?;
+                let meta = fs::symlink_metadata(&cursor).map_err(|_| fail(format!("sandbox path does not exist: {}", cursor.display())))?;
                 if meta.file_type().is_symlink() {
                     return Err(fail(format!("sandbox path contains a symlink: {}", cursor.display())));
                 }
@@ -123,11 +115,7 @@ fn reject_ro_rw_conflicts(ro: &[PathBuf], rw: &[PathBuf]) -> Result<(), SandboxE
     for r in ro {
         for w in rw {
             if paths_overlap(r, w) {
-                return Err(fail(format!(
-                    "conflicting --sandbox-ro and --sandbox-rw overlap: {} vs {}",
-                    r.display(),
-                    w.display()
-                )));
+                return Err(fail(format!("conflicting --sandbox-ro and --sandbox-rw overlap: {} vs {}", r.display(), w.display())));
             }
         }
     }
@@ -138,10 +126,7 @@ fn reject_same_path_deny_conflict(deny: &[PathBuf], others: &[PathBuf], kind: &s
     for d in deny {
         for o in others {
             if d == o {
-                return Err(fail(format!(
-                    "conflicting --sandbox-deny and --sandbox-{kind} on the same path: {}",
-                    d.display()
-                )));
+                return Err(fail(format!("conflicting --sandbox-deny and --sandbox-{kind} on the same path: {}", d.display())));
             }
         }
     }
@@ -149,11 +134,7 @@ fn reject_same_path_deny_conflict(deny: &[PathBuf], others: &[PathBuf], kind: &s
 }
 
 fn resolve_list(paths: &[PathBuf]) -> Result<Vec<PathBuf>, SandboxError> {
-    let mut out = Vec::new();
-    for p in paths {
-        out.push(inspect_and_canonicalize(p)?);
-    }
-    Ok(out)
+    paths.iter().map(|p| inspect_and_canonicalize(p)).collect()
 }
 
 pub fn resolve_atools_root() -> Result<PathBuf, SandboxError> {
@@ -169,21 +150,14 @@ pub fn validate_spec(spec: &SandboxSpec) -> Result<ValidatedSandbox, SandboxErro
     let deny = resolve_list(&spec.deny)?;
     let ro = resolve_list(&spec.ro)?;
     let rw = resolve_list(&spec.rw)?;
-    let profile = match &spec.profile_home {
-        Some(p) => Some(inspect_and_canonicalize(p)?),
-        None => None,
-    };
+    let profile = spec.profile_home.as_ref().map(|p| inspect_and_canonicalize(p)).transpose()?;
     reject_ro_rw_conflicts(&ro, &rw)?;
     reject_same_path_deny_conflict(&deny, &ro, "ro")?;
     reject_same_path_deny_conflict(&deny, &rw, "rw")?;
     if let Some(prof) = &profile {
         for r in &ro {
             if paths_overlap(prof, r) {
-                return Err(fail(format!(
-                    "conflicting --profile-home and --sandbox-ro overlap: {} vs {}",
-                    prof.display(),
-                    r.display()
-                )));
+                return Err(fail(format!("conflicting --profile-home and --sandbox-ro overlap: {} vs {}", prof.display(), r.display())));
             }
         }
     }
@@ -237,11 +211,7 @@ pub fn sanitize_unit_token(raw: &str) -> String {
             out.push('-');
         }
     }
-    if out.is_empty() {
-        "session".into()
-    } else {
-        out
-    }
+    if out.is_empty() { "session".into() } else { out }
 }
 
 fn runtime_max_sec(timeout: &str) -> String {
@@ -265,6 +235,53 @@ fn bind_pair(path: &Path) -> String {
     format!("{s}:{s}")
 }
 
+fn clean_artifact_id(raw: &str) -> Option<String> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    trimmed.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_')).then(|| trimmed.to_string())
+}
+
+/// Mask `/var/lib/atools` with a read-only tmpfs and punch through this run's artifacts.
+/// Never emit `InaccessiblePaths=/var/lib/atools` (that blocks child bind mounts).
+pub fn atools_three_root_props(artifact_id: &str) -> Vec<String> {
+    let mut props = vec!["TemporaryFileSystem=/var/lib/atools:ro,mode=0755".to_string()];
+    if let Some(aid) = clean_artifact_id(artifact_id) {
+        let path = format!("/var/lib/atools/artifacts/{aid}");
+        props.push(format!("BindReadOnlyPaths={path}:{path}"));
+    }
+    props
+}
+
+pub fn atools_three_root_argv(artifact_id: &str) -> Vec<String> {
+    let mut argv = Vec::new();
+    for prop in atools_three_root_props(artifact_id) {
+        push_prop(&mut argv, prop);
+    }
+    argv
+}
+
+fn artifact_id_from_env() -> String {
+    env::var("ATOOLS_ARTIFACT_ID").ok().filter(|s| !s.trim().is_empty()).or_else(|| env::var("ATOOLS_AID").ok()).unwrap_or_default()
+}
+
+fn sentinel_token_from_env() -> Option<String> {
+    env::var("ATOOLS_RUN_SENTINEL").ok().map(|s| s.trim().to_string()).filter(|s| !s.is_empty())
+}
+
+/// Drop inherited raw LLM keys when a per-Run sentinel is active.
+pub fn scrub_raw_llm_keys(argv: &mut Vec<String>) {
+    let Some(token) = sentinel_token_from_env() else {
+        return;
+    };
+    push_prop(argv, format!("UnsetEnvironment={}", RAW_LLM_KEYS.join(" ")));
+    let replacement = if token.starts_with("r_sent_") { token } else { String::new() };
+    for key in RAW_LLM_KEYS {
+        argv.push(format!("--setenv={key}={replacement}"));
+    }
+}
+
 pub fn build_systemd_run_argv(valid: &ValidatedSandbox) -> Vec<String> {
     let mut argv = vec![
         "systemd-run".into(),
@@ -282,6 +299,9 @@ pub fn build_systemd_run_argv(valid: &ValidatedSandbox) -> Vec<String> {
     push_prop(&mut argv, "ProtectHome=tmpfs");
     push_prop(&mut argv, "ProtectSystem=strict");
     push_prop(&mut argv, format!("BindReadOnlyPaths={}", bind_pair(&valid.repo_root)));
+    for prop in atools_three_root_props(&artifact_id_from_env()) {
+        push_prop(&mut argv, prop);
+    }
     for deny in &valid.deny {
         push_prop(&mut argv, format!("TemporaryFileSystem={}:ro", deny.display()));
     }
@@ -300,26 +320,10 @@ pub fn build_systemd_run_argv(valid: &ValidatedSandbox) -> Vec<String> {
             push_prop(&mut argv, format!("BindPaths={}", bind_pair(sdir)));
         }
     }
-    push_prop(&mut argv, "NoNewPrivileges=yes");
-    push_prop(&mut argv, "RestrictNamespaces=yes");
-    push_prop(&mut argv, "SystemCallFilter=~@mount");
-    push_prop(&mut argv, "CapabilityBoundingSet=");
-    push_prop(&mut argv, "AmbientCapabilities=");
-    push_prop(&mut argv, "RestrictSUIDSGID=yes");
-    push_prop(&mut argv, "ProtectKernelTunables=yes");
-    push_prop(&mut argv, "ProtectControlGroups=yes");
-    push_prop(&mut argv, "ProtectProc=invisible");
-    push_prop(&mut argv, "PrivateTmp=yes");
-    push_prop(&mut argv, "PrivateDevices=yes");
-    push_prop(&mut argv, "SystemCallArchitectures=native");
-    push_prop(&mut argv, "KillMode=control-group");
-    push_prop(&mut argv, "TimeoutStopSec=5s");
-    push_prop(&mut argv, "SendSIGKILL=yes");
+    for prop in HARDENING {
+        push_prop(&mut argv, *prop);
+    }
     push_prop(&mut argv, format!("RuntimeMaxSec={}", runtime_max_sec(&valid.timeout)));
-    push_prop(&mut argv, "MemoryHigh=1800M");
-    push_prop(&mut argv, "MemoryMax=2200M");
-    push_prop(&mut argv, "TasksMax=192");
-    push_prop(&mut argv, "OOMScoreAdjust=200");
     argv.push("--setenv=ATOOLS_IN_SANDBOX_UNIT=1".into());
     if let Some(prof) = &valid.profile_home {
         argv.push(format!("--setenv=HOME={}", prof.display()));
@@ -330,26 +334,34 @@ pub fn build_systemd_run_argv(valid: &ValidatedSandbox) -> Vec<String> {
         argv.push(format!("--setenv=ATOOLS_SESSION_DIR={}", sdir.display()));
         argv.push(format!("--setenv=ATOOLS_LOG_DIR={}", sdir.display()));
     }
+    scrub_raw_llm_keys(&mut argv);
     argv.push("--".into());
     argv
 }
 
 pub fn sandbox_argv_for(spec: &SandboxSpec) -> Result<Vec<String>, SandboxError> {
-    let valid = validate_spec(spec)?;
-    Ok(build_systemd_run_argv(&valid))
+    Ok(build_systemd_run_argv(&validate_spec(spec)?))
 }
 
 pub fn sandbox_shell_prefix(spec: &SandboxSpec) -> Result<String, SandboxError> {
-    let argv = sandbox_argv_for(spec)?;
-    Ok(argv.iter().map(|a| shell_quote(a)).collect::<Vec<_>>().join(" "))
+    Ok(sandbox_argv_for(spec)?.iter().map(|a| shell_quote(a)).collect::<Vec<_>>().join(" "))
+}
+
+fn take_flag(args: &[String], i: &mut usize, inline: Option<String>) -> Result<String, i32> {
+    if let Some(v) = inline {
+        *i += 1;
+        return Ok(v);
+    }
+    let Some(v) = args.get(*i + 1) else {
+        let _ = writeln_stderr("Usage: arouter sandbox-argv --session <name> [--timeout dur] [--cwd path] [--sandbox-deny path] [--sandbox-ro path] [--sandbox-rw path] [--profile-home path]");
+        return Err(2);
+    };
+    *i += 2;
+    Ok(v.clone())
 }
 
 pub fn cmd_sandbox_argv(args: &[String]) -> i32 {
-    let mut spec = SandboxSpec {
-        timeout: "30m".into(),
-        cwd: env::current_dir().unwrap_or_else(|_| PathBuf::from("/")),
-        ..SandboxSpec::default()
-    };
+    let mut spec = SandboxSpec { timeout: "30m".into(), cwd: env::current_dir().unwrap_or_else(|_| PathBuf::from("/")), ..SandboxSpec::default() };
     let mut i = 0;
     while i < args.len() {
         let tok = args[i].as_str();
@@ -357,51 +369,15 @@ pub fn cmd_sandbox_argv(args: &[String]) -> i32 {
             Some((k, v)) if k.starts_with("--") => (k, Some(v.to_string())),
             _ => (tok, None),
         };
-        let take = |i: &mut usize| -> Result<String, i32> {
-            if let Some(v) = inline.clone() {
-                *i += 1;
-                return Ok(v);
-            }
-            let Some(v) = args.get(*i + 1) else {
-                let _ = writeln_stderr("Usage: arouter sandbox-argv --session <name> [--timeout dur] [--cwd path] [--sandbox-deny path] [--sandbox-ro path] [--sandbox-rw path] [--profile-home path]");
-                return Err(2);
-            };
-            *i += 2;
-            Ok(v.clone())
-        };
         match key {
-            "--session" | "--label" => match take(&mut i) {
-                Ok(v) => spec.session = v,
-                Err(c) => return c,
-            },
-            "--timeout" => match take(&mut i) {
-                Ok(v) => spec.timeout = v,
-                Err(c) => return c,
-            },
-            "--cwd" => match take(&mut i) {
-                Ok(v) => spec.cwd = PathBuf::from(v),
-                Err(c) => return c,
-            },
-            "--sandbox-deny" => match take(&mut i) {
-                Ok(v) => spec.deny.push(PathBuf::from(v)),
-                Err(c) => return c,
-            },
-            "--sandbox-ro" => match take(&mut i) {
-                Ok(v) => spec.ro.push(PathBuf::from(v)),
-                Err(c) => return c,
-            },
-            "--sandbox-rw" => match take(&mut i) {
-                Ok(v) => spec.rw.push(PathBuf::from(v)),
-                Err(c) => return c,
-            },
-            "--profile-home" => match take(&mut i) {
-                Ok(v) => spec.profile_home = Some(PathBuf::from(v)),
-                Err(c) => return c,
-            },
-            _ => {
-                let _ = writeln_stderr(&format!("🚨 [ERROR] Unrecognized argument '{tok}'."));
-                return 2;
-            }
+            "--session" | "--label" => match take_flag(args, &mut i, inline) { Ok(v) => spec.session = v, Err(c) => return c },
+            "--timeout" => match take_flag(args, &mut i, inline) { Ok(v) => spec.timeout = v, Err(c) => return c },
+            "--cwd" => match take_flag(args, &mut i, inline) { Ok(v) => spec.cwd = PathBuf::from(v), Err(c) => return c },
+            "--sandbox-deny" => match take_flag(args, &mut i, inline) { Ok(v) => spec.deny.push(PathBuf::from(v)), Err(c) => return c },
+            "--sandbox-ro" => match take_flag(args, &mut i, inline) { Ok(v) => spec.ro.push(PathBuf::from(v)), Err(c) => return c },
+            "--sandbox-rw" => match take_flag(args, &mut i, inline) { Ok(v) => spec.rw.push(PathBuf::from(v)), Err(c) => return c },
+            "--profile-home" => match take_flag(args, &mut i, inline) { Ok(v) => spec.profile_home = Some(PathBuf::from(v)), Err(c) => return c },
+            _ => { let _ = writeln_stderr(&format!("🚨 [ERROR] Unrecognized argument '{tok}'.")); return 2; }
         }
     }
     if spec.session.trim().is_empty() {
@@ -409,18 +385,8 @@ pub fn cmd_sandbox_argv(args: &[String]) -> i32 {
         return 2;
     }
     match sandbox_argv_for(&spec) {
-        Ok(argv) => {
-            for item in argv {
-                if writeln_stdout(&item) != 0 {
-                    return 1;
-                }
-            }
-            0
-        }
-        Err(err) => {
-            let _ = writeln_stderr(&format!("🚨 [ERROR] {err}"));
-            2
-        }
+        Ok(argv) => { for item in argv { if writeln_stdout(&item) != 0 { return 1; } } 0 }
+        Err(err) => { let _ = writeln_stderr(&format!("🚨 [ERROR] {err}")); 2 }
     }
 }
 
@@ -445,8 +411,7 @@ mod tests {
         assert!(inspect_and_canonicalize(Path::new("relative")).is_err());
         let nested = dir.join("a");
         fs::create_dir_all(&nested).unwrap();
-        let with_dotdot = dir.join("a").join("..").join("a");
-        assert!(inspect_and_canonicalize(&with_dotdot).is_err());
+        assert!(inspect_and_canonicalize(&dir.join("a").join("..").join("a")).is_err());
         let leaf = dir.join("leaf");
         fs::write(&leaf, b"x").unwrap();
         let link = dir.join("link");
@@ -454,9 +419,8 @@ mod tests {
         assert!(inspect_and_canonicalize(&link).is_err());
         let mid = dir.join("mid");
         symlink(&nested, &mid).unwrap();
-        let through = mid.join("child");
         fs::create_dir_all(nested.join("child")).unwrap();
-        assert!(inspect_and_canonicalize(&through).is_err());
+        assert!(inspect_and_canonicalize(&mid.join("child")).is_err());
         let _ = fs::remove_dir_all(&dir);
     }
 
@@ -470,36 +434,12 @@ mod tests {
         let outbox = deny.join("outbox");
         fs::create_dir_all(&inbox).unwrap();
         fs::create_dir_all(&outbox).unwrap();
-        let spec = SandboxSpec {
-            session: "job".into(),
-            timeout: "15s".into(),
-            cwd: dir.clone(),
-            deny: vec![deny.clone()],
-            ro: vec![inbox.clone()],
-            rw: vec![outbox.clone()],
-            profile_home: None,
-        };
-        let argv = sandbox_argv_for(&spec).unwrap();
-        let joined = argv.join(" ");
-        assert!(joined.contains("arouter-sbx-job"));
-        assert!(joined.contains("ProtectHome=tmpfs"));
-        assert!(joined.contains("TemporaryFileSystem="));
-        assert!(joined.contains("BindReadOnlyPaths="));
-        assert!(joined.contains("BindPaths="));
-        assert!(joined.contains("NoNewPrivileges=yes"));
-        assert!(joined.contains("RestrictNamespaces=yes"));
-        assert!(joined.contains("SystemCallFilter=~@mount"));
-        assert!(joined.contains("RuntimeMaxSec=15"));
-        assert!(joined.contains("ATOOLS_IN_SANDBOX_UNIT=1"));
-        let conflict = SandboxSpec {
-            session: "job".into(),
-            timeout: "15s".into(),
-            cwd: dir.clone(),
-            deny: vec![],
-            ro: vec![inbox.clone()],
-            rw: vec![inbox],
-            profile_home: None,
-        };
+        let spec = SandboxSpec { session: "job".into(), timeout: "15s".into(), cwd: dir.clone(), deny: vec![deny], ro: vec![inbox.clone()], rw: vec![outbox], profile_home: None };
+        let joined = sandbox_argv_for(&spec).unwrap().join(" ");
+        for needle in ["arouter-sbx-job", "ProtectHome=tmpfs", "TemporaryFileSystem=", "BindReadOnlyPaths=", "BindPaths=", "NoNewPrivileges=yes", "RestrictNamespaces=yes", "SystemCallFilter=~@mount", "RuntimeMaxSec=15", "ATOOLS_IN_SANDBOX_UNIT=1"] {
+            assert!(joined.contains(needle), "{needle}");
+        }
+        let conflict = SandboxSpec { session: "job".into(), timeout: "15s".into(), cwd: dir.clone(), deny: vec![], ro: vec![inbox.clone()], rw: vec![inbox], profile_home: None };
         assert!(sandbox_argv_for(&conflict).is_err());
         let _ = fs::remove_dir_all(&dir);
         env::remove_var("ATOOLS_ROOT");
