@@ -41,21 +41,67 @@ FAKE_AROUTER = textwrap.dedent(
 )
 
 
+def _git_env() -> dict:
+    return dict(
+        os.environ,
+        GIT_AUTHOR_NAME="live",
+        GIT_AUTHOR_EMAIL="live@local",
+        GIT_COMMITTER_NAME="live",
+        GIT_COMMITTER_EMAIL="live@local",
+        GIT_CONFIG_GLOBAL="/dev/null",
+        GIT_CONFIG_SYSTEM="/dev/null",
+    )
+
+
 def _git(repo: Path, *args: str) -> str:
-    env = dict(os.environ, GIT_AUTHOR_NAME="live", GIT_AUTHOR_EMAIL="live@local", GIT_COMMITTER_NAME="live", GIT_COMMITTER_EMAIL="live@local", GIT_CONFIG_GLOBAL="/dev/null", GIT_CONFIG_SYSTEM="/dev/null")
-    subprocess.run(["git", "-C", str(repo), "-c", "core.hooksPath=/dev/null", "-c", "commit.gpgsign=false", *args], check=True, capture_output=True, text=True, env=env)
+    subprocess.run(
+        ["git", "-C", str(repo), "-c", "core.hooksPath=/dev/null", "-c", "commit.gpgsign=false", *args],
+        check=True,
+        capture_output=True,
+        text=True,
+        env=_git_env(),
+    )
     return subprocess.check_output(["git", "-C", str(repo), "rev-parse", "HEAD"], text=True).strip()
 
 
-def _init_repo(repo: Path) -> str:
+def _seed_rust_workspace(repo: Path) -> None:
+    crate = repo / "rust" / "crates" / "arouter" / "src"
+    crate.mkdir(parents=True)
+    (repo / "rust" / "Cargo.toml").write_text(
+        '[workspace]\nresolver = "2"\nmembers = ["crates/arouter"]\n\n'
+        '[workspace.lints.rust]\nunsafe_code = "forbid"\n\n'
+        '[profile.release]\npanic = "abort"\n',
+        encoding="utf-8",
+    )
+    (repo / "rust" / "crates" / "arouter" / "Cargo.toml").write_text(
+        '[package]\nname = "arouter"\nversion = "0.1.0"\nedition = "2021"\n',
+        encoding="utf-8",
+    )
+    (crate / "lib.rs").write_text("pub fn ping() -> u8 { 1 }\n", encoding="utf-8")
+    (crate / "session_cost_report.rs").write_text("pub fn report() -> u8 { 0 }\n", encoding="utf-8")
+
+
+def _init_repo(repo: Path, profile: str) -> str:
     repo.mkdir(parents=True)
-    subprocess.run(["git", "init", "-q", "-b", "main"], cwd=repo, check=True)
+    subprocess.run(
+        ["git", "init", "-q", "-b", "main"],
+        cwd=repo,
+        check=True,
+        env=_git_env(),
+    )
     (repo / "src").mkdir()
     (repo / "src" / "live.py").write_text("VALUE = 0\n", encoding="utf-8")
     (repo / "src" / "rustlive.rs").write_text("fn main() {}\n", encoding="utf-8")
-    _git(repo, "add", ".")
-    _git(repo, "commit", "-m", "base")
-    return _git(repo, "rev-parse", "HEAD")
+    if profile == "rust-w7":
+        _seed_rust_workspace(repo)
+    subprocess.run(
+        ["git", "-C", str(repo), "-c", "core.hooksPath=/dev/null", "add", "."],
+        check=True,
+        capture_output=True,
+        text=True,
+        env=_git_env(),
+    )
+    return _git(repo, "commit", "-m", "base")
 
 
 def _stage_camp(camp: Path, task_id: str, slug: str, path: str) -> None:
@@ -71,7 +117,7 @@ def _stage_camp(camp: Path, task_id: str, slug: str, path: str) -> None:
 def _run_profile_wave(tmp_path: Path, monkeypatch, profile: str, task_id: str, slug: str, path: str, maxpar: int) -> None:
     qrunner = pwd.getpwnam("qrunner")
     repo = tmp_path / f"repo-{profile}"
-    base = _init_repo(repo)
+    base = _init_repo(repo, profile)
     var = tmp_path / f"var-{profile}"
     sync = tmp_path / f"sync-{profile}"
     monkeypatch.setenv("QCTL_VAR_DIR", str(var))
@@ -85,9 +131,31 @@ def _run_profile_wave(tmp_path: Path, monkeypatch, profile: str, task_id: str, s
     wave_id = f"wave-live-{profile}"
     camp = ctx.campaigns_dir / "_waves" / wave_id
     _stage_camp(camp, task_id, slug, path)
-    bindir = Path("/var/lib/qctl-worker/scratch/live-arouter-bin")
+    scratch = Path("/var/lib/qctl-worker/scratch")
+    scratch.mkdir(parents=True, exist_ok=True)
+    kit_copy = scratch / f"live-kit-{profile}"
+    if kit_copy.exists():
+        shutil.rmtree(kit_copy)
+    shutil.copytree(REPO_ROOT / "src" / "qctl" / "launchkit", kit_copy, ignore=shutil.ignore_patterns("__pycache__"))
+    ctx.kit_dir = kit_copy
+    bindir = scratch / "live-arouter-bin"
     bindir.mkdir(parents=True, exist_ok=True)
+    os.chown(scratch, qrunner.pw_uid, qrunner.pw_gid)
     os.chown(bindir, qrunner.pw_uid, qrunner.pw_gid)
+    os.chown(kit_copy, 0, 0)
+    os.chmod(kit_copy, 0o755)
+    for root, dirs, files in os.walk(kit_copy):
+        os.chown(root, 0, 0)
+        os.chmod(root, 0o755)
+        for name in dirs:
+            path = os.path.join(root, name)
+            os.chown(path, 0, 0)
+            os.chmod(path, 0o755)
+        for name in files:
+            path = os.path.join(root, name)
+            os.chown(path, 0, 0)
+            mode = 0o755 if os.stat(path).st_mode & 0o111 else 0o644
+            os.chmod(path, mode)
     arouter = bindir / "arouter"
     arouter.write_text(FAKE_AROUTER, encoding="utf-8")
     arouter.chmod(0o755)
@@ -132,7 +200,12 @@ def _run_profile_wave(tmp_path: Path, monkeypatch, profile: str, task_id: str, s
     assert clean.returncode == 0, clean.stdout + clean.stderr
     branch = f"wip/qctl-{task_id}-{slug}"
     imported = subprocess.run(["git", "-C", str(repo), "rev-parse", "--verify", branch], capture_output=True, text=True)
-    assert rc == 0, (camp / "output" / wave_id / "RESULT.tsv").read_text(encoding="utf-8") if (camp / "output" / wave_id / "RESULT.tsv").is_file() else rc
+    result = camp / "output" / wave_id / "RESULT.tsv"
+    detail = result.read_text(encoding="utf-8") if result.is_file() else str(rc)
+    gate = camp / "output" / wave_id / f"gate_{task_id}.txt"
+    if gate.is_file():
+        detail += "\n" + gate.read_text(encoding="utf-8", errors="replace")[-2000:]
+    assert rc == 0, detail
     assert imported.returncode == 0, imported.stderr
     shutil.rmtree(sandbox_exec.wave_dir_for(wave_id), ignore_errors=True)
 
