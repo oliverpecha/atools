@@ -316,7 +316,7 @@ def execute_wave_subprocess(ctx: QueueContext, wave_id: str) -> int:
         "PYTHONDONTWRITEBYTECODE": "1",
     })
     for k, v in (meta.get("env_overrides") or {}).items():
-        if k in ("RUNNER_WAIT", "MAXRERUN"):
+        if k in ("RUNNER_WAIT", "MAXRERUN", "RUNNER_MODEL", "RUNNER_THINKING"):
             env[k] = str(v)
 
     runner_sym, runner_glyph = _claim_wave_symbol(ctx, wave_id)
@@ -327,8 +327,12 @@ def execute_wave_subprocess(ctx: QueueContext, wave_id: str) -> int:
         env["RUNNER_GLYPH"] = runner_glyph
 
     worker_user = str(limits.get("worker_user") or "").strip()
+    allow_unsandboxed = bool(os.environ.get("QCTL_ROOT")) or os.environ.get("QCTL_ALLOW_UNSANDBOXED") == "1"
     try:
-        if worker_user:
+        if not worker_user and not allow_unsandboxed:
+            ctx.emit_event("INTERLOCK_FAIL", {"reason": "missing limits.worker_user outside QCTL_ROOT sandbox", "wave_id": wave_id})
+            rc = 2
+        elif worker_user:
             from qctl.scheduler.sandbox_exec import run_sandboxed_wave
             rc = run_sandboxed_wave(ctx, wave_id, meta, limits)
         else:

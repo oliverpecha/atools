@@ -24,8 +24,9 @@ profile_prepare_runner_env(){
 _python_actl_clean_exec(){
   local _tmp_home _rc=0
   _tmp_home=$(mktemp -d "${TMPDIR:-/tmp}/qctl-pyhome.XXXXXX")
-  mkdir -p "$_tmp_home/.config"
-  env -u PYTHONPATH -u ATOOLS_ALLOW_PUSH -u ATOOLS_ALLOW_MAIN -u ATOOLS_TG_BOT_TOKEN -u ATOOLS_TG_CHAT_ID -u ATOOLS_BARK_URL -u ATOOLS_NOTIFY_URL -u ATOOLS_NOTIFY_TOKEN -u ATOOLS_SESSION_DIR -u ATOOLS_LOG_DIR -u ATOOLS_SESSIONS_ROOT -u ATOOLS_CONFIG -u ATOOLS_ENV_FILE -u ATOOLS_CURSOR_HOME HOME="$_tmp_home" XDG_CONFIG_HOME="$_tmp_home/.config" PYTHONDONTWRITEBYTECODE=1 ATOOLS_NOTIFY_DISABLE=1 "$@" || _rc=$?
+  mkdir -p "$_tmp_home/.config/git"
+  printf '[user]\n\tname = qctl-clean-test\n\temail = qctl-clean-test@atools.local\n' > "$_tmp_home/.gitconfig"
+  env -u PYTHONPATH -u ATOOLS_ALLOW_PUSH -u ATOOLS_ALLOW_MAIN -u ATOOLS_TG_BOT_TOKEN -u ATOOLS_TG_CHAT_ID -u ATOOLS_BARK_URL -u ATOOLS_NOTIFY_URL -u ATOOLS_NOTIFY_TOKEN -u ATOOLS_SESSION_DIR -u ATOOLS_LOG_DIR -u ATOOLS_SESSIONS_ROOT -u ATOOLS_CONFIG -u ATOOLS_ENV_FILE -u ATOOLS_CURSOR_HOME HOME="$_tmp_home" XDG_CONFIG_HOME="$_tmp_home/.config" GIT_CONFIG_GLOBAL="$_tmp_home/.gitconfig" PYTHONDONTWRITEBYTECODE=1 ATOOLS_NOTIFY_DISABLE=1 "$@" || _rc=$?
   rm -rf "$_tmp_home"
   return "$_rc"
 }

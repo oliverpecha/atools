@@ -56,7 +56,7 @@ mkdir -p "$S3RUN"; export S3RUN
 CNAME=$(basename "$CAMP"); STAMP=$(date -u +%Y%m%dT%H%MZ)
 OUT=${OUT_DIR:-$OUTROOT/$STAMP}; mkdir -p "$OUT"
 export PHASE_FILE="$OUT/phase.json"
-W=/var/tmp/s3-camp-$CNAME-$$; mkdir -p "$W/prompts"
+W=${SCRATCH_ROOT:-/var/tmp}/s3-camp-$CNAME-$$; mkdir -p "$W/prompts"
 exec > >(tee -a "$OUT/REPORT.txt") 2>&1
 finish(){
   write_wave_phase "bundle" "" "exit=$1"
