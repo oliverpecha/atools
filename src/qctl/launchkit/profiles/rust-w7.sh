@@ -42,7 +42,7 @@ profile_cleanup_slot_target(){
 
 profile_ensure_cargo_wrapper(){
   profile_apply_sccache
-  local wdir="/var/tmp/s3-cargo-bin"
+  local wdir="${SCRATCH_ROOT:-/var/tmp}/s3-cargo-bin"
   mkdir -p "$wdir" "$CARGO_TARGET_DIR" "$CARGO_HOME"
   cat > "$CARGO_HOME/config.toml.$$" << 'CFG'
 [source.crates-io]

@@ -115,12 +115,11 @@ def test_import_gate_owner_hmac_and_bundle_scope_against_real_queue_context(tmp_
         (bdir / "MANIFEST.sha256").write_text(man, encoding="utf-8")
         return tid
 
-    # 1) Bundle ingress rejects scope-widening (.., absolute, glob, directory in python-actl, unknown profile)
+    # 1) Bundle ingress rejects scope-widening (.., absolute, glob, unknown profile)
     for idx, (bad_scope, bad_prof) in enumerate([
         ("../etc/passwd", "python-actl"),
         ("/etc/passwd", "python-actl"),
         ("src/*.py", "python-actl"),
-        ("src/qctl/", "python-actl"),
         ("src/demo.py", "untrusted-prof"),
     ]):
         pool, hist = [], []

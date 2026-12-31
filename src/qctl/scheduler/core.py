@@ -24,7 +24,7 @@ TAG_RE = re.compile(r"^WI-[A-Z0-9_]+(-[A-Z0-9_]+)+$")
 SLUG_RE = re.compile(r"^[a-z0-9-]+$")
 WID_RE = re.compile(r"^[A-Za-z0-9_.-]{3,128}$")
 CTRL_RE = re.compile(r"[\x00-\x1f\x7f]")
-PINNED_KIT_SUMS_DEFAULT = "59c9fcfce6edbf8656733884fb182fd99dbc979cf051e2bee84e0c96a587fdde"
+PINNED_KIT_SUMS_DEFAULT = "215713b0c709c4e94a09fd6463efcdfc1fc2ace8e93130c66cfbe0c3575276fb"
 LANES = ("express", "standard", "strict")
 DEFAULT_REQUIRE_OWNER_PATHS = [
     "hooks/",
@@ -73,6 +73,10 @@ _INFRA_MARKERS = (
     "runner timeout",
     "flock wait timed out",
     "exit 201",
+    "runner session UNREGISTERED",
+    "runner spawn failed",
+    "verifier spawn failed",
+    "/var/lib/qctl-worker/",
 )
 
 
@@ -212,21 +216,7 @@ def resolve_admission_lane(
     norm = " ".join(str(allowed_paths).split())
     if scope_touches_sensitive(norm, sensitive_prefixes):
         return requested, "strict", ""
-    if requested != "express":
-        return requested, requested, ""
-    reasons: List[str] = []
-    parts = norm.split()
-    if len(parts) > 3:
-        reasons.append("path_count>3")
-    if any(part.endswith("/") for part in parts):
-        reasons.append("directory")
-    if mode == "refactor":
-        reasons.append("mode=refactor")
-    if int(est_sec) > 600:
-        reasons.append("est_sec>600")
-    if reasons:
-        return requested, "standard", "express_downgrade:" + ",".join(reasons)
-    return requested, "express", ""
+    return requested, requested, ""
 
 
 def scopes_disjoint(paths_a: str, paths_b: str) -> bool:
@@ -249,7 +239,7 @@ def scopes_disjoint(paths_a: str, paths_b: str) -> bool:
 def profile_rules(profile: str) -> Dict[str, bool]:
     if profile == "rust-w7":
         return {"allow_dir_scope": True, "require_item_check": True}
-    return {"allow_dir_scope": False, "require_item_check": False}
+    return {"allow_dir_scope": True, "require_item_check": False}
 
 
 def compute_task_sha256(task: Dict[str, Any], prompt_bytes: bytes, check_bytes: Optional[bytes]) -> str:

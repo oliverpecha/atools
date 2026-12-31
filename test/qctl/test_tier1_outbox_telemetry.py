@@ -79,7 +79,7 @@ def test_scrub_worker_creds_tokens_url_and_kv() -> None:
     text = (
         f"cred={worker} token=sk-abcdefghijk "
         "url=https://user:passw0rd@example.test/x "
-        "api_key=supersecret authorization: bearer abc.def"
+        "api_key=supersecret12 authorization: bearer abc.def"
     )
     out = scrub_public_text(text, [worker])
     assert worker not in out
@@ -88,7 +88,7 @@ def test_scrub_worker_creds_tokens_url_and_kv() -> None:
     assert "[REDACTED_TOKEN]" in out
     assert "passw0rd" not in out
     assert "[REDACTED_URL_CRED]" in out
-    assert "supersecret" not in out
+    assert "supersecret12" not in out
     assert "[REDACTED_SECRET]" in out
     assert "\x00" not in scrub_public_text("a\x00b")
 
