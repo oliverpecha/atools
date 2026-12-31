@@ -8,6 +8,10 @@ pub mod sessions_root;
 pub mod terminal;
 
 pub use config::get_cursor_home;
+pub use sessions_root::{
+    ensure_dir_0700, ensure_three_root_layout, resolve_config_dir, resolve_log_dir,
+    resolve_sessions_root, resolve_state_dir, state_pods_dir, state_sessions_dir, state_subdir,
+};
 
 use regex::Regex;
 use textwrap::{Options, WrapAlgorithm};

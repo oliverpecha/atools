@@ -1,7 +1,9 @@
-//! Shared sessions-root and Telegram wiretap path resolution.
+//! Shared sessions-root, 3-root FHS, and Telegram wiretap path resolution.
 
 use std::env;
 use std::fs;
+use std::io;
+use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 
 use serde_json::Value;
@@ -9,6 +11,11 @@ use serde_json::Value;
 pub const DEFAULT_SESSIONS_ROOT: &str = "/var/log/atools/sessions";
 pub const DEFAULT_TELEGRAM_AUDIT_LOG: &str = "/var/log/atools/telegram_wiretap.jsonl";
 pub const DEFAULT_ENV_FILE: &str = "/root/.env";
+pub const DEFAULT_STATE_DIR: &str = "/var/lib/atools";
+pub const DEFAULT_LOG_DIR: &str = "/var/log/atools";
+pub const DEFAULT_CONFIG_DIR: &str = "/etc/atools";
+pub const STATE_LAYOUT_SUBDIRS: &[&str] =
+    &["sessions", "artifacts", "tasks", "runs", "pods", "retrievers"];
 
 /// Parse the effective UID from a `/proc/*/status` dump.
 ///
@@ -31,11 +38,7 @@ pub fn parse_euid_from_proc_status(status: &str) -> Option<u32> {
 
 fn nonempty_trimmed(raw: &str) -> Option<&str> {
     let trimmed = raw.trim();
-    if trimmed.is_empty() {
-        None
-    } else {
-        Some(trimmed)
-    }
+    if trimmed.is_empty() { None } else { Some(trimmed) }
 }
 
 fn env_nonempty(key: &str) -> Option<String> {
@@ -45,11 +48,7 @@ fn env_nonempty(key: &str) -> Option<String> {
 fn normalized_home(home: Option<&str>) -> Option<String> {
     let raw = home?;
     let norm = raw.trim().trim_end_matches('/');
-    if norm.is_empty() {
-        None
-    } else {
-        Some(norm.to_string())
-    }
+    if norm.is_empty() { None } else { Some(norm.to_string()) }
 }
 
 fn expand_leading_tilde(raw: &str, home: Option<&str>) -> PathBuf {
@@ -111,12 +110,91 @@ pub fn resolve_sessions_root() -> PathBuf {
     if let Some(explicit) = env_nonempty("ATOOLS_SESSIONS_ROOT") {
         return PathBuf::from(explicit);
     }
+    if env_nonempty("ATOOLS_STATE_DIR").is_some() {
+        return state_sessions_dir();
+    }
     let home = env::var("HOME").ok();
     if let Some(configured) = configured_sessions_root(home.as_deref()) {
         return configured;
     }
     let xdg = env::var("XDG_STATE_HOME").ok();
     resolve_fallback(home.as_deref(), xdg.as_deref(), read_euid())
+}
+
+fn euid_is_root() -> bool {
+    read_euid() == Some(0)
+}
+
+fn home_atools_dir() -> Option<PathBuf> {
+    normalized_home(env::var("HOME").ok().as_deref())
+        .filter(|n| n != "/root")
+        .map(|n| PathBuf::from(n).join(".atools"))
+}
+
+fn nonroot_state_fallback() -> PathBuf {
+    if let Some(base) = home_atools_dir() {
+        return base;
+    }
+    if let Some(xdg) = env_nonempty("XDG_STATE_HOME") {
+        return PathBuf::from(xdg).join("atools");
+    }
+    PathBuf::from(format!("/tmp/atools-state-{}", read_euid().unwrap_or(0)))
+}
+
+fn resolve_fhs_dir(env_key: &str, default: &str, nonroot: PathBuf) -> PathBuf {
+    if let Some(explicit) = env_nonempty(env_key) {
+        return expand_leading_tilde(&explicit, env::var("HOME").ok().as_deref());
+    }
+    if euid_is_root() { PathBuf::from(default) } else { nonroot }
+}
+
+/// Resolve `ATOOLS_STATE_DIR` (default `/var/lib/atools`).
+pub fn resolve_state_dir() -> PathBuf {
+    resolve_fhs_dir("ATOOLS_STATE_DIR", DEFAULT_STATE_DIR, nonroot_state_fallback())
+}
+
+/// Resolve `ATOOLS_LOG_DIR` (default `/var/log/atools`).
+pub fn resolve_log_dir() -> PathBuf {
+    resolve_fhs_dir("ATOOLS_LOG_DIR", DEFAULT_LOG_DIR, nonroot_state_fallback().join("log"))
+}
+
+/// Resolve `ATOOLS_CONFIG_DIR` (default `/etc/atools`, else `~/.atools`).
+pub fn resolve_config_dir() -> PathBuf {
+    if let Some(explicit) = env_nonempty("ATOOLS_CONFIG_DIR") {
+        return expand_leading_tilde(&explicit, env::var("HOME").ok().as_deref());
+    }
+    if euid_is_root() {
+        return PathBuf::from(DEFAULT_CONFIG_DIR);
+    }
+    home_atools_dir().unwrap_or_else(nonroot_state_fallback)
+}
+
+pub fn state_subdir(name: &str) -> PathBuf {
+    resolve_state_dir().join(name)
+}
+
+pub fn state_sessions_dir() -> PathBuf { state_subdir("sessions") }
+pub fn state_pods_dir() -> PathBuf { state_subdir("pods") }
+
+/// Create `path` (and parents) with mode `0o700`.
+pub fn ensure_dir_0700(path: &Path) -> io::Result<()> {
+    if !path.is_dir() {
+        fs::DirBuilder::new().recursive(true).mode(0o700).create(path)?;
+    }
+    fs::set_permissions(path, fs::Permissions::from_mode(0o700))?;
+    Ok(())
+}
+
+/// Create the 3-root layout, using `0o700` for hermetic dirs.
+pub fn ensure_three_root_layout() -> io::Result<()> {
+    let state = resolve_state_dir();
+    ensure_dir_0700(&state)?;
+    for sub in STATE_LAYOUT_SUBDIRS {
+        ensure_dir_0700(&state.join(sub))?;
+    }
+    ensure_dir_0700(&resolve_log_dir())?;
+    ensure_dir_0700(&resolve_config_dir())?;
+    Ok(())
 }
 
 /// Resolve the global Telegram audit log path.
@@ -209,14 +287,9 @@ mod tests {
     }
 
     const ENV_KEYS: &[&str] = &[
-        "ATOOLS_SESSIONS_ROOT",
-        "ATOOLS_TELEGRAM_AUDIT_LOG",
-        "ATOOLS_ENV_FILE",
-        "ATOOLS_ETC_ENV_DIR",
-        "ATOOLS_CONFIG",
-        "ATOOLS_ROUTER_CONFIG",
-        "HOME",
-        "XDG_STATE_HOME",
+        "ATOOLS_SESSIONS_ROOT", "ATOOLS_TELEGRAM_AUDIT_LOG", "ATOOLS_ENV_FILE",
+        "ATOOLS_ETC_ENV_DIR", "ATOOLS_CONFIG", "ATOOLS_ROUTER_CONFIG",
+        "ATOOLS_STATE_DIR", "ATOOLS_LOG_DIR", "ATOOLS_CONFIG_DIR", "HOME", "XDG_STATE_HOME",
     ];
 
     fn isolate_env() -> EnvRestore {
@@ -229,18 +302,9 @@ mod tests {
 
     #[test]
     fn parse_euid_uid0_uid1001_and_malformed() {
-        assert_eq!(
-            parse_euid_from_proc_status("Name:\tinit\nUid:\t0\t0\t0\t0\nGid:\t0\t0\t0\t0\n"),
-            Some(0)
-        );
-        assert_eq!(
-            parse_euid_from_proc_status("Uid:\t1001\t1001\t1001\t1001\n"),
-            Some(1001)
-        );
-        assert_eq!(
-            parse_euid_from_proc_status("Uid:\t1000\t1001\t1001\t1001\n"),
-            Some(1001)
-        );
+        assert_eq!(parse_euid_from_proc_status("Name:\tinit\nUid:\t0\t0\t0\t0\nGid:\t0\t0\t0\t0\n"), Some(0));
+        assert_eq!(parse_euid_from_proc_status("Uid:\t1001\t1001\t1001\t1001\n"), Some(1001));
+        assert_eq!(parse_euid_from_proc_status("Uid:\t1000\t1001\t1001\t1001\n"), Some(1001));
         assert_eq!(parse_euid_from_proc_status("Uid:\tnot-a-uid\n"), None);
         assert_eq!(parse_euid_from_proc_status("Gid:\t0\t0\t0\t0\n"), None);
         assert_eq!(parse_euid_from_proc_status(""), None);
@@ -249,26 +313,11 @@ mod tests {
 
     #[test]
     fn fallback_covers_home_euid_and_root_default() {
-        assert_eq!(
-            resolve_fallback(Some("/tmp/iso-home/"), None, Some(1001)),
-            PathBuf::from("/tmp/iso-home/.atools/sessions")
-        );
-        assert_eq!(
-            resolve_fallback(Some("/root"), Some("/tmp/xdg-state"), Some(1001)),
-            PathBuf::from("/tmp/xdg-state/atools/sessions")
-        );
-        assert_eq!(
-            resolve_fallback(None, None, Some(1001)),
-            PathBuf::from("/tmp/atools-sessions-1001")
-        );
-        assert_eq!(
-            resolve_fallback(Some("/root/"), Some("  "), Some(0)),
-            PathBuf::from(DEFAULT_SESSIONS_ROOT)
-        );
-        assert_eq!(
-            resolve_fallback(None, None, Some(0)),
-            PathBuf::from(DEFAULT_SESSIONS_ROOT)
-        );
+        assert_eq!(resolve_fallback(Some("/tmp/iso-home/"), None, Some(1001)), PathBuf::from("/tmp/iso-home/.atools/sessions"));
+        assert_eq!(resolve_fallback(Some("/root"), Some("/tmp/xdg-state"), Some(1001)), PathBuf::from("/tmp/xdg-state/atools/sessions"));
+        assert_eq!(resolve_fallback(None, None, Some(1001)), PathBuf::from("/tmp/atools-sessions-1001"));
+        assert_eq!(resolve_fallback(Some("/root/"), Some("  "), Some(0)), PathBuf::from(DEFAULT_SESSIONS_ROOT));
+        assert_eq!(resolve_fallback(None, None, Some(0)), PathBuf::from(DEFAULT_SESSIONS_ROOT));
     }
 
     #[test]
@@ -295,20 +344,13 @@ mod tests {
         let _ = fs::remove_dir_all(&dir);
         fs::create_dir_all(dir.join(".atools/arouter")).unwrap();
         env::set_var("HOME", &dir);
-        fs::write(
-            dir.join(".atools/arouter/config.json"),
-            r#"{"sessions_root":"~/custom-sessions"}"#,
-        )
-        .unwrap();
+        fs::write(dir.join(".atools/arouter/config.json"), r#"{"sessions_root":"~/custom-sessions"}"#).unwrap();
         assert_eq!(resolve_sessions_root(), dir.join("custom-sessions"));
 
         let cfg = dir.join("router.json");
         fs::write(&cfg, r#"{"sessions_root":"/tmp/router-cfg-sessions"}"#).unwrap();
         env::set_var("ATOOLS_ROUTER_CONFIG", &cfg);
-        assert_eq!(
-            resolve_sessions_root(),
-            PathBuf::from("/tmp/router-cfg-sessions")
-        );
+        assert_eq!(resolve_sessions_root(), PathBuf::from("/tmp/router-cfg-sessions"));
 
         fs::write(&cfg, "not-json").unwrap();
         env::remove_var("ATOOLS_ROUTER_CONFIG");
@@ -322,10 +364,7 @@ mod tests {
         let _g = env_guard();
         let _restore = isolate_env();
         env::set_var("HOME", "/tmp/nonroot-home");
-        assert_eq!(
-            resolve_sessions_root(),
-            PathBuf::from("/tmp/nonroot-home/.atools/sessions")
-        );
+        assert_eq!(resolve_sessions_root(), PathBuf::from("/tmp/nonroot-home/.atools/sessions"));
     }
 
     #[test]
@@ -336,21 +375,12 @@ mod tests {
         env::set_var("HOME", "/root");
         env::set_var("XDG_STATE_HOME", "/tmp/xdg-sessions-test");
         if euid == 0 {
-            assert_eq!(
-                resolve_sessions_root(),
-                PathBuf::from(DEFAULT_SESSIONS_ROOT)
-            );
+            assert_eq!(resolve_sessions_root(), PathBuf::from(DEFAULT_SESSIONS_ROOT));
         } else {
-            assert_eq!(
-                resolve_sessions_root(),
-                PathBuf::from("/tmp/xdg-sessions-test/atools/sessions")
-            );
+            assert_eq!(resolve_sessions_root(), PathBuf::from("/tmp/xdg-sessions-test/atools/sessions"));
             env::remove_var("XDG_STATE_HOME");
             env::remove_var("HOME");
-            assert_eq!(
-                resolve_sessions_root(),
-                PathBuf::from(format!("/tmp/atools-sessions-{euid}"))
-            );
+            assert_eq!(resolve_sessions_root(), PathBuf::from(format!("/tmp/atools-sessions-{euid}")));
         }
     }
 
@@ -360,23 +390,14 @@ mod tests {
         let _restore = isolate_env();
         env::set_var("ATOOLS_TELEGRAM_AUDIT_LOG", "  /tmp/explicit-wire.jsonl  ");
         env::set_var("ATOOLS_SESSIONS_ROOT", "/tmp/explicit-sessions");
-        assert_eq!(
-            resolve_telegram_audit_log(),
-            PathBuf::from("/tmp/explicit-wire.jsonl")
-        );
+        assert_eq!(resolve_telegram_audit_log(), PathBuf::from("/tmp/explicit-wire.jsonl"));
 
         env::remove_var("ATOOLS_TELEGRAM_AUDIT_LOG");
         env::set_var("ATOOLS_SESSIONS_ROOT", DEFAULT_SESSIONS_ROOT);
-        assert_eq!(
-            resolve_telegram_audit_log(),
-            PathBuf::from(DEFAULT_TELEGRAM_AUDIT_LOG)
-        );
+        assert_eq!(resolve_telegram_audit_log(), PathBuf::from(DEFAULT_TELEGRAM_AUDIT_LOG));
 
         env::set_var("ATOOLS_SESSIONS_ROOT", "/tmp/other-sessions");
-        assert_eq!(
-            resolve_telegram_audit_log(),
-            PathBuf::from("/tmp/other-sessions/telegram_wiretap.jsonl")
-        );
+        assert_eq!(resolve_telegram_audit_log(), PathBuf::from("/tmp/other-sessions/telegram_wiretap.jsonl"));
     }
 
     #[test]
