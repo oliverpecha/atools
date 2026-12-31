@@ -10,7 +10,7 @@ use serde_json::{json, Map, Value};
 use abench::adapters::{
     build_grok_command, finite_heartbeat_secs, goose_wait_timeout, normalize_grok_model,
     normalize_grok_reasoning_effort, parse_grok_json, parse_grok_stream_json, plan_goose_launch,
-    resolve_grok_binary, CursorCliAdapter, GooseLaunchOpts, GrokCliAdapter,
+    resolve_grok_binary, GooseLaunchOpts, GrokCliAdapter,
 };
 use abench::cli::{ppid_from_proc_stat, status_label};
 use abench::{
@@ -367,7 +367,7 @@ fn bg41_hook_imports_bench_and_ignores_print() {
     let hook = dir.join("hook.py");
     write(
         &hook,
-        "from bench.validators import ValidationOutcome\ndef check(res, body, cfg):\n    print('hook trace')\n    return ValidationOutcome(True, False, 0, 'HOOK_OK', body)\n",
+        "class ValidationOutcome:\n    def __init__(self, passed, systemic_stop, code, reason, cleaned_body):\n        self.passed = passed\n        self.systemic_stop = systemic_stop\n        self.code = code\n        self.reason = reason\n        self.cleaned_body = cleaned_body\ndef check(res, body, cfg):\n    print('hook trace')\n    return ValidationOutcome(True, False, 0, 'HOOK_OK', body)\n",
     );
     let cfg = ValidatorConfig {
         min_bytes: 4,
@@ -396,7 +396,7 @@ fn bg42_empty_hook_blank_status_and_infinite_heartbeat() {
     let path = dir.join("suite.json");
     write(
         &path,
-        r#"{"suite_id":"emptyhook","output_dir":"/tmp/out","work_dir":"/tmp/work","user_prompt":"ping","cooldown_sec":0,"validators":{"custom_python_hook":""},"runs":[{"slug":"r1","adapter":"cursor_cli","model":"m","out_filename":"r1.md","timeout_sec":30}]}"#,
+        r#"{"suite_id":"emptyhook","output_dir":"/tmp/out","work_dir":"/tmp/work","user_prompt":"ping","cooldown_sec":0,"validators":{"custom_python_hook":""},"runs":[{"slug":"r1","adapter":"grok_cli","model":"m","out_filename":"r1.md","timeout_sec":30}]}"#,
     );
     let suite = load_manifest(&path).unwrap();
     assert!(suite.validators.custom_python_hook.is_none());
@@ -411,7 +411,7 @@ fn bg42_empty_hook_blank_status_and_infinite_heartbeat() {
     assert!(finite_heartbeat_secs(Some(&json!(0))).is_err());
     assert_eq!(finite_heartbeat_secs(None).unwrap(), 30.0);
 
-    let script = dir.join("agent");
+    let script = dir.join("grok-fake");
     write(&script, "#!/bin/sh\nprintf '%s\\n' '{\"result\":\"ok\"}'\n");
     let mut perms = fs::metadata(&script).unwrap().permissions();
     perms.set_mode(0o755);
@@ -420,18 +420,16 @@ fn bg42_empty_hook_blank_status_and_infinite_heartbeat() {
     fs::create_dir_all(&work).unwrap();
     let suite = suite_at(&dir);
     let hb = |_slug: &str, _a: i64, _b: i64, _c: i64| {};
-    let res = CursorCliAdapter.run(&suite, &cursor_spec(&script), "p", &work, Some(&hb));
+    let res = GrokCliAdapter.run(&suite, &grok_heartbeat_spec(&script), "p", &work, Some(&hb));
     assert!(!res.ok);
     let err = res.error.unwrap_or_default();
     assert!(err.contains("heartbeat_sec"), "{err}");
     let _ = fs::remove_dir_all(dir);
 }
 
-fn cursor_spec(script: &Path) -> abench::schema::RunSpec {
+fn grok_heartbeat_spec(script: &Path) -> abench::schema::RunSpec {
     let mut params = Map::new();
     params.insert("binary".into(), json!(script.display().to_string()));
     params.insert("heartbeat_sec".into(), json!("Infinity"));
-    let mut spec = run_spec("single-shot", "m", params);
-    spec.adapter = "cursor_cli".into();
-    spec
+    run_spec("single-shot", "m", params)
 }

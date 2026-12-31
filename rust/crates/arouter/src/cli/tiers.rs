@@ -3,15 +3,18 @@
 use std::collections::BTreeMap;
 use std::env;
 use std::fs::{self, File};
-use std::io::Write;
+use std::io::{self, BufRead, Write};
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 
 use serde_json::{json, Map, Value};
 use tempfile::NamedTempFile;
 
-use crate::config::{load_tier_config, normalize_tier};
+use atools_core::duration::parse_duration;
+
+use crate::config::{configure_interactive_from, load_tier_config, normalize_tier};
 use crate::io_util::{write_stdout, writeln_stderr, writeln_stdout};
+use crate::process::{resume_tracked_session, RESUME_WATCHDOG_DEFAULT};
 
 pub fn router_config_path() -> PathBuf {
     for key in ["ATOOLS_ROUTER_CONFIG", "ATOOLS_CONFIG"] {
@@ -221,6 +224,161 @@ pub fn cmd_get(rest: &[String], lead: Option<&str>) -> i32 {
     print_active_tiers(Some(&tier.to_ascii_lowercase()), true, eng.as_deref())
 }
 
+pub fn cmd_resume(args: &[String]) -> i32 {
+    super::wire_optional_fleet_hooks();
+    let mut detach = false;
+    let mut watchdog = RESUME_WATCHDOG_DEFAULT.to_string();
+    let mut name_only = false;
+    let mut engine = None;
+    let mut positionals = Vec::new();
+    let mut follow_flag: Option<String> = None;
+    let mut i = 0;
+    while i < args.len() {
+        let a = args[i].as_str();
+        if a == "-d" {
+            return super::reject_short_flag("-d", "--detach");
+        }
+        if a == "-e" || a.starts_with("-e=") {
+            return super::reject_short_flag("-e", "--engine");
+        }
+        if a == "-t" || a.starts_with("-t=") {
+            return super::reject_short_flag("-t", "--timeout");
+        }
+        if a == "-l" || a.starts_with("-l=") {
+            return super::reject_short_flag("-l", "--label");
+        }
+        if a == "-n" || a.starts_with("-n=") {
+            return super::reject_short_flag("-n", "--name (or --label)");
+        }
+        if a == "--detach" {
+            detach = true;
+            i += 1;
+            continue;
+        }
+        if a == "--followup" {
+            let Some(val) = args.get(i + 1) else {
+                let _ = writeln_stderr("Usage: arouter resume <id|label> [--detach] [--followup text]");
+                return 1;
+            };
+            follow_flag = Some(val.clone());
+            i += 2;
+            continue;
+        }
+        if let Some(val) = a.strip_prefix("--followup=") {
+            follow_flag = Some(val.to_string());
+            i += 1;
+            continue;
+        }
+        if a == "--engine" {
+            let Some(val) = args.get(i + 1) else {
+                let _ = writeln_stderr("Usage: arouter resume <id|label> [--detach] [--timeout dur] [--engine engine]");
+                return 1;
+            };
+            engine = Some(val.clone());
+            i += 2;
+            continue;
+        }
+        if let Some(val) = a.strip_prefix("--engine=") {
+            engine = Some(val.to_string());
+            i += 1;
+            continue;
+        }
+        if a == "--timeout" {
+            let Some(val) = args.get(i + 1) else {
+                let _ = writeln_stderr("Usage: arouter resume <id|label> [--detach] [--timeout dur]");
+                return 1;
+            };
+            match parse_duration(val) {
+                Ok(parsed) => watchdog = parsed,
+                Err(err) => {
+                    let _ = writeln_stderr(&err);
+                    return 1;
+                }
+            }
+            i += 2;
+            continue;
+        }
+        if let Some(val) = a.strip_prefix("--timeout=") {
+            match parse_duration(val) {
+                Ok(parsed) => watchdog = parsed,
+                Err(err) => {
+                    let _ = writeln_stderr(&err);
+                    return 1;
+                }
+            }
+            i += 1;
+            continue;
+        }
+        if a == "--label" || a == "--name" {
+            let Some(val) = args.get(i + 1) else {
+                let _ = writeln_stderr("Usage: arouter resume --label <label> [--detach] [--timeout dur]");
+                return 1;
+            };
+            name_only = true;
+            positionals.push(val.clone());
+            i += 2;
+            continue;
+        }
+        if let Some(val) = a.strip_prefix("--label=").or_else(|| a.strip_prefix("--name=")) {
+            name_only = true;
+            positionals.push(val.to_string());
+            i += 1;
+            continue;
+        }
+        if a.starts_with('-') {
+            let _ = writeln_stderr("Usage: arouter resume <id|label> [--detach] [--timeout dur]");
+            return 1;
+        }
+        positionals.push(a.to_string());
+        i += 1;
+    }
+    if positionals.is_empty() {
+        let _ = writeln_stderr("Usage: arouter resume <id|label> [--detach] [--timeout dur]");
+        return 1;
+    }
+    let mut follow = positionals[1..].join(" ");
+    if follow.trim().is_empty() {
+        if let Some(flagged) = follow_flag {
+            follow = flagged;
+        }
+    }
+    resume_tracked_session(&positionals[0], &follow, &watchdog, detach, name_only, engine.as_deref())
+}
+
+pub(crate) fn cmd_config(rest: &[String]) -> i32 {
+    match rest.first().map(|s| s.as_str()) {
+        Some("resolve") | Some("defaults") | Some("set-default") => return crate::config::config_main(rest),
+        _ => {}
+    }
+    let mut eng = None;
+    let mut i = 0;
+    while i < rest.len() {
+        let tok = rest[i].as_str();
+        if tok == "-e" || tok.starts_with("-e=") {
+            return super::reject_short_flag("-e", "--engine");
+        }
+        if tok == "--engine" {
+            if let Some(val) = rest.get(i + 1) {
+                eng = Some(val.clone());
+            }
+            i += 2;
+            continue;
+        }
+        if let Some(val) = tok.strip_prefix("--engine=") {
+            eng = Some(val.to_string());
+            i += 1;
+            continue;
+        }
+        if !tok.starts_with('-') && eng.is_none() {
+            eng = Some(tok.to_string());
+        }
+        i += 1;
+    }
+    let stdin = io::stdin();
+    let mut lock = stdin.lock();
+    configure_interactive_from(eng.as_deref(), &mut lock as &mut dyn BufRead)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -235,7 +393,7 @@ mod tests {
         let cfg_path = dir.join("config.json");
         fs::write(
             &cfg_path,
-            r#"{"default_engine":"goose","cheap":"gemini:gemini-3.8-flash","balanced":"gemini:gemini-4-hydrogen","smart":"gemini:gemini-4-neon","engines":{"goose":{"cheap":"gemini:gemini-3.8-flash","balanced":"gemini:gemini-4-hydrogen","smart":"gemini:gemini-4-neon"},"cursor":{"cheap":"auto","balanced":"cursor-grok-4.6-medium","smart":"grok-4.7-xhigh-fast"}}}"#,
+            r#"{"default_engine":"goose","cheap":"gemini:gemini-3.8-flash","balanced":"gemini:gemini-4-hydrogen","smart":"gemini:gemini-4-neon","engines":{"goose":{"cheap":"gemini:gemini-3.8-flash","balanced":"gemini:gemini-4-hydrogen","smart":"gemini:gemini-4-neon"},"grok":{"cheap":"auto","balanced":"grok-4.7","smart":"grok-4.7-xhigh-fast"}}}"#,
         )
         .unwrap();
         env::set_var("ATOOLS_ROUTER_CONFIG", &cfg_path);
@@ -243,22 +401,22 @@ mod tests {
         let goose = render_active_tiers(None, false, None).unwrap();
         assert!(goose.contains("CURRENT ACTIVE GOOSE TIERS"), "{goose}");
         assert!(goose.contains("gemini:gemini-3.8-flash"), "{goose}");
-        let cursor = render_active_tiers(None, false, Some("cursor")).unwrap();
-        assert!(cursor.contains("CURRENT ACTIVE CURSOR TIERS"), "{cursor}");
-        assert!(cursor.contains("cursor-grok-4.6-medium"), "{cursor}");
+        let grok = render_active_tiers(None, false, Some("grok")).unwrap();
+        assert!(grok.contains("CURRENT ACTIVE GROK TIERS"), "{grok}");
+        assert!(grok.contains("grok-4.7"), "{grok}");
         let msg = apply_tier_set("acheap", "nvidia:nvidia/nemotron-3.5-lightning-30b-a3b", None).unwrap();
         assert_eq!(msg, "✅ [goose] Tier 'cheap' mapped to 'nvidia:nvidia/nemotron-3.5-lightning-30b-a3b'");
         let data: Value = serde_json::from_str(&fs::read_to_string(&cfg_path).unwrap()).unwrap();
         assert_eq!(data["engines"]["goose"]["cheap"], "nvidia:nvidia/nemotron-3.5-lightning-30b-a3b");
         assert_eq!(data["cheap"], "nvidia:nvidia/nemotron-3.5-lightning-30b-a3b");
-        assert_eq!(data["engines"]["cursor"]["cheap"], "auto");
+        assert_eq!(data["engines"]["grok"]["cheap"], "auto");
         let mode = fs::metadata(&cfg_path).unwrap().permissions().mode() & 0o777;
         assert_eq!(mode, 0o600);
         assert_eq!(
             crate::cli::run_from(&[
                 "arouter".into(),
                 "--engine".into(),
-                "cursor".into(),
+                "grok".into(),
                 "--set".into(),
                 "cheap".into(),
                 "grok-4.7-low".into(),
@@ -266,15 +424,15 @@ mod tests {
             0
         );
         let data2: Value = serde_json::from_str(&fs::read_to_string(&cfg_path).unwrap()).unwrap();
-        assert_eq!(data2["engines"]["cursor"]["cheap"], "grok-4.7-low");
+        assert_eq!(data2["engines"]["grok"]["cheap"], "grok-4.7-low");
         assert_eq!(data2["engines"]["goose"]["cheap"], "nvidia:nvidia/nemotron-3.5-lightning-30b-a3b");
         assert_eq!(data2["cheap"], "nvidia:nvidia/nemotron-3.5-lightning-30b-a3b");
         assert_eq!(
-            crate::cli::run_from(&["arouter".into(), "--show".into(), "--engine".into(), "cursor".into(), "balanced".into(), "--raw".into()]),
+            crate::cli::run_from(&["arouter".into(), "--show".into(), "--engine".into(), "grok".into(), "balanced".into(), "--raw".into()]),
             0
         );
-        let raw = render_active_tiers(Some("balanced"), true, Some("cursor")).unwrap();
-        assert_eq!(raw, "cursor-grok-4.6-medium\n");
+        let raw = render_active_tiers(Some("balanced"), true, Some("grok")).unwrap();
+        assert_eq!(raw, "grok-4.7\n");
         assert_eq!(apply_tier_set("nope", "x", None).unwrap_err(), 1);
         assert_eq!(crate::cli::run_from(&["arouter".into(), "--set".into(), "cheap".into()]), 1);
         env::remove_var("ATOOLS_ROUTER_CONFIG");
