@@ -57,9 +57,13 @@ def _ensure_worker_home_layout(uid: int, gid: int) -> None:
 
 
 def _validate_qrunner_env_file(env_path: Path = Path("/etc/qctl/qrunner.env")) -> None:
-    if not env_path.is_file() or not os.access(env_path, os.R_OK):
+    try:
+        if not env_path.is_file() or not os.access(env_path, os.R_OK):
+            return
+        text = env_path.read_text(encoding="utf-8", errors="replace")
+    except OSError:
         return
-    for raw in env_path.read_text(encoding="utf-8", errors="replace").splitlines():
+    for raw in text.splitlines():
         ln = raw.strip()
         if not ln or ln.startswith("#") or "=" not in ln:
             continue

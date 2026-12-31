@@ -57,6 +57,7 @@ def _bind_planes(tmp_path, monkeypatch, repo: pathlib.Path):
     (code / "launchkit" / "profiles" / "python-actl.sh").write_text("# mock\n", encoding="utf-8")
     (code / "launchkit" / "profiles" / "rust-w7.sh").write_text("# mock\n", encoding="utf-8")
     monkeypatch.delenv("QCTL_ROOT", raising=False)
+    monkeypatch.setenv("QCTL_ALLOW_UNSANDBOXED", "1")
     monkeypatch.setenv("QCTL_CODE_ROOT", str(code))
     monkeypatch.setenv("QCTL_VAR_DIR", str(var))
     monkeypatch.setenv("QCTL_SYNC_DIR", str(sync))

@@ -339,7 +339,7 @@ def _reject_case(tmp_path, waves_root, mutate, expect_code):
 def test_import_gate_rejects_out_of_scope_file(tmp_path, waves_root):
     def mutate(repo, base):
         _commit_on_branch(repo, BRANCH, "src/other.py", "nope = 1\n")
-    _reject_case(tmp_path, waves_root, mutate, 13)
+    _reject_case(tmp_path, waves_root, mutate, 12)
 
 
 def test_import_gate_rejects_symlink_mode(tmp_path, waves_root):

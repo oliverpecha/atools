@@ -217,9 +217,10 @@ def cmd_submit(ctx: scheduler.QueueContext, args: argparse.Namespace) -> int:
         print(f"INVALID: {info}")
         return 1
     workload_id = str(data.get("workload_id") or "")
-    dest = ctx.inbox_dir / f"{scheduler.utc_stamp()}_{src.name}"
+    stem = src.name[:-len(".workload.json")] if src.name.endswith(".workload.json") else src.stem
+    dest = ctx.inbox_dir / f"{scheduler.utc_stamp()}_{stem}.workload.json"
     if dest.exists():
-        dest = ctx.inbox_dir / f"{scheduler.utc_stamp()}_{os.getpid()}_{src.name}"
+        dest = ctx.inbox_dir / f"{scheduler.utc_stamp()}_{os.getpid()}_{stem}.workload.json"
     _atomic_copy(src, dest)
     code, _msgs = _admit_copied(ctx, dest)
     if code != 0:
@@ -792,6 +793,7 @@ def cmd_cutover(ctx: scheduler.QueueContext, argv: Any) -> int:
     if stat.stdout and not stat.stdout.endswith("\n"):
         print()
     print("SHA256SUMS: " + ("changed" if changed else "unchanged"))
+    print("reminder: run pytest -q test/actl before cutting wip/train-* over to main")
     print(
         "owner: qctl with-hold --ttl 5m "
         f"--repo {repo} --ref {target} -- "

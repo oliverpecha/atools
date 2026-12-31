@@ -103,14 +103,21 @@ def select_and_stage_wave_locked(
     busy_targets = {(t["repo"], t["base_ref"]) for t in running_tasks}
     busy_repos = {t["repo"] for t in running_tasks}
     kit_ok, kit_msg = verify_kit_integrity(ctx, limits)
+    latch_path = ctx.state_dir / "kit_pin_latch.txt"
     if not kit_ok:
-        ctx.emit_event("INTERLOCK_FAIL", {"reason": kit_msg})
+        prev = latch_path.read_text(encoding="utf-8").strip() if latch_path.is_file() else ""
+        if prev != kit_msg:
+            atomic_write(latch_path, kit_msg + "\n", 0o600)
+            ctx.emit_event("INTERLOCK_FAIL", {"reason": kit_msg})
         try:
             from qctl.scheduler.outbox_telemetry import maybe_publish_status_snapshot
             maybe_publish_status_snapshot(ctx)
         except Exception:
             pass
         return None
+    if latch_path.is_file():
+        latch_path.unlink(missing_ok=True)
+        ctx.emit_event("INTERLOCK_CLEARED", {"check": "kit_pin"})
     mem_mb, disk_mb = host_telemetry_mb("/var/tmp")
     min_mem = int(limits.get("min_mem_mb", 1000))
     extra_mem = int(limits.get("min_mem_per_extra_slot_mb", 1200))

@@ -283,6 +283,7 @@ def test_python_actl_checks_pytest_and_proofs_isolate(tmp_path):
         GATE_PROOFS="proofs/probe_proof.sh",
         GATE_TEST_DIRS="test/tiny",
         GATE_SUITE="full",
+        WAVE_LANE="strict",
     )
     assert proc.returncode == 0, proc.stdout + proc.stderr
     assert "GOK=1" in proc.stdout

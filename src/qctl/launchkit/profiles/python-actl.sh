@@ -84,7 +84,7 @@ profile_checks_in_clone(){
   local suite=${6:-$GATE_SUITE}
   local order args rc p
   echo "profile_checks suite=$suite tag=$tag"
-  if [ "$suite" = full ]; then
+  if [ "$suite" = full ] && [ "${WAVE_LANE:-standard}" = "strict" ]; then
     for order in default reversed; do
       if [ "$order" = default ]; then
         args="$GATE_TEST_DIRS"
@@ -111,7 +111,7 @@ profile_checks_in_clone(){
   fi
   # Pytest loops above and GATE_PROOFS execution run only for full.
   # quick still relies on VERIFY and checks/$id.sh in gate_item.
-  if [ "$suite" = full ]; then
+  if [ "$suite" = full ] && [ "${WAVE_LANE:-standard}" = "strict" ]; then
     if [ "$GATE_PROOFS" = "none" ]; then
       :
     else

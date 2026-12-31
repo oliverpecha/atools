@@ -138,6 +138,96 @@ def _lint_check_script(check_path: pathlib.Path, check_bytes: bytes) -> Optional
     return "; ".join(f"line {num}: {msg}" for num, msg in bad[:4])
 
 
+def _auto_approve_hold_reason(
+    t: Dict[str, Any],
+    limits: Dict[str, Any],
+    aa: Dict[str, Any],
+    auto_on: bool,
+    sensitive_paths: List[str],
+    daily_auto_count: int,
+    existing_backlog_sec: int,
+) -> str:
+    env = t.get("env_overrides") or {}
+    try:
+        maxrerun = int(env.get("MAXRERUN", 2))
+    except (TypeError, ValueError):
+        maxrerun = 2
+    try:
+        rwait = int(env.get("RUNNER_WAIT", 3600))
+    except (TypeError, ValueError):
+        rwait = 3600
+    is_valid_train = bool(re.fullmatch(r"wip/train-[a-z0-9-]+", str(t.get("base_ref") or ""))) and staging_auto_merge_applies(t, limits)
+    if not auto_on:
+        return "AUTO_APPROVE_DISABLED"
+    if t.get("lane") == "strict":
+        return "STRICT_LANE"
+    if scope_touches_sensitive(t["allowed_paths"], sensitive_paths):
+        return "SENSITIVE_SCOPE"
+    if maxrerun > int(aa.get("max_reruns", 2)):
+        return "RERUN_POLICY"
+    if (not is_valid_train) and rwait > int(aa.get("max_runner_wait_sec", 3600)):
+        return "WAIT_POLICY"
+    if (not is_valid_train) and int(t["est_sec"]) > int(aa.get("max_est_sec", 2700)):
+        return "EST_SEC_POLICY"
+    if (not is_valid_train) and daily_auto_count >= int(aa.get("daily_budget_tasks", 12)):
+        return "DAILY_BUDGET"
+    max_backlog = int(aa.get("max_backlog_sec", 1800))
+    if (not is_valid_train) and not (existing_backlog_sec == 0 or existing_backlog_sec <= max_backlog):
+        return "BACKLOG_CAP"
+    return ""
+
+
+def _try_auto_approve_pool(
+    ctx: QueueContext,
+    pool: List[Dict[str, Any]],
+    history: List[Dict[str, Any]],
+    limits: Dict[str, Any],
+    task_ids: Optional[set] = None,
+    first_pass: bool = False,
+) -> None:
+    aa = limits.get("auto_approve") if isinstance(limits.get("auto_approve"), dict) else {}
+    auto_on = bool(aa.get("enabled") is True)
+    sensitive_paths = merged_owner_paths(limits)
+    existing_backlog_sec = _queue_backlog_sec(pool, history, time.time()) if auto_on else 0
+    daily_auto_count = _auto_approved_today(history) if auto_on else 0
+    for t in pool:
+        if t.get("state") != "awaiting_ok":
+            continue
+        if task_ids is not None and t.get("id") not in task_ids:
+            continue
+        hold = _auto_approve_hold_reason(t, limits, aa, auto_on, sensitive_paths, daily_auto_count, existing_backlog_sec)
+        if hold:
+            note = f"awaiting_ok:{hold}"
+            if t.get("last_note") != note:
+                t["last_note"] = note
+                payload = {"task_id": t["id"], "workload_id": t.get("workload_id"), "hold_reason": hold, "state": "awaiting_ok"}
+                ctx.emit_event("AWAITING_OK", payload, callback_path=t.get("callback_path"))
+            elif first_pass:
+                t["last_note"] = note
+            continue
+        try:
+            marker = ctx.sign_approval(t["id"], t["task_sha256"])
+        except RuntimeError:
+            continue
+        atomic_write(ctx.owner_ok_dir / f"{t['id']}.sha256", marker, 0o600)
+        t["state"] = "queued"
+        t["last_note"] = ""
+        ctx.emit_event(
+            "AUTO_APPROVED",
+            {
+                "task_id": t["id"],
+                "workload_id": t.get("workload_id"),
+                "priority": t["priority"],
+                "lane": t.get("lane", "standard"),
+                "task_sha256": t["task_sha256"],
+                "state": "queued",
+            },
+            callback_path=t.get("callback_path"),
+        )
+        daily_auto_count += 1
+        existing_backlog_sec += int(t["est_sec"]) + observed_gate_overhead_sec(history, t["profile"])
+
+
 def validate_and_admit_workload(
     ctx: QueueContext,
     fpath: pathlib.Path,
@@ -262,8 +352,8 @@ def validate_and_admit_workload(
     if cancel_tok_sha and not re.match(r"^[0-9a-f]{64}$", cancel_tok_sha):
         return False, "cancel_token_sha256 must be 64-hex sha256"
     tasks_in = data.get("tasks")
-    if not isinstance(tasks_in, list) or not (1 <= len(tasks_in) <= 64):
-        return False, "tasks must be non-empty list (<=64)"
+    if not isinstance(tasks_in, list) or not (1 <= len(tasks_in) <= 512):
+        return False, "tasks must be non-empty list (<=512)"
     prules = profile_rules(profile)
     existing_ids = {t["id"] for t in pool}
     done_ids = set(find_done_history(history).keys())
@@ -306,11 +396,15 @@ def validate_and_admit_workload(
         verify_cmd = raw_t.get("verify")
         if not isinstance(allowed_paths, str) or not allowed_paths.strip() or has_ctrl(allowed_paths):
             return False, f"invalid allowed_paths for {tid}"
+        scope_entries: List[str] = []
         for sf in allowed_paths.split():
+            if prules["allow_dir_scope"] and not sf.endswith("/") and (pathlib.Path(repo) / sf).is_dir():
+                sf = sf + "/"
             if not validate_scope_entry(sf, prules["allow_dir_scope"]):
                 return False, f"invalid scope entry '{sf}' for {tid}"
             if not sf.endswith("/") and (pathlib.Path(repo) / sf).is_dir():
                 return False, f"directory scope '{sf}' missing trailing slash for {tid}"
+            scope_entries.append(sf)
         if not isinstance(verify_cmd, str) or not verify_cmd.strip() or has_ctrl(verify_cmd) or len(verify_cmd) > 1024:
             return False, f"invalid verify command for {tid}"
         prompt_rel = raw_t.get("prompt")
@@ -352,7 +446,7 @@ def validate_and_admit_workload(
         if len(set(deps)) != len(deps) or tid in deps:
             return False, f"duplicate or self dependency in {tid}"
         pin_base = bool(raw_t.get("pin_base_sha", data.get("pin_base_sha", False)))
-        norm_paths = " ".join(allowed_paths.split())
+        norm_paths = " ".join(scope_entries)
         clamped_from: Optional[int] = None
         if prio == 0:
             clamped_from = 0
@@ -414,42 +508,29 @@ def validate_and_admit_workload(
             if d not in known_universe:
                 return False, f"unknown dependency {d} in {t['id']}"
         adj[t["id"]] = list(t["depends_on"])
-    visiting: set = set()
-    visited: set = set()
-
-    def has_cycle(node: str) -> bool:
-        if node in visiting:
-            return True
-        if node in visited or node not in adj:
-            return False
-        visiting.add(node)
-        for nxt in adj[node]:
-            if has_cycle(nxt):
-                return True
-        visiting.remove(node)
-        visited.add(node)
-        return False
-
-    for node in list(adj.keys()):
-        if has_cycle(node):
-            return False, f"dependency cycle detected involving {node}"
+    indeg = {node: 0 for node in adj}
+    children: Dict[str, List[str]] = {node: [] for node in adj}
+    for node, deps in adj.items():
+        for dep in deps:
+            if dep in indeg:
+                indeg[node] += 1
+                children[dep].append(node)
+    ready = [node for node, deg in indeg.items() if deg == 0]
+    seen = 0
+    while ready:
+        node = ready.pop()
+        seen += 1
+        for child in children[node]:
+            indeg[child] -= 1
+            if indeg[child] == 0:
+                ready.append(child)
+    if seen != len(adj):
+        leftover = next(node for node, deg in indeg.items() if deg > 0)
+        return False, f"dependency cycle detected involving {leftover}"
     if staged_out is not None:
         staged_out.extend(staged_tasks)
     if dry_run:
         return True, f"validated {len(staged_tasks)} task(s) from {wid}"
-    aa = limits.get("auto_approve") if isinstance(limits.get("auto_approve"), dict) else {}
-    auto_on = bool(aa.get("enabled") is True)
-    sensitive_paths = merged_owner_paths(limits)
-    if auto_on:
-        existing_backlog_sec = _queue_backlog_sec(pool, history, time.time())
-        daily_auto_count = _auto_approved_today(history)
-        maxrerun = int(clean_env.get("MAXRERUN", 2))
-        rwait = int(clean_env.get("RUNNER_WAIT", 3600))
-    else:
-        existing_backlog_sec = 0
-        daily_auto_count = 0
-        maxrerun = 2
-        rwait = 3600
     for t in staged_tasks:
         pool.append(t)
         admitted_payload: Dict[str, Any] = {
@@ -466,39 +547,7 @@ def validate_and_admit_workload(
         if t.get("lane_downgrade_reason"):
             admitted_payload["lane_downgrade_reason"] = t["lane_downgrade_reason"]
         ctx.emit_event("ADMITTED", admitted_payload, callback_path=callback_path)
-        if not auto_on:
-            continue
-        if t.get("lane") == "strict" or scope_touches_sensitive(t["allowed_paths"], sensitive_paths):
-            continue
-        if maxrerun > int(aa.get("max_reruns", 2)) or rwait > int(aa.get("max_runner_wait_sec", 3600)):
-            continue
-        if int(t["est_sec"]) > int(aa.get("max_est_sec", 2700)):
-            continue
-        if daily_auto_count >= int(aa.get("daily_budget_tasks", 12)):
-            continue
-        max_backlog = int(aa.get("max_backlog_sec", 1800))
-        if not (existing_backlog_sec == 0 or existing_backlog_sec <= max_backlog):
-            continue
-        try:
-            marker = ctx.sign_approval(t["id"], t["task_sha256"])
-        except RuntimeError:
-            continue
-        atomic_write(ctx.owner_ok_dir / f"{t['id']}.sha256", marker, 0o600)
-        t["state"] = "queued"
-        ctx.emit_event(
-            "AUTO_APPROVED",
-            {
-                "task_id": t["id"],
-                "workload_id": wid,
-                "priority": t["priority"],
-                "lane": t.get("lane", "standard"),
-                "task_sha256": t["task_sha256"],
-                "state": "queued",
-            },
-            callback_path=callback_path,
-        )
-        daily_auto_count += 1
-        existing_backlog_sec += int(t["est_sec"]) + observed_gate_overhead_sec(history, t["profile"])
+    _try_auto_approve_pool(ctx, pool, history, limits, task_ids={t["id"] for t in staged_tasks}, first_pass=True)
     fpath.unlink()
     return True, f"admitted {len(staged_tasks)} task(s) from {wid}"
 
@@ -521,7 +570,7 @@ def ingest_inbox_locked(ctx: QueueContext, pool: List[Dict[str, Any]], history: 
                 msgs.append(f"REJECT {b_path.name}: {b_reason}")
     entries = sorted(p for p in ctx.inbox_dir.iterdir() if p.is_file() and not p.name.startswith(".") and not p.is_symlink())
     cancels = [p for p in entries if p.name.endswith(".cancel.json")]
-    workloads = [p for p in entries if p.name.endswith(".workload.json")]
+    workloads = [p for p in entries if p.name.endswith(".workload.json") or p.name.endswith("_workload.json")]
     others = [p for p in entries if p not in cancels and p not in workloads]
     for op in others:
         reject_inbox_file(ctx, op, "unrecognized inbox filename extension")
@@ -554,6 +603,7 @@ def ingest_inbox_locked(ctx: QueueContext, pool: List[Dict[str, Any]], history: 
             msgs.append(f"REJECT {wp.name}: {info}")
         else:
             msgs.append(f"ADMIT {wp.name}: {info}")
+    _try_auto_approve_pool(ctx, pool, history, limits)
     return msgs
 
-__all__ = ['reject_inbox_file', 'propagate_blocked_deps', 'process_cancel_payload', '_queue_backlog_sec', '_auto_approved_today', '_lint_check_script', 'validate_and_admit_workload', 'ingest_inbox_locked']
+__all__ = ['reject_inbox_file', 'propagate_blocked_deps', 'process_cancel_payload', '_queue_backlog_sec', '_auto_approved_today', '_lint_check_script', '_try_auto_approve_pool', 'validate_and_admit_workload', 'ingest_inbox_locked']

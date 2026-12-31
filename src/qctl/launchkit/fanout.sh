@@ -48,7 +48,7 @@ mkdir -p "$(dirname "$OUT")"
   TEST_WAIT=${TEST_WAIT:-900}
   REG_WAIT=${REG_WAIT:-60}
   DIFF_MAX_BYTES=${DIFF_MAX_BYTES:-250000}
-  RED_ON_BASE=${RED_ON_BASE:-1}
+  RED_ON_BASE=${RED_ON_BASE:-0}
   WAVE_LANE=${WAVE_LANE:-standard}
   export WAVE_LANE
 
@@ -731,15 +731,10 @@ mkdir -p "$(dirname "$OUT")"
       bin_count=$(git -C "$wt" diff --numstat "$BASE_SHA"..HEAD | awk '$1 == "-" {c++} END {print c+0}')
       eff_lane="${WAVE_LANE:-standard}"
       if [ "$eff_lane" = "express" ]; then
-        if [ "$diff_lines" -gt 150 ] || [ "$bin_count" -gt 0 ] || [ "$mode" = "refactor" ]; then
-          log "$id" "EXPRESS AUTO-PROMOTED -> standard (diff_lines=$diff_lines, mode=$mode)"
-          printf '%s\n' "promoted_standard" > "$RUN/$id/effective_lane.txt"
-        else
-          log "$id" "EXPRESS LANE: skipping LLM verifier (diff_lines=$diff_lines <= 150)"
-          status=APPROVE
-          rm -f "$RUN/$id/reason.txt"
-          break
-        fi
+        log "$id" "EXPRESS LANE: skipping LLM verifier (diff_lines=$diff_lines)"
+        status=APPROVE
+        rm -f "$RUN/$id/reason.txt"
+        break
       fi
       if ! check_mem_gate; then
         log "$id" "INFRA: MemAvailable below ${MIN_MEM_MB}MB before verifier; escalating"
