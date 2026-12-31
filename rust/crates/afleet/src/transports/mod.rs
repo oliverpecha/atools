@@ -5,6 +5,7 @@
 
 mod base;
 mod hub;
+pub mod mobile_http;
 pub mod telegram;
 
 pub use base::{Transport, TransportError};
