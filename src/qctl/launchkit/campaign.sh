@@ -33,7 +33,7 @@ CAMPLOCK=${CAMPAIGN_LOCK:-/tmp/s3_fanout.campaign.lock}
 GATE_RETRIES=${GATE_RETRIES:-1}
 MIN_MEM_MB=${MIN_MEM_MB:-1000}; MIN_DISK_MB=${MIN_DISK_MB:-3000}
 DIFF_MAX_BYTES=${DIFF_MAX_BYTES:-250000}
-RED_ON_BASE=${RED_ON_BASE:-1}
+RED_ON_BASE=${RED_ON_BASE:-0}
 RUNNER_ENGINE=${RUNNER_ENGINE:-grok}
 RUNNER_MODEL=${RUNNER_MODEL:-grok-4.7}
 RUNNER_THINKING=${RUNNER_THINKING:-}
@@ -56,7 +56,7 @@ mkdir -p "$S3RUN"; export S3RUN
 CNAME=$(basename "$CAMP"); STAMP=$(date -u +%Y%m%dT%H%MZ)
 OUT=${OUT_DIR:-$OUTROOT/$STAMP}; mkdir -p "$OUT"
 export PHASE_FILE="$OUT/phase.json"
-W=/var/tmp/s3-camp-$CNAME-$$; mkdir -p "$W/prompts"
+W=${SCRATCH_ROOT:-/var/tmp}/s3-camp-$CNAME-$$; mkdir -p "$W/prompts"
 exec > >(tee -a "$OUT/REPORT.txt") 2>&1
 finish(){
   write_wave_phase "bundle" "" "exit=$1"

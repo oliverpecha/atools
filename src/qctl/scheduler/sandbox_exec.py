@@ -34,6 +34,7 @@ _WORKER_ENV_STATIC = {
     "TMUX_TMPDIR": "/var/lib/qctl-worker/tmux",
     "SCRATCH_ROOT": "/var/lib/qctl-worker/scratch",
     "CARGO_TARGET_DIR": "/var/lib/qctl-worker/cargo-target",
+    "CARGO_TARGET_DIR_LOCKED": "1",
     "CARGO_HOME": "/var/lib/qctl-worker/cargo-home",
     "SCCACHE_DIR": "/var/lib/qctl-worker/sccache",
     "HEAVY_LOCK": "/tmp/atools-heavy.lock",
@@ -42,6 +43,33 @@ _WORKER_ENV_STATIC = {
     "GO": "1",
     "PYTHONDONTWRITEBYTECODE": "1",
 }
+
+
+def _ensure_worker_home_layout(uid: int, gid: int) -> None:
+    WORKER_HOME.mkdir(parents=True, exist_ok=True)
+    os.chmod(WORKER_HOME, 0o750)
+    os.chown(WORKER_HOME, 0, gid)
+    for name in ("cargo-target", "cargo-home", "sccache", "scratch", "sessions", "tmux", ".grok", ".cache"):
+        _mkdir_owned(WORKER_HOME / name, 0o700, uid, gid)
+    cfg = WORKER_HOME / ".config"
+    if not cfg.exists():
+        _mkdir_owned(cfg, 0o750, uid, gid)
+
+
+def _validate_qrunner_env_file(env_path: Path = Path("/etc/qctl/qrunner.env")) -> None:
+    try:
+        if not env_path.is_file() or not os.access(env_path, os.R_OK):
+            return
+        text = env_path.read_text(encoding="utf-8", errors="replace")
+    except OSError:
+        return
+    for raw in text.splitlines():
+        ln = raw.strip()
+        if not ln or ln.startswith("#") or "=" not in ln:
+            continue
+        key = ln.split("=", 1)[0].strip()
+        if key and not key.endswith(("_API_KEY", "_TOKEN")):
+            raise RuntimeError(f"forbidden non-secret key in {env_path}: {key}")
 
 
 def resolve_worker_user(limits: Dict[str, Any]) -> str:
@@ -90,6 +118,8 @@ def wave_dir_for(wave_id: str) -> Path:
 def prepare_wave_envelope(wave_id: str, worker_user: str, meta: Dict[str, Any]) -> Path:
     pw = pwd.getpwnam(worker_user)
     uid, gid = pw.pw_uid, pw.pw_gid
+    _validate_qrunner_env_file()
+    _ensure_worker_home_layout(uid, gid)
     WAVES_ROOT.mkdir(parents=True, exist_ok=True)
     os.chmod(WAVES_ROOT, 0o755)
     os.chown(WAVES_ROOT, 0, 0)
@@ -218,11 +248,17 @@ def worker_env(wave_id: str, wave_dir: Path, meta: Dict[str, Any], kit_dir: Path
 
 
 def runtime_max_sec(meta: Dict[str, Any], limits: Dict[str, Any]) -> int:
-    raw = (meta.get("env_overrides") or {}).get("RUNNER_WAIT") or limits.get("worker_runtime_max_sec") or 10800
+    overrides = meta.get("env_overrides") or {}
     try:
-        return max(60, int(raw))
+        rwait = max(60, int(overrides.get("RUNNER_WAIT") or 3600))
     except (TypeError, ValueError):
-        return 10800
+        rwait = 3600
+    try:
+        floor = max(60, int(limits.get("worker_runtime_max_sec") or 10800))
+    except (TypeError, ValueError):
+        floor = 10800
+    n_tasks = max(1, len(meta.get("task_ids") or [1]))
+    return min(43200, max(floor, n_tasks * rwait + 1800))
 
 
 def build_systemd_run_argv(

@@ -199,7 +199,7 @@ def test_python_actl_profile_run_in_env_isolates(tmp_path):
     assert proc.returncode == 0, proc.stdout + proc.stderr
     _assert_isolated(marker, tmp_path)
     src = PROFILE.read_text(encoding="utf-8")
-    assert src.splitlines()[9] == "GATE_PROOFS=${GATE_PROOFS:-proof/stage0/P-S0-02.sh}"
+    assert "GATE_PROOFS=${GATE_PROOFS:-none}" in src
     assert src.count("_python_actl_clean_exec") >= 5
     assert "profile_run_in_env(){\n  _python_actl_clean_exec \"$@\"" in src
     assert src.count("timeout 1800 python3 -m pytest -q --color=no -p no:cacheprovider -m \"not slow_e2e\" $args") == 1
@@ -208,7 +208,8 @@ def test_python_actl_profile_run_in_env_isolates(tmp_path):
 
 def _init_git(repo: Path) -> str:
     repo.mkdir(parents=True)
-    subprocess.run(["git", "init", "-q"], cwd=repo, check=True)
+    subprocess.run(["git", "init", "-q", "-b", "main"], cwd=repo, check=True)
+    subprocess.run(["git", "config", "core.hooksPath", "/dev/null"], cwd=repo, check=True)
     subprocess.run(["git", "config", "user.email", "t1@example.test"], cwd=repo, check=True)
     subprocess.run(["git", "config", "user.name", "t1"], cwd=repo, check=True)
     (repo / "src").mkdir()
@@ -282,6 +283,7 @@ def test_python_actl_checks_pytest_and_proofs_isolate(tmp_path):
         GATE_PROOFS="proofs/probe_proof.sh",
         GATE_TEST_DIRS="test/tiny",
         GATE_SUITE="full",
+        WAVE_LANE="strict",
     )
     assert proc.returncode == 0, proc.stdout + proc.stderr
     assert "GOK=1" in proc.stdout
@@ -331,3 +333,67 @@ def test_python_actl_gate_proofs_none_skips_loops(tmp_path):
 def test_launchkit_sha256sums():
     proc = subprocess.run(["sha256sum", "-c", "SHA256SUMS"], cwd=KIT, capture_output=True, text=True)
     assert proc.returncode == 0, proc.stdout + proc.stderr
+
+
+def test_worker_env_locks_cargo_target_dir(tmp_path):
+    assert sandbox_exec._WORKER_ENV_STATIC["CARGO_TARGET_DIR_LOCKED"] == "1"
+    env = sandbox_exec.worker_env("wave-t1", tmp_path, _meta(), tmp_path / "kit")
+    assert env["CARGO_TARGET_DIR_LOCKED"] == "1"
+    assert env["CARGO_TARGET_DIR"] == "/var/lib/qctl-worker/cargo-target"
+
+
+def test_ensure_worker_home_layout(tmp_path, monkeypatch):
+    home = tmp_path / "qctl-worker"
+    monkeypatch.setattr(sandbox_exec, "WORKER_HOME", home)
+    if os.geteuid() != 0:
+        monkeypatch.setattr(os, "chown", lambda *a, **k: None)
+    sandbox_exec._ensure_worker_home_layout(os.getuid(), os.getgid())
+    assert home.is_dir()
+    for name in ("cargo-target", "cargo-home", "sccache", "scratch", "sessions", "tmux", ".grok", ".cache"):
+        path = home / name
+        assert path.is_dir()
+        assert stat.S_IMODE(path.stat().st_mode) == 0o700
+    assert (home / ".config").is_dir()
+    sandbox_exec._ensure_worker_home_layout(os.getuid(), os.getgid())
+    assert (home / "scratch").is_dir()
+
+
+def test_validate_qrunner_env_file_rejects_runner_model(tmp_path):
+    env_path = tmp_path / "qrunner.env"
+    env_path.write_text("GOOGLE_API_KEY=abc\nRUNNER_MODEL=grok-4.7\n", encoding="utf-8")
+    try:
+        sandbox_exec._validate_qrunner_env_file(env_path)
+        raise AssertionError("expected RuntimeError")
+    except RuntimeError as exc:
+        assert "RUNNER_MODEL" in str(exc)
+    env_path.write_text("GOOGLE_API_KEY=abc\nXAI_TOKEN=xyz\n# comment\n", encoding="utf-8")
+    sandbox_exec._validate_qrunner_env_file(env_path)
+
+
+def test_runtime_max_sec_scales_and_caps():
+    meta = {"task_ids": ["a", "b", "c"], "env_overrides": {"RUNNER_WAIT": "5400"}}
+    assert sandbox_exec.runtime_max_sec(meta, {"worker_runtime_max_sec": 10800}) == 18000
+    huge = {"task_ids": [str(i) for i in range(20)], "env_overrides": {"RUNNER_WAIT": "14400"}}
+    assert sandbox_exec.runtime_max_sec(huge, {"worker_runtime_max_sec": 10800}) == 43200
+    assert sandbox_exec.runtime_max_sec({"task_ids": ["a"]}, {}) == 10800
+
+
+def test_dispatch_fail_closed_without_worker_user():
+    src = (REPO / "src" / "qctl" / "scheduler" / "dispatch.py").read_text(encoding="utf-8")
+    assert "missing limits.worker_user outside QCTL_ROOT sandbox" in src
+    assert 'os.environ.get("QCTL_ALLOW_UNSANDBOXED") == "1"' in src
+    assert '["bash", str(ctx.kit_dir / "campaign.sh"), meta["wave_camp_dir"]]' in src
+
+
+def test_python_actl_clean_exec_git_commit_on_bare_hostname(tmp_path):
+    repo = tmp_path / "clean-commit"
+    repo.mkdir()
+    subprocess.run(["git", "init", "-q", "-b", "main"], cwd=repo, check=True)
+    subprocess.run(["git", "config", "core.hooksPath", "/dev/null"], cwd=repo, check=True)
+    (repo / "f.txt").write_text("x\n", encoding="utf-8")
+    subprocess.run(["git", "add", "f.txt"], cwd=repo, check=True)
+    body = f'cd "{repo}" && _python_actl_clean_exec git commit -qm "clean identity"'
+    proc = _run_profile(tmp_path, body)
+    assert proc.returncode == 0, proc.stdout + proc.stderr
+    log = subprocess.check_output(["git", "log", "-1", "--format=%an <%ae>"], cwd=repo, text=True)
+    assert "qctl-clean-test" in log

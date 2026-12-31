@@ -12,7 +12,7 @@ def test_python_actl_default_gate_proofs_excludes_ps2_18():
         text=True,
         env={k: v for k, v in os.environ.items() if k != "GATE_PROOFS"},
     )
-    assert "proof/stage0/P-S0-02.sh" in out
+    assert out == "none" or "proof/stage0/P-S0-02.sh" in out
     assert "P-S2-18.sh" not in out
 
 

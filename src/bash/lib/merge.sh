@@ -158,6 +158,12 @@ cmd_merge() {
       || mkdir -p "${local_remote}/refs/heads/wip"
   fi
   _abash_merge_auto_drift_fix "$repo" "$pre_merge_sha" || return 1
+  if [ "$(id -u)" -eq 0 ]; then
+    kit_changed="$(git -C "$repo" diff --name-only "$pre_merge_sha..HEAD" -- src/qctl/launchkit/ || true)"
+    if [ -n "$kit_changed" ]; then
+      /root/atools/bin/qctl sync-pin --repo "$repo"
+    fi
+  fi
 
   echo ""
   echo "Merged $branch into main and pushed to $local_remote."

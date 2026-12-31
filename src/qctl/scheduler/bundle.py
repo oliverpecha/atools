@@ -18,12 +18,12 @@ import tempfile
 import time
 from typing import Any, Dict, List, Optional, Tuple
 
-MAX_FILES = 100
+MAX_FILES = 1500
 MAX_FILE_BYTES = 1 << 20
-MAX_TOTAL_BYTES = 4 << 20
+MAX_TOTAL_BYTES = 16 << 20
 MAX_DEPTH = 4
 MAX_BUNDLES_PER_TICK = 5
-MAX_ENTRIES = 300
+MAX_ENTRIES = 2500
 MAX_STAGE_ROOT_BYTES = 256 << 20
 CLASS_HEADER = "# abash-class: read-only"
 CLASS_HEAD_LINES = 12

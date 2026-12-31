@@ -259,6 +259,7 @@ def _merge_passed(
         merged = _git(worktree, ["merge", "--no-ff", branch, "-m", message])
         if merged.returncode != 0:
             _git(worktree, ["merge", "--abort"])
+            ctx.emit_event("MERGE_CONFLICT", {"task_id": task["id"], "workload_id": task.get("workload_id"), "wave_id": wave_id, "branch": branch, "base_ref": base_ref}, callback_path=task.get("callback_path"))
             continue
         _emit_merged(ctx, task, repo, worktree, base_ref, branch, wave_id)
         merged_count += 1
@@ -288,17 +289,21 @@ def auto_merge_staging_wave(
     if not passed_tasks or not wtasks:
         return
     limits = ctx.load_limits()
-    if not all(staging_auto_merge_applies(task, limits) for task in wtasks):
+    passed_set = set(passed_tasks)
+    eligible_tasks = [t for t in wtasks if t.get("id") in passed_set and staging_auto_merge_applies(t, limits)]
+    if not eligible_tasks:
         return
-    repo = str(wtasks[0].get("repo") or "")
-    base_ref = str(wtasks[0].get("base_ref") or "")
+    eligible_ids = [t["id"] for t in eligible_tasks]
+    repo = str(eligible_tasks[0].get("repo") or wtasks[0].get("repo") or "")
+    base_ref = str(eligible_tasks[0].get("base_ref") or wtasks[0].get("base_ref") or "")
     if not repo or not base_ref or ref_auto_merge_forbidden(base_ref):
         return
     checked_out = _worktree_for_ref(repo, base_ref)
     if checked_out:
         if not _worktree_clean(checked_out):
+            ctx.emit_event("MERGE_SKIPPED_DIRTY", {"wave_id": wave_id, "base_ref": base_ref, "worktree": checked_out})
             return
-        merged_count = _merge_passed(ctx, checked_out, repo, base_ref, wtasks, passed_tasks, res_rows, wave_id)
+        merged_count = _merge_passed(ctx, checked_out, repo, base_ref, eligible_tasks, eligible_ids, res_rows, wave_id)
         _mirror_after_merge(ctx, repo, base_ref, merged_count)
         return
     tmp = pathlib.Path(f"/var/tmp/qctl-train-{wave_id}-{os.getpid()}")
@@ -308,7 +313,7 @@ def auto_merge_staging_wave(
         added = _git(repo, ["worktree", "add", str(tmp), base_ref])
         if added.returncode != 0:
             return
-        merged_count = _merge_passed(ctx, str(tmp), repo, base_ref, wtasks, passed_tasks, res_rows, wave_id)
+        merged_count = _merge_passed(ctx, str(tmp), repo, base_ref, eligible_tasks, eligible_ids, res_rows, wave_id)
         _mirror_after_merge(ctx, repo, base_ref, merged_count)
     finally:
         _git(repo, ["worktree", "remove", "--force", str(tmp)])

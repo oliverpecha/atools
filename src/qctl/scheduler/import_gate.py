@@ -7,7 +7,6 @@ from typing import Any, Dict, Iterable, List, Optional, Tuple
 
 from qctl.scheduler.core import merged_owner_paths, profile_rules, scope_touches_sensitive
 from qctl.scheduler.sandbox_exec import wave_dir_for
-
 MAX_BUNDLE, MAX_TEXT, ZERO = 32 * 1024 * 1024, 8 * 1024 * 1024, "0" * 40
 OK_MODES = {"100644", "100755"}
 SECRET_PATHS = (Path("/etc/qctl/qrunner.env"), Path("/var/lib/qctl-worker/.grok/auth.json"))
@@ -45,7 +44,6 @@ def load_worker_secrets() -> List[str]:
         if auth_path.is_file(): _collect_json_strings(json.loads(auth_path.read_text(encoding="utf-8")), found)
     except (OSError, json.JSONDecodeError): pass
     return found
-
 
 def _clean_env() -> Dict[str, str]:
     env = {k: v for k, v in os.environ.items() if not k.startswith(("GIT_", "ATOOLS_ALLOW_"))}
@@ -179,7 +177,7 @@ def _verify_import(ctx: Any, repo: str, import_ref: str, base_sha: str, task: Di
             if mode != "000000" and mode not in OK_MODES:
                 return False, f"mode_{mode}", import_sha, True
         if not _path_allowed(path, allowed, allow_dir):
-            return False, f"scope:{path}", import_sha, True
+            return False, f"scope:{path}", import_sha, False
         if scope_touches_sensitive(path, owners) and not owner_ok:
             tamper = True
     if tamper:
@@ -190,7 +188,7 @@ def _verify_import(ctx: Any, repo: str, import_ref: str, base_sha: str, task: Di
 
 
 def _write_merge_plan(out_dir: Path, repo: str, base_ref: str, base_sha: str, passed: List[Tuple[str, str]], exit_code: int, integ_fail: bool) -> None:
-    blocked = exit_code != 0 or integ_fail
+    blocked = (exit_code not in (0, 10, 11, 12)) or integ_fail or not passed
     lines = ["#!/usr/bin/env bash", "# Root-authored MERGE_PLAN. Review, then run by hand. Nothing here pushes.", f"# canonical repo: {repo}"]
     if blocked:
         lines += ["exit 1", f'# set -e; cd {repo} && test "$(git rev-parse {base_ref})" = {base_sha}']
@@ -200,7 +198,6 @@ def _write_merge_plan(out_dir: Path, repo: str, base_ref: str, base_sha: str, pa
         lines += [f"git merge --no-ff {br} -m 'Merge branch {br} into {base_ref} ({tid})'" for tid, br in passed]
     (out_dir / "MERGE_PLAN.sh").write_text("\n".join(lines) + "\n", encoding="utf-8")
     os.chmod(out_dir / "MERGE_PLAN.sh", 0o755)
-
 
 def send_telegram(
     session: str,
@@ -252,7 +249,6 @@ def send_telegram(
     except Exception:
         return False
 
-
 def _emit_summary(wave_id: str, profile: str, exit_code: int, integ: str, rows: Dict[str, Dict[str, str]], base_sha: str, limits: Dict[str, Any]) -> None:
     if str(limits.get("default_campaign_notify", "summary")) != "summary":
         return
@@ -286,8 +282,14 @@ def import_wave_outputs(ctx: Any, wave_id: str, meta: Dict[str, Any], limits: Di
     if export_dir.is_dir() and not export_dir.is_symlink():
         export_fd = _open_dir(export_dir)
     try:
+        salvage_ok = (not bad_files) and exit_code != 13 and not tamper
         for tid, row in list(rows.items()):
             if row.get("fanout") != "APPROVE" or row.get("gate") != "PASS":
+                task = tasks.get(tid)
+                if salvage_ok and task and not tamper:
+                    from qctl.scheduler.salvage import salvage_failed_candidate
+                    rows[tid], salv_tamper = salvage_failed_candidate(ctx, repo, wave_id, tid, row, task, limits, export_fd, base_sha)
+                    tamper, exit_code = (True, 13) if salv_tamper else (tamper, exit_code)
                 continue
             task = tasks.get(tid)
             if not task:
@@ -325,7 +327,7 @@ def import_wave_outputs(ctx: Any, wave_id: str, meta: Dict[str, Any], limits: Di
                 reason = str(exc)
             if reason:
                 rows[tid] = {"fanout": "ESCALATE", "gate": "FAIL", "branch": branch, "sha": import_sha or "-", "reason": f"root_import_rejected: {reason}"}
-                if tamper or reason.startswith(("scope:", "mode_")) or reason in ("owner_path", "existing_branch", "bad_ref_format"):
+                if tamper or reason.startswith("mode_") or reason in ("owner_path", "existing_branch", "bad_ref_format"):
                     tamper, exit_code = True, 13
                 elif exit_code != 13:
                     exit_code = 12
