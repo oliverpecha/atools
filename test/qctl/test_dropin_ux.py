@@ -226,3 +226,85 @@ def test_resolved_roles_cache_zero_idle_churn_and_nonroot_config_fallback(tmp_pa
     assert rc == 0
     assert "grok:balanced" in out and "grok-4.7-medium" in out
     assert "goose:balanced" in out and "google:gemini-4-hydrogen" in out
+def test_stage_bundle_to_inbox_preserves_group_write_under_umask_022(tmp_path: Path):
+    from qctl.scheduler.bundle import stage_bundle_to_inbox, write_bundle_manifest
+
+    src = tmp_path / "wl_perm_test.bundle"
+    (src / "prompts").mkdir(parents=True)
+    (src / "checks").mkdir(parents=True)
+    (src / "workload.json").write_text(json.dumps({"workload_id": "wl_perm_test"}) + "\n", encoding="utf-8")
+    (src / "prompts" / "WI-T-1.md").write_text("# {{TAG}}\n", encoding="utf-8")
+    (src / "checks" / "WI-T-1.sh").write_text("#!/usr/bin/env bash\n# abash-class: read-only\ntrue\n", encoding="utf-8")
+    write_bundle_manifest(src)
+
+    inbox = tmp_path / "inbox"
+    inbox.mkdir()
+    old_umask = os.umask(0o022)
+    try:
+        dest = stage_bundle_to_inbox(src, inbox, "wl_perm_test")
+        # umask must be restored after staging
+        check_mask = os.umask(0o022)
+        os.umask(check_mask)
+        assert check_mask == 0o022
+    finally:
+        os.umask(old_umask)
+
+    assert (dest.stat().st_mode & 0o020) == 0o020
+    assert ((dest / "prompts").stat().st_mode & 0o020) == 0o020
+    assert ((dest / "checks").stat().st_mode & 0o020) == 0o020
+    assert ((dest / "workload.json").stat().st_mode & 0o020) == 0o020
+    assert ((dest / "MANIFEST.sha256").stat().st_mode & 0o020) == 0o020
+    assert ((dest / "checks" / "WI-T-1.sh").stat().st_mode & 0o775) == 0o775
+
+
+def test_validate_bundle_dir_allows_missing_manifest_outside_inbox_but_checks_corrupt_and_lint(tmp_path: Path):
+    import pytest
+    from qctl.scheduler.bundle import BundleError, validate_bundle_dir
+
+    bdir = tmp_path / "wl_ext.bundle"
+    (bdir / "prompts").mkdir(parents=True)
+    (bdir / "checks").mkdir(parents=True)
+    (bdir / "workload.json").write_text(json.dumps({"workload_id": "wl_ext"}) + "\n", encoding="utf-8")
+    (bdir / "prompts" / "WI-T-1.md").write_text("# {{TAG}}\n", encoding="utf-8")
+    (bdir / "checks" / "WI-T-1.sh").write_text("#!/usr/bin/env bash\n# abash-class: read-only\ntrue\n", encoding="utf-8")
+
+    # External dry-run without MANIFEST.sha256 passes
+    data = validate_bundle_dir(bdir, require_manifest=False)
+    assert data["workload_id"] == "wl_ext"
+
+    # Strict mode (default / inbox) still rejects missing MANIFEST.sha256
+    with pytest.raises(BundleError, match="MANIFEST.sha256 missing"):
+        validate_bundle_dir(bdir, require_manifest=True)
+
+    # Check-script lint still runs even when MANIFEST.sha256 is absent
+    (bdir / "checks" / "WI-T-1.sh").write_text("#!/usr/bin/env bash\ntrue\n", encoding="utf-8")
+    with pytest.raises(BundleError, match="# abash-class: read-only"):
+        validate_bundle_dir(bdir, require_manifest=False)
+
+    # Present-but-corrupt MANIFEST.sha256 is still rejected even when require_manifest=False
+    (bdir / "checks" / "WI-T-1.sh").write_text("#!/usr/bin/env bash\n# abash-class: read-only\ntrue\n", encoding="utf-8")
+    (bdir / "MANIFEST.sha256").write_text("0" * 64 + "  workload.json\n", encoding="utf-8")
+    with pytest.raises(BundleError, match="MANIFEST|sha256 mismatch"):
+        validate_bundle_dir(bdir, require_manifest=False)
+
+
+def test_outbox_status_snapshot_sorts_queued_and_awaiting_by_priority(tmp_path: Path, monkeypatch):
+    from qctl.scheduler.core import QueueContext
+    from qctl.scheduler.outbox_telemetry import maybe_publish_status_snapshot
+
+    ctx = QueueContext(root=tmp_path / "qctl", init_dirs=True)
+    monkeypatch.setattr("qctl.role_config.cached_resolved_roles", lambda *a, **k: ({}, {}))
+    monkeypatch.setattr("qctl.scheduler.outbox_telemetry._unmerged_trains", lambda *a, **k: [])
+
+    now_iso = "2027-01-01T18:00:00Z"
+    pool = [
+        {"id": "WI-T-P3", "state": "queued", "priority": 3, "admitted_at": now_iso, "profile": "python-actl"},
+        {"id": "WI-T-P2", "state": "queued", "priority": 2, "admitted_at": now_iso, "profile": "python-actl"},
+        {"id": "WI-T-AW3", "state": "awaiting_ok", "priority": 3, "admitted_at": now_iso, "profile": "python-actl"},
+        {"id": "WI-T-AW1", "state": "awaiting_ok", "priority": 1, "admitted_at": now_iso, "profile": "python-actl"},
+    ]
+    ctx.save_pool(pool)
+    maybe_publish_status_snapshot(ctx)
+    snap = json.loads((ctx.outbox_dir / "status.json").read_text(encoding="utf-8"))
+    assert [t["id"] for t in snap["queued"]] == ["WI-T-P2", "WI-T-P3"]
+    assert [t["id"] for t in snap["awaiting_ok"]] == ["WI-T-AW1", "WI-T-AW3"]

@@ -296,12 +296,17 @@ def cmd_abort(ctx: QueueContext, args: argparse.Namespace) -> int:
 
 def cmd_validate(path: str) -> int:
     """Validate a workload.json file or *.bundle/ directory with no queue side effects."""
+    ctx = QueueContext(init_dirs=False)
     fpath = pathlib.Path(path)
     is_bundle = (not fpath.is_symlink()) and fpath.is_dir()
     if is_bundle:
         from qctl.scheduler.bundle import BundleError, validate_bundle_dir
         try:
-            data = validate_bundle_dir(fpath)
+            in_inbox = fpath.resolve().is_relative_to(ctx.inbox_dir.resolve())
+        except OSError:
+            in_inbox = False
+        try:
+            data = validate_bundle_dir(fpath, require_manifest=in_inbox)
         except BundleError as exc:
             print(f"INVALID: {exc}")
             return 1
@@ -319,7 +324,6 @@ def cmd_validate(path: str) -> int:
             print(f"INVALID: malformed workload.json: {exc}")
             return 1
         wfpath = fpath
-    ctx = QueueContext(init_dirs=False)
     limits = ctx.load_limits()
     from qctl.scheduler.schema_lint import format_schema_errors, lint_workload_schema
     schema_errs = lint_workload_schema(data, limits, dry_run=True)
