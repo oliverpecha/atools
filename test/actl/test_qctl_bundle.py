@@ -95,9 +95,9 @@ def test_oversize_rejected(ctx):
 
 
 def test_wid_mismatch_rejected(ctx):
-    make_bundle(ctx.inbox_dir, wl={"workload_id": "other_wl"})
+    make_bundle(ctx.inbox_dir, wl={"workload_id": "bad/wl"})
     _, fails = B.stage_bundles(ctx)
-    assert "workload_id must equal" in fails[0][1]
+    assert "invalid workload_id" in fails[0][1]
 
 
 def test_illegal_name_and_toplevel(ctx):
@@ -249,3 +249,83 @@ def test_check_failing_foreman_lint_rejected(ctx):
     )
     _, fails = B.stage_bundles(ctx)
     assert fails and "foreman_lint" in fails[0][1]
+
+
+
+def test_bundle_allows_distinct_valid_workload_id_and_cli_validate(tmp_path, monkeypatch):
+    import hashlib, json, os, shutil, subprocess
+    from qctl.scheduler.bundle import stage_bundles
+    from qctl.scheduler.core import QueueContext, atomic_write
+
+    root = tmp_path / "qroot"
+    monkeypatch.setenv("QCTL_ROOT", str(root))
+    ctx = QueueContext(root=root)
+    ctx.ensure_dirs()
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    clean_git_env = {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}
+    clean_git_env.update({"GIT_CONFIG_GLOBAL": "/dev/null", "GIT_CONFIG_SYSTEM": "/dev/null"})
+    subprocess.run(["git", "init", "-q", "-b", "wip/init"], cwd=repo, check=True, env=clean_git_env)
+    (repo / "src").mkdir()
+    (repo / "src" / "a.py").write_text("X = 1\n", encoding="utf-8")
+    subprocess.run(["git", "-C", str(repo), "-c", "user.name=t", "-c", "user.email=t@l", "add", "."], check=True, env=clean_git_env)
+    subprocess.run(["git", "-C", str(repo), "-c", "user.name=t", "-c", "user.email=t@l", "commit", "-qm", "init"], check=True, env=clean_git_env)
+    subprocess.run(["git", "-C", str(repo), "branch", "-M", "main"], check=True, env=clean_git_env)
+    (ctx.kit_dir / "profiles").mkdir(parents=True, exist_ok=True)
+    (ctx.kit_dir / "profiles" / "python-actl.sh").write_text("#!/bin/bash\n", encoding="utf-8")
+    atomic_write(ctx.limits_path, json.dumps({
+        "allowed_repos": [str(repo)],
+        "allowed_profiles": ["python-actl"],
+        "allow_bot_bundles": True,
+        "worker_user": "qrunner",
+    }) + "\n")
+
+    bdir = tmp_path / "drop_folder.bundle"
+    (bdir / "prompts").mkdir(parents=True)
+    p_bytes = b"Implement {{TAG}}\n"
+    (bdir / "prompts" / "WI-UX-1.md").write_bytes(p_bytes)
+    wl_obj = {
+        "schema_version": 3,
+        "action": "submit",
+        "workload_id": "wl_distinct_20270101T1120Z",
+        "repo": str(repo),
+        "base_ref": "wip/train-ux",
+        "profile": "python-actl",
+        "submitted_by": {"provider": "gemini", "session": "ux_test", "symbol": "snow"},
+        "tasks": [{
+            "id": "WI-UX-1",
+            "slug": "ux-1",
+            "allowed_paths": ["src/a.py", "src"],
+            "prompt": "prompts/WI-UX-1.md",
+            "verify": "pytest -q",
+        }],
+    }
+    wl_bytes = (json.dumps(wl_obj, indent=2) + "\n").encode("utf-8")
+    (bdir / "workload.json").write_bytes(wl_bytes)
+    manifest = (
+        f"{hashlib.sha256(p_bytes).hexdigest()}  prompts/WI-UX-1.md\n"
+        f"{hashlib.sha256(wl_bytes).hexdigest()}  workload.json\n"
+    )
+    (bdir / "MANIFEST.sha256").write_text(manifest, encoding="utf-8")
+
+    from qctl.scheduler import cmd_validate
+    assert cmd_validate(str(bdir)) == 0
+    assert bdir.is_dir()
+
+    bad_bdir = tmp_path / "bad_ver.bundle"
+    shutil.copytree(bdir, bad_bdir)
+    bad_wl = dict(wl_obj, schema_version=1)
+    bw_bytes = json.dumps(bad_wl).encode("utf-8")
+    (bad_bdir / "workload.json").write_bytes(bw_bytes)
+    (bad_bdir / "MANIFEST.sha256").write_text(
+        f"{hashlib.sha256(p_bytes).hexdigest()}  prompts/WI-UX-1.md\n"
+        f"{hashlib.sha256(bw_bytes).hexdigest()}  workload.json\n",
+        encoding="utf-8",
+    )
+    assert cmd_validate(str(bad_bdir)) == 1
+
+    inbox_bdir = ctx.inbox_dir / "drop_folder.bundle"
+    shutil.copytree(bdir, inbox_bdir)
+    msgs, fails = stage_bundles(ctx)
+    assert not fails, fails
+    assert (ctx.inbox_dir / "wl_distinct_20270101T1120Z.workload.json").is_file()

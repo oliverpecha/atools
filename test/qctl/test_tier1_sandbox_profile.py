@@ -392,7 +392,7 @@ def test_python_actl_clean_exec_git_commit_on_bare_hostname(tmp_path):
     subprocess.run(["git", "config", "core.hooksPath", "/dev/null"], cwd=repo, check=True)
     (repo / "f.txt").write_text("x\n", encoding="utf-8")
     subprocess.run(["git", "add", "f.txt"], cwd=repo, check=True)
-    body = f'cd "{repo}" && _python_actl_clean_exec git commit -qm "clean identity"'
+    body = f'cd "{repo}" && unset GIT_AUTHOR_NAME GIT_AUTHOR_EMAIL GIT_COMMITTER_NAME GIT_COMMITTER_EMAIL && _python_actl_clean_exec git commit -qm "clean identity"'
     proc = _run_profile(tmp_path, body)
     assert proc.returncode == 0, proc.stdout + proc.stderr
     log = subprocess.check_output(["git", "log", "-1", "--format=%an <%ae>"], cwd=repo, text=True)

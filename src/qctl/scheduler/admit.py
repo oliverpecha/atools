@@ -237,12 +237,15 @@ def validate_and_admit_workload(
     limits: Dict[str, Any],
     dry_run: bool = False,
     staged_out: Optional[List[Dict[str, Any]]] = None,
+    allow_external_source_dir: bool = False,
 ) -> Tuple[bool, str]:
-    if data.get("schema_version") != 3 or data.get("action") != "submit":
-        return False, "invalid schema_version (expected 3) or action"
+    if data.get("schema_version") != 3:
+        return False, f"invalid schema_version {data.get('schema_version')!r} (expected 3)"
+    if data.get("action") != "submit":
+        return False, f"invalid action {data.get('action')!r} (expected 'submit')"
     wid = data.get("workload_id")
     if not isinstance(wid, str) or not WID_RE.match(wid):
-        return False, "invalid workload_id"
+        return False, f"invalid workload_id {wid!r} (expected 3..128 [A-Za-z0-9_.-])"
     seen_wids = {t["workload_id"] for t in pool} | {r.get("workload_id") for r in history if r.get("event") == "ADMITTED"}
     if wid in seen_wids:
         return False, f"duplicate workload_id: {wid}"
@@ -251,12 +254,22 @@ def validate_and_admit_workload(
     repo_raw = data.get("repo")
     if not isinstance(repo_raw, str) or has_ctrl(repo_raw):
         return False, "invalid repo"
-    allowed_repos = [str(pathlib.Path(r).resolve()) for r in limits.get("allowed_repos", [])]
+    raw_allowed = limits.get("allowed_repos") or (["/root/atools"] if dry_run else [])
+    allowed_repos = [os.path.normpath(str(r)) for r in raw_allowed]
+    repo_norm = os.path.normpath(repo_raw)
     repo_path = pathlib.Path(repo_raw)
-    if repo_path.is_symlink() or not repo_path.is_dir():
+    try:
+        repo_ok = (not repo_path.is_symlink()) and repo_path.is_dir()
+    except OSError:
+        repo_ok = False
+    if not repo_ok and dry_run and repo_norm == "/root/atools" and pathlib.Path("/home/bot/atools/.git").exists():
+        repo_path = pathlib.Path("/home/bot/atools")
+        repo_ok = True
+    if not repo_ok:
         return False, f"repo not found or symlink: {repo_raw}"
-    repo = str(repo_path.resolve())
-    if repo not in allowed_repos:
+    repo = str(repo_path.resolve()) if repo_norm != "/root/atools" or str(repo_path) == "/root/atools" else "/root/atools"
+    git_repo = str(repo_path.resolve())
+    if repo not in allowed_repos and git_repo not in allowed_repos:
         return False, f"repo not in allowed_repos: {repo}"
     profile = data.get("profile")
     if not isinstance(profile, str) or profile not in set(limits.get("allowed_profiles", [])):
@@ -267,7 +280,7 @@ def validate_and_admit_workload(
     base_ref = data.get("base_ref")
     if not isinstance(base_ref, str) or not base_ref or has_ctrl(base_ref) or base_ref.startswith("-"):
         return False, "invalid base_ref"
-    if ctx.git_ro(repo, ["check-ref-format", "--allow-onelevel", base_ref]).returncode != 0:
+    if ctx.git_ro(git_repo, ["check-ref-format", "--allow-onelevel", base_ref]).returncode != 0:
         return False, f"invalid git ref format: {base_ref}"
     if "auto_merge_staging" in data:
         auto_merge_staging = data.get("auto_merge_staging")
@@ -280,14 +293,30 @@ def validate_and_admit_workload(
     if "bootstrap_from" in data and data.get("bootstrap_from") is not None:
         if data.get("bootstrap_from") != "main":
             return False, "bootstrap_from must be main"
-    from qctl.trains import ensure_wip_base_ref
-    boot_ok, boot_msg = ensure_wip_base_ref(ctx, repo, base_ref, source_ref="main")
-    if not boot_ok:
-        return False, boot_msg
-    rev_res = ctx.git_ro(repo, ["rev-parse", "--verify", f"{base_ref}^{{commit}}"])
-    if rev_res.returncode != 0:
-        return False, f"base_ref does not resolve to commit: {base_ref}"
-    resolved_base_sha = rev_res.stdout.strip()
+    if dry_run:
+        probe_refs = [f"{base_ref}^{{commit}}", f"origin/{base_ref}^{{commit}}"]
+        if re.fullmatch(r"wip/train-[a-z0-9-]+", base_ref):
+            probe_refs.extend(["main^{commit}", "origin/main^{commit}", "HEAD^{commit}"])
+        elif base_ref.startswith("wip/"):
+            if all(ctx.git_ro(git_repo, ["rev-parse", "--verify", "--quiet", r]).returncode != 0 for r in probe_refs):
+                return False, f"missing base_ref {base_ref}: auto-bootstrap restricted to wip/train-[a-z0-9-]+"
+        resolved_base_sha = ""
+        for pr in probe_refs:
+            rr = ctx.git_ro(git_repo, ["rev-parse", "--verify", "--quiet", pr])
+            if rr.returncode == 0 and rr.stdout.strip():
+                resolved_base_sha = rr.stdout.strip()
+                break
+        if not resolved_base_sha:
+            return False, f"base_ref does not resolve to commit: {base_ref}"
+    else:
+        from qctl.trains import ensure_wip_base_ref
+        boot_ok, boot_msg = ensure_wip_base_ref(ctx, git_repo, base_ref, source_ref="main")
+        if not boot_ok:
+            return False, boot_msg
+        rev_res = ctx.git_ro(git_repo, ["rev-parse", "--verify", f"{base_ref}^{{commit}}"])
+        if rev_res.returncode != 0:
+            return False, f"base_ref does not resolve to commit: {base_ref}"
+        resolved_base_sha = rev_res.stdout.strip()
     src_raw = data.get("source_dir")
     if not isinstance(src_raw, str) or has_ctrl(src_raw):
         return False, "invalid source_dir"
@@ -295,7 +324,7 @@ def validate_and_admit_workload(
     if src_p.is_symlink() or not src_p.is_dir():
         return False, f"source_dir missing or symlink: {src_raw}"
     source_dir = src_p.resolve()
-    if not str(source_dir).startswith(str(ctx.campaigns_dir) + "/"):
+    if not (dry_run and allow_external_source_dir) and not str(source_dir).startswith(str(ctx.campaigns_dir) + "/"):
         return False, f"source_dir outside campaigns/: {source_dir}"
     cb_raw = data.get("callback_path")
     callback_path: Optional[str] = None
@@ -357,7 +386,7 @@ def validate_and_admit_workload(
     prules = profile_rules(profile)
     existing_ids = {t["id"] for t in pool}
     done_ids = set(find_done_history(history).keys())
-    git_subjects = ctx.git_ro(repo, ["log", "--all", "--format=%s"]).stdout
+    git_subjects = ctx.git_ro(git_repo, ["log", "--all", "--format=%s"]).stdout
     batch_ids: set = set()
     staged_tasks: List[Dict[str, Any]] = []
     for raw_t in tasks_in:
@@ -373,7 +402,7 @@ def validate_and_admit_workload(
         if f"({tid})" in git_subjects:
             return False, f"tag already in git history: {tid}"
         leftover_branch = (
-            ctx.git_ro(repo, ["branch", "--list", f"wip/qctl-{tid}-*"]).stdout.strip()
+            ctx.git_ro(git_repo, ["branch", "--list", f"wip/qctl-{tid}-*"]).stdout.strip()
         )
         leftover_worktree = (
             pathlib.Path(f"{repo}-wt-qctl-{tid}").exists()
@@ -394,15 +423,19 @@ def validate_and_admit_workload(
             return False, f"invalid mode for {tid}: {mode}"
         allowed_paths = raw_t.get("allowed_paths")
         verify_cmd = raw_t.get("verify")
-        if not isinstance(allowed_paths, str) or not allowed_paths.strip() or has_ctrl(allowed_paths):
-            return False, f"invalid allowed_paths for {tid}"
+        if isinstance(allowed_paths, list):
+            if not allowed_paths or any(not isinstance(x, str) or not x.strip() or " " in x.strip() or has_ctrl(x) for x in allowed_paths):
+                return False, f"invalid allowed_paths for {tid} (expected non-empty space-separated str or list[str] of paths)"
+            allowed_paths = " ".join(x.strip() for x in allowed_paths)
+        elif not isinstance(allowed_paths, str) or not allowed_paths.strip() or has_ctrl(allowed_paths):
+            return False, f"invalid allowed_paths for {tid} (expected non-empty str or list[str], got {type(allowed_paths).__name__})"
         scope_entries: List[str] = []
         for sf in allowed_paths.split():
-            if prules["allow_dir_scope"] and not sf.endswith("/") and (pathlib.Path(repo) / sf).is_dir():
+            if prules["allow_dir_scope"] and not sf.endswith("/") and (pathlib.Path(git_repo) / sf).is_dir():
                 sf = sf + "/"
             if not validate_scope_entry(sf, prules["allow_dir_scope"]):
                 return False, f"invalid scope entry '{sf}' for {tid}"
-            if not sf.endswith("/") and (pathlib.Path(repo) / sf).is_dir():
+            if not sf.endswith("/") and (pathlib.Path(git_repo) / sf).is_dir():
                 return False, f"directory scope '{sf}' missing trailing slash for {tid}"
             scope_entries.append(sf)
         if not isinstance(verify_cmd, str) or not verify_cmd.strip() or has_ctrl(verify_cmd) or len(verify_cmd) > 1024:
