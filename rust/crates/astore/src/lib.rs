@@ -1,4 +1,5 @@
 //! Wave 1 (`asessions`) session storage, reader, history, and audit.
+pub mod acp_runs;
 pub mod audit;
 pub mod dispatch;
 pub mod history;
