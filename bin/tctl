@@ -1,0 +1,23 @@
+#!/usr/bin/env python3
+"""In-sandbox tctl entrypoint. Clean-env import guard for python-actl."""
+from __future__ import annotations
+
+import os
+import sys
+from pathlib import Path
+
+_REPO_ROOT = Path(__file__).resolve().parents[1]
+_SRC = _REPO_ROOT / "src"
+for _path in (str(_REPO_ROOT), str(_SRC)):
+    if _path not in sys.path:
+        sys.path.insert(0, _path)
+_parts = [p for p in os.environ.get("PYTHONPATH", "").split(os.pathsep) if p]
+for _path in (str(_SRC), str(_REPO_ROOT)):
+    if _path not in _parts:
+        _parts.insert(0, _path)
+os.environ["PYTHONPATH"] = os.pathsep.join(_parts)
+
+from tctl.cli import main  # noqa: E402
+
+if __name__ == "__main__":
+    raise SystemExit(main())
