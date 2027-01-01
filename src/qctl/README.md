@@ -187,3 +187,13 @@ When `limits.json` sets `"worker_user": "qrunner"`, wave execution drops out of 
 ---
 
 > **Sync Copy Note:** Deployed to `/home/syncer/Sync/qctl/README.md` via `docs/guide/deploy_coupling.json` (`abash drift --fix`).
+
+## Role -> `arouter` Tier Routing (`qctl config`)
+
+`arouter` is the single black-box authority for `tier -> model` (and thinking) mappings on the host (`arouter config` / `arouter --set <tier> <model>`). Before each wave, `qctl` syncs active tier mappings into the worker profile via the `arouter` CLI (`--show` / `--set`) with zero notification secrets.
+
+`qctl` configures only which `<engine>:<tier>` each queue role uses:
+
+- `qctl config` — display active `runner` and `verifier` `<engine>:<tier>` bindings and their live `arouter` model targets.
+- `qctl config runner <engine>:<tier>` — set default worker role tier (default: `grok:smart`).
+- `qctl config verifier <engine>:<tier>` — set default verifier role tier (default: `goose:balanced`).

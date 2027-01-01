@@ -53,13 +53,13 @@ mkdir -p "$(dirname "$OUT")"
   export WAVE_LANE
 
   RUNNER_ENGINE=${RUNNER_ENGINE:-grok}
-  RUNNER_MODEL=${RUNNER_MODEL:-grok-4.7}
+  RUNNER_MODEL=${RUNNER_MODEL:-smart}
   RUNNER_TURNS=${RUNNER_TURNS:-50}
   RUNNER_THINKING=${RUNNER_THINKING:-}
   GROK_PERM_MODE=${ATOOLS_GROK_PERMISSION_MODE:-bypassPermissions}
   VERIFIER_ENGINE=${VERIFIER_ENGINE:-goose}
-  VERIFIER_MODEL=${VERIFIER_MODEL:-google:gemini-4-hydrogen}
-  VERIFIER_THINKING=${VERIFIER_THINKING:-medium}
+  VERIFIER_MODEL=${VERIFIER_MODEL:-balanced}
+  VERIFIER_THINKING=${VERIFIER_THINKING:-}
 
   [[ "$MAXPAR" =~ ^[1-9][0-9]*$ ]] || { echo "FATAL: MAXPAR must be >=1" >&2; exit 1; }
   [[ "$MAXRERUN" =~ ^[0-9]+$ ]]    || { echo "FATAL: MAXRERUN must be >=0" >&2; exit 1; }

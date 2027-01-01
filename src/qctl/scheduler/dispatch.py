@@ -322,6 +322,8 @@ def execute_wave_subprocess(ctx: QueueContext, wave_id: str) -> int:
         "CAMPAIGN_NOTIFY": str(limits.get("default_campaign_notify", "summary")),
         "PYTHONDONTWRITEBYTECODE": "1",
     })
+    from qctl.role_config import role_env_defaults
+    env.update(role_env_defaults(limits))
     for k, v in (meta.get("env_overrides") or {}).items():
         if k in ("RUNNER_WAIT", "MAXRERUN", "RUNNER_MODEL", "RUNNER_THINKING"):
             env[k] = str(v)
