@@ -182,7 +182,7 @@ def _unmerged_trains(repos: Iterable[str]) -> List[Dict[str, Any]]:
                 out.append({"repo": Path(str(repo)).name, "branch": br, "ahead": int(cnt.stdout.strip())})
     return out
 
-def publish_status_snapshot(ctx: Any, pool: Optional[List[Dict[str, Any]]] = None, history: Optional[List[Dict[str, Any]]] = None, limits: Optional[Dict[str, Any]] = None) -> None:
+def publish_status_snapshot(ctx: Any, pool: Optional[List[Dict[str, Any]]] = None, history: Optional[List[Dict[str, Any]]] = None, limits: Optional[Dict[str, Any]] = None, refresh_roles: bool = False) -> None:
     from qctl.scheduler.core import utc_iso
     from qctl.scheduler.import_gate import load_worker_secrets
     from qctl.scheduler.state import host_telemetry_mb, is_campaign_lock_free, verify_kit_integrity
@@ -193,8 +193,10 @@ def publish_status_snapshot(ctx: Any, pool: Optional[List[Dict[str, Any]]] = Non
         if paused: pause_reason = ctx.pause_path.read_text(encoding="utf-8").strip() or "manual"
     except OSError: paused, pause_reason = False, ""
     kit_ok, kit_msg = verify_kit_integrity(ctx, limits); mem_mb, disk_mb = host_telemetry_mb("/var/tmp")
+    from qctl.role_config import cached_resolved_roles
+    eff_roles, resolved_roles = cached_resolved_roles(ctx, limits, refresh=refresh_roles)
     view = lambda st: [_scrub_obj({k: t.get(k) for k in _TASK_KEYS if k in t}, sec) for t in pool if t.get("state") == st]
-    payload = {"schema_version": 1, "generated_at": utc_iso(), "paused": paused, "pause_reason": pause_reason, "slots": {"used": sum(int(t.get("slots") or 1) for t in pool if t.get("state") == "running"), "max": int(limits.get("max_slots") or 1), "batch_cap": int(limits.get("max_batch_size") or 1)}, "health": {"kit_ok": kit_ok, "kit_msg": kit_msg, "campaign_lock": "FREE" if is_campaign_lock_free(ctx) else "BUSY", "ram_mb": mem_mb, "var_tmp_mb": disk_mb}, "running": view("running"), "awaiting_ok": view("awaiting_ok"), "queued": view("queued"), "blocked_dependency": view("blocked_dependency"), "unmerged_trains": _unmerged_trains(limits.get("allowed_repos") or []), "recent_waves": [_scrub_obj(r, sec) for r in history if r.get("event") == "WAVE_COMPLETED"][-5:], "recent_rejections": [_scrub_obj(r, sec) for r in history if r.get("event") == "REJECTED"][-5:], "limits": {"max_slots": limits.get("max_slots", 1), "max_batch_size": limits.get("max_batch_size", 1), "batch_cap": limits.get("max_batch_size", 1), "pinned_kit_sha256sums": limits.get("pinned_kit_sha256sums", ""), "allowed_repos": list(limits.get("allowed_repos") or [])}}
+    payload = {"schema_version": 1, "generated_at": utc_iso(), "paused": paused, "pause_reason": pause_reason, "slots": {"used": sum(int(t.get("slots") or 1) for t in pool if t.get("state") == "running"), "max": int(limits.get("max_slots") or 1), "batch_cap": int(limits.get("max_batch_size") or 1)}, "health": {"kit_ok": kit_ok, "kit_msg": kit_msg, "campaign_lock": "FREE" if is_campaign_lock_free(ctx) else "BUSY", "ram_mb": mem_mb, "var_tmp_mb": disk_mb}, "roles": eff_roles, "resolved_roles": resolved_roles, "running": view("running"), "awaiting_ok": view("awaiting_ok"), "queued": view("queued"), "blocked_dependency": view("blocked_dependency"), "unmerged_trains": _unmerged_trains(limits.get("allowed_repos") or []), "recent_waves": [_scrub_obj(r, sec) for r in history if r.get("event") == "WAVE_COMPLETED"][-5:], "recent_rejections": [_scrub_obj(r, sec) for r in history if r.get("event") == "REJECTED"][-5:], "limits": {"max_slots": limits.get("max_slots", 1), "max_batch_size": limits.get("max_batch_size", 1), "batch_cap": limits.get("max_batch_size", 1), "pinned_kit_sha256sums": limits.get("pinned_kit_sha256sums", ""), "allowed_repos": list(limits.get("allowed_repos") or [])}}
     payload["state_digest"] = _digest(payload)
     dest = Path(ctx.outbox_dir) / "status.json"
     if dest.is_file() and not dest.is_symlink():
@@ -204,8 +206,8 @@ def publish_status_snapshot(ctx: Any, pool: Optional[List[Dict[str, Any]]] = Non
         except Exception: pass
     write_outbox_file_safe(Path(ctx.outbox_dir), "status.json", (json.dumps(payload, sort_keys=True, indent=2) + "\n").encode("utf-8"))
 
-def maybe_publish_status_snapshot(ctx: Any, pool: Any = None, history: Any = None, limits: Any = None) -> None:
-    if _can_publish(ctx): publish_status_snapshot(ctx, pool, history, limits)
+def maybe_publish_status_snapshot(ctx: Any, pool: Any = None, history: Any = None, limits: Any = None, refresh_roles: bool = False) -> None:
+    if _can_publish(ctx): publish_status_snapshot(ctx, pool, history, limits, refresh_roles=refresh_roles)
 
 def load_status_snapshot(ctx: Any) -> Optional[Dict[str, Any]]:
     try:

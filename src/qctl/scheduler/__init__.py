@@ -320,6 +320,12 @@ def cmd_validate(path: str) -> int:
             return 1
         wfpath = fpath
     ctx = QueueContext(init_dirs=False)
+    limits = ctx.load_limits()
+    from qctl.scheduler.schema_lint import format_schema_errors, lint_workload_schema
+    schema_errs = lint_workload_schema(data, limits, dry_run=True)
+    if schema_errs:
+        print(format_schema_errors(schema_errs))
+        return 1
     staged: List[Dict[str, Any]] = []
     ok, info = validate_and_admit_workload(
         ctx,
@@ -327,7 +333,7 @@ def cmd_validate(path: str) -> int:
         data,
         ctx.load_pool(),
         ctx.load_history(),
-        ctx.load_limits(),
+        limits,
         dry_run=True,
         staged_out=staged,
         allow_external_source_dir=is_bundle,

@@ -41,8 +41,22 @@ def parse_duration(text: Optional[str], default: float) -> float:
 
 
 def submit_parser(prog: str = "qctl submit") -> argparse.ArgumentParser:
-    parser = argparse.ArgumentParser(prog=prog)
-    parser.add_argument("workload_json")
+    epilog = (
+        "Non-root drop-in (bot):\n"
+        "  qctl submit /tmp/<id>.bundle   # writes MANIFEST.sha256, validates, drops to inbox/\n"
+        "Required workload.json keys:\n"
+        "  top-level : schema_version (3), action ('submit'), workload_id, base_ref,\n"
+        "              profile, submitted_by.session, tasks (repo defaults if 1 allowed_repos)\n"
+        "  per-task  : id, slug, allowed_paths, verify, prompt (optional: check, depends_on)\n"
+        "  checks/*  : must include '# abash-class: read-only' in first 12 lines\n"
+    )
+    parser = argparse.ArgumentParser(
+        prog=prog,
+        description="Validate and submit a workload.json file or bundle directory.",
+        epilog=epilog,
+        formatter_class=argparse.RawDescriptionHelpFormatter,
+    )
+    parser.add_argument("workload_json", metavar="path", help="Path to workload.json or bundle directory (/tmp/<id>.bundle)")
     parser.add_argument("--approve", action="store_true")
     parser.set_defaults(dispatch=True)
     parser.add_argument("--dispatch", dest="dispatch", action="store_true")
@@ -201,6 +215,12 @@ def _submit_bundle_dir(ctx: scheduler.QueueContext, src: pathlib.Path, args: arg
         print(f"INVALID: {exc}")
         return 1
     data["source_dir"] = str(src.resolve())
+    limits = ctx.load_limits()
+    from qctl.scheduler.schema_lint import format_schema_errors, lint_workload_schema
+    schema_errs = lint_workload_schema(data, limits, dry_run=True)
+    if schema_errs:
+        print(format_schema_errors(schema_errs))
+        return 1
     staged: List[Dict[str, Any]] = []
     valid, info = scheduler.validate_and_admit_workload(
         ctx,
@@ -208,7 +228,7 @@ def _submit_bundle_dir(ctx: scheduler.QueueContext, src: pathlib.Path, args: arg
         data,
         ctx.load_pool(),
         ctx.load_history(),
-        ctx.load_limits(),
+        limits,
         dry_run=True,
         staged_out=staged,
         allow_external_source_dir=True,
@@ -274,6 +294,12 @@ def cmd_submit(ctx: scheduler.QueueContext, args: argparse.Namespace) -> int:
         if not ok_key:
             print(f"REFUSED: {why}", file=sys.stderr)
             return 1
+    limits = ctx.load_limits()
+    from qctl.scheduler.schema_lint import format_schema_errors, lint_workload_schema
+    schema_errs = lint_workload_schema(data, limits, dry_run=True)
+    if schema_errs:
+        print(format_schema_errors(schema_errs))
+        return 1
     staged: List[Dict[str, Any]] = []
     valid, info = scheduler.validate_and_admit_workload(
         ctx,
@@ -281,7 +307,7 @@ def cmd_submit(ctx: scheduler.QueueContext, args: argparse.Namespace) -> int:
         data,
         ctx.load_pool(),
         ctx.load_history(),
-        ctx.load_limits(),
+        limits,
         dry_run=True,
         staged_out=staged,
     )
