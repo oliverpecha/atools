@@ -360,7 +360,8 @@ def main() -> int:
     parser = argparse.ArgumentParser(prog="qctl", description="qctl v3 (qctl) Control Plane")
     sub = parser.add_subparsers(dest="cmd", required=True)
 
-    sub.add_parser("status", help="Print live queue status")
+    p_status = sub.add_parser("status", help="Print live queue status")
+    p_status.add_argument("--md", action="store_true", help="Print Markdown status instead of interactive TUI")
     p_live = sub.add_parser("live", help="Live phase badges, status, and REPORT.txt tail")
     p_live.add_argument("wave_id", nargs="?", default=None)
     p_live.add_argument("--once", action="store_true", help="Print one snapshot and exit")

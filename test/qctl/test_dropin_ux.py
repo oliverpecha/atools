@@ -308,3 +308,54 @@ def test_outbox_status_snapshot_sorts_queued_and_awaiting_by_priority(tmp_path: 
     snap = json.loads((ctx.outbox_dir / "status.json").read_text(encoding="utf-8"))
     assert [t["id"] for t in snap["queued"]] == ["WI-T-P2", "WI-T-P3"]
     assert [t["id"] for t in snap["awaiting_ok"]] == ["WI-T-AW1", "WI-T-AW3"]
+def test_flock_o_prevents_background_child_from_holding_lock_fd(tmp_path: Path):
+    import shutil, subprocess
+
+    flock_bin = shutil.which("flock")
+    if not flock_bin:
+        return
+    lock = tmp_path / "atools-heavy.lock"
+    pid_file = tmp_path / "bg.pid"
+    cmd = (
+        f"flock -o -w 5 {lock} bash -c "
+        f"'sleep 30 </dev/null >/dev/null 2>&1 & echo $! > {pid_file}'"
+    )
+    subprocess.run(["bash", "-c", cmd], check=True)
+    bg_pid = int(pid_file.read_text(encoding="utf-8").strip())
+    try:
+        probe = subprocess.run([flock_bin, "-n", str(lock), "true"], check=False)
+        assert probe.returncode == 0, "background child inherited lock FD and blocked flock -n"
+    finally:
+        try:
+            os.kill(bg_pid, 9)
+        except OSError:
+            pass
+
+    kit = Path(__file__).resolve().parents[2] / "src/qctl/launchkit"
+    for rel in ("campaign.sh", "fanout.sh", "profiles/rust-w7.sh", "profiles/python-actl.sh"):
+        txt = (kit / rel).read_text(encoding="utf-8")
+        for ln in txt.splitlines():
+            s = ln.strip()
+            if s.startswith("#") or "flock" not in s or "flock -n " in s or "serialize it with:" in s:
+                continue
+            if "flock " in s and ("$LOCK" in s or "$GIT_LOCK" in s or "/tmp/atools-cargo.lock" in s):
+                assert "flock -o " in s, f"{rel} missing flock -o: {s}"
+    rust_w7 = (kit / "profiles/rust-w7.sh").read_text(encoding="utf-8")
+    assert "--start-server </dev/null >/dev/null 2>&1 3>&- 8>&- 9>&-" in rust_w7
+
+
+def test_qctl_status_md_flag_delegates_and_renders_markdown(tmp_path: Path, monkeypatch, capsys):
+    import sys
+    from qctl import scheduler, tui
+
+    qroot = tmp_path / "qctl"
+    ctx = scheduler.QueueContext(root=qroot, init_dirs=True)
+    monkeypatch.setenv("QCTL_ROOT", str(qroot))
+
+    assert tui.cmd_status(ctx, ["--md"]) is None
+
+    monkeypatch.setattr(sys, "argv", ["qctl", "status", "--md"])
+    rc = scheduler.main()
+    out = capsys.readouterr().out
+    assert rc == 0
+    assert "# MochiClaw qctl — Live Status" in out

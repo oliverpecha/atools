@@ -63,7 +63,7 @@ profile_red_on_base(){
     fi
   done
   local rrc=0
-  ( exec 9>&- 8>&- 3>&-; cd "$cc" && _python_actl_clean_exec flock -E 201 -w 3600 "$LOCK" timeout -k 15 "${TEST_WAIT}s" \
+  ( exec 9>&- 8>&- 3>&-; cd "$cc" && _python_actl_clean_exec flock -o -E 201 -w 3600 "$LOCK" timeout -k 15 "${TEST_WAIT}s" \
     env GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=remote.origin.pushurl GIT_CONFIG_VALUE_0=blocked://s3-no-push \
     bash -c "$testcmd" > "$out_file" 2>&1 ) || rrc=$?
   if [ "$rrc" -eq 201 ]; then
@@ -92,7 +92,7 @@ profile_checks_in_clone(){
         args=$(cd "$D" && for d in $GATE_TEST_DIRS; do ls $d/test_*.py; done | sort -r | tr '\n' ' ')
       fi
       write_wave_phase "gate:pytest-$order" "$tag" "$GATE_TEST_DIRS"
-      ( exec 8>&-; cd "$D" && _python_actl_clean_exec flock -w 3600 "$LOCK" timeout 1800 python3 -m pytest -q --color=no -p no:cacheprovider -m "not slow_e2e" $args ) > "$OUT/suite_${tag}_$order.txt" 2>&1
+      ( exec 9>&- 8>&- 3>&-; cd "$D" && _python_actl_clean_exec flock -o -w 3600 "$LOCK" timeout 1800 python3 -m pytest -q --color=no -p no:cacheprovider -m "not slow_e2e" $args ) > "$OUT/suite_${tag}_$order.txt" 2>&1
       rc=$?
       echo "suite[$order] rc=$rc: $(grep -E 'passed|failed|error' "$OUT/suite_${tag}_$order.txt" | tail -1)"
       [ "$rc" -eq 0 ] || GOK=0
@@ -121,7 +121,7 @@ profile_checks_in_clone(){
       fi
       for p in $GATE_PROOFS; do
         write_wave_phase "gate:proofs" "$tag" "$(basename "$p")"
-        ( exec 8>&-; cd "$D" && _python_actl_clean_exec flock -w 3600 "$LOCK" timeout 900 bash "$p" ) > "$OUT/proof_${tag}_$(basename "$p").txt" 2>&1
+        ( exec 9>&- 8>&- 3>&-; cd "$D" && _python_actl_clean_exec flock -o -w 3600 "$LOCK" timeout 900 bash "$p" ) > "$OUT/proof_${tag}_$(basename "$p").txt" 2>&1
         rc=$?
         if [ "$p" = "proof/stage0/P-S0-02.sh" ]; then
           git -C "$D" checkout -q -- "$p" 2>/dev/null || true

@@ -258,12 +258,12 @@ gate_item(){
       make_clone "$D" "$br" || GOK=0
       if [ "$GOK" = 1 ]; then
         write_wave_phase "gate:verify" "$id" "running item verify"
-        ( exec 8>&- 3>&-; cd "$D" && profile_run_in_env flock -w 3600 "$LOCK" timeout 900 bash -c "${VERIFY[$id]}" </dev/null ) > "$OUT/verify_$id.txt" 2>&1
+        ( exec 9>&- 8>&- 3>&-; cd "$D" && profile_run_in_env flock -o -w 3600 "$LOCK" timeout 900 bash -c "${VERIFY[$id]}" </dev/null ) > "$OUT/verify_$id.txt" 2>&1
         n=$?; echo "item verify rc=$n"; [ "$n" -eq 0 ] || GOK=0
         profile_checks_in_clone "$D" "$id" "$OUT" "$KIT" "$BASE_SHA" "$suite"
         if [ -x "$CAMP/checks/$id.sh" ]; then
           write_wave_phase "gate:item-check" "$id" "checks/$id.sh"
-          ( exec 8>&- 3>&-; cd "$D" && profile_run_in_env flock -w 3600 "$LOCK" env CLONE="$D" BR="$br" BASE="$BASE_SHA" BASE_SHA="$BASE_SHA" bash "$CAMP/checks/$id.sh" </dev/null ) > "$OUT/check_$id.txt" 2>&1
+          ( exec 9>&- 8>&- 3>&-; cd "$D" && profile_run_in_env flock -o -w 3600 "$LOCK" env CLONE="$D" BR="$br" BASE="$BASE_SHA" BASE_SHA="$BASE_SHA" bash "$CAMP/checks/$id.sh" </dev/null ) > "$OUT/check_$id.txt" 2>&1
           n=$?; echo "item check rc=$n"; [ "$n" -eq 0 ] || GOK=0
         fi
       fi
@@ -340,7 +340,7 @@ run_integration(){
     make_clone "$D" "${brs[@]}" || GOK=0
     if [ "$GOK" = 1 ]; then
       for id in "${PASSED[@]}"; do
-        ( exec 8>&- 3>&-; cd "$D" && profile_run_in_env flock -w 3600 "$LOCK" timeout 900 bash -c "${VERIFY[$id]}" </dev/null ) >/dev/null 2>&1 || { echo "verify[$id] failed in merged tree"; GOK=0; }
+        ( exec 9>&- 8>&- 3>&-; cd "$D" && profile_run_in_env flock -o -w 3600 "$LOCK" timeout 900 bash -c "${VERIFY[$id]}" </dev/null ) >/dev/null 2>&1 || { echo "verify[$id] failed in merged tree"; GOK=0; }
       done
       profile_checks_in_clone "$D" integration "$OUT" "$KIT" "$BASE_SHA" full
     fi

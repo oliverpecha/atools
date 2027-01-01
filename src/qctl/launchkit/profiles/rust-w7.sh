@@ -25,6 +25,7 @@ profile_apply_sccache(){
   export SCCACHE_DIR="${SCCACHE_DIR:-/var/tmp/atools-sccache}"
   export SCCACHE_CACHE_SIZE="${SCCACHE_CACHE_SIZE:-1G}"
   mkdir -p "$SCCACHE_DIR"
+  "$RUSTC_WRAPPER" --start-server </dev/null >/dev/null 2>&1 3>&- 8>&- 9>&- || true
 }
 
 profile_cleanup_slot_target(){
@@ -87,7 +88,7 @@ export CARGO_TARGET_DIR="${CARGO_TARGET_DIR:-/var/tmp/atools-w7-target}"
 mkdir -p "$CARGO_TARGET_DIR" "$CARGO_HOME"
 REAL_CARGO="/usr/local/rustup/toolchains/stable-x86_64-unknown-linux-gnu/bin/cargo"
 if [ "${ATOOLS_CARGO_LOCK_HELD:-0}" != "1" ]; then
-  exec flock -w 1800 /tmp/atools-cargo.lock env ATOOLS_CARGO_LOCK_HELD=1 "$0" "$@"
+  exec flock -o -w 1800 /tmp/atools-cargo.lock env ATOOLS_CARGO_LOCK_HELD=1 "$0" "$@"
 fi
 avail_mb=$(awk '/^MemAvailable:/ {print int($2/1024)}' /proc/meminfo 2>/dev/null || echo 1200)
 ncpu=$(nproc 2>/dev/null || echo 1)
@@ -194,7 +195,7 @@ profile_red_on_base(){
   fi
 
   local rrc=0
-  ( exec 9>&- 8>&- 3>&-; cd "$cc" && flock -E 201 -w 3600 "$LOCK" timeout -k 15 "${TEST_WAIT}s" \
+  ( exec 9>&- 8>&- 3>&-; cd "$cc" && flock -o -E 201 -w 3600 "$LOCK" timeout -k 15 "${TEST_WAIT}s" \
     env -u PYTHONPATH -u ATOOLS_ALLOW_PUSH -u ATOOLS_ALLOW_MAIN -u ATOOLS_TG_BOT_TOKEN -u ATOOLS_TG_CHAT_ID -u ATOOLS_BARK_URL -u ATOOLS_NOTIFY_URL -u ATOOLS_NOTIFY_TOKEN PYTHONDONTWRITEBYTECODE=1 ATOOLS_NOTIFY_DISABLE=1 ATOOLS_CARGO_LOCK_HELD=1 \
     GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=remote.origin.pushurl GIT_CONFIG_VALUE_0=blocked://s3-no-push \
     bash -c "$testcmd" > "$out_file" 2>&1 ) || rrc=$?
@@ -219,7 +220,7 @@ profile_checks_in_clone(){
   echo "profile_checks suite=$suite tag=$tag"
   if [ "$suite" = full ]; then
     write_wave_phase "gate:cargo-test-clippy" "$tag" "workspace"
-    ( exec 8>&-; cd "$D" && flock -w 3600 "$LOCK" env -u PYTHONPATH -u ATOOLS_ALLOW_PUSH -u ATOOLS_ALLOW_MAIN -u ATOOLS_TG_BOT_TOKEN -u ATOOLS_TG_CHAT_ID -u ATOOLS_BARK_URL -u ATOOLS_NOTIFY_URL -u ATOOLS_NOTIFY_TOKEN PYTHONDONTWRITEBYTECODE=1 ATOOLS_NOTIFY_DISABLE=1 ATOOLS_CARGO_LOCK_HELD=1 timeout 1800 \
+    ( exec 9>&- 8>&- 3>&-; cd "$D" && flock -o -w 3600 "$LOCK" env -u PYTHONPATH -u ATOOLS_ALLOW_PUSH -u ATOOLS_ALLOW_MAIN -u ATOOLS_TG_BOT_TOKEN -u ATOOLS_TG_CHAT_ID -u ATOOLS_BARK_URL -u ATOOLS_NOTIFY_URL -u ATOOLS_NOTIFY_TOKEN PYTHONDONTWRITEBYTECODE=1 ATOOLS_NOTIFY_DISABLE=1 ATOOLS_CARGO_LOCK_HELD=1 timeout 1800 \
       bash -c 'cargo test --manifest-path rust/Cargo.toml --workspace --offline && cargo clippy --manifest-path rust/Cargo.toml --workspace --all-targets --offline -- -D warnings' \
     ) > "$OUT/suite_${tag}_workspace.txt" 2>&1 || rc=$?
     echo "rust-suite rc=$rc: $(grep -E 'test result:|error\[|warning:' "$OUT/suite_${tag}_workspace.txt" | tail -3 | tr '\n' ' ')"
@@ -227,7 +228,7 @@ profile_checks_in_clone(){
   elif [ "$suite" = quick ]; then
     rc=0
     write_wave_phase "gate:cargo-check" "$tag" "quick workspace"
-    ( exec 8>&-; cd "$D" && flock -w 3600 "$LOCK" env -u PYTHONPATH -u ATOOLS_ALLOW_PUSH -u ATOOLS_ALLOW_MAIN -u ATOOLS_TG_BOT_TOKEN -u ATOOLS_TG_CHAT_ID -u ATOOLS_BARK_URL -u ATOOLS_NOTIFY_URL -u ATOOLS_NOTIFY_TOKEN PYTHONDONTWRITEBYTECODE=1 ATOOLS_NOTIFY_DISABLE=1 ATOOLS_CARGO_LOCK_HELD=1 timeout 1800 \
+    ( exec 9>&- 8>&- 3>&-; cd "$D" && flock -o -w 3600 "$LOCK" env -u PYTHONPATH -u ATOOLS_ALLOW_PUSH -u ATOOLS_ALLOW_MAIN -u ATOOLS_TG_BOT_TOKEN -u ATOOLS_TG_CHAT_ID -u ATOOLS_BARK_URL -u ATOOLS_NOTIFY_URL -u ATOOLS_NOTIFY_TOKEN PYTHONDONTWRITEBYTECODE=1 ATOOLS_NOTIFY_DISABLE=1 ATOOLS_CARGO_LOCK_HELD=1 timeout 1800 \
       cargo check --manifest-path rust/Cargo.toml --workspace --all-targets --offline \
     ) > "$OUT/suite_${tag}_quick_check.txt" 2>&1 || rc=$?
     echo "rust-quick rc=$rc: $(tail -1 "$OUT/suite_${tag}_quick_check.txt" | tr '\n' ' ')"
