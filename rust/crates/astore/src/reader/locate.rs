@@ -331,9 +331,7 @@ pub fn resolve_session_path(target: &str, name_only: bool) -> Result<Option<(Str
     let strict = !name_only;
     let mut goose_targets = Vec::new();
     if !name_only {
-        if let Some(expanded) = expand_goose_mmdd(target) {
-            goose_targets.push(expanded);
-        }
+        goose_targets.extend(expand_goose_mmdd_candidates(target));
     }
     goose_targets.push(target.to_string());
     for cand in &goose_targets {
@@ -363,17 +361,28 @@ pub fn resolve_session_path(target: &str, name_only: bool) -> Result<Option<(Str
     Ok(None)
 }
 
-fn expand_goose_mmdd(target: &str) -> Option<String> {
-    let (head, tail) = target.split_once('_')?;
+fn expand_goose_mmdd_candidates(target: &str) -> Vec<String> {
+    let Some((head, tail)) = target.split_once('_') else {
+        return Vec::new();
+    };
     if head.len() != 4 || tail.is_empty() {
-        return None;
+        return Vec::new();
     }
     if !head.bytes().all(|b| b.is_ascii_digit()) || !tail.bytes().all(|b| b.is_ascii_digit()) {
-        return None;
+        return Vec::new();
     }
     let iso = crate::storage::primitives::utc_now_iso();
-    let year = iso.get(..4)?;
-    Some(format!("{year}{target}"))
+    let Some(year_str) = iso.get(..4) else {
+        return Vec::new();
+    };
+    let Ok(year) = year_str.parse::<u32>() else {
+        return Vec::new();
+    };
+    let mut out = vec![format!("{year:04}{target}")];
+    if year > 0 {
+        out.push(format!("{:04}{target}", year - 1));
+    }
+    out
 }
 
 fn file_names(path: &Path) -> (String, String) {

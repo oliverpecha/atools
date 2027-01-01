@@ -227,8 +227,12 @@ fn bg39_prefix_mmdd_and_latest_resolve() {
     fs::create_dir_all(&tdir).expect("tdir");
     fs::write(tdir.join(format!("{uuid}.jsonl")), "{\"role\":\"user\",\"message\":{\"content\":[{\"type\":\"text\",\"text\":\"cursor-turn\"}]}}\n")
         .expect("jsonl");
+    let cur_year: u32 = astore::storage::primitives::utc_now_iso()[..4]
+        .parse()
+        .expect("utc year");
+    let prev_id = format!("{:04}1213_42", cur_year - 1);
     let db = dir.path().join("goose.db");
-    goose_db(&db, "20261213_42", "goose-short", "GOOSE_SHORT_OK");
+    goose_db(&db, &prev_id, "goose-short", "GOOSE_SHORT_OK");
     let _env = EnvGuard::set(&[
         ("HOME", dir.path()),
         ("ATOOLS_SESSIONS_ROOT", &root),
@@ -241,8 +245,17 @@ fn bg39_prefix_mmdd_and_latest_resolve() {
     let (latest, _) = resolve_session_path("latest", false).expect("latest").expect("latest hit");
     assert!(latest.contains("a1b2c3d4"), "{latest}");
     let (short, id) = resolve_session_path("1213_42", false).expect("mmdd").expect("mmdd hit");
-    assert_eq!(id, "20261213_42", "{short}");
+    assert_eq!(id, prev_id, "{short}");
     assert!(short.starts_with("goose:"), "{short}");
+
+    // Also confirm current-year MMDD resolves cleanly.
+    let cur_id = format!("{cur_year:04}0101_07");
+    let cur_db = dir.path().join("goose_cur.db");
+    goose_db(&cur_db, &cur_id, "goose-cur", "GOOSE_CUR_OK");
+    let _env2 = EnvGuard::set(&[("GOOSE_SESSIONS_DB", &cur_db)]);
+    let (cur_short, got_cur) = resolve_session_path("0101_07", false).expect("mmdd cur").expect("mmdd cur hit");
+    assert_eq!(got_cur, cur_id, "{cur_short}");
+    assert!(cur_short.starts_with("goose:"), "{cur_short}");
 }
 
 #[test]
