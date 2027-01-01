@@ -11,6 +11,7 @@ mod test_env;
 #[cfg(test)]
 mod uat_regression;
 
+pub mod acp_hub;
 pub mod atomic_file;
 pub mod docs_cli;
 pub mod cards;

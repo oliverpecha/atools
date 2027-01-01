@@ -6,7 +6,7 @@ use std::process::Command;
 use std::thread;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-use abench::adapters::{parse_cursor_json, DirectOpenAISSEAdapter};
+use abench::adapters::DirectOpenAISSEAdapter;
 use abench::{
     adapter_names, get_adapter, load_manifest, sha256_file, validate_result, validate_suite_schema,
     Adapter, AdapterResult,
@@ -52,7 +52,7 @@ fn manifest_yaml_and_schema_errors() {
     let yaml = dir.join("suite.yaml");
     write(
         &yaml,
-        "suite_id: ys\noutput_dir: /tmp/out\nuser_prompt: hello\nruns:\n  - slug: a\n    adapter: cursor_cli\n    model: m\n    out_filename: a.md\n",
+        "suite_id: ys\noutput_dir: /tmp/out\nuser_prompt: hello\nruns:\n  - slug: a\n    adapter: grok_cli\n    model: m\n    out_filename: a.md\n",
     );
     let suite = load_manifest(&yaml).unwrap();
     assert_eq!(suite.suite_id, "ys");
@@ -79,7 +79,7 @@ fn validators_classify_systemic_short_and_pass() {
     let path = dir.join("s.json");
     write(
         &path,
-        r#"{"suite_id":"s","output_dir":"/tmp/o","user_prompt":"hi","validators":{"min_bytes":5,"require_any_patterns":["VERDICT"]},"runs":[{"slug":"a","adapter":"cursor_cli","model":"m","out_filename":"a.md"}]}"#,
+        r#"{"suite_id":"s","output_dir":"/tmp/o","user_prompt":"hi","validators":{"min_bytes":5,"require_any_patterns":["VERDICT"]},"runs":[{"slug":"a","adapter":"grok_cli","model":"m","out_filename":"a.md"}]}"#,
     );
     let suite = load_manifest(&path).unwrap();
     let cfg = &suite.validators;
@@ -159,7 +159,7 @@ fn cli_dry_run_prefilter_and_hard_stop() {
 
     let pre = dir.join("pre.json");
     let pre_body = format!(
-        r#"{{"suite_id":"pre1","output_dir":"{}","work_dir":"{}","user_prompt":"hello","cooldown_sec":0,"runs":[{{"slug":"p","adapter":"cursor_cli","model":"m","out_filename":"p.md","pre_filtered_status":"404","pre_filtered_reason":"gone"}}]}}"#,
+        r#"{{"suite_id":"pre1","output_dir":"{}","work_dir":"{}","user_prompt":"hello","cooldown_sec":0,"runs":[{{"slug":"p","adapter":"grok_cli","model":"m","out_filename":"p.md","pre_filtered_status":"404","pre_filtered_reason":"gone"}}]}}"#,
         dir.join("pout").display(),
         dir.join("pwork").display()
     );
@@ -182,26 +182,19 @@ fn cli_dry_run_prefilter_and_hard_stop() {
 }
 
 #[test]
-fn cursor_usage_and_registered_adapters() {
-    let (content, extra) = parse_cursor_json(
-        r#"{"result":"hello","is_error":false,"usage":{"inputTokens":3,"outputTokens":4,"reasoningTokens":1}}"#,
-    );
-    assert_eq!(content, "hello");
-    let usage = extra.get("usage").unwrap();
-    assert_eq!(usage.get("prompt_tokens").unwrap().as_i64(), Some(3));
-    assert_eq!(usage.get("total_tokens").unwrap().as_i64(), Some(7));
+fn registered_adapters_exclude_retired_cursor() {
     let mut names = adapter_names();
     names.sort();
     assert_eq!(
         names,
         vec![
             "arouter_goose".to_string(),
-            "cursor_cli".to_string(),
             "direct_openai_sse".to_string(),
             "grok_cli".to_string(),
         ]
     );
     assert!(get_adapter("direct_openai_sse").is_some());
+    assert!(get_adapter("cursor_cli").is_none());
     let retired = ["lite", "llm"].concat();
     assert!(get_adapter(&retired).is_none());
     assert!(!names.iter().any(|name| name == &retired));

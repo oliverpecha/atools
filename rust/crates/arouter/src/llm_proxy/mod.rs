@@ -2,6 +2,7 @@
 
 pub mod forward;
 pub mod inbound;
+pub mod sentinel;
 pub mod server;
 
 use std::collections::BTreeMap;
