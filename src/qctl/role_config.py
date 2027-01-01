@@ -62,6 +62,7 @@ def role_env_defaults(limits: Dict[str, Any]) -> Dict[str, str]:
 
 SYNC_ENGINES = ("grok", "goose")
 SYNC_TIERS = ("cheap", "balanced", "smart")
+ROLES_CACHE_TTL_SEC = 300.0
 
 
 def _arouter_bin_for(ctx: QueueContext) -> pathlib.Path:
@@ -149,6 +150,58 @@ def config_parser() -> argparse.ArgumentParser:
     return p
 
 
+def resolve_roles_map(
+    ctx: QueueContext,
+    limits: Dict[str, Any],
+    env_override: Dict[str, str] | None = None,
+) -> Dict[str, str]:
+    """Resolve active runner/verifier role specs via black-box arouter CLI."""
+    abin = _arouter_bin_for(ctx)
+    roles = effective_roles(limits)
+    resolved: Dict[str, str] = {}
+    for role in ("runner", "verifier"):
+        eng, tier = parse_role_spec(roles[role])
+        resolved[role] = _query_arouter_tier(abin, eng, tier, env_override=env_override) or "(auto)"
+    return resolved
+
+
+def cached_resolved_roles(
+    ctx: QueueContext,
+    limits: Dict[str, Any],
+    *,   
+    refresh: bool = False,
+    ttl_sec: float = ROLES_CACHE_TTL_SEC,
+) -> Tuple[Dict[str, str], Dict[str, str]]:
+    """Cross-process cached (roles, resolved_roles) stored under .state/ (zero idle outbox churn)."""
+    import time
+    roles = effective_roles(limits)
+    cache_path = ctx.state_dir / "resolved_roles_cache.json"
+    now = time.time()
+    if not refresh and cache_path.is_file() and not cache_path.is_symlink():
+        try:
+            cached = json.loads(cache_path.read_text(encoding="utf-8"))
+            if (
+                isinstance(cached, dict)
+                and cached.get("roles") == roles
+                and isinstance(cached.get("resolved_roles"), dict)
+                and (now - float(cached.get("checked_at") or 0.0)) < ttl_sec
+            ):
+                return roles, {k: str(v) for k, v in cached["resolved_roles"].items()}
+        except Exception:
+            pass
+    resolved = resolve_roles_map(ctx, limits)
+    try:
+        ctx.state_dir.mkdir(parents=True, exist_ok=True)
+        atomic_write(
+            cache_path,
+            json.dumps({"roles": roles, "resolved_roles": resolved, "checked_at": now}, sort_keys=True) + "\n",
+            0o600,
+        )
+    except OSError:
+        pass
+    return roles, resolved
+
+
 def cmd_config(ctx: QueueContext, ns: argparse.Namespace) -> int:
     abin = _arouter_bin_for(ctx)
     wtarget = _worker_cfg_target()
@@ -177,21 +230,42 @@ def cmd_config(ctx: QueueContext, ns: argparse.Namespace) -> int:
             sync_arouter_tier_config(abin, wtarget)
         try:
             from qctl.scheduler.outbox_telemetry import maybe_publish_status_snapshot
-            maybe_publish_status_snapshot(ctx)
+            maybe_publish_status_snapshot(ctx, refresh_roles=True)
         except Exception:
             pass
         print(f"Updated qctl {ns.role} -> {canonical}")
 
     limits = ctx.load_limits()
+    snap: Dict[str, Any] = {}
+    if os.geteuid() != 0:
+        try:
+            from qctl.scheduler.outbox_telemetry import load_status_snapshot
+            snap = load_status_snapshot(ctx) or {}
+        except Exception:
+            snap = {}
+    if isinstance(snap.get("roles"), dict) and not isinstance(limits.get("roles"), dict):
+        limits = dict(limits)
+        limits["roles"] = dict(snap["roles"])
     roles = effective_roles(limits)
-    use_worker_env = {"ATOOLS_CONFIG": str(wtarget)} if (os.geteuid() != 0 and os.access(wtarget, os.R_OK)) else None
+    snap_roles = snap.get("roles") if isinstance(snap.get("roles"), dict) else {}
+    snap_resolved = snap.get("resolved_roles") if isinstance(snap.get("resolved_roles"), dict) else {}
+    can_read_worker_cfg = os.access(wtarget, os.R_OK)
+    use_worker_env = {"ATOOLS_CONFIG": str(wtarget)} if (os.geteuid() != 0 and can_read_worker_cfg) else None
     print("======================================================================")
     print("  QCTL ROLE -> AROUTER TIER ROUTING")
     print("======================================================================")
     for role in ("runner", "verifier"):
         spec = roles[role]
         eng, tier = parse_role_spec(spec)
-        resolved = _query_arouter_tier(abin, eng, tier, env_override=use_worker_env) or "(auto)"
+        resolved = ""
+        if os.geteuid() != 0 and not os.environ.get("QCTL_ROOT") and not can_read_worker_cfg:
+            if snap_roles.get(role) == spec and snap_resolved.get(role):
+                resolved = str(snap_resolved[role])
+        if not resolved:
+            resolved = _query_arouter_tier(abin, eng, tier, env_override=use_worker_env)
+        if not resolved and snap_roles.get(role) == spec and snap_resolved.get(role):
+            resolved = str(snap_resolved[role])
+        resolved = resolved or "(auto)"
         print(f"  {role:<10} : {spec:<16} -> {resolved}")
     print("----------------------------------------------------------------------")
     print("  Change role tier : qctl config <runner|verifier> <engine>:<tier>")

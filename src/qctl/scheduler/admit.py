@@ -251,11 +251,13 @@ def validate_and_admit_workload(
         return False, f"duplicate workload_id: {wid}"
     if data.get("stage_merge") is True:
         return False, "stage_merge=true is forbidden in qctl v3"
-    repo_raw = data.get("repo")
-    if not isinstance(repo_raw, str) or has_ctrl(repo_raw):
-        return False, "invalid repo"
     raw_allowed = limits.get("allowed_repos") or (["/root/atools"] if dry_run else [])
     allowed_repos = [os.path.normpath(str(r)) for r in raw_allowed]
+    repo_raw = data.get("repo")
+    if (repo_raw is None or (isinstance(repo_raw, str) and not repo_raw.strip())) and len(allowed_repos) == 1:
+        repo_raw = allowed_repos[0]
+    if not isinstance(repo_raw, str) or not repo_raw.strip() or has_ctrl(repo_raw):
+        return False, "invalid repo"
     repo_norm = os.path.normpath(repo_raw)
     repo_path = pathlib.Path(repo_raw)
     try:

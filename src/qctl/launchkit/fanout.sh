@@ -316,7 +316,7 @@ mkdir -p "$(dirname "$OUT")"
 
   record_session_failure_tail(){
     local id=$1 lbl=$2 vdir=$3 summary=$4
-    local sdir="" rc=0 sid="unavailable" tailf="" mid=""
+    local sdir="" rc=0 sid="unavailable" tailf="" mid="" detail="" header=""
     sdir=$(find_session_dir "$lbl" 2>/dev/null) || rc=$?
     if [ "$rc" -eq 0 ] && [ -n "$sdir" ]; then
       sid=$(basename "$sdir")
@@ -327,10 +327,23 @@ mkdir -p "$(dirname "$OUT")"
     else
       sdir=""
     fi
-    printf '%s\n' "$summary [session=$sid label=$lbl]" > "$RUN/$id/reason.txt"
     if [ -n "$sdir" ] && [ -f "$sdir/console.log" ]; then
       tailf="$vdir/console.tail.txt"
-      tail -c 4096 "$sdir/console.log" | strip_ansi | tail -n 30 > "$tailf"
+      tail -c 6000 "$sdir/console.log" | tr '\r' '\n' | strip_ansi | sed '/^[[:space:]]*$/d' | tail -n 35 > "$tailf"
+      detail=$(grep -iE 'usage limit reached|quota exceeded|insufficient_quota' "$tailf" | tail -n 1 || true)
+      if [ -z "$detail" ]; then
+        detail=$(grep -E '(^|[[:space:]])(Error:|ERROR:|FATAL:)' "$tailf" | tail -n 1 || true)
+      fi
+      if [ -n "$detail" ]; then
+        detail=$(printf '%s' "$detail" | tr '\t\r\n' '   ' | tr -cd '[:print:]' | sed 's/  */ /g; s/^ //; s/ $//' | cut -c1-140)
+      fi
+    fi
+    header="$summary [session=$sid label=$lbl]"
+    if [ -n "$detail" ]; then
+      header="$summary: $detail [session=$sid label=$lbl]"
+    fi
+    printf '%s\n' "$header" > "$RUN/$id/reason.txt"
+    if [ -n "$tailf" ] && [ -f "$tailf" ]; then
       {
         printf '%s\n' "--- console.log tail ($sid) ---"
         cat "$tailf"
@@ -691,6 +704,10 @@ mkdir -p "$(dirname "$OUT")"
             record_session_failure_tail "$id" "$albl" "$vdir" "OOM/SIGKILL (exit 137)"
           else
             record_session_failure_tail "$id" "$albl" "$vdir" "runner exit ${wres#OK:}"
+          fi
+          if [ -f "$vdir/console.tail.txt" ] && grep -qiE 'usage limit reached|quota exceeded|insufficient_quota' "$vdir/console.tail.txt"; then
+            log "$id" "INFRA: provider quota/usage limit reached; skipping remaining retries"
+            status=ESCALATE; break
           fi
           prev_fb="$vdir/feedback.txt"; continue
           ;;
