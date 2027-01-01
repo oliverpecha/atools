@@ -298,7 +298,7 @@ def reject_bundle(ctx: Any, path: pathlib.Path, reason: str, wid: str = "", cb: 
 
 
 
-def validate_bundle_dir(bdir: pathlib.Path) -> Dict[str, Any]:
+def validate_bundle_dir(bdir: pathlib.Path, *, require_manifest: bool = True) -> Dict[str, Any]:
     """Read-only bundle structure, manifest, and check-script lint verification for CLI dry-run."""
     bdir = pathlib.Path(bdir)
     if bdir.is_symlink() or not bdir.is_dir():
@@ -327,7 +327,8 @@ def validate_bundle_dir(bdir: pathlib.Path) -> Dict[str, Any]:
         data["workload_id"] = default_wid
     elif not isinstance(raw_wid, str) or not re.match(r"^[A-Za-z0-9_.-]{3,128}$", raw_wid):
         raise BundleError(f"invalid workload_id {raw_wid!r} (expected 3..128 [A-Za-z0-9_.-])")
-    _verify_manifest(files)
+    if require_manifest or MANIFEST in files:
+        _verify_manifest(files)
     _require_check_class(files)
     return data
 
@@ -373,6 +374,12 @@ def write_bundle_manifest(bdir: pathlib.Path) -> int:
     return len(lines)
 
 
+def _copy_file_with_mode(src_file: pathlib.Path, dst_file: pathlib.Path, mode: int) -> None:
+    fd = os.open(str(dst_file), os.O_WRONLY | os.O_CREAT | os.O_TRUNC | os.O_NOFOLLOW, mode)
+    with os.fdopen(fd, "wb") as out_fh, open(src_file, "rb") as in_fh:
+        shutil.copyfileobj(in_fh, out_fh)
+
+
 def stage_bundle_to_inbox(src: pathlib.Path, inbox_dir: pathlib.Path, workload_id: str) -> pathlib.Path:
     """Copy a validated bundle dir into inbox/<wid>.bundle writing MANIFEST.sha256 strictly last."""
     src = pathlib.Path(src)
@@ -383,9 +390,10 @@ def stage_bundle_to_inbox(src: pathlib.Path, inbox_dir: pathlib.Path, workload_i
         raise BundleError(f"bundle already exists in inbox: {dest}")
     tmp = inbox_dir / f".{workload_id}.{os.getpid()}.staging"
     if tmp.exists():
-        shutil.rmtree(tmp)
+        shutil.rmtree(tmp, ignore_errors=True)
+    old_umask = os.umask(0o002)
     try:
-        tmp.mkdir(mode=0o755)
+        tmp.mkdir(mode=0o775)
         for p in sorted(src.rglob("*")):
             rel = p.relative_to(src)
             if rel.as_posix() == MANIFEST:
@@ -394,15 +402,16 @@ def stage_bundle_to_inbox(src: pathlib.Path, inbox_dir: pathlib.Path, workload_i
             if p.is_symlink():
                 raise BundleError(f"symlink rejected: {rel.as_posix()}")
             if p.is_dir():
-                target.mkdir(mode=0o755, parents=True, exist_ok=True)
+                target.mkdir(mode=0o775, parents=True, exist_ok=True)
             elif p.is_file():
-                target.parent.mkdir(mode=0o755, parents=True, exist_ok=True)
-                shutil.copyfile(p, target)
-                os.chmod(target, 0o755 if rel.parts[0] == "checks" else 0o644)
-        shutil.copyfile(src / MANIFEST, tmp / MANIFEST)
-        os.chmod(tmp / MANIFEST, 0o644)
+                target.parent.mkdir(mode=0o775, parents=True, exist_ok=True)
+                mode = 0o775 if rel.parts[0] == "checks" else 0o664
+                _copy_file_with_mode(p, target, mode)
+        _copy_file_with_mode(src / MANIFEST, tmp / MANIFEST, 0o664)
         os.rename(tmp, dest)
         return dest
     except Exception:
         shutil.rmtree(tmp, ignore_errors=True)
         raise
+    finally:
+        os.umask(old_umask)
