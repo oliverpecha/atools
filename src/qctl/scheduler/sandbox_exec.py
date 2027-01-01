@@ -122,7 +122,9 @@ def prepare_wave_envelope(wave_id: str, worker_user: str, meta: Dict[str, Any]) 
     _ensure_worker_home_layout(uid, gid)
     if os.geteuid() == 0:
         from qctl.role_config import sync_arouter_tier_config
+        from qctl.scheduler.auth_sync import sync_worker_grok_auth
         sync_arouter_tier_config(gid=gid)
+        sync_worker_grok_auth(worker_user=worker_user, dst_home=WORKER_HOME)
     WAVES_ROOT.mkdir(parents=True, exist_ok=True)
     os.chmod(WAVES_ROOT, 0o755)
     os.chown(WAVES_ROOT, 0, 0)
