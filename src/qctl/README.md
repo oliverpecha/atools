@@ -2,6 +2,19 @@
 
 Control plane for the qctl three-plane scheduler. `scheduler.py` admits workloads, batches a wave, and dispatches the pinned `launchkit/`. This page is the v3.1 contract for lanes, priority, auto-approval, validation, and clean-repo handling.
 
+## Non-Root Drop-In Quickstart (Bot Agents)
+
+1. Stage a clean bundle directory under `/tmp/<id>.bundle/` (never stage temp dirs inside `inbox/`):
+   - `workload.json`: `schema_version: 3`, `action: "submit"`, `base_ref: "wip/train-<name>"`, `auto_merge_staging: true`; omit `RUNNER_MODEL` to inherit `qctl config` tiers (`allowed_paths` accepts a space-separated string or JSON `list[str]`).
+   - `prompts/<WI-ID>.md`: must include `{{TAG}}`.
+   - `checks/<WI-ID>.sh` (required for `rust-w7`, optional otherwise): must contain `# abash-class: read-only` within the first 12 lines and zero `# lint-allow:` lines.
+2. Validate locally (lockless, <0.1s, zero inbox side effects) and drop atomically:
+```bash
+qctl validate /tmp/<id>.bundle   # optional dry-run check (if MANIFEST.sha256 already written)
+qctl submit /tmp/<id>.bundle     # writes MANIFEST.sha256 last, validates in-process, stages into inbox/
+```
+3. Monitor with `qctl status` (lockless non-root view) and `/home/syncer/Sync/qctl/outbox/*_RESULT.json`. Tasks targeting `wip/train-*` auto-approve and auto-merge with zero root SSH.
+
 ## 3-plane architecture
 
 | Plane | Path | Role |

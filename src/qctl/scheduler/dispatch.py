@@ -353,6 +353,8 @@ def execute_wave_subprocess(ctx: QueueContext, wave_id: str) -> int:
         pool = ctx.load_pool()
         history = ctx.load_history()
         reconcile_running_waves_locked(ctx, pool, history, force_wave_id=wave_id)
+        from qctl.scheduler.admit import _try_auto_approve_pool
+        _try_auto_approve_pool(ctx, pool, ctx.load_history(), ctx.load_limits())
         ctx.save_pool(pool)
         render_status_md(ctx, pool, ctx.load_history(), ctx.load_limits())
     try:
@@ -510,6 +512,8 @@ def run_tick(ctx: QueueContext, sync_wave: bool = False) -> int:
         msgs = ingest_inbox_locked(ctx, pool, history, limits)
         rec_notes = reconcile_running_waves_locked(ctx, pool, history)
         history = ctx.load_history()
+        from qctl.scheduler.admit import _try_auto_approve_pool
+        _try_auto_approve_pool(ctx, pool, history, limits)
         ctx.save_pool(pool)
         try:
             from qctl import hold_admin

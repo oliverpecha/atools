@@ -49,6 +49,7 @@ def submit_parser(prog: str = "qctl submit") -> argparse.ArgumentParser:
     parser.add_argument("--no-dispatch", dest="dispatch", action="store_false")
     parser.add_argument("--wait", action="store_true")
     parser.add_argument("--timeout", default=None)
+    parser.add_argument("--inbox-only", action="store_true")
     return parser
 
 
@@ -191,8 +192,79 @@ def _dispatch_report(ctx: scheduler.QueueContext, workload_id: str, started_befo
     return []
 
 
+def _submit_bundle_dir(ctx: scheduler.QueueContext, src: pathlib.Path, args: argparse.Namespace) -> int:
+    from qctl.scheduler.bundle import BundleError, stage_bundle_to_inbox, validate_bundle_dir, write_bundle_manifest
+    try:
+        write_bundle_manifest(src)
+        data = validate_bundle_dir(src)
+    except (BundleError, ValueError, OSError) as exc:
+        print(f"INVALID: {exc}")
+        return 1
+    data["source_dir"] = str(src.resolve())
+    staged: List[Dict[str, Any]] = []
+    valid, info = scheduler.validate_and_admit_workload(
+        ctx,
+        src / "workload.json",
+        data,
+        ctx.load_pool(),
+        ctx.load_history(),
+        ctx.load_limits(),
+        dry_run=True,
+        staged_out=staged,
+        allow_external_source_dir=True,
+    )
+    if not valid:
+        print(f"INVALID: {info}")
+        return 1
+    workload_id = str(data.get("workload_id") or src.stem)
+    inbox_only = (
+        bool(getattr(args, "inbox_only", False))
+        or (not os.access(ctx.var_dir, os.W_OK))
+        or (os.geteuid() != 0 and not os.environ.get("QCTL_ROOT"))
+    )
+    if inbox_only and args.approve:
+        print("REFUSED: --approve requires Owner (root)", file=sys.stderr)
+        return 1
+    if args.approve:
+        ok_key, why = _owner_key_readable(ctx)
+        if not ok_key:
+            print(f"REFUSED: {why}", file=sys.stderr)
+            return 1
+    try:
+        dest = stage_bundle_to_inbox(src, ctx.inbox_dir, workload_id)
+    except (BundleError, FileExistsError, ValueError, OSError) as exc:
+        print(f"INVALID: {exc}")
+        return 1
+    if inbox_only:
+        print(f"SUBMITTED {dest} ({len(staged)} task(s), workload_id={workload_id})")
+        if args.wait:
+            timeout = args.timeout or "45m"
+            return cmd_wait(ctx, argparse.Namespace(wave_id=None, workload=workload_id, timeout=timeout, poll="3"))
+        return 0
+    code, _msgs = _admit_copied(ctx, ctx.inbox_dir / f"{workload_id}.workload.json")
+    if code != 0:
+        return code
+    if args.approve:
+        approved = scheduler.cmd_approve(ctx, argparse.Namespace(all=False, p0=False, workload=workload_id, task_ids=[]))
+        if approved != 0:
+            return int(approved)
+    wave_ids: List[str] = []
+    if args.dispatch:
+        started = {str(rec.get("wave_id")) for rec in ctx.load_history() if rec.get("event") == "STARTED" and rec.get("wave_id")}
+        tick_rc = scheduler.run_tick(ctx, sync_wave=False)
+        wave_ids = _dispatch_report(ctx, workload_id, started)
+        if tick_rc != 0:
+            return int(tick_rc)
+    if args.wait:
+        timeout = args.timeout or "45m"
+        return cmd_wait(ctx, argparse.Namespace(wave_id=wave_ids[-1] if wave_ids else None, workload=workload_id, timeout=timeout, poll="3"))
+    return 0
+
+
 def cmd_submit(ctx: scheduler.QueueContext, args: argparse.Namespace) -> int:
     src = pathlib.Path(args.workload_json)
+    if (not src.is_symlink()) and src.is_dir():
+        return _submit_bundle_dir(ctx, src, args)
     data, err = _load_workload(src)
     if data is None:
         print(f"INVALID: {err}")

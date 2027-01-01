@@ -120,8 +120,9 @@ def prepare_wave_envelope(wave_id: str, worker_user: str, meta: Dict[str, Any]) 
     uid, gid = pw.pw_uid, pw.pw_gid
     _validate_qrunner_env_file()
     _ensure_worker_home_layout(uid, gid)
-    from qctl.role_config import sync_arouter_tier_config
-    sync_arouter_tier_config(gid=gid)
+    if os.geteuid() == 0:
+        from qctl.role_config import sync_arouter_tier_config
+        sync_arouter_tier_config(gid=gid)
     WAVES_ROOT.mkdir(parents=True, exist_ok=True)
     os.chmod(WAVES_ROOT, 0o755)
     os.chown(WAVES_ROOT, 0, 0)
@@ -216,7 +217,13 @@ def _write_wrapper(wave_dir: Path) -> Path:
     return path
 
 
-def worker_env(wave_id: str, wave_dir: Path, meta: Dict[str, Any], kit_dir: Path) -> Dict[str, str]:
+def worker_env(
+    wave_id: str,
+    wave_dir: Path,
+    meta: Dict[str, Any],
+    kit_dir: Path,
+    limits: Dict[str, Any] | None = None,
+) -> Dict[str, str]:
     env = dict(_WORKER_ENV_STATIC)
     env.update({
         "KIT": str(kit_dir),
@@ -236,7 +243,13 @@ def worker_env(wave_id: str, wave_dir: Path, meta: Dict[str, Any], kit_dir: Path
         env["RUNNER_SYMBOL"] = str(meta["runner_symbol"])
         env["RUNNER_GLYPH"] = str(meta["runner_glyph"])
     from qctl.role_config import role_env_defaults
-    env.update(role_env_defaults(meta.get("role_limits") or {"roles": meta.get("roles")}))
+    role_cfg = (
+        meta.get("role_limits")
+        or ({"roles": meta.get("roles")} if meta.get("roles") else None)
+        or limits
+        or {}
+    )
+    env.update(role_env_defaults(role_cfg))
     for key, val in (meta.get("env_overrides") or {}).items():
         if key in ("RUNNER_WAIT", "MAXRERUN"):
             env[key] = str(val)
@@ -324,7 +337,7 @@ def build_systemd_run_argv(
 def run_sandboxed_wave(ctx: Any, wave_id: str, meta: Dict[str, Any], limits: Dict[str, Any]) -> int:
     worker_user = resolve_worker_user(limits)
     wave_dir = prepare_wave_envelope(wave_id, worker_user, meta)
-    env = worker_env(wave_id, wave_dir, meta, Path(ctx.kit_dir))
+    env = worker_env(wave_id, wave_dir, meta, Path(ctx.kit_dir), limits=limits)
     argv = build_systemd_run_argv(wave_id, worker_user, wave_dir, env, runtime_max_sec(meta, limits))
     proc = subprocess.run(argv, stdin=subprocess.DEVNULL)
     rc = int(proc.returncode)

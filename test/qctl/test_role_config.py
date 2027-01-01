@@ -81,3 +81,51 @@ def test_qctl_config_cli_updates_roles_and_worker_env(tmp_path: Path, monkeypatc
     meta["env_overrides"] = {"RUNNER_MODEL": "cheap"}
     env2 = sandbox_exec.worker_env("wave-1", tmp_path / "wave", meta, ctx.kit_dir)
     assert env2["RUNNER_MODEL"] == "cheap"
+
+
+def test_run_sandboxed_wave_passes_limits_roles_to_worker_env(tmp_path: Path, monkeypatch):
+    ctx = QueueContext(root=tmp_path / "qroot")
+    ctx.ensure_dirs()
+    wave_dir = tmp_path / "wave"
+    wave_dir.mkdir()
+    captured = {}
+
+    monkeypatch.setattr(sandbox_exec, "prepare_wave_envelope", lambda wid, user, meta: wave_dir)
+    monkeypatch.setattr(sandbox_exec, "runtime_max_sec", lambda meta, lim: 3600)
+    monkeypatch.setattr(
+        sandbox_exec,
+        "build_systemd_run_argv",
+        lambda wid, user, wdir, env, rsec: (captured.update(env), ["true"])[1],
+    )
+    monkeypatch.setattr(
+        sandbox_exec.subprocess,
+        "run",
+        lambda argv, stdin=None: type("P", (), {"returncode": 0})(),
+    )
+    import qctl.scheduler.import_gate as ig
+    monkeypatch.setattr(ig, "import_wave_outputs", lambda c, wid, m, lim, rc: rc)
+
+    meta = {
+        "wave_id": "wave-roles",
+        "repo": "/root/atools",
+        "base_ref": "wip/train-a",
+        "base_sha": "0" * 40,
+        "profile": "python-actl",
+        "lane": "standard",
+        "maxpar": 1,
+        "env_overrides": {},
+    }
+    limits = {"worker_user": "qrunner", "roles": {"runner": "grok:balanced", "verifier": "goose:smart"}}
+    assert sandbox_exec.run_sandboxed_wave(ctx, "wave-roles", meta, limits) == 0
+    assert captured["RUNNER_ENGINE"] == "grok"
+    assert captured["RUNNER_MODEL"] == "balanced"
+    assert captured["VERIFIER_ENGINE"] == "goose"
+    assert captured["VERIFIER_MODEL"] == "smart"
+
+
+def test_fanout_uses_tier_flag_for_tier_names_and_model_flag_for_concrete():
+    fanout = (Path(__file__).resolve().parents[2] / "src/qctl/launchkit/fanout.sh").read_text(encoding="utf-8")
+    assert 'case "$RUNNER_MODEL" in cheap|balanced|smart|auto) r_flag="--tier" ;; esac' in fanout
+    assert '--engine "$RUNNER_ENGINE" "$r_flag" "$RUNNER_MODEL"' in fanout
+    assert 'case "$VERIFIER_MODEL" in cheap|balanced|smart|auto) v_flag="--tier" ;; esac' in fanout
+    assert '--engine "$VERIFIER_ENGINE" "$v_flag" "$VERIFIER_MODEL"' in fanout
