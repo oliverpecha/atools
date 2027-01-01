@@ -208,23 +208,27 @@ def _stage_one(ctx: Any, bdir: pathlib.Path, wid: str, now: float) -> Tuple[str,
             raise BundleError("workload.json root must be an object")
         if isinstance(data.get("callback_path"), str):
             cb = data["callback_path"]
-        if data.get("workload_id") != wid:
-            raise BundleError(f"workload_id must equal bundle name ({wid})")
+        raw_wid = data.get("workload_id")
+        if raw_wid is None or raw_wid == "":
+            data["workload_id"] = wid
+        elif not isinstance(raw_wid, str) or not re.match(r"^[A-Za-z0-9_.-]{3,128}$", raw_wid):
+            raise BundleError(f"invalid workload_id {raw_wid!r} (expected 3..128 [A-Za-z0-9_.-])")
+        eff_wid = str(data["workload_id"])
         _verify_manifest(files)
         _require_check_class(files)
         inbox = pathlib.Path(ctx.inbox_dir)
-        out_wl = inbox / f"{wid}.workload.json"
+        out_wl = inbox / f"{eff_wid}.workload.json"
         if out_wl.exists() or out_wl.is_symlink():
             raise BundleError("workload file already present in inbox")
         root = pathlib.Path(ctx.campaigns_dir) / "_bundles"
         root.mkdir(mode=0o755, parents=True, exist_ok=True)
-        final = root / f"{wid}.{hashlib.sha256(files[MANIFEST]).hexdigest()[:12]}"
+        final = root / f"{eff_wid}.{hashlib.sha256(files[MANIFEST]).hexdigest()[:12]}"
         if final.is_symlink():
             raise BundleError("staging path is a symlink")
         if not final.is_dir():
             if _tree_bytes(root) + state["bytes"] > MAX_STAGE_ROOT_BYTES:
                 raise BundleError("staging quota exceeded (owner must prune _bundles/)")
-            tmp = root / f".{wid}.tmp.{os.getpid()}"
+            tmp = root / f".{eff_wid}.tmp.{os.getpid()}"
             try:
                 _write_snapshot(tmp, files, dirs)
                 os.replace(tmp, final)
@@ -232,13 +236,13 @@ def _stage_one(ctx: Any, bdir: pathlib.Path, wid: str, now: float) -> Tuple[str,
                 if tmp.exists():
                     shutil.rmtree(tmp, ignore_errors=True)
         data["source_dir"] = str(final)
-        wl_tmp = inbox / f".{wid}.workload.json.tmp"
+        wl_tmp = inbox / f".{eff_wid}.workload.json.tmp"
         wl_tmp.write_text(json.dumps(data, indent=2, sort_keys=True) + "\n", encoding="utf-8")
         os.chmod(wl_tmp, 0o644)
         os.replace(wl_tmp, out_wl)
         ctx.emit_event(
             "BUNDLE_STAGED",
-            {"workload_id": wid, "files": len(files), "bytes": state["bytes"], "source_dir": str(final)},
+            {"workload_id": eff_wid, "files": len(files), "bytes": state["bytes"], "source_dir": str(final)},
             callback_path=cb,
         )
         shutil.rmtree(bdir, ignore_errors=True)
@@ -292,4 +296,39 @@ def reject_bundle(ctx: Any, path: pathlib.Path, reason: str, wid: str = "", cb: 
     ctx.emit_event("REJECTED", {"file": path.name, "workload_id": wid, "reason": reason}, callback_path=cb)
 
 
-__all__ = ["stage_bundles", "reject_bundle", "BundleError", "NotReady", "MANIFEST"]
+
+
+def validate_bundle_dir(bdir: pathlib.Path) -> Dict[str, Any]:
+    """Read-only bundle structure, manifest, and check-script lint verification for CLI dry-run."""
+    bdir = pathlib.Path(bdir)
+    if bdir.is_symlink() or not bdir.is_dir():
+        raise BundleError(f"bundle directory not found or symlink: {bdir}")
+    m = BUNDLE_RE.match(bdir.name)
+    default_wid = m.group(1) if m else bdir.stem
+    state: Dict[str, Any] = {"newest": 0.0, "bytes": 0, "entries": 0}
+    files: Dict[str, bytes] = {}
+    dirs: List[str] = []
+    dfd = os.open(str(bdir), os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+    try:
+        _walk(dfd, "", 0, files, dirs, state)
+    finally:
+        os.close(dfd)
+    raw = files.get("workload.json")
+    if raw is None:
+        raise BundleError("workload.json missing from bundle")
+    try:
+        data = json.loads(raw.decode("utf-8"))
+    except (UnicodeDecodeError, ValueError) as exc:
+        raise BundleError(f"malformed workload.json: {exc}") from exc
+    if not isinstance(data, dict):
+        raise BundleError("workload.json root must be an object")
+    raw_wid = data.get("workload_id")
+    if raw_wid is None or raw_wid == "":
+        data["workload_id"] = default_wid
+    elif not isinstance(raw_wid, str) or not re.match(r"^[A-Za-z0-9_.-]{3,128}$", raw_wid):
+        raise BundleError(f"invalid workload_id {raw_wid!r} (expected 3..128 [A-Za-z0-9_.-])")
+    _verify_manifest(files)
+    _require_check_class(files)
+    return data
+
+__all__ = ["stage_bundles", "reject_bundle", "validate_bundle_dir", "BundleError", "NotReady", "MANIFEST"]

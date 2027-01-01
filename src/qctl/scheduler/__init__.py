@@ -98,7 +98,8 @@ class QueueContext(_OrigQueueContext):
             limits = dict(snap.get("limits") or {})
             limits.setdefault("max_slots", (snap.get("slots") or {}).get("max", 1))
             limits.setdefault("max_batch_size", (snap.get("slots") or {}).get("batch_cap", 1))
-            limits.setdefault("allowed_repos", limits.get("allowed_repos") or [])
+            limits.setdefault("allowed_repos", limits.get("allowed_repos") or ["/root/atools"])
+            limits.setdefault("allowed_profiles", limits.get("allowed_profiles") or ["python-actl", "rust-w7"])
             return limits
 
     def load_pool(self) -> List[Dict[str, Any]]:
@@ -294,29 +295,42 @@ def cmd_abort(ctx: QueueContext, args: argparse.Namespace) -> int:
 
 
 def cmd_validate(path: str) -> int:
-    """Validate a workload file without creating queue state or consuming the file."""
+    """Validate a workload.json file or *.bundle/ directory with no queue side effects."""
     fpath = pathlib.Path(path)
-    if not fpath.is_file() or fpath.is_symlink():
-        print(f"INVALID: workload not found: {path}")
-        return 1
-    try:
-        data = json.loads(fpath.read_text(encoding="utf-8"))
-        if not isinstance(data, dict):
-            raise ValueError("JSON root must be object")
-    except Exception as exc:
-        print(f"INVALID: malformed workload.json: {exc}")
-        return 1
+    is_bundle = (not fpath.is_symlink()) and fpath.is_dir()
+    if is_bundle:
+        from qctl.scheduler.bundle import BundleError, validate_bundle_dir
+        try:
+            data = validate_bundle_dir(fpath)
+        except BundleError as exc:
+            print(f"INVALID: {exc}")
+            return 1
+        data["source_dir"] = str(fpath.resolve())
+        wfpath = fpath / "workload.json"
+    else:
+        if not fpath.is_file() or fpath.is_symlink():
+            print(f"INVALID: workload not found: {path}")
+            return 1
+        try:
+            data = json.loads(fpath.read_text(encoding="utf-8"))
+            if not isinstance(data, dict):
+                raise ValueError("JSON root must be object")
+        except Exception as exc:
+            print(f"INVALID: malformed workload.json: {exc}")
+            return 1
+        wfpath = fpath
     ctx = QueueContext(init_dirs=False)
     staged: List[Dict[str, Any]] = []
     ok, info = validate_and_admit_workload(
         ctx,
-        fpath,
+        wfpath,
         data,
         ctx.load_pool(),
         ctx.load_history(),
         ctx.load_limits(),
         dry_run=True,
         staged_out=staged,
+        allow_external_source_dir=is_bundle,
     )
     if not ok:
         print(f"INVALID: {info}")
@@ -340,7 +354,7 @@ def main() -> int:
     p_live = sub.add_parser("live", help="Live phase badges, status, and REPORT.txt tail")
     p_live.add_argument("wave_id", nargs="?", default=None)
     p_live.add_argument("--once", action="store_true", help="Print one snapshot and exit")
-    p_val = sub.add_parser("validate", help="Validate workload.json with no queue side effects")
+    p_val = sub.add_parser("validate", help="Validate workload.json or *.bundle/ directory with no queue side effects")
     p_val.add_argument("path")
     sub.add_parser("admit", help="Ingest queue/inbox/ without dispatching")
     p_tick = sub.add_parser("tick", help="Ingest, reconcile, and dispatch non-blocking")
