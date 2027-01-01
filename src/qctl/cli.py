@@ -27,7 +27,7 @@ lease admin:
 
 autopilot:
   config               Show or set role -> arouter <engine>:<tier> routing
-  submit               Validate, admit, optionally approve, dispatch, and wait
+  submit               Validate & submit workload.json or bundle dir (non-root inbox drop)
   wait                 Stream wave phase transitions until WAVE_COMPLETED
   sync-pin             Re-pin launchkit SHA256SUMS into limits.json
   stage-stack          Merge a wave's passing branches into a wip/* ref

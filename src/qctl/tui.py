@@ -225,7 +225,9 @@ def render_dashboard(ctx: scheduler.QueueContext, color: bool = True) -> str:
         for rname, br, ahead in trains:
             lines.append(_ansi("36", f"   🚄 TRAIN READY   {rname}:{br:<26} ({ahead} commit(s) ahead of main -> qctl cutover {br})", color))
         for t in awaiting:
-            lines.append(_ansi("33;1", f"   🔑 AWAITING OK   P{t.get('priority', 2)} {_short_id(str(t.get('id')), 32):<32} base={t.get('base_ref')}", color))
+            note = str(t.get("last_note") or "").strip()
+            suffix = f" ({note})" if note else ""
+            lines.append(_ansi("33;1", f"   🔑 AWAITING OK   P{t.get('priority', 2)} {_short_id(str(t.get('id')), 32):<32} base={t.get('base_ref')}{suffix}", color))
         for t in queued:
             st = str(t.get("state") or "queued")
             deps = ",".join(_short_id(d, 16) for d in (t.get("depends_on") or []))
@@ -272,7 +274,7 @@ def render_dashboard(ctx: scheduler.QueueContext, color: bool = True) -> str:
         for ev in reversed(rejected[-5:]):
             utc_hm = str(ev.get("ts") or "")[11:16] or "--:--"
             who = str(ev.get("workload_id") or ev.get("file") or "?")[:28]
-            reason = str(ev.get("reason") or "rejected")[:54]
+            reason = str(ev.get("reason") or "rejected")
             lines.append(f"   {utc_hm:<8} {who:<28} {_ansi('31', reason, color)}")
 
     lines.extend([

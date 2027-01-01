@@ -332,3 +332,77 @@ def validate_bundle_dir(bdir: pathlib.Path) -> Dict[str, Any]:
     return data
 
 __all__ = ["stage_bundles", "reject_bundle", "validate_bundle_dir", "BundleError", "NotReady", "MANIFEST"]
+
+
+def write_bundle_manifest(bdir: pathlib.Path) -> int:
+    """Compute and atomically write MANIFEST.sha256 strictly over all non-manifest files."""
+    bdir = pathlib.Path(bdir)
+    entries: List[Tuple[str, str]] = []
+
+    def _collect(cur: pathlib.Path, prefix: str) -> None:
+        with os.scandir(cur) as it:
+            children = sorted(it, key=lambda e: e.name)
+        for ent in children:
+            rel = f"{prefix}{ent.name}"
+            if ent.is_symlink():
+                raise BundleError(f"symlink or special file rejected: {rel}")
+            if ent.is_dir(follow_symlinks=False):
+                _collect(pathlib.Path(ent.path), rel + "/")
+            elif ent.is_file(follow_symlinks=False):
+                if rel == MANIFEST:
+                    continue
+                h = hashlib.sha256()
+                with open(ent.path, "rb") as fh:
+                    for chunk in iter(lambda: fh.read(65536), b""):
+                        h.update(chunk)
+                entries.append((rel, h.hexdigest()))
+            else:
+                raise BundleError(f"symlink or special file rejected: {rel}")
+
+    _collect(bdir, "")
+    lines = [f"{digest}  {rel}" for rel, digest in sorted(entries)]
+    manifest_path = bdir / MANIFEST
+    tmp = bdir / f".{MANIFEST}.{os.getpid()}.tmp"
+    try:
+        tmp.write_text("\n".join(lines) + ("\n" if lines else ""), encoding="utf-8")
+        os.chmod(tmp, 0o644)
+        os.replace(tmp, manifest_path)
+    finally:
+        if tmp.exists():
+            tmp.unlink()
+    return len(lines)
+
+
+def stage_bundle_to_inbox(src: pathlib.Path, inbox_dir: pathlib.Path, workload_id: str) -> pathlib.Path:
+    """Copy a validated bundle dir into inbox/<wid>.bundle writing MANIFEST.sha256 strictly last."""
+    src = pathlib.Path(src)
+    inbox_dir = pathlib.Path(inbox_dir)
+    inbox_dir.mkdir(parents=True, exist_ok=True)
+    dest = inbox_dir / f"{workload_id}.bundle"
+    if dest.exists() or dest.is_symlink():
+        raise BundleError(f"bundle already exists in inbox: {dest}")
+    tmp = inbox_dir / f".{workload_id}.{os.getpid()}.staging"
+    if tmp.exists():
+        shutil.rmtree(tmp)
+    try:
+        tmp.mkdir(mode=0o755)
+        for p in sorted(src.rglob("*")):
+            rel = p.relative_to(src)
+            if rel.as_posix() == MANIFEST:
+                continue
+            target = tmp / rel
+            if p.is_symlink():
+                raise BundleError(f"symlink rejected: {rel.as_posix()}")
+            if p.is_dir():
+                target.mkdir(mode=0o755, parents=True, exist_ok=True)
+            elif p.is_file():
+                target.parent.mkdir(mode=0o755, parents=True, exist_ok=True)
+                shutil.copyfile(p, target)
+                os.chmod(target, 0o755 if rel.parts[0] == "checks" else 0o644)
+        shutil.copyfile(src / MANIFEST, tmp / MANIFEST)
+        os.chmod(tmp / MANIFEST, 0o644)
+        os.rename(tmp, dest)
+        return dest
+    except Exception:
+        shutil.rmtree(tmp, ignore_errors=True)
+        raise

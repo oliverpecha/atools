@@ -636,6 +636,8 @@ def ingest_inbox_locked(ctx: QueueContext, pool: List[Dict[str, Any]], history: 
             msgs.append(f"REJECT {wp.name}: {info}")
         else:
             msgs.append(f"ADMIT {wp.name}: {info}")
+    from qctl.scheduler.reconcile import unblock_recovered_deps
+    unblock_recovered_deps(ctx, pool, history)
     _try_auto_approve_pool(ctx, pool, history, limits)
     return msgs
 
