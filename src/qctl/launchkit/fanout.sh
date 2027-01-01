@@ -472,18 +472,22 @@ mkdir -p "$(dirname "$OUT")"
         "ATOOLS_GROK_PERMISSION_MODE=$GROK_PERM_MODE"
       )
     fi
-    log "$id" "spawn runner label=$lbl engine=$RUNNER_ENGINE model=$RUNNER_MODEL perm=$GROK_PERM_MODE cwd=$wt"
-    ( exec 9>&- 8>&- 3>&-; oom_adjust_child; cd "$wt" && env -u ATOOLS_ALLOW_PUSH -u ATOOLS_ALLOW_MAIN "${env_vars[@]}" arouter --detach --label "$lbl" --role worker --engine "$RUNNER_ENGINE" --model "$RUNNER_MODEL" \
+    local r_flag="--model"
+    case "$RUNNER_MODEL" in cheap|balanced|smart|auto) r_flag="--tier" ;; esac
+    log "$id" "spawn runner label=$lbl engine=$RUNNER_ENGINE ${r_flag#--}=$RUNNER_MODEL perm=$GROK_PERM_MODE cwd=$wt"
+    ( exec 9>&- 8>&- 3>&-; oom_adjust_child; cd "$wt" && env -u ATOOLS_ALLOW_PUSH -u ATOOLS_ALLOW_MAIN "${env_vars[@]}" arouter --detach --label "$lbl" --role worker --engine "$RUNNER_ENGINE" "$r_flag" "$RUNNER_MODEL" \
       ${RUNNER_THINKING:+--thinking "$RUNNER_THINKING"} --turns "$RUNNER_TURNS" --timeout "${RUNNER_WAIT}s" \
       --instructions "$brief" </dev/null >> "$RUN/$id.log" 2>&1 )
   }
 
   spawn_verifier(){
     local id=$1 lbl=$2 vcwd=$3 brief=$4
-    log "$id" "spawn verifier label=$lbl engine=$VERIFIER_ENGINE model=$VERIFIER_MODEL timeout=${VERIFY_WAIT}s cwd=$vcwd"
+    local v_flag="--model"
+    case "$VERIFIER_MODEL" in cheap|balanced|smart|auto) v_flag="--tier" ;; esac
+    log "$id" "spawn verifier label=$lbl engine=$VERIFIER_ENGINE ${v_flag#--}=$VERIFIER_MODEL timeout=${VERIFY_WAIT}s cwd=$vcwd"
     ( exec 9>&- 8>&- 3>&-; oom_adjust_child; cd "$vcwd" && env -u ATOOLS_ALLOW_PUSH -u ATOOLS_ALLOW_MAIN ATOOLS_NOTIFY_DISABLE=1 ATOOLS_NOTIFY_POLICY=rollup ATOOLS_GROUP_ID="s3-${RUN_TAG}" ATOOLS_ROLE=verifier \
       GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=remote.origin.pushurl GIT_CONFIG_VALUE_0=blocked://s3-no-push \
-      arouter --detach --label "$lbl" --role verifier --engine "$VERIFIER_ENGINE" --model "$VERIFIER_MODEL" \
+      arouter --detach --label "$lbl" --role verifier --engine "$VERIFIER_ENGINE" "$v_flag" "$VERIFIER_MODEL" \
       ${VERIFIER_THINKING:+--thinking "$VERIFIER_THINKING"} --single-shot --timeout "${VERIFY_WAIT}s" \
       --instructions "$brief" </dev/null >> "$RUN/$id.log" 2>&1 )
   }
