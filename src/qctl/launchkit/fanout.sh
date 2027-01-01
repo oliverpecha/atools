@@ -91,7 +91,7 @@ mkdir -p "$(dirname "$OUT")"
   HOOKS_HASH_SNAP=$(hash_hooks_dir "$HOOKS_DIR")
 
   log(){ echo "$(date -u +%FT%TZ) [$1] $2" | tee -a "$RUN/$1.log" >/dev/null; }
-  append_summary(){ flock -w 30 "$GIT_LOCK" bash -c 'printf "%s\n" "$1" >> "$2"' _ "$1" "$RUN/SUMMARY.tsv"; }
+  append_summary(){ flock -o -w 30 "$GIT_LOCK" bash -c 'printf "%s\n" "$1" >> "$2"' _ "$1" "$RUN/SUMMARY.tsv"; }
   set_reason(){ printf '%s\n' "$2" > "$RUN/$1/reason.txt"; }
 
   find_session_dir(){
@@ -573,7 +573,7 @@ mkdir -p "$(dirname "$OUT")"
       drop_clean_clone "$cc"
       return 2
     fi
-    ( exec 9>&- 8>&- 3>&-; oom_adjust_child; cd "$cc" && profile_run_in_env flock -E 201 -w 3600 "$LOCK" timeout -k 15 "${TEST_WAIT}s" \
+    ( exec 9>&- 8>&- 3>&-; oom_adjust_child; cd "$cc" && profile_run_in_env flock -o -E 201 -w 3600 "$LOCK" timeout -k 15 "${TEST_WAIT}s" \
       env GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=remote.origin.pushurl GIT_CONFIG_VALUE_0=blocked://s3-no-push \
       bash -c "$testcmd" > "$vdir/tests.out" 2>&1 ) || trc=$?
     if [ "$trc" -eq 201 ]; then
@@ -627,7 +627,7 @@ mkdir -p "$(dirname "$OUT")"
     local resolved_runner="${RUNNER_ENGINE}:${RUNNER_MODEL}"
     local resolved_verifier="${VERIFIER_ENGINE}:${VERIFIER_MODEL}"
     mkdir -p "$RUN/$id"
-    if ! ( exec 9>&- 8>&- 3>&-; flock -w 60 "$GIT_LOCK" bash -c 'git -C "$1" config extensions.worktreeConfig true && git -C "$1" worktree add -q -b "$2" "$3" "$4"' _ "$R" "$br" "$wt" "$BASE_SHA" ) 2>>"$RUN/$id.log"; then
+    if ! ( exec 9>&- 8>&- 3>&-; flock -o -w 60 "$GIT_LOCK" bash -c 'git -C "$1" config extensions.worktreeConfig true && git -C "$1" worktree add -q -b "$2" "$3" "$4"' _ "$R" "$br" "$wt" "$BASE_SHA" ) 2>>"$RUN/$id.log"; then
       log "$id" "worktree add failed"
       set_reason "$id" "worktree add failed"
       write_wave_phase "fanout:$status" "$id" "v$a"
