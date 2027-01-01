@@ -16,7 +16,7 @@ from qctl import autopilot, hold_admin, scheduler, tui
 
 _INTERCEPTED = {
     "hold", "resume", "with-hold", "ref-ff", "wt-prune", "defer", "tick", "daemon",
-    "submit", "wait", "sync-pin", "stage-stack", "lessons", "recover", "cutover",
+    "config", "submit", "wait", "sync-pin", "stage-stack", "lessons", "recover", "cutover",
 }
 _EXTRA_HELP = """
 lease admin:
@@ -26,6 +26,7 @@ lease admin:
   defer                Run a command after a wave completes
 
 autopilot:
+  config               Show or set role -> arouter <engine>:<tier> routing
   submit               Validate, admit, optionally approve, dispatch, and wait
   wait                 Stream wave phase transitions until WAVE_COMPLETED
   sync-pin             Re-pin launchkit SHA256SUMS into limits.json
@@ -129,6 +130,9 @@ def _dispatch(cmd: str, argv: List[str]) -> int:
     if cmd == "recover":
         return _cmd_recover(argv)
     ctx = scheduler.QueueContext()
+    if cmd == "config":
+        from qctl import role_config
+        return role_config.cmd_config(ctx, _parse(role_config.config_parser(), argv))
     if cmd == "submit":
         return autopilot.cmd_submit(ctx, _parse(autopilot.submit_parser(), argv))
     if cmd == "wait":

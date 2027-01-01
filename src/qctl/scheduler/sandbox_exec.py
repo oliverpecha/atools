@@ -120,6 +120,8 @@ def prepare_wave_envelope(wave_id: str, worker_user: str, meta: Dict[str, Any]) 
     uid, gid = pw.pw_uid, pw.pw_gid
     _validate_qrunner_env_file()
     _ensure_worker_home_layout(uid, gid)
+    from qctl.role_config import sync_arouter_tier_config
+    sync_arouter_tier_config(gid=gid)
     WAVES_ROOT.mkdir(parents=True, exist_ok=True)
     os.chmod(WAVES_ROOT, 0o755)
     os.chown(WAVES_ROOT, 0, 0)
@@ -233,6 +235,8 @@ def worker_env(wave_id: str, wave_dir: Path, meta: Dict[str, Any], kit_dir: Path
     if meta.get("runner_symbol") and meta.get("runner_glyph"):
         env["RUNNER_SYMBOL"] = str(meta["runner_symbol"])
         env["RUNNER_GLYPH"] = str(meta["runner_glyph"])
+    from qctl.role_config import role_env_defaults
+    env.update(role_env_defaults(meta.get("role_limits") or {"roles": meta.get("roles")}))
     for key, val in (meta.get("env_overrides") or {}).items():
         if key in ("RUNNER_WAIT", "MAXRERUN"):
             env[key] = str(val)

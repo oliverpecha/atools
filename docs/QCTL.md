@@ -32,3 +32,13 @@
 When running a live `express` lane UAT workload, include **two tiny files** in the task scope:
 1. **One tiny non-test file** (e.g., a small helper or doc/module touch) — prevents `mode=refactor` or test-only heuristics from downgrading the wave to `standard`.
 2. **One tiny test file** (passing on the new change, not failing on `base_ref`) — prevents the preflight `red-on-base` gate from aborting the wave before runner dispatch.
+
+## Role -> `arouter` Tier Routing (`qctl config`)
+
+`arouter` is the single black-box authority for `tier -> model` (and thinking) mappings on the host (`arouter config` / `arouter --set <tier> <model>`). Before each wave, `qctl` syncs active tier mappings into the worker profile via the `arouter` CLI (`--show` / `--set`) with zero notification secrets.
+
+`qctl` configures only which `<engine>:<tier>` each queue role uses:
+
+- `qctl config` — display active `runner` and `verifier` `<engine>:<tier>` bindings and their live `arouter` model targets.
+- `qctl config runner <engine>:<tier>` — set default worker role tier (default: `grok:smart`).
+- `qctl config verifier <engine>:<tier>` — set default verifier role tier (default: `goose:balanced`).
